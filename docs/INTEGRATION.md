@@ -1,0 +1,65 @@
+# 跨專案整合指南（將 A-Lang 推上獨立 GitHub 並接入任意專案）
+
+這份工具完全不綁定特定業務領域，只要三步就能讓 `akashic-works`、`akashic-aps` 或任何新專案共用同一套 `.al` 規格語言。
+
+---
+
+## 第一步：建立並推送獨立的 GitHub Repo
+
+```bash
+# 在 alang 根目錄執行（本機已先幫你初始化好 git）
+git add .
+git commit -m "feat: alang v0.3.0 (rule/transform/flow + Z3 + TS/Python)"
+
+# 在 GitHub 建好空的 repo 後推送（例如 your-org/alang）
+git remote add origin https://github.com/<你的帳號或組織>/alang.git
+git branch -M main
+git push -u origin main
+```
+
+---
+
+## 第二步：在業務專案接入（兩種方式任選）
+
+### 方式 A：直接用單一執行檔 `alang.exe`（最快）或掛載原始碼
+- 本機編好的 `alang.exe` 只有 **3.60 MB**、免裝 Node 即可在任何資料夾直接執行（也可在目標專案用 `node tools/alang/src/cli.ts`）。
+- 把業務規格統一放進目標專案的 `specs/*.al`。
+- 一鍵驗證與編譯：
+  - **TypeScript 專案**：
+    ```bash
+    alang build specs --out-dir src/specs_generated --target ts --z3 --strict --emit-tests-dir src/specs_generated
+    ```
+  - **Python 專案**：
+    ```bash
+    alang build specs --out-dir app/specs_generated --target py --z3 --strict
+    ```
+  - **Go 專案**：
+    ```bash
+    alang build specs --out-dir internal/specs_generated --target go --z3 --strict
+    ```
+
+### 方式 B：讓 Claude Code / Codex / Cursor / Antigravity 自動用
+1. 把本 repo 的 [skills/alang/SKILL.md](../skills/alang/SKILL.md) 複製到你的專案 `.agents/skills/alang/SKILL.md`（或全域 Skill 目錄）。
+2. 在目標專案的 `AGENTS.md` 加上一段：
+   ```markdown
+   ## 業務規則、資料轉換與審批流程（A-Lang）
+   - 修改 `specs/*.al` 後必須執行 `node tools/alang/src/cli.ts check specs --z3 --strict` 直到 `ok: true`。
+   - `src/specs_generated/` 由 `alang build` 自動產生，禁止人工或 AI 手改。
+   ```
+
+---
+
+## 第三步：加進目標專案的 CI（防 AI 偷改生成檔或繞過閘門）
+
+在業務專案的 GitHub Actions CI 加上檢查：
+
+```yaml
+- name: Install Z3
+  run: sudo apt-get update && sudo apt-get install -y z3
+- name: Verify specs & ensure generated code is up-to-date
+  run: |
+    node tools/alang/src/cli.ts build specs --out-dir src/specs_generated --target ts --z3 --strict
+    git diff --exit-code src/specs_generated
+```
+
+只要有人（或 AI）手改了產出檔卻沒過 Z3 驗證，CI 會在 1 秒內直接擋下。

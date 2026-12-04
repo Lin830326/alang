@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  node-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Z3
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Run Node test suite (incl. Z3 + TS/Python parity)
+        run: node --test tests/alang.test.ts
+      - name: Check benchmark specs strictly with Node CLI
+        run: node src/cli.ts check bench --z3 --strict
+
+  go-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Z3
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Run Go test suite (incl. TS/Python/Go 3-target E2E)
+        working-directory: go
+        run: go test -v ./...
+      - name: Build single binary and verify bench
+        run: |
+          cd go && go build -trimpath -ldflags="-s -w" -o ../dist/alang ./cmd/alang && cd ..
+          ./dist/alang version
+          ./dist/alang check bench --z3 --strict

@@ -1,0 +1,36 @@
+(module "shopfloor_alert")
+
+(transform classify_alert
+  (inputs
+    (measured (int -1000 100000))
+    (spec_min (int -1000 100000))
+    (spec_max (int -1000 100000))
+    (lot_no (str 1 40))
+    (machine (str 1 20)))
+  (outputs
+    (is_out_of_spec bool)
+    (clean_lot (str 0 40))
+    (clean_machine (str 0 20))
+    (margin_to_max (int -100999 101000)))
+  (require (< spec_min spec_max) "spec_min_ge_spec_max")
+  (emit is_out_of_spec (or (< measured spec_min) (> measured spec_max)))
+  (emit clean_lot (upper (trim lot_no)))
+  (emit clean_machine (upper (trim machine)))
+  (emit margin_to_max (- spec_max measured)))
+
+(flow alert_handling
+  (states triggered assigned in_progress escalated resolved false_alarm)
+  (start triggered)
+  (ends resolved false_alarm)
+  (effects write_audit_log escalate_notify)
+  (gates owner_confirm sla_timeout)
+  (require_gate write_audit_log owner_confirm)
+  (require_rule write_audit_log classify_alert)
+  (require_gate escalate_notify sla_timeout)
+  (edge triggered   assigned    (action "assign")       (requires_rule classify_alert))
+  (edge assigned    in_progress (action "start_work"))
+  (edge assigned    false_alarm (action "false_alarm")  (passes owner_confirm) (effects write_audit_log))
+  (edge in_progress assigned    (action "reassign")     (max_loops 2))
+  (edge in_progress escalated   (action "escalate")     (passes sla_timeout)   (effects escalate_notify))
+  (edge in_progress resolved    (action "resolve")      (passes owner_confirm) (effects write_audit_log))
+  (edge escalated   resolved    (action "resolve")      (passes owner_confirm) (effects write_audit_log)))

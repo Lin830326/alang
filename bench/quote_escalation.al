@@ -1,0 +1,38 @@
+(module "quote_escalation")
+
+(transform quote_pricing
+  (inputs
+    (material_cost (int 1 5000000))
+    (labor_cost (int 0 5000000))
+    (quoted_price (int 1 10000000))
+    (discount_pct (int 0 50))
+    (currency (enum "TWD" "USD" "JPY"))
+    (customer_tier (enum "vip" "standard")))
+  (outputs
+    (total_cost (int 1 10000000))
+    (gross_profit (int 0 9999999))
+    (need_gm_sign bool))
+  (require (<= (+ material_cost labor_cost) quoted_price) "below_cost")
+  (require (implies (= customer_tier "standard") (<= discount_pct 15)) "standard_discount_limit")
+  (require (implies (= customer_tier "vip") (<= discount_pct 30)) "vip_discount_limit")
+  (emit total_cost (+ material_cost labor_cost))
+  (emit gross_profit (- quoted_price (+ material_cost labor_cost)))
+  (emit need_gm_sign (> discount_pct 20)))
+
+(flow quote_workflow
+  (states draft sales_review prod_review approved sent rejected)
+  (start draft)
+  (ends sent rejected)
+  (effects send_quote)
+  (gates sales_approve prod_approve)
+  (require_gate send_quote sales_approve)
+  (require_gate send_quote prod_approve)
+  (require_rule send_quote quote_pricing)
+  (edge draft        sales_review (action "submit")       (requires_rule quote_pricing))
+  (edge sales_review prod_review  (action "sales_ok")     (passes sales_approve))
+  (edge sales_review draft        (action "sales_back")   (max_loops 3))
+  (edge sales_review rejected     (action "sales_reject"))
+  (edge prod_review  approved     (action "prod_ok")      (passes prod_approve))
+  (edge prod_review  draft        (action "prod_back")    (max_loops 3))
+  (edge prod_review  rejected     (action "prod_reject"))
+  (edge approved     sent         (action "send")         (effects send_quote)))
