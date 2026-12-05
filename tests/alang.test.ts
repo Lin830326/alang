@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { compile } from '../src/pipeline.ts';
+import { emitExplain } from '../src/explain.ts';
 import { parseProgram } from '../src/parser.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -435,4 +436,140 @@ test('批次 CLI 與 --strict 模式：check / build 資料夾支援 TS 與 Pyth
     { cwd: root, encoding: 'utf8' },
   );
   assert.equal(pyCompile.status, 0, pyCompile.stderr + pyCompile.stdout);
+});
+
+// ---------- 9. v0.5.0：enum 條件輸出、5 個 SMT 內建函式、explain 驗收單 ----------
+
+test('v0.5.0：transform enum 巢狀 if 輸出 + 非法列舉成員報 E_ENUM_MEMBER', async () => {
+  const goodSrc = `(module "triage")
+    (type Severity (enum "low" "medium" "high" "critical"))
+    (transform classify
+      (inputs (overdue (int 0 365)) (vip bool))
+      (outputs (severity Severity))
+      (emit severity
+        (if (or (>= overdue 14) (and vip (>= overdue 7)))
+          "critical"
+          (if (>= overdue 7) "high" (if (>= overdue 3) "medium" "low")))))`;
+
+  const tsRes = compile(goodSrc, { z3: true, strict: true, emit: true, target: 'ts', sourceName: 'triage.al' });
+  assert.equal(tsRes.ok, true, JSON.stringify(tsRes.diagnostics));
+  const pyRes = compile(goodSrc, { z3: true, strict: true, emit: true, target: 'py', sourceName: 'triage.al' });
+  assert.equal(pyRes.ok, true, JSON.stringify(pyRes.diagnostics));
+
+  mkdirSync(root + 'dist/v05_enum', { recursive: true });
+  const tsPath = root + 'dist/v05_enum/triage.ts';
+  writeFileSync(tsPath, tsRes.code as string, 'utf8');
+  writeFileSync(root + 'dist/v05_enum/triage.py', pyRes.code as string, 'utf8');
+  const mod = await import(pathToFileURL(tsPath).href);
+
+  assert.deepEqual(mod.transform_classify({ overdue: 15, vip: false }), { ok: true, value: { severity: 'critical' } });
+  assert.deepEqual(mod.transform_classify({ overdue: 7, vip: true }), { ok: true, value: { severity: 'critical' } });
+  assert.deepEqual(mod.transform_classify({ overdue: 7, vip: false }), { ok: true, value: { severity: 'high' } });
+  assert.deepEqual(mod.transform_classify({ overdue: 4, vip: false }), { ok: true, value: { severity: 'medium' } });
+  assert.deepEqual(mod.transform_classify({ overdue: 0, vip: false }), { ok: true, value: { severity: 'low' } });
+
+  const pyOut = spawnSync('python', [
+    '-c',
+    'import json, sys; sys.path.insert(0, sys.argv[1]); import triage; print(json.dumps([triage.transform_classify(c) for c in json.loads(sys.argv[2])]))',
+    root + 'dist/v05_enum',
+    JSON.stringify([{ overdue: 15, vip: false }, { overdue: 7, vip: true }, { overdue: 7, vip: false }, { overdue: 4, vip: false }, { overdue: 0, vip: false }]),
+  ], { encoding: 'utf8' });
+  assert.equal(pyOut.status, 0, pyOut.stderr);
+  assert.deepEqual(JSON.parse(pyOut.stdout).map((x: { value: { severity: string } }) => x.value.severity), ['critical', 'critical', 'high', 'medium', 'low']);
+
+  const badEnum = compile(`(type Sev (enum "low" "high"))
+    (transform c (inputs (x (int 0 10))) (outputs (s Sev))
+      (emit s (if (> x 5) "urgent" "low")))`);
+  assert.equal(badEnum.ok, false);
+  assert.ok(codes(badEnum).has('E_ENUM_MEMBER'), JSON.stringify(badEnum.diagnostics));
+});
+
+test('v0.5.0：date_diff / in / min / max / abs 的 Z3 證明與 TS/Python 跨語言執行', async () => {
+  const spec = `(module "ops_v05")
+    (type Stage (enum "draft" "review" "approved" "closed"))
+    (transform sla_eval
+      (inputs (due date) (today date) (stage Stage) (a (int -50 100)) (b (int -50 100)))
+      (outputs (days_left (int 0 365)) (bounded_low (int -50 100)) (bounded_high (int -50 100)) (spread (int 0 150)))
+      (require (>= (date_diff due today) 0) "past_due")
+      (require (<= (date_diff due today) 365) "too_far")
+      (require (in stage "draft" "review" "approved") "already_closed")
+      (emit days_left (date_diff due today))
+      (emit bounded_low (min a b))
+      (emit bounded_high (max a b))
+      (emit spread (abs (- a b))))`;
+
+  const tsRes = compile(spec, { z3: true, strict: true, emit: true, target: 'ts', sourceName: 'ops_v05.al' });
+  assert.equal(tsRes.ok, true, JSON.stringify(tsRes.diagnostics));
+  const proof = tsRes.proofs.find((p) => p.unit === 'sla_eval');
+  assert.ok(proof?.witness);
+  assert.ok(proof?.proven_properties.includes('output_within_bounds:days_left'));
+  assert.ok(proof?.proven_properties.includes('output_within_bounds:spread'));
+  assert.ok(proof?.require_counterexamples['past_due']);
+  assert.ok(proof?.require_counterexamples['already_closed']);
+
+  const pyRes = compile(spec, { z3: true, strict: true, emit: true, target: 'py', sourceName: 'ops_v05.al' });
+  assert.equal(pyRes.ok, true, JSON.stringify(pyRes.diagnostics));
+
+  mkdirSync(root + 'dist/v05_builtins', { recursive: true });
+  const tsFile = root + 'dist/v05_builtins/ops_v05.ts';
+  writeFileSync(tsFile, tsRes.code as string, 'utf8');
+  writeFileSync(root + 'dist/v05_builtins/ops_v05.py', pyRes.code as string, 'utf8');
+  const mod = await import(pathToFileURL(tsFile).href);
+
+  // 包含閏年跨月測試：2024-03-01 vs 2024-02-28 = 2 天
+  const inputs = [
+    { due: '2024-03-01', today: '2024-02-28', stage: 'review', a: -12, b: 25 },
+    { due: '2026-01-01', today: '2026-01-01', stage: 'draft', a: 10, b: -5 },
+    { due: '2026-01-01', today: '2026-01-02', stage: 'approved', a: 0, b: 0 },
+    { due: '2026-05-01', today: '2026-01-01', stage: 'closed', a: 1, b: 2 },
+  ];
+  const tsOut = inputs.map((x) => mod.transform_sla_eval(x));
+  assert.deepEqual(tsOut[0], { ok: true, value: { days_left: 2, bounded_low: -12, bounded_high: 25, spread: 37 } });
+  assert.deepEqual(tsOut[2], { ok: false, errors: ['past_due'] });
+  assert.deepEqual(tsOut[3], { ok: false, errors: ['already_closed'] });
+
+  const pyRun = spawnSync('python', [
+    '-c',
+    'import json, sys; sys.path.insert(0, sys.argv[1]); import ops_v05; print(json.dumps([ops_v05.transform_sla_eval(c) for c in json.loads(sys.argv[2])]))',
+    root + 'dist/v05_builtins',
+    JSON.stringify(inputs),
+  ], { encoding: 'utf8' });
+  assert.equal(pyRun.status, 0, pyRun.stderr);
+  assert.deepEqual(JSON.parse(pyRun.stdout), tsOut);
+
+  // Z3 能抓出沒限制 date_diff 的輸出溢位
+  const oob = compile(`(transform d (inputs (a date) (b date)) (outputs (diff (int 0 30)))
+    (require (>= (date_diff a b) 0) "non_neg")
+    (emit diff (date_diff a b)))`, { z3: true });
+  assert.equal(oob.ok, false);
+  assert.ok(codes(oob).has('E_OUTPUT_OUT_OF_RANGE'), JSON.stringify(oob.diagnostics));
+
+  // in 若填入非 enum 成員報 E_ENUM_MEMBER
+  const badIn = compile(`(type S (enum "a" "b")) (rule r (inputs (s S)) (require (in s "a" "c") "ok"))`);
+  assert.equal(badIn.ok, false);
+  assert.ok(codes(badIn).has('E_ENUM_MEMBER'), JSON.stringify(badIn.diagnostics));
+});
+
+test('v0.5.0：emitExplain 與 CLI explain（含 --z3 與 --out）產出人類可讀驗收單', () => {
+  const resNoZ3 = compile(example('quote_dual_approval.al'), { z3: false, strict: true, sourceName: 'quote_dual_approval.al' });
+  assert.equal(resNoZ3.ok, true);
+  const mdNoZ3 = emitExplain(resNoZ3, 'quote_dual_approval.al');
+  assert.ok(mdNoZ3.includes('# 規格驗收說明：'), mdNoZ3);
+  assert.ok(mdNoZ3.includes('--z3'), mdNoZ3);
+  assert.ok(mdNoZ3.includes('```mermaid'), mdNoZ3);
+  assert.ok(mdNoZ3.includes('🛡️ 觸發副作用 `send_quote` 前'), mdNoZ3);
+
+  const outMd = 'dist/_explain_quote.md';
+  const cliRun = spawnSync(process.execPath, ['src/cli.ts', 'explain', 'examples/quote_dual_approval.al', '--z3', '--strict', '--out', outMd], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  assert.equal(cliRun.status, 0, cliRun.stdout + cliRun.stderr);
+  const meta = JSON.parse(cliRun.stdout);
+  assert.equal(meta.ok, true);
+  const mdZ3 = readFileSync(root + outMd, 'utf8');
+  assert.ok(mdZ3.includes('Z3 實例驗收表'), mdZ3);
+  assert.ok(mdZ3.includes('✅ 應通過'), mdZ3);
+  assert.ok(mdZ3.includes('❌ 應擋下（`price_below_cost`）'), mdZ3);
+  assert.ok(mdZ3.includes('discount_pct ≤ 30') && !mdZ3.includes('(<= discount_pct 30)'), mdZ3);
 });

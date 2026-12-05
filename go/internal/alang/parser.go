@@ -51,6 +51,7 @@ var ops = map[string]aritySpec{
 	"+": {2, 2}, "-": {2, 2}, "len": {1, 1}, "not": {1, 1}, "implies": {2, 2},
 	"and": {2, math.MaxInt}, "or": {2, math.MaxInt}, "date": {1, 1},
 	"trim": {1, 1}, "upper": {1, 1}, "lower": {1, 1}, "if": {3, 3},
+	"date_diff": {2, 2}, "in": {2, math.MaxInt}, "min": {2, 2}, "max": {2, 2}, "abs": {1, 1},
 }
 
 func isSep(b byte) bool {
@@ -311,7 +312,7 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 		}
 		arity, exists := ops[h]
 		if !exists {
-			*diags = append(*diags, makeDiag("E_UNKNOWN_OPERATOR", unit, sx.Span, "未知的運算子 "+h, "可用運算子：= != < <= > >= + - len trim upper lower if and or not implies date", "error", nil))
+			*diags = append(*diags, makeDiag("E_UNKNOWN_OPERATOR", unit, sx.Span, "未知的運算子 "+h, "可用運算子：= != < <= > >= + - len trim upper lower if and or not implies date date_diff in min max abs", "error", nil))
 			return nil
 		}
 		rawArgs := sx.Items[1:]

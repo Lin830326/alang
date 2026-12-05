@@ -277,3 +277,88 @@ func TestDiagnosticJSONShapeMatchesTS(t *testing.T) {
 		t.Fatalf("expected ok=false, got %v", m["ok"])
 	}
 }
+
+func TestV05EnumOutputsBuiltinsAndExplain(t *testing.T) {
+	spec := `(module "ops_v05")
+		(type Severity (enum "low" "medium" "high" "critical"))
+		(transform sla_eval
+			(inputs (due date) (today date) (severity Severity) (a (int -50 100)) (b (int -50 100)))
+			(outputs (days_left (int 0 365)) (tier Severity) (low_bound (int -50 100)) (high_bound (int -50 100)) (spread (int 0 150)))
+			(require (>= (date_diff due today) 0) "past_due")
+			(require (<= (date_diff due today) 365) "too_far")
+			(require (in severity "medium" "high" "critical") "ignore_low")
+			(emit days_left (date_diff due today))
+			(emit tier (if (>= (date_diff due today) 14) "low" (if (>= (date_diff due today) 3) "medium" "critical")))
+			(emit low_bound (min a b))
+			(emit high_bound (max a b))
+			(emit spread (abs (- a b))))`
+
+	// 1. Go compile + Z3 proof + Explain
+	rZ3 := Compile(spec, CompileOptions{Z3: true, Strict: true, Emit: true, Target: TargetGo, SourceName: "ops_v05.al", GoPackage: "v05verify"})
+	if !rZ3.Ok || rZ3.Code == "" || rZ3.Summary.Z3 != "ok" {
+		t.Fatalf("compile failed: %+v", rZ3.Diagnostics)
+	}
+	md := EmitExplain(rZ3, "ops_v05.al")
+	for _, want := range []string{"# 規格驗收說明：ops_v05", "Z3 實例驗收表", "✅ 應通過", "❌ 應擋下（`past_due`）", "日期差(due, today)", "較小值(a, b)", "絕對值(a - b)"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("explain missing %q\n---\n%s", want, md)
+		}
+	}
+
+	// 2. enum 成員錯報 E_ENUM_MEMBER + date_diff 未約束報 E_OUTPUT_OUT_OF_RANGE
+	badEnum := Compile(`(type S (enum "a" "b")) (transform t (inputs (x (int 0 5))) (outputs (s S)) (emit s (if (> x 2) "bad" "a")))`, CompileOptions{})
+	if badEnum.Ok || !slices.Contains(diagCodes(badEnum), "E_ENUM_MEMBER") {
+		t.Fatalf("expected E_ENUM_MEMBER, got %+v", badEnum.Diagnostics)
+	}
+	badIn := Compile(`(type S (enum "a" "b")) (rule r (inputs (s S)) (require (in s "a" "z") "ok"))`, CompileOptions{})
+	if badIn.Ok || !slices.Contains(diagCodes(badIn), "E_ENUM_MEMBER") {
+		t.Fatalf("expected E_ENUM_MEMBER on in, got %+v", badIn.Diagnostics)
+	}
+	badDateOob := Compile(`(transform d (inputs (a date) (b date)) (outputs (diff (int 0 30))) (require (>= (date_diff a b) 0) "ok") (emit diff (date_diff a b)))`, CompileOptions{Z3: true})
+	if badDateOob.Ok || !slices.Contains(diagCodes(badDateOob), "E_OUTPUT_OUT_OF_RANGE") {
+		t.Fatalf("expected E_OUTPUT_OUT_OF_RANGE, got %+v", badDateOob.Diagnostics)
+	}
+
+	// 3. 驗證生成的 Go 程式碼可實際編譯並執行正確（無 unused import）
+	tmp := t.TempDir()
+	goDir := filepath.Join(tmp, "v05verify")
+	if err := os.MkdirAll(goDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goDir, "go.mod"), []byte("module v05verify\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goDir, "ops_v05.go"), []byte(rZ3.Code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	driver := `package v05verify
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestV05GeneratedGo(t *testing.T) {
+	ok := TransformSlaEval(SlaEvalInput{
+		Due: "2024-03-01", Today: "2024-02-28", Severity: "high", A: -12, B: 25,
+	})
+	if !ok.Ok || ok.Value.DaysLeft != 2 || ok.Value.Tier != "critical" || ok.Value.LowBound != -12 || ok.Value.HighBound != 25 || ok.Value.Spread != 37 {
+		t.Fatalf("unexpected v05 output: %+v", ok)
+	}
+	bad := TransformSlaEval(SlaEvalInput{
+		Due: "2026-01-01", Today: "2026-01-02", Severity: "low", A: 0, B: 0,
+	})
+	if bad.Ok || !slices.Contains(bad.Errors, "past_due") || !slices.Contains(bad.Errors, "ignore_low") {
+		t.Fatalf("expected past_due + ignore_low, got %+v", bad)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(goDir, "generated_test.go"), []byte(driver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "test", "-v", "./...")
+	cmd.Dir = goDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("v05 generated go test failed:\n%s\nerr=%v", out, err)
+	}
+}

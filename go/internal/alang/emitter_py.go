@@ -54,6 +54,23 @@ func pyExpr(e *Expr) string {
 			return "((not " + a[0] + ") or " + a[1] + ")"
 		case "date":
 			return a[0]
+		case "date_diff":
+			return "_date_diff(" + a[0] + ", " + a[1] + ")"
+		case "in":
+			if len(a) == 2 {
+				return "(" + a[0] + " == " + a[1] + ")"
+			}
+			checks := make([]string, len(a)-1)
+			for i := 1; i < len(a); i++ {
+				checks[i-1] = "(" + a[0] + " == " + a[i] + ")"
+			}
+			return "(" + strings.Join(checks, " or ") + ")"
+		case "min":
+			return "min(" + a[0] + ", " + a[1] + ")"
+		case "max":
+			return "max(" + a[0] + ", " + a[1] + ")"
+		case "abs":
+			return "abs(" + a[0] + ")"
 		}
 	}
 	return "False"
@@ -146,6 +163,9 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 		"        return True",
 		"    except ValueError:",
 		"        return False",
+		"",
+		"def _date_diff(a: str, b: str) -> int:",
+		"    return (datetime.date.fromisoformat(a) - datetime.date.fromisoformat(b)).days",
 		"",
 		"def _get(data: Any, name: str) -> Any:",
 		"    return data.get(name) if isinstance(data, dict) else getattr(data, name, None)",

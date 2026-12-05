@@ -40,6 +40,7 @@ alang/
 ```bash
 # 直接用單一執行檔 alang（推薦，最快，已安裝在 ~/.local/bin）
 alang check bench --z3 --strict
+alang explain examples/quote_dual_approval.al --z3 --strict
 alang build bench --out-dir dist/batch_ts --target ts --z3 --strict --emit-tests-dir dist/batch_ts
 alang build bench --out-dir dist/batch_py --target py --z3 --strict
 alang build bench --out-dir dist/batch_go --target go --z3 --strict

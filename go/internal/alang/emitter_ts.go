@@ -70,6 +70,23 @@ func tsJs(e *Expr) string {
 			return "(!" + a[0] + " || " + a[1] + ")"
 		case "date":
 			return a[0]
+		case "date_diff":
+			return "dateDiff(" + a[0] + ", " + a[1] + ")"
+		case "in":
+			if len(a) == 2 {
+				return "(" + a[0] + " === " + a[1] + ")"
+			}
+			checks := make([]string, len(a)-1)
+			for i := 1; i < len(a); i++ {
+				checks[i-1] = "(" + a[0] + " === " + a[i] + ")"
+			}
+			return "(" + strings.Join(checks, " || ") + ")"
+		case "min":
+			return "Math.min(" + a[0] + ", " + a[1] + ")"
+		case "max":
+			return "Math.max(" + a[0] + ", " + a[1] + ")"
+		case "abs":
+			return "Math.abs(" + a[0] + ")"
 		}
 	}
 	return "false"
@@ -137,6 +154,10 @@ func EmitTypeScript(ast ProgramAst, sourceName string) string {
 		"  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;",
 		"  const d = new Date(value + 'T00:00:00Z');",
 		"  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;",
+		"}",
+		"",
+		"function dateDiff(a: string, b: string): number {",
+		"  return Math.round((Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 86_400_000);",
 		"}",
 		"",
 		"export type RuleResult = { ok: true } | { ok: false; errors: string[] };",

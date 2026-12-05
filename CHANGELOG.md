@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+- 新增 **`alang explain <file.al> [--z3] [--strict] [--out <file.md>]`**：從通過驗證的 AST 與 Z3 證明（`witness` 與 `require_counterexamples`）確定性產出人類可讀的 Markdown 規格驗收說明書（零 LLM、含業務人話規則、Z3 實例驗收表、flow 安全鐵律與 Mermaid 狀態圖）。
+- 新增 **`transform` 的 `enum` 條件輸出**：支援在 `(emit enum_field (if ... "a" (if ... "b" "c")))` 遞迴驗證所有葉節點皆為目標 `enum` 的合法成員（否則報 `E_ENUM_MEMBER`）。
+- 新增 5 個純 SMT 可驗證內建函式（TS / Python / Go + Z3 verifier 全數支援）：
+  - `(date_diff d1 d2)`：計算兩日期相減之整數天數。
+  - `(in x v1 v2 ...)`：多選一等值檢查（對 `enum` 會檢查成員合法性）。
+  - `(min a b)` / `(max a b)` / `(abs a)`：純整數極值與絕對值運算。
+- Node CLI 新增 `alang version`（與 Go 版對齊並同步升版至 `0.5.0`）。
+
 ## 0.4.0 (Milestone 4)
 - 新增 **純 Go（1.27，零外部依賴）完整編譯器實作**（`go/`），可編出 **3.60 MB 單一執行檔 `alang.exe`**（無 Z3 平均 14 ms、10 倍快於 Node CLI 啟動）。
 - 新增第三轉譯目標 **`--target go`**（`go/internal/alang/emitter_go.go`），支援產出零依賴 Go struct 與純函式（`Check*`、`Transform*`、`Step*`），並通過 TS / Python 3.12 / Go 三語言端對端驗證。

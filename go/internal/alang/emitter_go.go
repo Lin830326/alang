@@ -55,6 +55,23 @@ func goExpr(e *Expr) string {
 			return "(!" + a[0] + " || " + a[1] + ")"
 		case "date":
 			return a[0]
+		case "date_diff":
+			return "dateDiff(" + a[0] + ", " + a[1] + ")"
+		case "in":
+			if len(a) == 2 {
+				return "(" + a[0] + " == " + a[1] + ")"
+			}
+			checks := make([]string, len(a)-1)
+			for i := 1; i < len(a); i++ {
+				checks[i-1] = "(" + a[0] + " == " + a[i] + ")"
+			}
+			return "(" + strings.Join(checks, " || ") + ")"
+		case "min":
+			return "min(" + a[0] + ", " + a[1] + ")"
+		case "max":
+			return "max(" + a[0] + ", " + a[1] + ")"
+		case "abs":
+			return "alangAbs(" + a[0] + ")"
 		}
 	}
 	return "false"
@@ -111,6 +128,8 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 	// 精確計算需要的標準庫 import（Go 不允許任何未使用的 import）
 	needDate := false
+	needDateDiff := false
+	needAbs := false
 	needStrLen := false
 	needStrings := false
 	needIf := false
@@ -133,6 +152,13 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		}
 		if usesExprOp(e, map[string]bool{"if": true}) {
 			needIf = true
+		}
+		if usesExprOp(e, map[string]bool{"date_diff": true}) {
+			needDate = true
+			needDateDiff = true
+		}
+		if usesExprOp(e, map[string]bool{"abs": true}) {
+			needAbs = true
 		}
 	}
 	for _, r := range ast.Rules {
@@ -202,6 +228,25 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"\tif len(v) != 10 { return false }",
 			"\t_, err := time.Parse(\"2006-01-02\", v)",
 			"\treturn err == nil",
+			"}",
+			"",
+		)
+	}
+	if needDateDiff {
+		out = append(out,
+			"func dateDiff(a, b string) int64 {",
+			"\tta, _ := time.Parse(\"2006-01-02\", a)",
+			"\ttb, _ := time.Parse(\"2006-01-02\", b)",
+			"\treturn (ta.Unix() - tb.Unix()) / 86400",
+			"}",
+			"",
+		)
+	}
+	if needAbs {
+		out = append(out,
+			"func alangAbs(v int64) int64 {",
+			"\tif v < 0 { return -v }",
+			"\treturn v",
 			"}",
 			"",
 		)

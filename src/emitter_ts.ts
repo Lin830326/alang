@@ -59,6 +59,19 @@ function js(e: Expr): string {
           return '(!' + a[0] + ' || ' + a[1] + ')';
         case 'date':
           return a[0] as string;
+        case 'date_diff':
+          return 'dateDiff(' + a[0] + ', ' + a[1] + ')';
+        case 'in': {
+          const target = a[0] as string;
+          const checks = a.slice(1).map((v) => '(' + target + ' === ' + v + ')');
+          return checks.length === 1 ? (checks[0] as string) : '(' + checks.join(' || ') + ')';
+        }
+        case 'min':
+          return 'Math.min(' + a[0] + ', ' + a[1] + ')';
+        case 'max':
+          return 'Math.max(' + a[0] + ', ' + a[1] + ')';
+        case 'abs':
+          return 'Math.abs(' + a[0] + ')';
       }
     }
   }
@@ -278,6 +291,10 @@ export function emitTypeScript(ast: ProgramAst, sourceName: string): string {
   out.push("  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;");
   out.push("  const d = new Date(value + 'T00:00:00Z');");
   out.push('  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;');
+  out.push('}');
+  out.push('');
+  out.push('function dateDiff(a: string, b: string): number {');
+  out.push("  return Math.round((Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 86_400_000);");
   out.push('}');
   out.push('');
   out.push('export type RuleResult = { ok: true } | { ok: false; errors: string[] };');

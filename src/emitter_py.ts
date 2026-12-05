@@ -58,6 +58,19 @@ function pyExpr(e: Expr): string {
           return '((not ' + a[0] + ') or ' + a[1] + ')';
         case 'date':
           return a[0] as string;
+        case 'date_diff':
+          return '_date_diff(' + a[0] + ', ' + a[1] + ')';
+        case 'in': {
+          const target = a[0] as string;
+          const checks = a.slice(1).map((v) => '(' + target + ' == ' + v + ')');
+          return checks.length === 1 ? (checks[0] as string) : '(' + checks.join(' or ') + ')';
+        }
+        case 'min':
+          return 'min(' + a[0] + ', ' + a[1] + ')';
+        case 'max':
+          return 'max(' + a[0] + ', ' + a[1] + ')';
+        case 'abs':
+          return 'abs(' + a[0] + ')';
       }
     }
   }
@@ -275,6 +288,9 @@ export function emitPython(ast: ProgramAst, sourceName: string): string {
   out.push('        return True');
   out.push('    except ValueError:');
   out.push('        return False');
+  out.push('');
+  out.push('def _date_diff(a: str, b: str) -> int:');
+  out.push('    return (datetime.date.fromisoformat(a) - datetime.date.fromisoformat(b)).days');
   out.push('');
   out.push('def _get(data: Any, name: str) -> Any:');
   out.push('    return data.get(name) if isinstance(data, dict) else getattr(data, name, None)');

@@ -18,9 +18,10 @@ description: 使用 A-Lang 撰寫並以 Z3 形式化驗證「資料檢核（rule
 
 - **頂層形式**：`(module "名")`、`(type 名 型別)`、`(rule ...)`、`(transform ...)`、`(flow ...)`。
 - **型別**：`(int 最小 最大)`、`(str 最小長 最大長)`、`bool`、`date`（`YYYY-MM-DD`）、`(enum "a" "b")`。
-- **運算子**：`= != < <= > >= + - len trim upper lower if and or not implies (date "YYYY-MM-DD")`。
+- **運算子**：`= != < <= > >= + - len trim upper lower if and or not implies (date "YYYY-MM-DD") date_diff in min max abs`。
   - `+/-` 嚴格二元；`and/or` 支援 2+ 參數；`(implies <前提> <結論>)`。
-  - `(trim s)` 可能將純空白縮短至 0，輸出建議寫 `(str 0 ...)`。
+  - `(date_diff d1 d2)` 回傳兩日期相減天數整數；`(in x v1 v2 ...)` 檢查多值集合（支援 `enum`）；`(min a b)` / `(max a b)` / `(abs a)` 為純 `int` 運算（皆可由 Z3 證明）。
+  - `(trim s)` 可能將純空白縮短至 0，輸出建議寫 `(str 0 ...)`；`transform` 的 `(emit enum欄位 (if ... "a" "b"))` 支援巢狀分支並靜態檢查列舉成員。
 - **`transform`**：`(transform 名 (inputs ...) (outputs ...) (require <bool> "錯誤碼")* (emit 欄位 運算式)+)`。
 - **`flow`**：`(states ...)`、`(start ...)`、`(ends ...)`、`(effects ...)`、`(gates ...)`、`(require_gate <effect> <gate>)`、`(require_rule <effect> <rule>)`、`(edge 來源 目標 (action "名") (passes ...)? (requires_rule ...)? (effects ...)? (max_loops N)?)`。
   - `(max_loops N)` 為單邊獨立計數；失敗／駁回分支直接寫一般 `edge`。
@@ -39,4 +40,7 @@ alang build specs/ --out-dir src/generated --target ts --z3 --strict --emit-test
 # 4. 或編譯成零依賴 Python 3.12 / Go（Go 版 alang.exe 支援 --target go）
 alang build specs/ --out-dir app/generated --target py --z3 --strict
 alang build specs/ --out-dir internal/generated --target go --z3 --strict
+
+# 5. 產出給非工程師看的規格驗收說明書（含 Z3 實例對照表與 Mermaid 狀態圖）
+alang explain specs/foo.al --z3 --strict --out specs/foo.explain.md
 ```

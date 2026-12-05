@@ -255,9 +255,21 @@ function smt(e: Expr): string {
         case '+':
           return '(+ ' + a[0] + ' ' + a[1] + ')';
         case '-':
+        case 'date_diff':
           return '(- ' + a[0] + ' ' + a[1] + ')';
         case 'len':
           return '(str.len ' + a[0] + ')';
+        case 'in': {
+          const target = a[0] as string;
+          if (a.length === 2) return '(= ' + target + ' ' + a[1] + ')';
+          return '(or ' + a.slice(1).map((v) => '(= ' + target + ' ' + v + ')').join(' ') + ')';
+        }
+        case 'min':
+          return '(let ((__a ' + a[0] + ') (__b ' + a[1] + ')) (ite (<= __a __b) __a __b))';
+        case 'max':
+          return '(let ((__a ' + a[0] + ') (__b ' + a[1] + ')) (ite (>= __a __b) __a __b))';
+        case 'abs':
+          return '(let ((__a ' + a[0] + ')) (ite (< __a 0) (- __a) __a))';
         case 'and':
           return '(and ' + a.join(' ') + ')';
         case 'or':

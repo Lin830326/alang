@@ -17,7 +17,8 @@ var (
 var reservedTypes = map[string]bool{"int": true, "str": true, "bool": true, "date": true, "enum": true}
 var reservedWords = map[string]bool{
 	"true": true, "false": true, "and": true, "or": true, "not": true, "implies": true,
-	"len": true, "date": true, "trim": true, "upper": true, "lower": true, "if": true,
+	"len": true, "date": true, "date_diff": true, "in": true, "min": true, "max": true, "abs": true,
+	"trim": true, "upper": true, "lower": true, "if": true,
 	"int": true, "str": true, "bool": true, "enum": true, "let": true, "ite": true,
 	"distinct": true, "assert": true,
 }
@@ -240,6 +241,52 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		return &RType{Kind: TyBool}
 	case "date":
 		return &RType{Kind: TyDate}
+	case "date_diff":
+		if a.Kind == TyDate && b.Kind == TyDate {
+			return &RType{Kind: TyInt, Min: -36524, Max: 36524}
+		}
+		return castErr("date_diff 只能用在 (date, date)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩個參數都必須是 date 型別或 (date \"YYYY-MM-DD\")")
+	case "in":
+		for i := 1; i < len(tys); i++ {
+			item := *tys[i]
+			r := comparable(a, item)
+			if r == "not_member" {
+				valid := ""
+				if a.Kind == TyEnum {
+					valid = "（合法成員：" + strings.Join(a.Values, ", ") + "）"
+				}
+				*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, e.Args[i].Span, "字串字面量不是該 enum 的成員"+valid, "只能使用 enum 宣告過的成員", "error", nil))
+				return nil
+			}
+			if r == "bad" {
+				return castErr("in 無法比較 "+typeLabel(a)+" 與 "+typeLabel(item)+"：本語言禁止隱式轉換", "in 的所有候選值都必須與第一個參數同型別")
+			}
+		}
+		return &RType{Kind: TyBool}
+	case "min", "max":
+		if a.Kind == TyInt && b.Kind == TyInt {
+			return &RType{Kind: TyInt, Min: min(a.Min, b.Min), Max: max(a.Max, b.Max)}
+		}
+		return castErr(e.Op+" 只能用在 (int, int)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩邊都改成 int")
+	case "abs":
+		if a.Kind == TyInt {
+			absVal := func(v int64) int64 {
+				if v == math.MinInt64 {
+					return math.MaxInt64
+				}
+				if v < 0 {
+					return -v
+				}
+				return v
+			}
+			aMin, aMax := absVal(a.Min), absVal(a.Max)
+			minAbs := min(aMin, aMax)
+			if a.Min <= 0 && a.Max >= 0 {
+				minAbs = 0
+			}
+			return &RType{Kind: TyInt, Min: minAbs, Max: max(aMin, aMax)}
+		}
+		return castErr("abs 只能用在 int，但這是 "+typeLabel(a), "abs 的參數必須是 int")
 	case "trim", "upper", "lower":
 		if a.Kind == TyStr {
 			min := a.Min
@@ -349,6 +396,53 @@ func checkRequiresList(requires []RequireClause, unit string, env *checkEnv, dia
 	}
 }
 
+func checkEnumEmitExpr(expr *Expr, targetEnum RType, env *checkEnv, field, unit string, diags *[]Diagnostic) bool {
+	if expr.Kind == ExprStr {
+		if !slices.Contains(targetEnum.Values, expr.Str) {
+			name := targetEnum.Name
+			if name == "" {
+				name = field
+			}
+			*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, expr.Span,
+				"emit "+field+` 的值 "`+expr.Str+`" 不是 enum `+name+" 的成員",
+				"合法成員："+strings.Join(targetEnum.Values, ", "), "error", nil))
+			return false
+		}
+		cp := targetEnum
+		expr.Ty = &cp
+		return true
+	}
+	if expr.Kind == ExprCall && expr.Op == "if" {
+		cond, th, el := expr.Args[0], expr.Args[1], expr.Args[2]
+		condTy := infer(cond, env, unit, diags)
+		ok := true
+		if condTy != nil && condTy.Kind != TyBool {
+			*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, cond.Span, "if 的第 1 個條件參數必須是 bool，但這是 "+typeLabel(*condTy), "寫成明確的比較式", "error", nil))
+			ok = false
+		} else if condTy == nil {
+			ok = false
+		}
+		okTh := checkEnumEmitExpr(th, targetEnum, env, field, unit, diags)
+		okEl := checkEnumEmitExpr(el, targetEnum, env, field, unit, diags)
+		if ok && okTh && okEl {
+			cp := targetEnum
+			expr.Ty = &cp
+			return true
+		}
+		return false
+	}
+	actual := infer(expr, env, unit, diags)
+	if actual == nil {
+		return false
+	}
+	if actual.Kind == TyEnum && sameEnum(*actual, targetEnum) {
+		return true
+	}
+	*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, expr.Span,
+		"emit "+field+" 型別不符：需要 "+typeLabel(targetEnum)+"，但算出 "+typeLabel(*actual)+"（禁止隱式轉換）", "", "error", nil))
+	return false
+}
+
 func checkEmitType(actual, target RType, span Span, field, unit string, diags *[]Diagnostic) {
 	if actual.Kind == TyStrLit {
 		if target.Kind == TyStr {
@@ -418,7 +512,9 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 			continue
 		}
 		emitted[em.Field] = true
-		if actual := infer(em.Expr, env, unit, ctx.diags); actual != nil {
+		if target.Kind == TyEnum {
+			checkEnumEmitExpr(em.Expr, target, env, em.Field, unit, ctx.diags)
+		} else if actual := infer(em.Expr, env, unit, ctx.diags); actual != nil {
 			checkEmitType(*actual, target, em.Span, em.Field, unit, ctx.diags)
 		}
 	}

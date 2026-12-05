@@ -24,12 +24,15 @@
 ## 2. 型別與運算子
 
 - 型別：`(int 最小 最大)`、`(str 最小長 最大長)`、`bool`、`date`（`YYYY-MM-DD`）、`(enum "a" "b")`、或 `(type ...)` 宣告的名字。
-- 運算子：`= != < <= > >= + - len trim upper lower if and or not implies (date "YYYY-MM-DD")`
+- 運算子：`= != < <= > >= + - len trim upper lower if and or not implies (date "YYYY-MM-DD") date_diff in min max abs`
   - `= !=`：兩邊同型別（`str`/`enum` 可和字串字面量比，且必須是該 enum 的成員）
   - `< <= > >=`：只能 `(int,int)` 或 `(date,date)`；`+ -`：嚴格二元 `(int,int)`（三個數請寫 `(+ a (+ b c))`）
+  - `(date_diff d1 d2)`：兩參數為 `date`，回傳天數整數 `int`
+  - `(in val v1 v2 ...)`：至少 2 個參數，驗證 `val` 是否等於後續任一候選值（同型別，`enum` 檢查成員合法性），回傳 `bool`
+  - `(min a b)` / `(max a b)` / `(abs a)`：`int` 運算，皆可參與 Z3 邊界證明
   - `and / or`：支援 2 個以上 `bool` 參數；`(implies <前提> <結論>)`：前提為真時結論必為真
   - `len / trim / upper / lower`：只能用在 `str`（`trim` 可能將純空白縮短至 0，經 `trim` 的輸出欄位建議宣告 `(str 0 ...)`；Z3 輸出邊界證明僅針對 `int` 輸出）
-  - `(if <bool> <then> <else>)`：`then` 與 `else` 型別必須相同
+  - `(if <bool> <then> <else>)`：`then` 與 `else` 型別必須相同；當 `transform` 的 `(emit enum欄位 ...)` 目標為 `enum` 時，允許巢狀 `(if ... "成員A" "成員B")`，編譯器會逐一驗證所有葉字面量皆為合法成員
 
 ## 3. rule 與 transform（ETL）
 
@@ -92,6 +95,8 @@
 1. 寫 .al            2. node src/cli.ts check 檔案_or_資料夾 --z3 --strict
 3. ok:false → 讀 diagnostics[].fix_hint 與 counterexample → 修改 → 回到 2
 4. ok:true  →
-   TS:     node src/cli.ts build 檔案_or_資料夾 --out-dir dist --target ts --z3 --strict --emit-tests-dir dist
-   Python: node src/cli.ts build 檔案_or_資料夾 --out-dir dist_py --target py --z3 --strict
+   TS:     alang build 檔案_or_資料夾 --out-dir dist --target ts --z3 --strict --emit-tests-dir dist
+   Python: alang build 檔案_or_資料夾 --out-dir dist_py --target py --z3 --strict
+   Go:     alang build 檔案_or_資料夾 --out-dir internal/gen --target go --z3 --strict
+   驗收單: alang explain 檔案.al --z3 --strict --out 檔案.explain.md
 ```

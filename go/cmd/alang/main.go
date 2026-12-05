@@ -13,13 +13,14 @@ import (
 	"alang/internal/alang"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `用法：
-  alang check  <file_or_dir> [--z3] [--strict]
-  alang build  <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]
-  alang smt    <file.al>
+  alang check   <file_or_dir> [--z3] [--strict]
+  alang build   <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]
+  alang explain <file.al> [--z3] [--strict] [--out <file.md>]
+  alang smt     <file.al>
   alang mermaid <file.al>
   alang version`)
 	os.Exit(2)
@@ -358,6 +359,36 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(alang.EmitMermaid(res.Ast))
+
+	case "explain":
+		if isDir {
+			usage()
+		}
+		outFile := argVal(args, "--out")
+		src, err := os.ReadFile(files[0])
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "cannot_read_file", "file": files[0], "message": err.Error()})
+			os.Exit(2)
+		}
+		res := alang.Compile(string(src), alang.CompileOptions{Z3: z3, Strict: strict, SourceName: filepath.Base(files[0])})
+		if !res.Ok {
+			printJSON(singleReport(files[0], res, z3, nil))
+			os.Exit(1)
+		}
+		md := alang.EmitExplain(res, filepath.Base(files[0]))
+		if outFile != "" {
+			_ = os.MkdirAll(filepath.Dir(outFile), 0o755)
+			_ = os.WriteFile(outFile, []byte(md), 0o644)
+			printJSON(map[string]any{
+				"ok":         true,
+				"file":       filepath.ToSlash(files[0]),
+				"out":        filepath.ToSlash(outFile),
+				"summary":    res.Summary,
+				"elapsed_ms": res.ElapsedMs,
+			})
+		} else {
+			fmt.Print(md)
+		}
 
 	default:
 		usage()

@@ -9,17 +9,22 @@
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { emitMermaid } from './emitter_ts.ts';
+import { emitExplain } from './explain.ts';
 import { compile } from './pipeline.ts';
 import type { TargetLang } from './pipeline.ts';
 import { generateSmtLib2 } from './verifier_rule.ts';
 
+const VERSION = '0.5.0';
+
 function usage(): never {
   console.error(
     '用法：\n' +
-      '  alang check  <file_or_dir> [--z3] [--strict]\n' +
-      '  alang build  <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]\n' +
-      '  alang smt    <file.al>\n' +
-      '  alang mermaid <file.al>',
+      '  alang check   <file_or_dir> [--z3] [--strict]\n' +
+      '  alang build   <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]\n' +
+      '  alang explain <file.al> [--z3] [--strict] [--out <file.md>]\n' +
+      '  alang smt     <file.al>\n' +
+      '  alang mermaid <file.al>\n' +
+      '  alang version',
   );
   process.exit(2);
 }
@@ -55,6 +60,10 @@ function relImport(fromFile: string, toFile: string): string {
 
 const args = process.argv.slice(2);
 const cmd = args[0];
+if (cmd === 'version' || cmd === '--version' || cmd === '-v') {
+  console.log('alang ' + VERSION);
+  process.exit(0);
+}
 const targetPath = args[1];
 if (!cmd || !targetPath) usage();
 
@@ -223,6 +232,39 @@ switch (cmd) {
       process.exitCode = 1;
     } else {
       console.log(emitMermaid(result.ast));
+    }
+    break;
+  }
+
+  case 'explain': {
+    if (collected.isDir) usage();
+    const file = collected.files[0] as string;
+    const outFile = argVal(args, '--out');
+    const result = compile(readFileSync(file, 'utf8'), { z3, strict, sourceName: basename(file) });
+    if (!result.ok) {
+      console.log(JSON.stringify(singleReport(file, result), null, 2));
+      process.exitCode = 1;
+      break;
+    }
+    const md = emitExplain(result, basename(file));
+    if (outFile) {
+      mkdirSync(dirname(outFile), { recursive: true });
+      writeFileSync(outFile, md, 'utf8');
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            file: file.replaceAll('\\', '/'),
+            out: outFile.replaceAll('\\', '/'),
+            summary: result.summary,
+            elapsed_ms: result.elapsed_ms,
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      process.stdout.write(md);
     }
     break;
   }

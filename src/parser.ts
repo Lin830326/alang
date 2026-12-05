@@ -58,6 +58,11 @@ const OPS = new Map<string, { min: number; max: number }>([
   ['upper', { min: 1, max: 1 }],
   ['lower', { min: 1, max: 1 }],
   ['if', { min: 3, max: 3 }],
+  ['date_diff', { min: 2, max: 2 }],
+  ['in', { min: 2, max: Infinity }],
+  ['min', { min: 2, max: 2 }],
+  ['max', { min: 2, max: 2 }],
+  ['abs', { min: 1, max: 1 }],
 ]);
 
 // ---------- 詞法 ----------

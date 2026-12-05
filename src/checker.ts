@@ -24,7 +24,33 @@ const IDENT = /^[a-z][a-z0-9_]*$/;
 const TYPE_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 const RESERVED_TYPES = new Set(['int', 'str', 'bool', 'date', 'enum']);
 /** 不可當成變數名：會和語言 / SMT-LIB2 關鍵字衝突。 */
-const RESERVED_WORDS = new Set(['true', 'false', 'and', 'or', 'not', 'implies', 'len', 'date', 'trim', 'upper', 'lower', 'if', 'int', 'str', 'bool', 'enum', 'let', 'ite', 'distinct', 'assert']);
+const RESERVED_WORDS = new Set([
+  'true',
+  'false',
+  'and',
+  'or',
+  'not',
+  'implies',
+  'len',
+  'date',
+  'date_diff',
+  'in',
+  'min',
+  'max',
+  'abs',
+  'trim',
+  'upper',
+  'lower',
+  'if',
+  'int',
+  'str',
+  'bool',
+  'enum',
+  'let',
+  'ite',
+  'distinct',
+  'assert',
+]);
 
 interface TypeCtx {
   decls: Map<string, TypeDecl>;
@@ -76,6 +102,60 @@ function resolveSpec(spec: TypeSpec, name: string, span: Span, unit: string, dia
       return { kind: 'bool' };
     case 'date':
       return { kind: 'date' };
+    case 'date_diff': {
+      const x = a as RType;
+      const y = b as RType;
+      if (x.kind === 'date' && y.kind === 'date') return { kind: 'int', min: -36524, max: 36524 };
+      return castError(
+        'date_diff 只能用在 (date, date)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
+        '兩個參數都必須是 date 型別或 (date "YYYY-MM-DD")',
+      );
+    }
+    case 'in': {
+      const target = a as RType;
+      for (let i = 1; i < tys.length; i++) {
+        const item = tys[i] as RType;
+        const r = comparable(target, item);
+        if (r === 'not_member') {
+          const valid = target.kind === 'enum' ? '（合法成員：' + target.values.join(', ') + '）' : '';
+          diags.push(
+            diag(
+              'E_ENUM_MEMBER',
+              unit,
+              (e.args[i] as Expr).span,
+              '字串字面量不是該 enum 的成員' + valid,
+              '只能使用 enum 宣告過的成員',
+            ),
+          );
+          return null;
+        }
+        if (r === 'bad') {
+          return castError(
+            'in 無法比較 ' + typeLabel(target) + ' 與 ' + typeLabel(item) + '：本語言禁止隱式轉換',
+            'in 的所有候選值都必須與第一個參數同型別',
+          );
+        }
+      }
+      return { kind: 'bool' };
+    }
+    case 'min':
+    case 'max': {
+      const x = a as RType;
+      const y = b as RType;
+      if (x.kind === 'int' && y.kind === 'int') {
+        return { kind: 'int', min: Math.min(x.min, y.min), max: Math.max(x.max, y.max) };
+      }
+      return castError(e.op + ' 只能用在 (int, int)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')', '兩邊都改成 int');
+    }
+    case 'abs': {
+      const x = a as RType;
+      if (x.kind === 'int') {
+        const minAbs = x.min <= 0 && x.max >= 0 ? 0 : Math.min(Math.abs(x.min), Math.abs(x.max));
+        const maxAbs = Math.max(Math.abs(x.min), Math.abs(x.max));
+        return { kind: 'int', min: minAbs, max: maxAbs };
+      }
+      return castError('abs 只能用在 int，但這是 ' + typeLabel(x), 'abs 的參數必須是 int');
+    }
     case 'enum': {
       if (spec.values.length === 0) {
         diags.push(diag('E_TYPE_ENUM', unit, span, 'enum 不能是空的'));
@@ -229,6 +309,60 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
     }
     case 'date':
       return { kind: 'date' };
+    case 'date_diff': {
+      const x = a as RType;
+      const y = b as RType;
+      if (x.kind === 'date' && y.kind === 'date') return { kind: 'int', min: -36524, max: 36524 };
+      return castError(
+        'date_diff 只能用在 (date, date)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
+        '兩個參數都必須是 date 型別或 (date "YYYY-MM-DD")',
+      );
+    }
+    case 'in': {
+      const target = a as RType;
+      for (let i = 1; i < tys.length; i++) {
+        const item = tys[i] as RType;
+        const r = comparable(target, item);
+        if (r === 'not_member') {
+          const valid = target.kind === 'enum' ? '（合法成員：' + target.values.join(', ') + '）' : '';
+          diags.push(
+            diag(
+              'E_ENUM_MEMBER',
+              unit,
+              (e.args[i] as Expr).span,
+              '字串字面量不是該 enum 的成員' + valid,
+              '只能使用 enum 宣告過的成員',
+            ),
+          );
+          return null;
+        }
+        if (r === 'bad') {
+          return castError(
+            'in 無法比較 ' + typeLabel(target) + ' 與 ' + typeLabel(item) + '：本語言禁止隱式轉換',
+            'in 的所有候選值都必須與第一個參數同型別',
+          );
+        }
+      }
+      return { kind: 'bool' };
+    }
+    case 'min':
+    case 'max': {
+      const x = a as RType;
+      const y = b as RType;
+      if (x.kind === 'int' && y.kind === 'int') {
+        return { kind: 'int', min: Math.min(x.min, y.min), max: Math.max(x.max, y.max) };
+      }
+      return castError(e.op + ' 只能用在 (int, int)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')', '兩邊都改成 int');
+    }
+    case 'abs': {
+      const x = a as RType;
+      if (x.kind === 'int') {
+        const minAbs = x.min <= 0 && x.max >= 0 ? 0 : Math.min(Math.abs(x.min), Math.abs(x.max));
+        const maxAbs = Math.max(Math.abs(x.min), Math.abs(x.max));
+        return { kind: 'int', min: minAbs, max: maxAbs };
+      }
+      return castError('abs 只能用在 int，但這是 ' + typeLabel(x), 'abs 的參數必須是 int');
+    }
     case 'trim':
     case 'upper':
     case 'lower': {
@@ -333,6 +467,62 @@ function checkRequiresList(requires: RequireClause[], unit: string, env: Env, di
   }
 }
 
+function checkEnumEmitExpr(
+  expr: Expr,
+  targetEnum: Extract<RType, { kind: 'enum' }>,
+  env: Env,
+  field: string,
+  unit: string,
+  diags: Diagnostic[],
+): boolean {
+  if (expr.kind === 'str') {
+    if (!targetEnum.values.includes(expr.value)) {
+      diags.push(
+        diag(
+          'E_ENUM_MEMBER',
+          unit,
+          expr.span,
+          'emit ' + field + ' 的值 "' + expr.value + '" 不是 enum ' + (targetEnum.name || field) + ' 的成員',
+          '合法成員：' + targetEnum.values.join(', '),
+        ),
+      );
+      return false;
+    }
+    expr.ty = targetEnum;
+    return true;
+  }
+  if (expr.kind === 'call' && expr.op === 'if') {
+    const [cond, th, el] = expr.args as [Expr, Expr, Expr];
+    const condTy = infer(cond, env, unit, diags);
+    let ok = true;
+    if (condTy && condTy.kind !== 'bool') {
+      diags.push(diag('E_IMPLICIT_CAST_FORBIDDEN', unit, cond.span, 'if 的第 1 個條件參數必須是 bool，但這是 ' + typeLabel(condTy), '寫成明確的比較式'));
+      ok = false;
+    } else if (!condTy) {
+      ok = false;
+    }
+    const okTh = checkEnumEmitExpr(th, targetEnum, env, field, unit, diags);
+    const okEl = checkEnumEmitExpr(el, targetEnum, env, field, unit, diags);
+    if (ok && okTh && okEl) {
+      expr.ty = targetEnum;
+      return true;
+    }
+    return false;
+  }
+  const actual = infer(expr, env, unit, diags);
+  if (!actual) return false;
+  if (actual.kind === 'enum' && sameEnum(actual, targetEnum)) return true;
+  diags.push(
+    diag(
+      'E_IMPLICIT_CAST_FORBIDDEN',
+      unit,
+      expr.span,
+      'emit ' + field + ' 型別不符：需要 ' + typeLabel(targetEnum) + '，但算出 ' + typeLabel(actual) + '（禁止隱式轉換）',
+    ),
+  );
+  return false;
+}
+
 function checkEmitType(actual: RType, target: RType, span: Span, field: string, unit: string, diags: Diagnostic[]): void {
   if (actual.kind === 'strlit') {
     if (target.kind === 'str') return;
@@ -391,8 +581,12 @@ function checkTransform(tr: TransformDecl, ctx: TypeCtx, seen: Set<string>): voi
       continue;
     }
     emitted.add(em.field);
-    const actual = infer(em.expr, env, unit, diags);
-    if (actual) checkEmitType(actual, target, em.span, em.field, unit, diags);
+    if (target.kind === 'enum') {
+      checkEnumEmitExpr(em.expr, target, env, em.field, unit, diags);
+    } else {
+      const actual = infer(em.expr, env, unit, diags);
+      if (actual) checkEmitType(actual, target, em.span, em.field, unit, diags);
+    }
   }
   for (const o of tr.outputs) {
     if (!emitted.has(o.name)) {

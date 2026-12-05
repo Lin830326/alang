@@ -305,8 +305,25 @@ func smtExpr(e *Expr) string {
 			return "(not (= " + a[0] + " " + a[1] + "))"
 		case "<", "<=", ">", ">=", "+", "-":
 			return "(" + e.Op + " " + a[0] + " " + a[1] + ")"
+		case "date_diff":
+			return "(- " + a[0] + " " + a[1] + ")"
 		case "len":
 			return "(str.len " + a[0] + ")"
+		case "in":
+			if len(a) == 2 {
+				return "(= " + a[0] + " " + a[1] + ")"
+			}
+			eqs := make([]string, len(a)-1)
+			for i := 1; i < len(a); i++ {
+				eqs[i-1] = "(= " + a[0] + " " + a[i] + ")"
+			}
+			return "(or " + strings.Join(eqs, " ") + ")"
+		case "min":
+			return "(let ((__a " + a[0] + ") (__b " + a[1] + ")) (ite (<= __a __b) __a __b))"
+		case "max":
+			return "(let ((__a " + a[0] + ") (__b " + a[1] + ")) (ite (>= __a __b) __a __b))"
+		case "abs":
+			return "(let ((__a " + a[0] + ")) (ite (< __a 0) (- __a) __a))"
 		case "and":
 			return "(and " + strings.Join(a, " ") + ")"
 		case "or":
