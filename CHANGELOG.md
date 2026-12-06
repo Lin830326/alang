@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+- 新增 **零依賴內建 MCP Server（`alang mcp`）**：於純 Go 執行檔直接提供標準 stdio JSON-RPC 2.0 MCP 介面，暴露 `alang_guide`、`alang_check`、`alang_build`、`alang_explain` 四個工具，讓不開終端機的桌面 Agent 或自建 MiniMax／OpenAI-compatible 平台直接呼叫。
+- 新增 **一鍵跨平台安裝與全域常駐同步腳本**：`scripts/install.ps1`（Windows PowerShell 5.1+）與 `scripts/install.sh`（macOS / Linux），自動編譯安裝 `alang`、設定 `PATH`、並將 [skills/alang/SKILL.md](skills/alang/SKILL.md) 同步到 Antigravity（`~/.gemini/config/skills/alang`）、Claude Code（`~/.claude/skills/alang`）與 Codex（`~/.codex/skills/alang`）。
+- 更新 [skills/alang/SKILL.md](skills/alang/SKILL.md)，補齊「觸發邊界（何時該用／不要用）」與 MCP 工具用法。
+
 ## 0.6.0
 - 新增 **`flow` 重試／清除憑證原語 `(clears_gates ...)` 與 `(clears_rules ...)`**：支援退回／重開啟邊在轉移時清除先前的閘門與規則通過紀錄（先清後記再檢核 `effects`），同時由圖論驗證器證明清除後不存在未經重過關就觸發副作用的繞過路徑（`E_GATE_BYPASS` / `E_RULE_BYPASS`）。
 - 新增 **跨邊共享迴圈預算 `(budget <名> N)` 與 `(uses_budget <名> ...)`**：允許多條退回／修正邊共用同一個迴圈次數上限（記於 `loopCounts['budget:<名>']`），圖論檢查承認其有界性並在超過總次數時回傳 `loop_limit_exceeded`。

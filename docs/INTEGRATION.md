@@ -38,14 +38,52 @@ git push -u origin main
     alang build specs --out-dir internal/specs_generated --target go --z3 --strict
     ```
 
-### 方式 B：讓 Claude Code / Codex / Cursor / Antigravity 自動用
-1. 把本 repo 的 [skills/alang/SKILL.md](../skills/alang/SKILL.md) 複製到你的專案 `.agents/skills/alang/SKILL.md`（或全域 Skill 目錄）。
-2. 在目標專案的 `AGENTS.md` 加上一段：
-   ```markdown
-   ## 業務規則、資料轉換與審批流程（A-Lang）
-   - 修改 `specs/*.alang` 後必須執行 `node tools/alang/src/cli.ts check specs --z3 --strict` 直到 `ok: true`。
-   - `src/specs_generated/` 由 `alang build` 自動產生，禁止人工或 AI 手改。
-   ```
+### 方式 B：一鍵常駐到本機所有 AI 工具（Antigravity / Claude Code / Codex）
+
+執行 repo 內建的安裝腳本，自動編譯 `alang` 放進 `~/.local/bin`，並同步 [skills/alang/SKILL.md](../skills/alang/SKILL.md) 到本機偵測到的全域目錄：
+
+- **Windows（PowerShell 5.1+）**：
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
+  ```
+- **macOS / Linux**：
+  ```bash
+  bash scripts/install.sh
+  ```
+
+同步後所有專案都能直接觸發 A-Lang（含觸發邊界規範）：
+- Antigravity：`~/.gemini/config/skills/alang/SKILL.md`
+- Claude Code：`~/.claude/skills/alang/SKILL.md`
+- Codex：`~/.codex/skills/alang/SKILL.md`
+
+### 方式 C：透過 `alang mcp` 接入（給無終端機 Agent 或 MiniMax／自建平台）
+
+同一個 `alang` 單一執行檔內建零依賴 stdio MCP Server（提供 `alang_guide`、`alang_check`、`alang_build`、`alang_explain`）：
+
+- **Claude Desktop / Claude Code / Antigravity / 通用 JSON 設定**：
+  ```json
+  {
+    "mcpServers": {
+      "alang": {
+        "command": "alang",
+        "args": ["mcp"]
+      }
+    }
+  }
+  ```
+- **Codex（`~/.codex/config.toml`）**：
+  ```toml
+  [mcp_servers.alang]
+  command = "alang"
+  args = ["mcp"]
+  ```
+
+若只需要單一專案透過 `AGENTS.md` 啟用，也可在目標專案加上：
+```markdown
+## 業務規則、資料轉換與審批流程（A-Lang）
+- 修改 `specs/*.alang` 後必須執行 `alang check specs --z3 --strict` 直到 `ok: true`。
+- `src/specs_generated/` 由 `alang build` 自動產生，禁止人工或 AI 手改。
+```
 
 ---
 

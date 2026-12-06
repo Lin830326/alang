@@ -27,8 +27,9 @@ alang/
 │  ├─ cmd/alang/        CLI 入口（含 version 與 --target ts|py|go）
 │  └─ internal/alang/   parser / checker / Z3 / flow / emitter_{ts,py,go,tests}
 ├─ src/                 Node 24 原生 TS 版編譯器（與 Go 版共用同一套測試與規格）
-├─ skills/alang/        可安裝到任意專案的 Agent Skill
-├─ docs/INTEGRATION.md  獨立 GitHub 推送與跨專案整合指南
+├─ skills/alang/        可安裝到任意專案或全域常駐的 Agent Skill
+├─ scripts/             一鍵安裝 alang + 同步 AGY/Claude/Codex 全域 Skill
+├─ docs/INTEGRATION.md  獨立 GitHub 推送、全域常駐與 MCP 接入指南
 ├─ examples/            正例與反例
 ├─ bench/               Milestone 2 AI 盲測實戰規格
 ├─ tests/alang.test.ts  Node 版單元 + 跨語言等價 + 批次 CLI 測試
@@ -50,6 +51,15 @@ node src/cli.ts check bench --z3 --strict
 
 # 重新編譯 alang.exe
 cd go && go build -trimpath -ldflags="-s -w" -o ../dist/alang.exe ./cmd/alang
+
+# 或一鍵安裝 alang 到 ~/.local/bin 並同步全域 Skill 到 AGY / Claude / Codex
+# Windows:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
+# macOS / Linux:
+bash scripts/install.sh
+
+# 啟動標準 stdio MCP Server（給無終端機 Agent / 自建平台接入）
+alang mcp
 ```
 
 ## 整合與發佈

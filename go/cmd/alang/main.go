@@ -13,7 +13,7 @@ import (
 	"alang/internal/alang"
 )
 
-const version = "0.6.0"
+const version = "0.6.1"
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `用法：
@@ -22,6 +22,7 @@ func usage() {
   alang explain <file.alang> [--z3] [--strict] [--out <file.md>]
   alang smt     <file.alang>
   alang mermaid <file.alang>
+  alang mcp
   alang version`)
 	os.Exit(2)
 }
@@ -140,6 +141,13 @@ func main() {
 	cmd := args[0]
 	if cmd == "version" || cmd == "--version" || cmd == "-v" {
 		fmt.Println("alang " + version)
+		return
+	}
+	if cmd == "mcp" {
+		if err := alang.ServeMCP(os.Stdin, os.Stdout, version); err != nil {
+			fmt.Fprintln(os.Stderr, "alang mcp error:", err)
+			os.Exit(1)
+		}
 		return
 	}
 	if len(args) < 2 {

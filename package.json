@@ -1,6 +1,6 @@
 {
   "name": "alang",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": false,
   "license": "MIT",
   "description": "A-Lang：專為 AI 讀寫設計的極簡 S-expression 規格語言（資料規則 + 資料轉換 + 流程狀態機），Z3 驗證後轉譯成零依賴 TypeScript / Python",
