@@ -362,3 +362,118 @@ func TestV05GeneratedGo(t *testing.T) {
 		t.Fatalf("v05 generated go test failed:\n%s\nerr=%v", out, err)
 	}
 }
+
+func TestV06ClearsBudgetAndDecimal(t *testing.T) {
+	// 1. clears_gates 後不重新過閘門 → E_GATE_BYPASS；decimal 精度錯 → E_DECIMAL_PRECISION
+	bypass := Compile(`(flow f
+		(states a b done) (start a) (ends done)
+		(effects ship) (gates qa) (require_gate ship qa)
+		(edge a b (action "check") (passes qa))
+		(edge b a (action "reset") (clears_gates qa) (max_loops 2))
+		(edge a done (action "shortcut") (effects ship))
+		(edge b done (action "ok") (effects ship)))`, CompileOptions{})
+	if bypass.Ok || !slices.Contains(diagCodes(bypass), "E_GATE_BYPASS") {
+		t.Fatalf("expected E_GATE_BYPASS, got %+v", bypass.Diagnostics)
+	}
+	badPrec := Compile(`(rule r (inputs (x (decimal 0.0 10.0 2))) (require (> x 1.234) "ok"))`, CompileOptions{})
+	if badPrec.Ok || !slices.Contains(diagCodes(badPrec), "E_DECIMAL_PRECISION") {
+		t.Fatalf("expected E_DECIMAL_PRECISION, got %+v", badPrec.Diagnostics)
+	}
+	decOob := Compile(`(transform t (inputs (a (decimal 0.00 10.00 2)) (b (decimal 0.00 10.00 2))) (outputs (s (decimal 0.00 15.00 2))) (emit s (+ a b)))`, CompileOptions{Z3: true})
+	if decOob.Ok || !slices.Contains(diagCodes(decOob), "E_OUTPUT_OUT_OF_RANGE") {
+		t.Fatalf("expected E_OUTPUT_OUT_OF_RANGE on decimal, got %+v", decOob.Diagnostics)
+	}
+
+	// 2. 完整 v0.6.0 規格（decimal + budget + clears_gates/clears_rules）編為 Go 並實測
+	spec := `(module "v06_spec")
+		(type Money (decimal -1000.00 1000.00 2))
+		(rule exact_sum (inputs (a Money) (b Money)) (require (= (+ a b) 0.30) "sum_eq_030"))
+		(transform calc_total
+			(inputs (price Money) (tax (decimal 0.00 100.00 2)))
+			(outputs (total (decimal 0.00 1100.00 2)))
+			(require (>= price 0.00) "non_neg")
+			(emit total (+ price tax)))
+		(flow intake
+			(states pending checked accepted archived)
+			(start pending)
+			(ends archived)
+			(effects accept archive)
+			(gates qa_ok)
+			(budget returns 2)
+			(require_gate accept qa_ok)
+			(require_rule accept exact_sum)
+			(edge pending checked (action "qa") (passes qa_ok) (requires_rule exact_sum))
+			(edge checked accepted (action "ok") (effects accept))
+			(edge checked pending (action "return_a") (clears_gates qa_ok) (clears_rules exact_sum) (uses_budget returns))
+			(edge accepted pending (action "return_b") (clears_gates qa_ok) (clears_rules exact_sum) (uses_budget returns))
+			(edge accepted archived (action "done") (effects archive)))`
+
+	rGo := Compile(spec, CompileOptions{Z3: true, Strict: true, Emit: true, Target: TargetGo, SourceName: "v06_spec.alang", GoPackage: "v06verify"})
+	if !rGo.Ok || rGo.Code == "" {
+		t.Fatalf("v06 Go compile failed: %+v", rGo.Diagnostics)
+	}
+	md := EmitExplain(rGo, "v06_spec.alang")
+	if !strings.Contains(md, "定點數") || !strings.Contains(md, "預算") || !strings.Contains(md, "清除閘門") {
+		t.Fatalf("explain missing v06 info:\n%s", md)
+	}
+
+	tmp := t.TempDir()
+	goDir := filepath.Join(tmp, "v06verify")
+	if err := os.MkdirAll(goDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goDir, "go.mod"), []byte("module v06verify\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goDir, "v06_spec.go"), []byte(rGo.Code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	driver := `package v06verify
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestV06Runtime(t *testing.T) {
+	if r := CheckExactSum(ExactSumInput{A: 0.1, B: 0.2}); !r.Ok {
+		t.Fatalf("0.1 + 0.2 should equal 0.30, got %+v", r)
+	}
+	if r := CheckExactSum(ExactSumInput{A: 1.234, B: 0.2}); r.Ok || !slices.Contains(r.Errors, "a:bad_precision") {
+		t.Fatalf("expected a:bad_precision, got %+v", r)
+	}
+	if tr := TransformCalcTotal(CalcTotalInput{Price: 0.1, Tax: 0.2}); !tr.Ok || tr.Value.Total != 0.3 {
+		t.Fatalf("expected 0.3, got %+v", tr)
+	}
+
+	c := CreateIntake()
+	s1 := StepIntake(c, "qa", map[string]any{"exact_sum": ExactSumInput{A: 0.1, B: 0.2}})
+	if !s1.Ok || len(s1.Ctx.PassedGates) != 1 || len(s1.Ctx.PassedRules) != 1 {
+		t.Fatalf("s1 failed: %+v", s1)
+	}
+	r1 := StepIntake(s1.Ctx, "return_a", nil)
+	if !r1.Ok || len(r1.Ctx.PassedGates) != 0 || len(r1.Ctx.PassedRules) != 0 || r1.Ctx.LoopCounts["budget:returns"] != 1 {
+		t.Fatalf("r1 should clear gates+rules and use budget 1: %+v", r1)
+	}
+	s2 := StepIntake(r1.Ctx, "qa", map[string]any{"exact_sum": ExactSumInput{A: 0.1, B: 0.2}})
+	a1 := StepIntake(s2.Ctx, "ok", nil)
+	r2 := StepIntake(a1.Ctx, "return_b", nil)
+	if !r2.Ok || r2.Ctx.LoopCounts["budget:returns"] != 2 {
+		t.Fatalf("r2 failed: %+v", r2)
+	}
+	s3 := StepIntake(r2.Ctx, "qa", map[string]any{"exact_sum": ExactSumInput{A: 0.1, B: 0.2}})
+	r3 := StepIntake(s3.Ctx, "return_a", nil)
+	if r3.Ok || r3.Error != "loop_limit_exceeded" {
+		t.Fatalf("expected loop_limit_exceeded on 3rd combined return, got %+v", r3)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(goDir, "generated_test.go"), []byte(driver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "test", "-v", "./...")
+	cmd.Dir = goDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("v06 generated go test failed:\n%s\nerr=%v", out, err)
+	}
+}

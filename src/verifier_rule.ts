@@ -70,9 +70,12 @@ function termOf(e: Expr): Term | null {
   switch (e.kind) {
     case 'int':
       return { node: ZERO, off: e.value };
+    case 'dec':
+      return e.ty?.kind === 'decimal' ? { node: ZERO, off: e.ty.min } : null;
     case 'var':
       if (!e.ty) return null;
       if (e.ty.kind === 'int') return { node: 'v:' + e.name, off: 0 };
+      if (e.ty.kind === 'decimal') return { node: 'dcm:' + e.name, off: 0 };
       if (e.ty.kind === 'date') return { node: 'd:' + e.name, off: 0 };
       return null;
     case 'call': {
@@ -125,7 +128,8 @@ function extract(e: Expr, out: DEdge[], code: string): void {
   if (!l.ty || !r.ty) return;
   const okInt = l.ty.kind === 'int' && r.ty.kind === 'int';
   const okDate = l.ty.kind === 'date' && r.ty.kind === 'date';
-  if (!okInt && !okDate) return;
+  const okDec = l.ty.kind === 'decimal' && r.ty.kind === 'decimal' && l.ty.scale === r.ty.scale;
+  if (!okInt && !okDate && !okDec) return;
   const a = termOf(l);
   const b = termOf(r);
   if (!a || !b) return;
@@ -158,6 +162,11 @@ function domain(inputs: { name: string; ty: RType }[]): { nodes: string[]; edges
       nodes.push(n);
       edges.push({ from: ZERO, to: n, w: ty.max, label: 'domain ' + name + ' <= ' + ty.max });
       edges.push({ from: n, to: ZERO, w: -ty.min, label: 'domain ' + name + ' >= ' + ty.min });
+    } else if (ty.kind === 'decimal') {
+      const n = 'dcm:' + name;
+      nodes.push(n);
+      edges.push({ from: ZERO, to: n, w: ty.max, label: 'domain ' + name + ' <= ' + ty.max / 10 ** ty.scale });
+      edges.push({ from: n, to: ZERO, w: -ty.min, label: 'domain ' + name + ' >= ' + ty.min / 10 ** ty.scale });
     } else if (ty.kind === 'str') {
       const n = 'len:' + name;
       nodes.push(n);
@@ -227,6 +236,8 @@ function smt(e: Expr): string {
   switch (e.kind) {
     case 'int':
       return smtInt(e.value);
+    case 'dec':
+      return smtInt(e.ty?.kind === 'decimal' ? e.ty.min : 0);
     case 'str':
       return smtStr(e.value);
     case 'bool':
@@ -289,6 +300,7 @@ function smt(e: Expr): string {
 function declare(name: string, ty: RType): string[] {
   switch (ty.kind) {
     case 'int':
+    case 'decimal':
       return [
         '(declare-const ' + name + ' Int)',
         '(assert (and (>= ' + name + ' ' + smtInt(ty.min) + ') (<= ' + name + ' ' + smtInt(ty.max) + ')))',
@@ -406,6 +418,7 @@ function smtValToJs(sx: SmtSx, ty: RType): unknown {
     raw = -Number(sx[1]);
   }
   if (ty.kind === 'date' && typeof raw === 'number') return dayToIso(raw);
+  if (ty.kind === 'decimal' && typeof raw === 'number') return raw / 10 ** ty.scale;
   return raw;
 }
 
@@ -460,7 +473,7 @@ function runUnitZ3(
 
   const intOutChecks = u.outputs
     .map((o) => {
-      if (o.ty.kind !== 'int') return null;
+      if (o.ty.kind !== 'int' && o.ty.kind !== 'decimal') return null;
       const em = u.emits.find((e) => e.field === o.name);
       if (!em || !canSmt(em.expr)) return null;
       return { field: o.name, ty: o.ty, expr: em.expr, sym: '__oob_' + o.name };
@@ -587,15 +600,17 @@ function runUnitZ3(
     const oobAns = (sec.get('__Q_oob_' + oob.field + '__') ?? '').split(/\s+/)[0];
     if (oobAns === 'sat') {
       const badInput = u.inputs.length > 0 ? parseGetValue(sec.get('__V_oob_' + oob.field + '__') ?? '', typeByName) : {};
+      const minShown = oob.ty.kind === 'decimal' ? oob.ty.min / 10 ** oob.ty.scale : oob.ty.min;
+      const maxShown = oob.ty.kind === 'decimal' ? oob.ty.max / 10 ** oob.ty.scale : oob.ty.max;
       diags.push(
         diag(
           'E_OUTPUT_OUT_OF_RANGE',
           u.unit,
           u.span,
-          '輸出欄位 ' + oob.field + ' 在合法輸入下仍可能超出宣告範圍 [' + oob.ty.min + '..' + oob.ty.max + ']',
+          '輸出欄位 ' + oob.field + ' 在合法輸入下仍可能超出宣告範圍 [' + minShown + '..' + maxShown + ']',
           '補上 (require ...) 限制輸入關係，或放寬 outputs ' + oob.field + ' 的範圍',
           'error',
-          { field: oob.field, allowed_range: [oob.ty.min, oob.ty.max], input: badInput },
+          { field: oob.field, allowed_range: [minShown, maxShown], input: badInput },
         ),
       );
     } else if (oobAns === 'unsat') {
@@ -696,7 +711,8 @@ export function verifyRules(
       if (!l.ty || !r.ty) continue;
       const okInt = l.ty.kind === 'int' && r.ty.kind === 'int';
       const okDate = l.ty.kind === 'date' && r.ty.kind === 'date';
-      if (!okInt && !okDate) continue;
+      const okDec = l.ty.kind === 'decimal' && r.ty.kind === 'decimal' && l.ty.scale === r.ty.scale;
+      if (!okInt && !okDate && !okDec) continue;
       const a = termOf(l);
       const b = termOf(r);
       if (!a || !b) continue;

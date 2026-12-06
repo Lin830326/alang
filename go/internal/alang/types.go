@@ -13,6 +13,7 @@ const (
 	SAtom SExprKind = "atom"
 	SStr  SExprKind = "str"
 	SNum  SExprKind = "num"
+	SDec  SExprKind = "dec"
 	SList SExprKind = "list"
 )
 
@@ -66,18 +67,23 @@ func HasError(diags []Diagnostic) bool {
 type TypeKind string
 
 const (
-	TyInt    TypeKind = "int"
-	TyStr    TypeKind = "str"
-	TyBool   TypeKind = "bool"
-	TyDate   TypeKind = "date"
-	TyEnum   TypeKind = "enum"
-	TyStrLit TypeKind = "strlit"
+	TyInt     TypeKind = "int"
+	TyDecimal TypeKind = "decimal"
+	TyStr     TypeKind = "str"
+	TyBool    TypeKind = "bool"
+	TyDate    TypeKind = "date"
+	TyEnum    TypeKind = "enum"
+	TyStrLit  TypeKind = "strlit"
+	TyDecLit  TypeKind = "declit"
 )
 
 type TypeSpec struct {
 	Kind   TypeKind
 	Min    int64
 	Max    int64
+	MinRaw string
+	MaxRaw string
+	Scale  int
 	Values []string
 }
 
@@ -98,6 +104,7 @@ type RType struct {
 	Kind   TypeKind
 	Min    int64
 	Max    int64
+	Scale  int
 	Values []string
 	Name   string
 	Lit    string
@@ -115,6 +122,7 @@ type ExprKind string
 const (
 	ExprVar  ExprKind = "var"
 	ExprInt  ExprKind = "int"
+	ExprDec  ExprKind = "dec"
 	ExprStr  ExprKind = "str"
 	ExprBool ExprKind = "bool"
 	ExprCall ExprKind = "call"
@@ -184,10 +192,19 @@ type EdgeDecl struct {
 	To            string
 	Action        string
 	Passes        []string
+	ClearsGates   []string
+	ClearsRules   []string
 	Effects       []string
 	RequiresRules []string
+	UsesBudgets   []string
 	MaxLoops      *int64
 	Span          Span
+}
+
+type BudgetDecl struct {
+	Name  string
+	Limit int64
+	Span  Span
 }
 
 type RequireGate struct {
@@ -210,6 +227,7 @@ type FlowDecl struct {
 	Ends         []string
 	Effects      []string
 	Gates        []string
+	Budgets      []BudgetDecl
 	RequireGates []RequireGate
 	RequireRules []RequireRule
 	Edges        []EdgeDecl

@@ -12,6 +12,7 @@ export type SExpr =
   | { kind: 'atom'; value: string; span: Span }
   | { kind: 'str'; value: string; span: Span }
   | { kind: 'num'; value: number; span: Span }
+  | { kind: 'dec'; value: string; span: Span }
   | { kind: 'list'; items: SExpr[]; span: Span };
 
 /** 給 AI 看的結構化診斷：錯誤碼 + 位置 + 反例 + 修法。 */
@@ -30,6 +31,7 @@ export interface Diagnostic {
 
 export type TypeSpec =
   | { kind: 'int'; min: number; max: number }
+  | { kind: 'decimal'; minRaw: string; maxRaw: string; scale: number }
   | { kind: 'str'; min: number; max: number }
   | { kind: 'bool' }
   | { kind: 'date' }
@@ -45,20 +47,23 @@ export interface TypeDecl {
   span: Span;
 }
 
-/** 檢查器解析後的型別。strlit 是字串字面量（只能和 str / enum 比較）。 */
+/** 檢查器解析後的型別。strlit / declit 是字面量。 */
 export type RType =
   | { kind: 'int'; min: number; max: number }
+  | { kind: 'decimal'; min: number; max: number; scale: number }
   | { kind: 'str'; min: number; max: number }
   | { kind: 'bool' }
   | { kind: 'date' }
   | { kind: 'enum'; values: string[]; name: string }
-  | { kind: 'strlit'; value: string };
+  | { kind: 'strlit'; value: string }
+  | { kind: 'declit'; raw: string };
 
 // ---------- 運算式 ----------
 
 export type Expr =
   | { kind: 'var'; name: string; span: Span; ty?: RType }
   | { kind: 'int'; value: number; span: Span; ty?: RType }
+  | { kind: 'dec'; raw: string; span: Span; ty?: RType }
   | { kind: 'str'; value: string; span: Span; ty?: RType }
   | { kind: 'bool'; value: boolean; span: Span; ty?: RType }
   | { kind: 'call'; op: string; args: Expr[]; span: Span; ty?: RType };
@@ -118,9 +123,18 @@ export interface EdgeDecl {
   to: string;
   action: string;
   passes: string[];
+  clearsGates: string[];
+  clearsRules: string[];
   effects: string[];
   requiresRules: string[];
+  usesBudgets: string[];
   maxLoops: number | null;
+  span: Span;
+}
+
+export interface BudgetDecl {
+  name: string;
+  limit: number;
   span: Span;
 }
 
@@ -144,6 +158,7 @@ export interface FlowDecl {
   ends: string[];
   effects: string[];
   gates: string[];
+  budgets: BudgetDecl[];
   requireGates: RequireGate[];
   requireRules: RequireRule[];
   edges: EdgeDecl[];

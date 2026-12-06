@@ -78,9 +78,9 @@ export function emitTests(ast: ProgramAst, proofs: RuleProof[], targetImportPath
 
     if (proof.witness) {
       for (const { name, ty } of u.inputs) {
-        if (ty.kind !== 'int' && ty.kind !== 'date') continue;
-        const badVal = ty.kind === 'int' ? ty.max + 1 : '2026-02-30';
-        const expectedErr = name + ':' + (ty.kind === 'int' ? 'out_of_range' : 'bad_date');
+        if (ty.kind !== 'int' && ty.kind !== 'date' && ty.kind !== 'decimal') continue;
+        const badVal = ty.kind === 'int' ? ty.max + 1 : ty.kind === 'decimal' ? (ty.max + 1) / 10 ** ty.scale : '2026-02-30';
+        const expectedErr = name + ':' + (ty.kind === 'date' ? 'bad_date' : 'out_of_range');
         out.push('');
         out.push('test(' + q(u.name + '：型別邊界攔截 ' + expectedErr) + ', () => {');
         out.push('  const bad = { ...' + q(proof.witness) + ', ' + name + ': ' + q(badVal) + ' };');

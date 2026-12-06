@@ -64,16 +64,32 @@ func DayToIso(day int64) string {
 
 // ---------- 差值約束（Bellman-Ford） ----------
 
+func pow10(scale int) int64 {
+	p := int64(1)
+	for range scale {
+		p *= 10
+	}
+	return p
+}
+
 func termOf(e *Expr) (dTerm, bool) {
 	switch e.Kind {
 	case ExprInt:
 		return dTerm{node: dZero, off: e.Int}, true
+	case ExprDec:
+		if e.Ty != nil && e.Ty.Kind == TyDecimal {
+			return dTerm{node: dZero, off: e.Ty.Min}, true
+		}
+		return dTerm{}, false
 	case ExprVar:
 		if e.Ty == nil {
 			return dTerm{}, false
 		}
 		if e.Ty.Kind == TyInt {
 			return dTerm{node: "v:" + e.Name}, true
+		}
+		if e.Ty.Kind == TyDecimal {
+			return dTerm{node: "dcm:" + e.Name}, true
 		}
 		if e.Ty.Kind == TyDate {
 			return dTerm{node: "d:" + e.Name}, true
@@ -137,7 +153,10 @@ func extractDiffEdges(e *Expr, out *[]dEdge, code string) {
 	if l.Ty == nil || r.Ty == nil {
 		return
 	}
-	if !(l.Ty.Kind == TyInt && r.Ty.Kind == TyInt) && !(l.Ty.Kind == TyDate && r.Ty.Kind == TyDate) {
+	okInt := l.Ty.Kind == TyInt && r.Ty.Kind == TyInt
+	okDate := l.Ty.Kind == TyDate && r.Ty.Kind == TyDate
+	okDec := l.Ty.Kind == TyDecimal && r.Ty.Kind == TyDecimal && l.Ty.Scale == r.Ty.Scale
+	if !okInt && !okDate && !okDec {
 		return
 	}
 	a, okA := termOf(l)
@@ -171,6 +190,14 @@ func domainGraph(inputs []ResolvedField) ([]string, []dEdge) {
 			edges = append(edges,
 				dEdge{from: dZero, to: n, w: f.Ty.Max, label: fmt.Sprintf("domain %s <= %d", f.Name, f.Ty.Max)},
 				dEdge{from: n, to: dZero, w: -f.Ty.Min, label: fmt.Sprintf("domain %s >= %d", f.Name, f.Ty.Min)},
+			)
+		case TyDecimal:
+			n := "dcm:" + f.Name
+			div := float64(pow10(f.Ty.Scale))
+			nodes = append(nodes, n)
+			edges = append(edges,
+				dEdge{from: dZero, to: n, w: f.Ty.Max, label: "domain " + f.Name + " <= " + strconv.FormatFloat(float64(f.Ty.Max)/div, 'f', -1, 64)},
+				dEdge{from: n, to: dZero, w: -f.Ty.Min, label: "domain " + f.Name + " >= " + strconv.FormatFloat(float64(f.Ty.Min)/div, 'f', -1, 64)},
 			)
 		case TyStr:
 			n := "len:" + f.Name
@@ -281,6 +308,11 @@ func smtExpr(e *Expr) string {
 	switch e.Kind {
 	case ExprInt:
 		return smtInt(e.Int)
+	case ExprDec:
+		if e.Ty != nil && e.Ty.Kind == TyDecimal {
+			return smtInt(e.Ty.Min)
+		}
+		return "0"
 	case ExprStr:
 		return smtStr(e.Str)
 	case ExprBool:
@@ -341,7 +373,7 @@ func smtExpr(e *Expr) string {
 
 func smtDeclare(name string, ty RType) []string {
 	switch ty.Kind {
-	case TyInt:
+	case TyInt, TyDecimal:
 		return []string{
 			"(declare-const " + name + " Int)",
 			fmt.Sprintf("(assert (and (>= %s %s) (<= %s %s)))", name, smtInt(ty.Min), name, smtInt(ty.Max)),
@@ -498,6 +530,11 @@ func smtValToGo(sx smtSx, ty RType) any {
 			return DayToIso(n)
 		}
 	}
+	if ty.Kind == TyDecimal {
+		if n, ok := raw.(int64); ok {
+			return float64(n) / float64(pow10(ty.Scale))
+		}
+	}
 	return raw
 }
 
@@ -591,7 +628,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	}
 	var intOutChecks []oobCheck
 	for _, o := range u.outputs {
-		if o.Ty.Kind != TyInt {
+		if o.Ty.Kind != TyInt && o.Ty.Kind != TyDecimal {
 			continue
 		}
 		for _, em := range u.emits {
@@ -742,10 +779,19 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			if len(u.inputs) > 0 {
 				badInput = parseGetValue(sec["__V_oob_"+oob.field+"__"], typeByName)
 			}
+			var minShown, maxShown any = oob.ty.Min, oob.ty.Max
+			minText, maxText := strconv.FormatInt(oob.ty.Min, 10), strconv.FormatInt(oob.ty.Max, 10)
+			if oob.ty.Kind == TyDecimal {
+				div := float64(pow10(oob.ty.Scale))
+				mn, mx := float64(oob.ty.Min)/div, float64(oob.ty.Max)/div
+				minShown, maxShown = mn, mx
+				minText = strconv.FormatFloat(mn, 'f', -1, 64)
+				maxText = strconv.FormatFloat(mx, 'f', -1, 64)
+			}
 			*diags = append(*diags, makeDiag("E_OUTPUT_OUT_OF_RANGE", u.unit, u.span,
-				fmt.Sprintf("輸出欄位 %s 在合法輸入下仍可能超出宣告範圍 [%d..%d]", oob.field, oob.ty.Min, oob.ty.Max),
+				fmt.Sprintf("輸出欄位 %s 在合法輸入下仍可能超出宣告範圍 [%s..%s]", oob.field, minText, maxText),
 				"補上 (require ...) 限制輸入關係，或放寬 outputs "+oob.field+" 的範圍", "error",
-				map[string]any{"field": oob.field, "allowed_range": []int64{oob.ty.Min, oob.ty.Max}, "input": badInput}))
+				map[string]any{"field": oob.field, "allowed_range": []any{minShown, maxShown}, "input": badInput}))
 		} else if oobAns == "unsat" {
 			proof.ProvenProperties = append(proof.ProvenProperties, "output_within_bounds:"+oob.field)
 		}
@@ -816,7 +862,10 @@ func VerifyRules(ast ProgramAst, useZ3 bool) ([]Diagnostic, string, []RuleProof)
 			if l.Ty == nil || r.Ty == nil {
 				continue
 			}
-			if !(l.Ty.Kind == TyInt && r.Ty.Kind == TyInt) && !(l.Ty.Kind == TyDate && r.Ty.Kind == TyDate) {
+			okInt := l.Ty.Kind == TyInt && r.Ty.Kind == TyInt
+			okDate := l.Ty.Kind == TyDate && r.Ty.Kind == TyDate
+			okDec := l.Ty.Kind == TyDecimal && r.Ty.Kind == TyDecimal && l.Ty.Scale == r.Ty.Scale
+			if !okInt && !okDate && !okDec {
 				continue
 			}
 			a, okA := termOf(l)

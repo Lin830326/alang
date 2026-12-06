@@ -18,12 +18,16 @@ function pyExpr(e: Expr): string {
   switch (e.kind) {
     case 'int':
       return e.value < 0 ? '(' + e.value + ')' : String(e.value);
+    case 'dec': {
+      const v = e.ty?.kind === 'decimal' ? e.ty.min : 0;
+      return v < 0 ? '(' + v + ')' : String(v);
+    }
     case 'str':
       return q(e.value);
     case 'bool':
       return e.value ? 'True' : 'False';
     case 'var':
-      return '_in_' + e.name;
+      return e.ty?.kind === 'decimal' ? '_dec_' + e.name : '_in_' + e.name;
     case 'call': {
       const a = e.args.map(pyExpr);
       switch (e.op) {
@@ -81,6 +85,9 @@ function pyType(ty: RType): string {
   switch (ty.kind) {
     case 'int':
       return 'int';
+    case 'decimal':
+    case 'declit':
+      return 'float';
     case 'str':
     case 'date':
     case 'enum':
@@ -91,7 +98,7 @@ function pyType(ty: RType): string {
   }
 }
 
-function pyTypeChecks(varExpr: string, name: string, ty: RType, errPrefix = ''): string[] {
+function pyTypeChecks(varExpr: string, name: string, ty: RType, errPrefix = '', captureDec = false): string[] {
   const push = (reason: string): string => 'errors.append(' + q(errPrefix + name + ':' + reason) + ')';
   switch (ty.kind) {
     case 'int':
@@ -101,6 +108,22 @@ function pyTypeChecks(varExpr: string, name: string, ty: RType, errPrefix = ''):
         'elif ' + varExpr + ' < ' + ty.min + ' or ' + varExpr + ' > ' + ty.max + ':',
         '    ' + push('out_of_range'),
       ];
+    case 'decimal': {
+      const okVar = (errPrefix ? '_out_ok_' : '_ok_') + name;
+      const valVar = (errPrefix ? '_out_val_' : '_val_') + name;
+      const lines = [
+        okVar + ', ' + valVar + ' = _to_decimal(' + varExpr + ', ' + ty.scale + ')',
+        'if not ' + okVar + ':',
+        '    errors.append(' + q(errPrefix + name + ':') + ' + str(' + valVar + '))',
+        'elif int(' + valVar + ') < ' + ty.min + ' or int(' + valVar + ') > ' + ty.max + ':',
+        '    ' + push('out_of_range'),
+      ];
+      if (captureDec) {
+        lines.push('else:');
+        lines.push('    _dec_' + name + ' = int(' + valVar + ')');
+      }
+      return lines;
+    }
     case 'str':
       return [
         'if type(' + varExpr + ') is not str:',
@@ -117,6 +140,7 @@ function pyTypeChecks(varExpr: string, name: string, ty: RType, errPrefix = ''):
       return ['if type(' + varExpr + ') is not str or ' + varExpr + ' not in ' + tuple + ':', '    ' + push('not_in_enum')];
     }
     case 'strlit':
+    case 'declit':
       return [];
   }
 }
@@ -141,7 +165,10 @@ function emitPyRule(rule: RuleDecl, out: string[]): void {
   out.push('def check_' + rule.name + '(data: ' + P + 'Input | dict[str, Any]) -> dict[str, Any]:');
   out.push('    errors: list[str] = []');
   for (const { name } of inputs) out.push('    _in_' + name + ' = _get(data, ' + q(name) + ')');
-  for (const { name, ty } of inputs) for (const line of pyTypeChecks('_in_' + name, name, ty)) out.push('    ' + line);
+  for (const { name, ty } of inputs) {
+    if (ty.kind === 'decimal') out.push('    _dec_' + name + ' = 0');
+  }
+  for (const { name, ty } of inputs) for (const line of pyTypeChecks('_in_' + name, name, ty, '', true)) out.push('    ' + line);
   out.push('    if errors:');
   out.push('        return {"ok": False, "errors": errors}');
   for (const req of rule.requires) {
@@ -162,7 +189,10 @@ function emitPyTransform(tr: TransformDecl, out: string[]): void {
   out.push('def transform_' + tr.name + '(data: ' + P + 'Input | dict[str, Any]) -> dict[str, Any]:');
   out.push('    errors: list[str] = []');
   for (const { name } of inputs) out.push('    _in_' + name + ' = _get(data, ' + q(name) + ')');
-  for (const { name, ty } of inputs) for (const line of pyTypeChecks('_in_' + name, name, ty)) out.push('    ' + line);
+  for (const { name, ty } of inputs) {
+    if (ty.kind === 'decimal') out.push('    _dec_' + name + ' = 0');
+  }
+  for (const { name, ty } of inputs) for (const line of pyTypeChecks('_in_' + name, name, ty, '', true)) out.push('    ' + line);
   out.push('    if errors:');
   out.push('        return {"ok": False, "errors": errors}');
   for (const req of tr.requires) {
@@ -171,8 +201,13 @@ function emitPyTransform(tr: TransformDecl, out: string[]): void {
   }
   out.push('    if errors:');
   out.push('        return {"ok": False, "errors": errors}');
+  const outTypes = new Map(outputs.map((o) => [o.name, o.ty]));
   out.push('    value: dict[str, Any] = {');
-  for (const em of tr.emits) out.push('        ' + q(em.field) + ': ' + pyExpr(em.expr) + ',');
+  for (const em of tr.emits) {
+    const oTy = outTypes.get(em.field);
+    const body = oTy?.kind === 'decimal' ? '_from_decimal(' + pyExpr(em.expr) + ', ' + oTy.scale + ')' : pyExpr(em.expr);
+    out.push('        ' + q(em.field) + ': ' + body + ',');
+  }
   out.push('    }');
   for (const { name, ty } of outputs) {
     for (const line of pyTypeChecks('value[' + q(name) + ']', name, ty, 'output:')) out.push('    ' + line);
@@ -206,12 +241,19 @@ function emitPyFlow(flow: FlowDecl, ast: ProgramAst, out: string[]): void {
       to: e.to,
       action: e.action,
       passes: e.passes,
+      clears_gates: e.clearsGates,
+      clears_rules: e.clearsRules,
       effects: e.effects,
       requires_rules: e.requiresRules,
+      uses_budgets: e.usesBudgets,
     }).slice(0, -1);
     out.push('    ' + head + ', "max_loops": ' + (e.maxLoops === null ? 'None' : e.maxLoops) + '},');
   }
   out.push(']');
+
+  const budgetLimits: Record<string, number> = {};
+  for (const b of flow.budgets) budgetLimits[b.name] = b.limit;
+  out.push('_' + U + '_BUDGETS: dict[str, int] = ' + JSON.stringify(budgetLimits));
 
   const gatesByEffect: Record<string, string[]> = {};
   for (const rg of flow.requireGates) (gatesByEffect[rg.effect] ??= []).push(rg.gate);
@@ -239,6 +281,9 @@ function emitPyFlow(flow: FlowDecl, ast: ProgramAst, out: string[]): void {
   out.push('    used = ctx.loop_counts.get(key, 0)');
   out.push('    if edge["max_loops"] is not None and used >= edge["max_loops"]:');
   out.push('        return {"ok": False, "error": "loop_limit_exceeded"}');
+  out.push('    for b in edge["uses_budgets"]:');
+  out.push('        if ctx.loop_counts.get(f"budget:{b}", 0) >= _' + U + '_BUDGETS.get(b, 0):');
+  out.push('            return {"ok": False, "error": "loop_limit_exceeded"}');
   out.push('    for rn in edge["requires_rules"]:');
   out.push('        fn = _' + U + '_RULE_CHECKERS.get(rn)');
   out.push('        raw = rule_inputs.get(rn) if isinstance(rule_inputs, dict) else None');
@@ -247,8 +292,10 @@ function emitPyFlow(flow: FlowDecl, ast: ProgramAst, out: string[]): void {
   out.push('        res = fn(raw)');
   out.push('        if not res.get("ok"):');
   out.push('            return {"ok": False, "error": f"rule_failed:{rn}", "rule_errors": res.get("errors", [])}');
-  out.push('    gates = list(dict.fromkeys([*ctx.passed_gates, *edge["passes"]]))');
-  out.push('    rules = list(dict.fromkeys([*ctx.passed_rules, *edge["requires_rules"]]))');
+  out.push('    cleared_gates = set(edge["clears_gates"])');
+  out.push('    cleared_rules = set(edge["clears_rules"])');
+  out.push('    gates = list(dict.fromkeys([*[g for g in ctx.passed_gates if g not in cleared_gates], *edge["passes"]]))');
+  out.push('    rules = list(dict.fromkeys([*[r for r in ctx.passed_rules if r not in cleared_rules], *edge["requires_rules"]]))');
   out.push('    for effect in edge["effects"]:');
   out.push('        for gate in _' + U + '_EFFECT_GATES.get(effect, []):');
   out.push('            if gate not in gates:');
@@ -256,14 +303,25 @@ function emitPyFlow(flow: FlowDecl, ast: ProgramAst, out: string[]): void {
   out.push('        for rn in _' + U + '_EFFECT_RULES.get(effect, []):');
   out.push('            if rn not in rules:');
   out.push('                return {"ok": False, "error": f"rule_missing:{rn}"}');
+  out.push('    next_loops = {**ctx.loop_counts, key: used + 1}');
+  out.push('    for b in edge["uses_budgets"]:');
+  out.push('        next_loops[f"budget:{b}"] = ctx.loop_counts.get(f"budget:{b}", 0) + 1');
   out.push('    new_ctx = ' + P + 'Context(');
   out.push('        state=edge["to"],');
   out.push('        passed_gates=gates,');
   out.push('        passed_rules=rules,');
-  out.push('        loop_counts={**ctx.loop_counts, key: used + 1},');
+  out.push('        loop_counts=next_loops,');
   out.push('        history=[*ctx.history, {"from": edge["from"], "to": edge["to"], "action": edge["action"], "effects": list(edge["effects"])}],');
   out.push('    )');
   out.push('    return {"ok": True, "ctx": new_ctx, "effects": list(edge["effects"])}');
+}
+
+function usesDecimalAst(ast: ProgramAst): boolean {
+  const hasDecType = (fields: { ty: RType }[] | undefined): boolean => (fields ?? []).some((f) => f.ty.kind === 'decimal');
+  return (
+    ast.rules.some((r) => hasDecType(r.resolved)) ||
+    ast.transforms.some((t) => hasDecType(t.resolvedInputs) || hasDecType(t.resolvedOutputs))
+  );
 }
 
 export function emitPython(ast: ProgramAst, sourceName: string): string {
@@ -274,6 +332,7 @@ export function emitPython(ast: ProgramAst, sourceName: string): string {
   out.push('from __future__ import annotations');
   out.push('');
   out.push('import datetime');
+  out.push('import math');
   out.push('import re');
   out.push('from dataclasses import dataclass, field');
   out.push('from typing import Any');
@@ -291,6 +350,20 @@ export function emitPython(ast: ProgramAst, sourceName: string): string {
   out.push('');
   out.push('def _date_diff(a: str, b: str) -> int:');
   out.push('    return (datetime.date.fromisoformat(a) - datetime.date.fromisoformat(b)).days');
+  if (usesDecimalAst(ast)) {
+    out.push('');
+    out.push('def _to_decimal(value: Any, scale: int) -> tuple[bool, int | str]:');
+    out.push('    if type(value) is bool or type(value) not in (int, float) or not math.isfinite(value):');
+    out.push('        return (False, "not_number")');
+    out.push('    raw = value * (10 ** scale)');
+    out.push('    rounded = round(raw)');
+    out.push('    if not math.isfinite(raw) or abs(raw - rounded) > 1e-4:');
+    out.push('        return (False, "bad_precision")');
+    out.push('    return (True, int(rounded))');
+    out.push('');
+    out.push('def _from_decimal(scaled: int, scale: int) -> float:');
+    out.push('    return round(scaled) / (10 ** scale)');
+  }
   out.push('');
   out.push('def _get(data: Any, name: str) -> Any:');
   out.push('    return data.get(name) if isinstance(data, dict) else getattr(data, name, None)');

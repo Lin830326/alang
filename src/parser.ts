@@ -24,7 +24,7 @@ import type {
 } from './types.ts';
 
 interface Token {
-  t: 'lp' | 'rp' | 'atom' | 'str' | 'num';
+  t: 'lp' | 'rp' | 'atom' | 'str' | 'num' | 'dec';
   v: string;
   n: number;
   line: number;
@@ -148,10 +148,7 @@ export function tokenize(source: string, diags: Diagnostic[]): Token[] {
       if (!Number.isSafeInteger(n)) diags.push(diag('E_SYNTAX', 'top', span, '整數超出安全範圍：' + text));
       tokens.push({ t: 'num', v: text, n, line: span.line, col: span.col });
     } else if (/^-?\d+\.\d+$/.test(text)) {
-      diags.push(
-        diag('E_SYNTAX', 'top', span, '不支援小數：' + text, '改用整數（例如金額以「分」為單位、比率以千分比表示）'),
-      );
-      tokens.push({ t: 'num', v: text, n: 0, line: span.line, col: span.col });
+      tokens.push({ t: 'dec', v: text, n: 0, line: span.line, col: span.col });
     } else {
       tokens.push({ t: 'atom', v: text, n: 0, line: span.line, col: span.col });
     }
@@ -171,6 +168,7 @@ export function parseSExprs(tokens: Token[], diags: Diagnostic[]): SExpr[] {
     if (tok.t === 'atom') return { kind: 'atom', value: tok.v, span };
     if (tok.t === 'str') return { kind: 'str', value: tok.v, span };
     if (tok.t === 'num') return { kind: 'num', value: tok.n, span };
+    if (tok.t === 'dec') return { kind: 'dec', value: tok.v, span };
     if (tok.t === 'rp') {
       diags.push(diag('E_SYNTAX', 'top', span, '多餘的右括號 )', '刪除多餘的 )'));
       return null;
@@ -223,14 +221,18 @@ function parseTypeRef(sx: SExpr, unit: string, diags: Diagnostic[]): TypeRef | n
   if (sx.kind === 'atom') {
     if (sx.value === 'bool') return { kind: 'inline', spec: { kind: 'bool' }, span: sx.span };
     if (sx.value === 'date') return { kind: 'inline', spec: { kind: 'date' }, span: sx.span };
-    if (sx.value === 'int' || sx.value === 'str') {
+    if (sx.value === 'int' || sx.value === 'str' || sx.value === 'decimal') {
       diags.push(
         diag(
           'E_TYPE_RANGE_REQUIRED',
           unit,
           sx.span,
           sx.value + ' 必須明確寫出範圍',
-          sx.value === 'int' ? '寫成 (int 最小值 最大值)' : '寫成 (str 最小長度 最大長度)',
+          sx.value === 'int'
+            ? '寫成 (int 最小值 最大值)'
+            : sx.value === 'str'
+              ? '寫成 (str 最小長度 最大長度)'
+              : '寫成 (decimal 最小值 最大值 小數位數)',
         ),
       );
       return null;
@@ -247,6 +249,20 @@ function parseTypeRef(sx: SExpr, unit: string, diags: Diagnostic[]): TypeRef | n
         return null;
       }
       return { kind: 'inline', spec: { kind: h, min: a.value, max: b.value }, span: sx.span };
+    }
+    if (h === 'decimal') {
+      const a = sx.items[1];
+      const b = sx.items[2];
+      const s = sx.items[3];
+      const numRaw = (x: SExpr | undefined): string | null =>
+        x?.kind === 'num' ? String(x.value) : x?.kind === 'dec' ? x.value : null;
+      const minRaw = numRaw(a);
+      const maxRaw = numRaw(b);
+      if (sx.items.length !== 4 || minRaw === null || maxRaw === null || !s || s.kind !== 'num') {
+        diags.push(diag('E_SYNTAX', unit, sx.span, '(decimal 最小 最大 小數位數) 需要兩個數值與一個整數小數位數'));
+        return null;
+      }
+      return { kind: 'inline', spec: { kind: 'decimal', minRaw, maxRaw, scale: s.value }, span: sx.span };
     }
     if (h === 'enum') {
       const values: string[] = [];
@@ -270,6 +286,8 @@ function parseExpr(sx: SExpr, unit: string, diags: Diagnostic[]): Expr | null {
   switch (sx.kind) {
     case 'num':
       return { kind: 'int', value: sx.value, span: sx.span };
+    case 'dec':
+      return { kind: 'dec', raw: sx.value, span: sx.span };
     case 'str':
       return { kind: 'str', value: sx.value, span: sx.span };
     case 'atom':
@@ -452,12 +470,31 @@ function parseEdge(clause: ListExpr, unit: string, diags: Diagnostic[]): EdgeDec
     diags.push(diag('E_SYNTAX', unit, clause.span, '(edge <來源狀態> <目標狀態> ...) 前兩項必須是狀態名'));
     return null;
   }
-  const edge: EdgeDecl = { from: from.value, to: to.value, action: '', passes: [], effects: [], requiresRules: [], maxLoops: null, span: clause.span };
+  const edge: EdgeDecl = {
+    from: from.value,
+    to: to.value,
+    action: '',
+    passes: [],
+    clearsGates: [],
+    clearsRules: [],
+    effects: [],
+    requiresRules: [],
+    usesBudgets: [],
+    maxLoops: null,
+    span: clause.span,
+  };
   let hasAction = false;
   for (const c of clause.items.slice(3)) {
     const h = headOf(c);
     if (c.kind !== 'list' || h === null) {
-      diags.push(diag('E_SYNTAX', unit, c.span, 'edge 內只允許 (action ...) (passes ...) (effects ...) (requires_rule ...) (max_loops N)'));
+      diags.push(
+        diag(
+          'E_SYNTAX',
+          unit,
+          c.span,
+          'edge 內只允許 (action ...) (passes ...) (clears_gates ...) (clears_rules ...) (effects ...) (requires_rule ...) (uses_budget ...) (max_loops N)',
+        ),
+      );
       continue;
     }
     if (h === 'action') {
@@ -469,11 +506,17 @@ function parseEdge(clause: ListExpr, unit: string, diags: Diagnostic[]): EdgeDec
         hasAction = true;
       }
     } else if (h === 'passes') {
-      edge.passes = atomList(c.items.slice(1), unit, 'passes', diags).map((x) => x.name);
+      edge.passes.push(...atomList(c.items.slice(1), unit, 'passes', diags).map((x) => x.name));
+    } else if (h === 'clears_gates') {
+      edge.clearsGates.push(...atomList(c.items.slice(1), unit, 'clears_gates', diags).map((x) => x.name));
+    } else if (h === 'clears_rules') {
+      edge.clearsRules.push(...atomList(c.items.slice(1), unit, 'clears_rules', diags).map((x) => x.name));
     } else if (h === 'effects') {
-      edge.effects = atomList(c.items.slice(1), unit, 'effects', diags).map((x) => x.name);
+      edge.effects.push(...atomList(c.items.slice(1), unit, 'effects', diags).map((x) => x.name));
     } else if (h === 'requires_rule') {
       edge.requiresRules.push(...atomList(c.items.slice(1), unit, 'requires_rule', diags).map((x) => x.name));
+    } else if (h === 'uses_budget') {
+      edge.usesBudgets.push(...atomList(c.items.slice(1), unit, 'uses_budget', diags).map((x) => x.name));
     } else if (h === 'max_loops') {
       const n = c.items[1];
       if (c.items.length !== 2 || !n || n.kind !== 'num') {
@@ -504,6 +547,7 @@ function parseFlow(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
     ends: [],
     effects: [],
     gates: [],
+    budgets: [],
     requireGates: [],
     requireRules: [],
     edges: [],
@@ -531,6 +575,14 @@ function parseFlow(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
       flow.effects = atomList(args, unit, 'effects', diags).map((n) => n.name);
     } else if (h === 'gates') {
       flow.gates = atomList(args, unit, 'gates', diags).map((n) => n.name);
+    } else if (h === 'budget') {
+      const bName = clause.items[1];
+      const bLim = clause.items[2];
+      if (clause.items.length !== 3 || !bName || bName.kind !== 'atom' || !bLim || bLim.kind !== 'num') {
+        diags.push(diag('E_SYNTAX', unit, clause.span, '(budget <名稱> <次數>) 需要一個名稱與一個整數'));
+      } else {
+        flow.budgets.push({ name: bName.value, limit: bLim.value, span: clause.span });
+      }
     } else if (h === 'start') {
       const names = atomList(args, unit, 'start', diags);
       if (names.length !== 1) diags.push(diag('E_SYNTAX', unit, clause.span, '(start <狀態>) 需要剛好一個狀態'));

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+- 新增 **`flow` 重試／清除憑證原語 `(clears_gates ...)` 與 `(clears_rules ...)`**：支援退回／重開啟邊在轉移時清除先前的閘門與規則通過紀錄（先清後記再檢核 `effects`），同時由圖論驗證器證明清除後不存在未經重過關就觸發副作用的繞過路徑（`E_GATE_BYPASS` / `E_RULE_BYPASS`）。
+- 新增 **跨邊共享迴圈預算 `(budget <名> N)` 與 `(uses_budget <名> ...)`**：允許多條退回／修正邊共用同一個迴圈次數上限（記於 `loopCounts['budget:<名>']`），圖論檢查承認其有界性並在超過總次數時回傳 `loop_limit_exceeded`。
+- 新增 **定點數型別 `(decimal min max scale)`**（`scale` 為 `1..6`，內部一律以定點整數儲存，避免 IEEE-754 浮點誤差）：
+  - 支援小數字面量自動對齊目標 `scale`、混用 `int` 或不同 `scale` 報 `E_IMPLICIT_CAST_FORBIDDEN`、小數位數超標報 `E_DECIMAL_PRECISION`。
+  - Bellman-Ford 差值證明、Z3 SMT-LIB2 證明、輸出越界證明（`E_OUTPUT_OUT_OF_RANGE`）、TS / Python 3.12 / Go 三目標轉譯器（含執行期 `bad_precision` 檢查）、`--emit-tests` 與 `explain` 全數支援，TS 與 Go 編譯器同步升版至 `0.6.0`。
+
 ## 0.5.0
 - 新增 **`alang explain <file.alang> [--z3] [--strict] [--out <file.md>]`**：從通過驗證的 AST 與 Z3 證明（`witness` 與 `require_counterexamples`）確定性產出人類可讀的 Markdown 規格驗收說明書（零 LLM、含業務人話規則、Z3 實例驗收表、flow 安全鐵律與 Mermaid 狀態圖）。
 - 新增 **`transform` 的 `enum` 條件輸出**：支援在 `(emit enum_field (if ... "a" (if ... "b" "c")))` 遞迴驗證所有葉節點皆為目標 `enum` 的合法成員（否則報 `E_ENUM_MEMBER`）。

@@ -16,6 +16,7 @@ const (
 	tokAtom
 	tokStr
 	tokNum
+	tokDec
 )
 
 type token struct {
@@ -157,8 +158,7 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 			}
 			tokens = append(tokens, token{k: tokNum, v: text, n: n, line: span.Line, col: span.Col})
 		} else if reDecimal.MatchString(text) {
-			*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "不支援小數："+text, "改用整數（例如金額以「分」為單位、比率以千分比表示）", "error", nil))
-			tokens = append(tokens, token{k: tokNum, v: text, n: 0, line: span.Line, col: span.Col})
+			tokens = append(tokens, token{k: tokDec, v: text, line: span.Line, col: span.Col})
 		} else {
 			tokens = append(tokens, token{k: tokAtom, v: text, line: span.Line, col: span.Col})
 		}
@@ -180,6 +180,8 @@ func parseSExprs(tokens []token, diags *[]Diagnostic) []SExpr {
 			return SExpr{Kind: SStr, Str: tok.v, Span: span}, true
 		case tokNum:
 			return SExpr{Kind: SNum, Num: tok.n, Span: span}, true
+		case tokDec:
+			return SExpr{Kind: SDec, Str: tok.v, Span: span}, true
 		case tokRP:
 			*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "多餘的右括號 )", "刪除多餘的 )", "error", nil))
 			return SExpr{}, false
@@ -246,10 +248,12 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 			return TypeRef{Spec: TypeSpec{Kind: TyBool}, Span: sx.Span}, true
 		case "date":
 			return TypeRef{Spec: TypeSpec{Kind: TyDate}, Span: sx.Span}, true
-		case "int", "str":
+		case "int", "str", "decimal":
 			hint := "寫成 (str 最小長度 最大長度)"
 			if sx.Str == "int" {
 				hint = "寫成 (int 最小值 最大值)"
+			} else if sx.Str == "decimal" {
+				hint = "寫成 (decimal 最小值 最大值 小數位數)"
 			}
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE_REQUIRED", unit, sx.Span, sx.Str+" 必須明確寫出範圍", hint, "error", nil))
 			return TypeRef{}, false
@@ -269,6 +273,28 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 				k = TyStr
 			}
 			return TypeRef{Spec: TypeSpec{Kind: k, Min: sx.Items[1].Num, Max: sx.Items[2].Num}, Span: sx.Span}, true
+		}
+		if ok && h == "decimal" {
+			numRaw := func(x SExpr) (string, bool) {
+				if x.Kind == SNum {
+					return strconv.FormatInt(x.Num, 10), true
+				}
+				if x.Kind == SDec {
+					return x.Str, true
+				}
+				return "", false
+			}
+			if len(sx.Items) != 4 || sx.Items[3].Kind != SNum {
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(decimal 最小 最大 小數位數) 需要兩個數值與一個整數小數位數", "", "error", nil))
+				return TypeRef{}, false
+			}
+			minRaw, okMin := numRaw(sx.Items[1])
+			maxRaw, okMax := numRaw(sx.Items[2])
+			if !okMin || !okMax {
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(decimal 最小 最大 小數位數) 需要兩個數值與一個整數小數位數", "", "error", nil))
+				return TypeRef{}, false
+			}
+			return TypeRef{Spec: TypeSpec{Kind: TyDecimal, MinRaw: minRaw, MaxRaw: maxRaw, Scale: int(sx.Items[3].Num)}, Span: sx.Span}, true
 		}
 		if ok && h == "enum" {
 			var values []string
@@ -290,6 +316,8 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 	switch sx.Kind {
 	case SNum:
 		return &Expr{Kind: ExprInt, Int: sx.Num, Span: sx.Span}
+	case SDec:
+		return &Expr{Kind: ExprDec, Str: sx.Str, Span: sx.Span}
 	case SStr:
 		return &Expr{Kind: ExprStr, Str: sx.Str, Span: sx.Span}
 	case SAtom:
@@ -474,7 +502,7 @@ func parseEdge(clause SExpr, unit string, diags *[]Diagnostic) (EdgeDecl, bool) 
 	for _, c := range clause.Items[3:] {
 		h, ok := headOf(c)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "edge 內只允許 (action ...) (passes ...) (effects ...) (requires_rule ...) (max_loops N)", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "edge 內只允許 (action ...) (passes ...) (clears_gates ...) (clears_rules ...) (effects ...) (requires_rule ...) (uses_budget ...) (max_loops N)", "", "error", nil))
 			continue
 		}
 		switch h {
@@ -489,6 +517,14 @@ func parseEdge(clause SExpr, unit string, diags *[]Diagnostic) (EdgeDecl, bool) 
 			for _, it := range atomList(c.Items[1:], unit, "passes", diags) {
 				edge.Passes = append(edge.Passes, it.name)
 			}
+		case "clears_gates":
+			for _, it := range atomList(c.Items[1:], unit, "clears_gates", diags) {
+				edge.ClearsGates = append(edge.ClearsGates, it.name)
+			}
+		case "clears_rules":
+			for _, it := range atomList(c.Items[1:], unit, "clears_rules", diags) {
+				edge.ClearsRules = append(edge.ClearsRules, it.name)
+			}
 		case "effects":
 			for _, it := range atomList(c.Items[1:], unit, "effects", diags) {
 				edge.Effects = append(edge.Effects, it.name)
@@ -496,6 +532,10 @@ func parseEdge(clause SExpr, unit string, diags *[]Diagnostic) (EdgeDecl, bool) 
 		case "requires_rule":
 			for _, it := range atomList(c.Items[1:], unit, "requires_rule", diags) {
 				edge.RequiresRules = append(edge.RequiresRules, it.name)
+			}
+		case "uses_budget":
+			for _, it := range atomList(c.Items[1:], unit, "uses_budget", diags) {
+				edge.UsesBudgets = append(edge.UsesBudgets, it.name)
 			}
 		case "max_loops":
 			if len(c.Items) != 2 || c.Items[1].Kind != SNum {
@@ -552,6 +592,12 @@ func parseFlow(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 		case "gates":
 			for _, n := range atomList(args, unit, "gates", diags) {
 				flow.Gates = append(flow.Gates, n.name)
+			}
+		case "budget":
+			if len(clause.Items) != 3 || clause.Items[1].Kind != SAtom || clause.Items[2].Kind != SNum {
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(budget <名稱> <次數>) 需要一個名稱與一個整數", "", "error", nil))
+			} else {
+				flow.Budgets = append(flow.Budgets, BudgetDecl{Name: clause.Items[1].Str, Limit: clause.Items[2].Num, Span: clause.Span})
 			}
 		case "start":
 			names := atomList(args, unit, "start", diags)

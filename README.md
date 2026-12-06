@@ -11,8 +11,8 @@
 
 | 原則 | 做法 |
 | --- | --- |
-| AI 解譯最快 | 只有括號、原子、字串、整數；沒有語法糖，整份語法一頁寫完（[AI_GUIDE.md](AI_GUIDE.md)） |
-| 禁止隱式轉換 | `int`/`str`/`bool`/`date`/`enum` 互不相通（含 Python 嚴格區分 `bool` 與 `int`） |
+| AI 解譯最快 | 只有括號、原子、字串、整數與固定精度 `decimal`；沒有語法糖，整份語法一頁寫完（[AI_GUIDE.md](AI_GUIDE.md)） |
+| 禁止隱式轉換 | `int`/`decimal`(含跨 `scale`)/`str`/`bool`/`date`/`enum` 互不相通（含 Python 嚴格區分 `bool` 與 `int`） |
 | 禁止巨集 | 拒絕 `defmacro`、quote（`'` `` ` `` `,`）；不得用程式碼產生程式碼（`E_MACRO_FORBIDDEN`） |
 | 禁止全域狀態 | 拒絕 `var` / `set!` / `global`（`E_GLOBAL_STATE_FORBIDDEN`） |
 | 強局部隔離 | `rule`/`transform` 只能用自己 `inputs`；`flow` 的狀態/閘門/副作用須在自己區塊宣告（`E_ISOLATION_VIOLATION`） |

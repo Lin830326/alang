@@ -57,11 +57,13 @@ test('quote / quasiquote 符號被拒絕', () => {
   assert.ok(diagnostics.some((d) => d.code === 'E_MACRO_FORBIDDEN'));
 });
 
-test('int / str 不寫範圍被拒絕、小數被拒絕', () => {
+test('int / str / decimal 不寫範圍被拒絕、int 與小數混用被拒絕', () => {
   const a = compile('(rule r (inputs (x int)) (require (> x 0) "p"))');
   assert.ok(codes(a).has('E_TYPE_RANGE_REQUIRED'));
+  const d = compile('(rule r (inputs (x decimal)) (require (> x 0.5) "p"))');
+  assert.ok(codes(d).has('E_TYPE_RANGE_REQUIRED'));
   const b = compile('(rule r (inputs (x (int 0 10))) (require (> x 1.5) "p"))');
-  assert.ok(b.diagnostics.some((d) => d.code === 'E_SYNTAX' && d.message.includes('小數')));
+  assert.ok(codes(b).has('E_IMPLICIT_CAST_FORBIDDEN'), JSON.stringify(b.diagnostics));
 });
 
 // ---------- 3. 規則矛盾 ----------
@@ -572,4 +574,199 @@ test('v0.5.0：emitExplain 與 CLI explain（含 --z3 與 --out）產出人類�
   assert.ok(mdZ3.includes('✅ 應通過'), mdZ3);
   assert.ok(mdZ3.includes('❌ 應擋下（`price_below_cost`）'), mdZ3);
   assert.ok(mdZ3.includes('discount_pct ≤ 30') && !mdZ3.includes('(<= discount_pct 30)'), mdZ3);
+});
+
+// ---------- 10. v0.6.0：clears_gates / clears_rules、共享 budget、定點 decimal ----------
+
+test('v0.6.0：clears_gates / clears_rules 靜態防繞過 + budget 共享迴圈預算（TS vs Python）', async () => {
+  // 1) clears_gates 後不重新過閘門就觸發副作用 → E_GATE_BYPASS
+  const bypassGate = compile(`
+    (flow f
+      (states start reviewed done)
+      (start start)
+      (ends done)
+      (effects ship)
+      (gates qa)
+      (require_gate ship qa)
+      (edge start reviewed (action "ok") (passes qa))
+      (edge reviewed start (action "reset") (clears_gates qa) (max_loops 2))
+      (edge start done (action "shortcut") (effects ship))
+      (edge reviewed done (action "finish") (effects ship)))`);
+  assert.equal(bypassGate.ok, false);
+  assert.ok(codes(bypassGate).has('E_GATE_BYPASS'), JSON.stringify(bypassGate.diagnostics));
+
+  // 2) clears_rules 後未重驗規則就直接走無 requires_rule 的副作用 → E_RULE_BYPASS
+  const bypassRule = compile(`
+    (rule chk (inputs (x (int 1 10))) (require (> x 1) "gt1"))
+    (flow f
+      (states a b done)
+      (start a)
+      (ends done)
+      (effects commit)
+      (require_rule commit chk)
+      (edge a b (action "check") (requires_rule chk))
+      (edge b a (action "rework") (clears_rules chk) (max_loops 2))
+      (edge a done (action "bad_commit") (effects commit))
+      (edge b done (action "good_commit") (effects commit)))`);
+  assert.equal(bypassRule.ok, false);
+  assert.ok(codes(bypassRule).has('E_RULE_BYPASS'), JSON.stringify(bypassRule.diagnostics));
+
+  // 3) 多退回邊共用同一 (budget returns 2)，且每次退回清除 passedGates / passedRules
+  const spec = `
+    (rule doc_ok (inputs (qty (int 0 100))) (require (>= qty 1) "pos"))
+    (flow intake
+      (states pending checked accepted archived)
+      (start pending)
+      (ends archived)
+      (effects accept archive)
+      (gates qa_ok)
+      (budget returns 2)
+      (require_gate accept qa_ok)
+      (require_rule accept doc_ok)
+      (edge pending checked (action "qa") (passes qa_ok) (requires_rule doc_ok))
+      (edge checked accepted (action "ok") (effects accept))
+      (edge checked pending (action "return_a") (clears_gates qa_ok) (clears_rules doc_ok) (uses_budget returns))
+      (edge accepted pending (action "return_b") (clears_gates qa_ok) (clears_rules doc_ok) (uses_budget returns))
+      (edge accepted archived (action "done") (effects archive)))`;
+
+  const tsRes = compile(spec, { z3: true, strict: true, emit: true, target: 'ts', sourceName: 'v06_flow.alang' });
+  assert.equal(tsRes.ok, true, JSON.stringify(tsRes.diagnostics));
+  const pyRes = compile(spec, { z3: true, strict: true, emit: true, target: 'py', sourceName: 'v06_flow.alang' });
+  assert.equal(pyRes.ok, true, JSON.stringify(pyRes.diagnostics));
+
+  const explainMd = emitExplain(tsRes, 'v06_flow.alang');
+  assert.ok(explainMd.includes('預算 `returns`') && explainMd.includes('清除閘門 `qa_ok`'), explainMd);
+
+  mkdirSync(root + 'dist/v06_flow', { recursive: true });
+  const tsFile = root + 'dist/v06_flow/v06_flow.ts';
+  writeFileSync(tsFile, tsRes.code as string, 'utf8');
+  writeFileSync(root + 'dist/v06_flow/v06_flow.py', pyRes.code as string, 'utf8');
+  const mod = await import(pathToFileURL(tsFile).href);
+
+  // 執行：pending -> checked -> pending (return_a, 清空閘門/規則, budget=1)
+  let c = mod.create_intake();
+  const s1 = mod.step_intake(c, 'qa', { doc_ok: { qty: 10 } });
+  assert.equal(s1.ok, true);
+  assert.deepEqual(s1.ctx.passedGates, ['qa_ok']);
+  assert.deepEqual(s1.ctx.passedRules, ['doc_ok']);
+
+  const r1 = mod.step_intake(s1.ctx, 'return_a');
+  assert.equal(r1.ok, true);
+  assert.deepEqual(r1.ctx.passedGates, []);
+  assert.deepEqual(r1.ctx.passedRules, []);
+  assert.equal(r1.ctx.loopCounts['budget:returns'], 1);
+
+  // 再 qa -> ok -> return_b (budget=2) -> qa -> ok -> return_a (應遭 loop_limit_exceeded)
+  const s2 = mod.step_intake(r1.ctx, 'qa', { doc_ok: { qty: 20 } });
+  const a1 = mod.step_intake(s2.ctx, 'ok');
+  assert.equal(a1.ok, true);
+  const r2 = mod.step_intake(a1.ctx, 'return_b');
+  assert.equal(r2.ok, true);
+  assert.equal(r2.ctx.loopCounts['budget:returns'], 2);
+
+  const s3 = mod.step_intake(r2.ctx, 'qa', { doc_ok: { qty: 5 } });
+  const r3 = mod.step_intake(s3.ctx, 'return_a');
+  assert.deepEqual(r3, { ok: false, error: 'loop_limit_exceeded' });
+
+  const pyOut = spawnSync('python', [
+    '-c',
+    `import json, sys
+sys.path.insert(0, sys.argv[1])
+import v06_flow as m
+c = m.create_intake()
+s1 = m.step_intake(c, "qa", {"doc_ok": {"qty": 10}})
+r1 = m.step_intake(s1["ctx"], "return_a")
+s2 = m.step_intake(r1["ctx"], "qa", {"doc_ok": {"qty": 20}})
+a1 = m.step_intake(s2["ctx"], "ok")
+r2 = m.step_intake(a1["ctx"], "return_b")
+s3 = m.step_intake(r2["ctx"], "qa", {"doc_ok": {"qty": 5}})
+r3 = m.step_intake(s3["ctx"], "return_a")
+print(json.dumps({
+  "cleared": [r1["ctx"].passed_gates, r1["ctx"].passed_rules, r1["ctx"].loop_counts.get("budget:returns")],
+  "used2": r2["ctx"].loop_counts.get("budget:returns"),
+  "r3": r3,
+}))`,
+    root + 'dist/v06_flow',
+  ], { encoding: 'utf8' });
+  assert.equal(pyOut.status, 0, pyOut.stderr);
+  assert.deepEqual(JSON.parse(pyOut.stdout), { cleared: [[], [], 1], used2: 2, r3: { ok: false, error: 'loop_limit_exceeded' } });
+});
+
+test('v0.6.0：decimal 定點數（靜態檢查 / Z3 / OOB / 自動產測 / TS vs Python 無浮點誤差）', async () => {
+  // 1) 精度與混用錯誤
+  const badPrecLit = compile('(rule r (inputs (x (decimal 0.0 10.0 2))) (require (> x 1.234) "p"))');
+  assert.ok(codes(badPrecLit).has('E_DECIMAL_PRECISION'), JSON.stringify(badPrecLit.diagnostics));
+
+  const badPrecBound = compile('(rule r (inputs (x (decimal 0.005 10.0 2))) (require (> x 0.1) "p"))');
+  assert.ok(codes(badPrecBound).has('E_DECIMAL_PRECISION'), JSON.stringify(badPrecBound.diagnostics));
+
+  const badScaleMix = compile('(rule r (inputs (a (decimal 0.0 10.0 2)) (b (decimal 0.0 10.0 3))) (require (< a b) "p"))');
+  assert.ok(codes(badScaleMix).has('E_IMPLICIT_CAST_FORBIDDEN'), JSON.stringify(badScaleMix.diagnostics));
+
+  // 2) Bellman-Ford + Z3 矛盾與輸出越界
+  const contra = compile(`(rule r (inputs (x (decimal 0.00 10.00 2)))
+    (require (>= x 6.00) "hi")
+    (require (<= x 5.00) "lo"))`, { z3: true });
+  assert.ok(codes(contra).has('E_RULE_CONTRADICTION'), JSON.stringify(contra.diagnostics));
+
+  const oob = compile(`(transform t
+    (inputs (a (decimal 0.00 10.00 2)) (b (decimal 0.00 10.00 2)))
+    (outputs (s (decimal 0.00 15.00 2)))
+    (emit s (+ a b)))`, { z3: true });
+  assert.equal(oob.ok, false);
+  assert.ok(codes(oob).has('E_OUTPUT_OUT_OF_RANGE'), JSON.stringify(oob.diagnostics));
+
+  // 3) 正例：含 0.1 + 0.2 == 0.30 與 decimal 輸出邊界證明
+  const spec = `(module "v06_dec")
+    (type Money (decimal -1000.00 1000.00 2))
+    (rule exact_sum
+      (inputs (a Money) (b Money))
+      (require (= (+ a b) 0.30) "must_equal_point_three"))
+    (transform calc_total
+      (inputs (price Money) (tax (decimal 0.00 100.00 2)))
+      (outputs (total (decimal 0.00 1100.00 2)))
+      (require (>= price 0.00) "non_neg")
+      (emit total (+ price tax)))`;
+
+  mkdirSync(root + 'dist/v06_dec', { recursive: true });
+  writeFileSync(root + 'dist/v06_dec/v06_dec.alang', spec, 'utf8');
+  const cliBuild = spawnSync(
+    process.execPath,
+    ['src/cli.ts', 'build', 'dist/v06_dec/v06_dec.alang', '--out', 'dist/v06_dec/v06_dec.ts', '--z3', '--strict', '--emit-tests', 'dist/v06_dec/v06_dec.test.ts'],
+    { cwd: root, encoding: 'utf8' },
+  );
+  assert.equal(cliBuild.status, 0, cliBuild.stdout + cliBuild.stderr);
+  const autoTestRun = spawnSync(process.execPath, ['--test', 'dist/v06_dec/v06_dec.test.ts'], { cwd: root, encoding: 'utf8' });
+  assert.equal(autoTestRun.status, 0, autoTestRun.stdout + autoTestRun.stderr);
+
+  const tsMod = await import(pathToFileURL(root + 'dist/v06_dec/v06_dec.ts').href);
+  const pyRes = compile(spec, { z3: true, strict: true, emit: true, target: 'py', sourceName: 'v06_dec.alang' });
+  assert.equal(pyRes.ok, true, JSON.stringify(pyRes.diagnostics));
+  writeFileSync(root + 'dist/v06_dec/v06_dec.py', pyRes.code as string, 'utf8');
+
+  // 經典 IEEE-754 測試：0.1 + 0.2 在定點整數下精確等於 0.30；1.234 應被判為 a:bad_precision
+  const checkInputs = [
+    { a: 0.1, b: 0.2 },
+    { a: 0.1, b: 0.25 },
+    { a: 1.234, b: 0.2 },
+    { a: true, b: 0.2 },
+  ];
+  const tsChecks = checkInputs.map((x) => tsMod.check_exact_sum(x));
+  assert.deepEqual(tsChecks, [
+    { ok: true },
+    { ok: false, errors: ['must_equal_point_three'] },
+    { ok: false, errors: ['a:bad_precision'] },
+    { ok: false, errors: ['a:not_number'] },
+  ]);
+  const trOk = tsMod.transform_calc_total({ price: 0.1, tax: 0.2 });
+  assert.deepEqual(trOk, { ok: true, value: { total: 0.3 } });
+
+  const pyRun = spawnSync('python', [
+    '-c',
+    'import json, sys; sys.path.insert(0, sys.argv[1]); import v06_dec as d; xs = json.loads(sys.argv[2]); print(json.dumps({"checks": [d.check_exact_sum(x) for x in xs], "tr": d.transform_calc_total({"price": 0.1, "tax": 0.2})}))',
+    root + 'dist/v06_dec',
+    JSON.stringify(checkInputs),
+  ], { encoding: 'utf8' });
+  assert.equal(pyRun.status, 0, pyRun.stderr);
+  assert.deepEqual(JSON.parse(pyRun.stdout), { checks: tsChecks, tr: trOk });
 });

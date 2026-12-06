@@ -13,7 +13,7 @@ import (
 	"alang/internal/alang"
 )
 
-const version = "0.5.0"
+const version = "0.6.0"
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `用法：

@@ -14,7 +14,7 @@ import { compile } from './pipeline.ts';
 import type { TargetLang } from './pipeline.ts';
 import { generateSmtLib2 } from './verifier_rule.ts';
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 
 function usage(): never {
   console.error(

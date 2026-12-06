@@ -9,10 +9,13 @@ import (
 func goExpr(e *Expr) string {
 	switch e.Kind {
 	case ExprInt:
-		if e.Int < 0 {
-			return fmt.Sprintf("int64(%d)", e.Int)
-		}
 		return fmt.Sprintf("int64(%d)", e.Int)
+	case ExprDec:
+		v := int64(0)
+		if e.Ty != nil && e.Ty.Kind == TyDecimal {
+			v = e.Ty.Min
+		}
+		return fmt.Sprintf("int64(%d)", v)
 	case ExprStr:
 		return jsonQ(e.Str)
 	case ExprBool:
@@ -21,6 +24,9 @@ func goExpr(e *Expr) string {
 		}
 		return "false"
 	case ExprVar:
+		if e.Ty != nil && e.Ty.Kind == TyDecimal {
+			return "_dec_" + e.Name
+		}
 		return "in." + pascal(e.Name)
 	case ExprCall:
 		a := make([]string, len(e.Args))
@@ -81,6 +87,8 @@ func goType(ty RType) string {
 	switch ty.Kind {
 	case TyInt:
 		return "int64"
+	case TyDecimal, TyDecLit:
+		return "float64"
 	case TyBool:
 		return "bool"
 	default:
@@ -88,11 +96,27 @@ func goType(ty RType) string {
 	}
 }
 
-func goTypeChecks(varExpr, fieldName string, ty RType, errPrefix string) []string {
+func goTypeChecks(varExpr, fieldName string, ty RType, errPrefix string, captureDec bool) []string {
 	push := func(r string) string { return "errors = append(errors, " + jsonQ(errPrefix+fieldName+":"+r) + ")" }
 	switch ty.Kind {
 	case TyInt:
 		return []string{fmt.Sprintf("if %s < %d || %s > %d { %s }", varExpr, ty.Min, varExpr, ty.Max, push("out_of_range"))}
+	case TyDecimal:
+		scVar, errVar := "_sc_"+fieldName, "_scErr_"+fieldName
+		if errPrefix != "" {
+			scVar, errVar = "_outSc_"+fieldName, "_outScErr_"+fieldName
+		}
+		lines := []string{
+			fmt.Sprintf("if %s, %s := toDecimal(%s, %d); %s != \"\" {", scVar, errVar, varExpr, ty.Scale, errVar),
+			fmt.Sprintf("\terrors = append(errors, %s+%s)", jsonQ(errPrefix+fieldName+":"), errVar),
+			fmt.Sprintf("} else if %s < %d || %s > %d {", scVar, ty.Min, scVar, ty.Max),
+			"\t" + push("out_of_range"),
+		}
+		if captureDec {
+			lines = append(lines, "} else {", fmt.Sprintf("\t_dec_%s = %s", fieldName, scVar))
+		}
+		lines = append(lines, "}")
+		return lines
 	case TyStr:
 		return []string{fmt.Sprintf("if rLen := int64(utf8.RuneCountInString(%s)); rLen < %d || rLen > %d { %s }", varExpr, ty.Min, ty.Max, push("bad_length"))}
 	case TyDate:
@@ -133,6 +157,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	needStrLen := false
 	needStrings := false
 	needIf := false
+	needMath := usesDecimalAst(ast)
 	needSlices := len(ast.Flows) > 0
 
 	scanTy := func(ty RType) {
@@ -192,6 +217,9 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 
 	var imports []string
+	if needMath {
+		imports = append(imports, `"math"`)
+	}
 	if needSlices {
 		imports = append(imports, `"slices"`)
 	}
@@ -260,6 +288,23 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"",
 		)
 	}
+	if needMath {
+		out = append(out,
+			"func toDecimal(value float64, scale int) (int64, string) {",
+			"\tif math.IsNaN(value) || math.IsInf(value, 0) { return 0, \"not_number\" }",
+			"\tmult := math.Pow10(scale)",
+			"\traw := value * mult",
+			"\trounded := math.Round(raw)",
+			"\tif math.IsNaN(raw) || math.IsInf(raw, 0) || math.Abs(raw-rounded) > 1e-4 { return 0, \"bad_precision\" }",
+			"\treturn int64(rounded), \"\"",
+			"}",
+			"",
+			"func fromDecimal(scaled int64, scale int) float64 {",
+			"\treturn float64(scaled) / math.Pow10(scale)",
+			"}",
+			"",
+		)
+	}
 	if len(ast.Rules) > 0 {
 		out = append(out,
 			"type RuleResult struct {",
@@ -277,7 +322,12 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		}
 		out = append(out, "}", "", "func Check"+P+"(in "+P+"Input) RuleResult {", "\tvar errors []string")
 		for _, f := range rule.Resolved {
-			for _, l := range goTypeChecks("in."+pascal(f.Name), f.Name, f.Ty, "") {
+			if f.Ty.Kind == TyDecimal {
+				out = append(out, "\tvar _dec_"+f.Name+" int64")
+			}
+		}
+		for _, f := range rule.Resolved {
+			for _, l := range goTypeChecks("in."+pascal(f.Name), f.Name, f.Ty, "", true) {
 				out = append(out, "\t"+l)
 			}
 		}
@@ -302,7 +352,12 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"type "+P+"Result struct {", "\tOk     bool", "\tValue  "+P+"Output", "\tErrors []string", "}", "",
 			"func Transform"+P+"(in "+P+"Input) "+P+"Result {", "\tvar errors []string")
 		for _, f := range tr.ResolvedInputs {
-			for _, l := range goTypeChecks("in."+pascal(f.Name), f.Name, f.Ty, "") {
+			if f.Ty.Kind == TyDecimal {
+				out = append(out, "\tvar _dec_"+f.Name+" int64")
+			}
+		}
+		for _, f := range tr.ResolvedInputs {
+			for _, l := range goTypeChecks("in."+pascal(f.Name), f.Name, f.Ty, "", true) {
 				out = append(out, "\t"+l)
 			}
 		}
@@ -310,13 +365,21 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		for _, req := range tr.Requires {
 			out = append(out, "\tif !("+goExpr(req.Expr)+") { errors = append(errors, "+jsonQ(req.Code)+") }")
 		}
+		outTypes := map[string]RType{}
+		for _, f := range tr.ResolvedOutputs {
+			outTypes[f.Name] = f.Ty
+		}
 		out = append(out, "\tif len(errors) > 0 { return "+P+"Result{Ok: false, Errors: errors} }", "\tval := "+P+"Output{")
 		for _, em := range tr.Emits {
-			out = append(out, "\t\t"+pascal(em.Field)+": "+goExpr(em.Expr)+",")
+			body := goExpr(em.Expr)
+			if oTy, ok := outTypes[em.Field]; ok && oTy.Kind == TyDecimal {
+				body = fmt.Sprintf("fromDecimal(%s, %d)", body, oTy.Scale)
+			}
+			out = append(out, "\t\t"+pascal(em.Field)+": "+body+",")
 		}
 		out = append(out, "\t}")
 		for _, f := range tr.ResolvedOutputs {
-			for _, l := range goTypeChecks("val."+pascal(f.Name), f.Name, f.Ty, "output:") {
+			for _, l := range goTypeChecks("val."+pascal(f.Name), f.Name, f.Ty, "output:", false) {
 				out = append(out, "\t"+l)
 			}
 		}
@@ -375,8 +438,11 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"\tTo            string",
 			"\tAction        string",
 			"\tPasses        []string",
+			"\tClearsGates   []string",
+			"\tClearsRules   []string",
 			"\tEffects       []string",
 			"\tRequiresRules []string",
+			"\tUsesBudgets   []string",
 			"\tHasMaxLoops   bool",
 			"\tMaxLoops      int",
 			"}", "",
@@ -388,10 +454,15 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 				hasMax = "true"
 				maxVal = strconv.FormatInt(*e.MaxLoops, 10)
 			}
-			out = append(out, fmt.Sprintf("\t{From: %s, To: %s, Action: %s, Passes: %s, Effects: %s, RequiresRules: %s, HasMaxLoops: %s, MaxLoops: %s},",
-				jsonQ(e.From), jsonQ(e.To), jsonQ(e.Action), goStrSlice(e.Passes), goStrSlice(e.Effects), goStrSlice(e.RequiresRules), hasMax, maxVal))
+			out = append(out, fmt.Sprintf("\t{From: %s, To: %s, Action: %s, Passes: %s, ClearsGates: %s, ClearsRules: %s, Effects: %s, RequiresRules: %s, UsesBudgets: %s, HasMaxLoops: %s, MaxLoops: %s},",
+				jsonQ(e.From), jsonQ(e.To), jsonQ(e.Action), goStrSlice(e.Passes), goStrSlice(e.ClearsGates), goStrSlice(e.ClearsRules), goStrSlice(e.Effects), goStrSlice(e.RequiresRules), goStrSlice(e.UsesBudgets), hasMax, maxVal))
 		}
 		out = append(out, "}", "")
+		var budgetParts []string
+		for _, b := range flow.Budgets {
+			budgetParts = append(budgetParts, fmt.Sprintf("%s: %d", jsonQ(b.Name), b.Limit))
+		}
+		out = append(out, "var alang"+U+"Budgets = map[string]int{"+strings.Join(budgetParts, ", ")+"}")
 		gatesByEff := map[string][]string{}
 		for _, rg := range flow.RequireGates {
 			gatesByEff[rg.Effect] = append(gatesByEff[rg.Effect], rg.Gate)
@@ -435,6 +506,9 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"\tkey := edge.From + \"->\" + edge.To + \":\" + edge.Action",
 			"\tused := ctx.LoopCounts[key]",
 			"\tif edge.HasMaxLoops && used >= edge.MaxLoops { return "+P+"StepResult{Ok: false, Error: \"loop_limit_exceeded\"} }",
+			"\tfor _, b := range edge.UsesBudgets {",
+			"\t\tif ctx.LoopCounts[\"budget:\"+b] >= alang"+U+"Budgets[b] { return "+P+"StepResult{Ok: false, Error: \"loop_limit_exceeded\"} }",
+			"\t}",
 			"\tfor _, rn := range edge.RequiresRules {",
 			"\t\tfn := alang"+U+"RuleCheckers[rn]",
 			"\t\tvar raw any",
@@ -442,9 +516,11 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"\t\tif fn == nil || raw == nil { return "+P+"StepResult{Ok: false, Error: \"rule_failed:\" + rn, RuleErrors: []string{\"missing_rule_input\"}} }",
 			"\t\tif ok, errs := fn(raw); !ok { return "+P+"StepResult{Ok: false, Error: \"rule_failed:\" + rn, RuleErrors: errs} }",
 			"\t}",
-			"\tgates := slices.Clone(ctx.PassedGates)",
+			"\tvar gates []string",
+			"\tfor _, g := range ctx.PassedGates { if !slices.Contains(edge.ClearsGates, g) { gates = append(gates, g) } }",
 			"\tfor _, g := range edge.Passes { if !slices.Contains(gates, g) { gates = append(gates, g) } }",
-			"\trules := slices.Clone(ctx.PassedRules)",
+			"\tvar rules []string",
+			"\tfor _, rn := range ctx.PassedRules { if !slices.Contains(edge.ClearsRules, rn) { rules = append(rules, rn) } }",
 			"\tfor _, rn := range edge.RequiresRules { if !slices.Contains(rules, rn) { rules = append(rules, rn) } }",
 			"\tfor _, eff := range edge.Effects {",
 			"\t\tfor _, g := range alang"+U+"EffectGates[eff] {",
@@ -454,9 +530,10 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"\t\t\tif !slices.Contains(rules, rn) { return "+P+"StepResult{Ok: false, Error: \"rule_missing:\" + rn} }",
 			"\t\t}",
 			"\t}",
-			"\tnextLoops := make(map[string]int, len(ctx.LoopCounts)+1)",
+			"\tnextLoops := make(map[string]int, len(ctx.LoopCounts)+1+len(edge.UsesBudgets))",
 			"\tfor k, v := range ctx.LoopCounts { nextLoops[k] = v }",
 			"\tnextLoops[key] = used + 1",
+			"\tfor _, b := range edge.UsesBudgets { nextLoops[\"budget:\"+b] = ctx.LoopCounts[\"budget:\"+b] + 1 }",
 			"\thist := append(slices.Clone(ctx.History), "+P+"HistoryItem{From: edge.From, To: edge.To, Action: edge.Action, Effects: slices.Clone(edge.Effects)})",
 			"\treturn "+P+"StepResult{",
 			"\t\tOk: true,",

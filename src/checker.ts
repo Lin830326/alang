@@ -22,7 +22,7 @@ import type {
 
 const IDENT = /^[a-z][a-z0-9_]*$/;
 const TYPE_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
-const RESERVED_TYPES = new Set(['int', 'str', 'bool', 'date', 'enum']);
+const RESERVED_TYPES = new Set(['int', 'decimal', 'str', 'bool', 'date', 'enum']);
 /** 不可當成變數名：會和語言 / SMT-LIB2 關鍵字衝突。 */
 const RESERVED_WORDS = new Set([
   'true',
@@ -69,6 +69,8 @@ export function typeLabel(t: RType): string {
   switch (t.kind) {
     case 'int':
       return 'int';
+    case 'decimal':
+      return 'decimal(scale=' + t.scale + ')';
     case 'str':
       return 'str';
     case 'bool':
@@ -79,7 +81,29 @@ export function typeLabel(t: RType): string {
       return t.name ? 'enum ' + t.name : 'enum';
     case 'strlit':
       return '字串字面量 "' + t.value + '"';
+    case 'declit':
+      return '小數字面量 ' + t.raw;
   }
+}
+
+const MAX_DECIMAL_SCALED = 10_000_000_000n;
+
+function fracLength(raw: string): number {
+  const dot = raw.indexOf('.');
+  return dot < 0 ? 0 : raw.length - dot - 1;
+}
+
+export function scaleDecimalRaw(raw: string, scale: number): { ok: true; value: number } | { ok: false; reason: 'precision' | 'range' } {
+  const neg = raw.startsWith('-');
+  const body = neg ? raw.slice(1) : raw;
+  const parts = body.split('.');
+  const intPart = parts[0] ?? '0';
+  const fracPart = parts[1] ?? '';
+  if (fracPart.length > scale) return { ok: false, reason: 'precision' };
+  const digits = (neg ? '-' : '') + intPart + fracPart.padEnd(scale, '0');
+  const big = BigInt(digits);
+  if (big < -MAX_DECIMAL_SCALED || big > MAX_DECIMAL_SCALED) return { ok: false, reason: 'range' };
+  return { ok: true, value: Number(big) };
 }
 
 // ---------- 型別解析 ----------
@@ -92,6 +116,33 @@ function resolveSpec(spec: TypeSpec, name: string, span: Span, unit: string, dia
         return null;
       }
       return { kind: 'int', min: spec.min, max: spec.max };
+    case 'decimal': {
+      if (!Number.isInteger(spec.scale) || spec.scale < 1 || spec.scale > 6) {
+        diags.push(diag('E_TYPE_RANGE', unit, span, '(decimal ...) 小數位數 scale 必須是 1 到 6 的整數'));
+        return null;
+      }
+      const minRes = scaleDecimalRaw(spec.minRaw, spec.scale);
+      const maxRes = scaleDecimalRaw(spec.maxRaw, spec.scale);
+      if (!minRes.ok || !maxRes.ok) {
+        const badPrec = (!minRes.ok && minRes.reason === 'precision') || (!maxRes.ok && maxRes.reason === 'precision');
+        diags.push(
+          diag(
+            badPrec ? 'E_DECIMAL_PRECISION' : 'E_TYPE_RANGE',
+            unit,
+            span,
+            badPrec
+              ? '(decimal ...) 上下界的小數位數超過 scale ' + spec.scale
+              : '(decimal ...) 上下界換算後超出安全範圍（±10^10）',
+          ),
+        );
+        return null;
+      }
+      if (minRes.value > maxRes.value) {
+        diags.push(diag('E_TYPE_RANGE', unit, span, '(decimal ' + spec.minRaw + ' ' + spec.maxRaw + ' ' + spec.scale + ') 最小值大於最大值'));
+        return null;
+      }
+      return { kind: 'decimal', min: minRes.value, max: maxRes.value, scale: spec.scale };
+    }
     case 'str':
       if (spec.min < 0 || spec.min > spec.max) {
         diags.push(diag('E_TYPE_RANGE', unit, span, '(str ' + spec.min + ' ' + spec.max + ') 長度範圍不合法（需 0 <= 最小 <= 最大）'));
@@ -102,60 +153,6 @@ function resolveSpec(spec: TypeSpec, name: string, span: Span, unit: string, dia
       return { kind: 'bool' };
     case 'date':
       return { kind: 'date' };
-    case 'date_diff': {
-      const x = a as RType;
-      const y = b as RType;
-      if (x.kind === 'date' && y.kind === 'date') return { kind: 'int', min: -36524, max: 36524 };
-      return castError(
-        'date_diff 只能用在 (date, date)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
-        '兩個參數都必須是 date 型別或 (date "YYYY-MM-DD")',
-      );
-    }
-    case 'in': {
-      const target = a as RType;
-      for (let i = 1; i < tys.length; i++) {
-        const item = tys[i] as RType;
-        const r = comparable(target, item);
-        if (r === 'not_member') {
-          const valid = target.kind === 'enum' ? '（合法成員：' + target.values.join(', ') + '）' : '';
-          diags.push(
-            diag(
-              'E_ENUM_MEMBER',
-              unit,
-              (e.args[i] as Expr).span,
-              '字串字面量不是該 enum 的成員' + valid,
-              '只能使用 enum 宣告過的成員',
-            ),
-          );
-          return null;
-        }
-        if (r === 'bad') {
-          return castError(
-            'in 無法比較 ' + typeLabel(target) + ' 與 ' + typeLabel(item) + '：本語言禁止隱式轉換',
-            'in 的所有候選值都必須與第一個參數同型別',
-          );
-        }
-      }
-      return { kind: 'bool' };
-    }
-    case 'min':
-    case 'max': {
-      const x = a as RType;
-      const y = b as RType;
-      if (x.kind === 'int' && y.kind === 'int') {
-        return { kind: 'int', min: Math.min(x.min, y.min), max: Math.max(x.max, y.max) };
-      }
-      return castError(e.op + ' 只能用在 (int, int)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')', '兩邊都改成 int');
-    }
-    case 'abs': {
-      const x = a as RType;
-      if (x.kind === 'int') {
-        const minAbs = x.min <= 0 && x.max >= 0 ? 0 : Math.min(Math.abs(x.min), Math.abs(x.max));
-        const maxAbs = Math.max(Math.abs(x.min), Math.abs(x.max));
-        return { kind: 'int', min: minAbs, max: maxAbs };
-      }
-      return castError('abs 只能用在 int，但這是 ' + typeLabel(x), 'abs 的參數必須是 int');
-    }
     case 'enum': {
       if (spec.values.length === 0) {
         diags.push(diag('E_TYPE_ENUM', unit, span, 'enum 不能是空的'));
@@ -217,6 +214,80 @@ function comparable(a: RType, b: RType): 'ok' | 'bad' | 'not_member' {
 
 const WIDE_INT: RType = { kind: 'int', min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER };
 
+function stampDecLit(expr: Expr, scale: number, unit: string, diags: Diagnostic[]): Extract<RType, { kind: 'decimal' }> | null {
+  if (expr.kind !== 'dec') return expr.ty?.kind === 'decimal' ? expr.ty : null;
+  const res = scaleDecimalRaw(expr.raw, scale);
+  if (!res.ok) {
+    diags.push(
+      diag(
+        res.reason === 'precision' ? 'E_DECIMAL_PRECISION' : 'E_TYPE_RANGE',
+        unit,
+        expr.span,
+        res.reason === 'precision'
+          ? '小數字面量 ' + expr.raw + ' 超過目標 decimal 的小數位數 ' + scale
+          : '小數字面量 ' + expr.raw + ' 超出安全範圍',
+        res.reason === 'precision' ? '減少小數位數或調大 decimal 的 scale' : undefined,
+      ),
+    );
+    return null;
+  }
+  const ty: Extract<RType, { kind: 'decimal' }> = { kind: 'decimal', min: res.value, max: res.value, scale };
+  expr.ty = ty;
+  return ty;
+}
+
+function isDecKind(t: RType): boolean {
+  return t.kind === 'decimal' || t.kind === 'declit';
+}
+
+function unifyDecimalPair(
+  e0: Expr,
+  t0: RType,
+  e1: Expr,
+  t1: RType,
+  unit: string,
+  span: Span,
+  diags: Diagnostic[],
+): [Extract<RType, { kind: 'decimal' }>, Extract<RType, { kind: 'decimal' }>] | null {
+  if (!isDecKind(t0) || !isDecKind(t1)) {
+    diags.push(
+      diag(
+        'E_IMPLICIT_CAST_FORBIDDEN',
+        unit,
+        span,
+        '無法混用 ' + typeLabel(t0) + ' 與 ' + typeLabel(t1) + '（禁止隱式轉換）',
+        '兩邊必須同為 int 或同為相同 scale 的 decimal',
+      ),
+    );
+    return null;
+  }
+  if (t0.kind === 'decimal' && t1.kind === 'decimal') {
+    if (t0.scale !== t1.scale) {
+      diags.push(
+        diag(
+          'E_IMPLICIT_CAST_FORBIDDEN',
+          unit,
+          span,
+          '兩個 decimal 的小數位數不同（scale ' + t0.scale + ' vs ' + t1.scale + '，禁止隱式轉換）',
+          '讓兩邊使用相同的 decimal scale',
+        ),
+      );
+      return null;
+    }
+    return [t0, t1];
+  }
+  const scale =
+    t0.kind === 'decimal'
+      ? t0.scale
+      : t1.kind === 'decimal'
+        ? t1.scale
+        : Math.max(fracLength((t0 as { raw: string }).raw), fracLength((t1 as { raw: string }).raw), 1);
+  const r0 = t0.kind === 'decimal' ? t0 : stampDecLit(e0, scale, unit, diags);
+  const r1 = t1.kind === 'decimal' ? t1 : stampDecLit(e1, scale, unit, diags);
+  if (!r0 || !r1) return null;
+  return [r0, r1];
+}
+
 function infer(e: Expr, env: Env, unit: string, diags: Diagnostic[]): RType | null {
   const set = (t: RType | null): RType | null => {
     if (t) e.ty = t;
@@ -225,6 +296,8 @@ function infer(e: Expr, env: Env, unit: string, diags: Diagnostic[]): RType | nu
   switch (e.kind) {
     case 'int':
       return set({ kind: 'int', min: e.value, max: e.value });
+    case 'dec':
+      return set({ kind: 'declit', raw: e.raw });
     case 'str':
       return set({ kind: 'strlit', value: e.value });
     case 'bool':
@@ -261,6 +334,9 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
   switch (e.op) {
     case '=':
     case '!=': {
+      if (isDecKind(a as RType) || isDecKind(b as RType)) {
+        return unifyDecimalPair(e.args[0] as Expr, a as RType, e.args[1] as Expr, b as RType, unit, e.span, diags) ? { kind: 'bool' } : null;
+      }
       const r = comparable(a as RType, b as RType);
       if (r === 'ok') return { kind: 'bool' };
       if (r === 'not_member') {
@@ -279,9 +355,12 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
       const x = a as RType;
       const y = b as RType;
       if ((x.kind === 'int' && y.kind === 'int') || (x.kind === 'date' && y.kind === 'date')) return { kind: 'bool' };
+      if (isDecKind(x) || isDecKind(y)) {
+        return unifyDecimalPair(e.args[0] as Expr, x, e.args[1] as Expr, y, unit, e.span, diags) ? { kind: 'bool' } : null;
+      }
       return castError(
-        e.op + ' 只能比較 (int, int) 或 (date, date)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
-        '兩邊改成同為 int 或同為 date',
+        e.op + ' 只能比較 (int, int)、(decimal, decimal) 或 (date, date)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
+        '兩邊改成同為 int、同 scale 的 decimal 或同為 date',
       );
     }
     case '+':
@@ -289,7 +368,12 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
       const x = a as RType;
       const y = b as RType;
       if (x.kind === 'int' && y.kind === 'int') return WIDE_INT;
-      return castError(e.op + ' 只能用在 (int, int)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')', '兩邊都改成 int');
+      if (isDecKind(x) || isDecKind(y)) {
+        const pair = unifyDecimalPair(e.args[0] as Expr, x, e.args[1] as Expr, y, unit, e.span, diags);
+        if (!pair) return null;
+        return { kind: 'decimal', min: -10_000_000_000, max: 10_000_000_000, scale: pair[0].scale };
+      }
+      return castError(e.op + ' 只能用在 (int, int) 或 (decimal, decimal)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')', '兩邊都改成 int 或相同 scale 的 decimal');
     }
     case 'len': {
       const x = a as RType;
@@ -320,6 +404,33 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
     }
     case 'in': {
       const target = a as RType;
+      if (isDecKind(target)) {
+        let scale = target.kind === 'decimal' ? target.scale : fracLength((target as { raw: string }).raw);
+        if (target.kind === 'declit') {
+          for (let i = 1; i < tys.length; i++) {
+            const it = tys[i] as RType;
+            if (it.kind === 'decimal') {
+              scale = it.scale;
+              break;
+            }
+            if (it.kind === 'declit') scale = Math.max(scale, fracLength(it.raw));
+          }
+          scale = Math.max(scale, 1);
+          if (!stampDecLit(e.args[0] as Expr, scale, unit, diags)) return null;
+        }
+        for (let i = 1; i < tys.length; i++) {
+          const item = tys[i] as RType;
+          const argExpr = e.args[i] as Expr;
+          if (!isDecKind(item)) {
+            return castError('in 無法比較 ' + typeLabel(target) + ' 與 ' + typeLabel(item) + '：本語言禁止隱式轉換', 'in 的所有候選值都必須與第一個參數同型別');
+          }
+          if (item.kind === 'decimal' && item.scale !== scale) {
+            return castError('in 無法比較不同小數位數的 decimal', '所有候選值必須同 scale');
+          }
+          if (item.kind === 'declit' && !stampDecLit(argExpr, scale, unit, diags)) return null;
+        }
+        return { kind: 'bool' };
+      }
       for (let i = 1; i < tys.length; i++) {
         const item = tys[i] as RType;
         const r = comparable(target, item);
@@ -352,7 +463,12 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
       if (x.kind === 'int' && y.kind === 'int') {
         return { kind: 'int', min: Math.min(x.min, y.min), max: Math.max(x.max, y.max) };
       }
-      return castError(e.op + ' 只能用在 (int, int)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')', '兩邊都改成 int');
+      if (isDecKind(x) || isDecKind(y)) {
+        const pair = unifyDecimalPair(e.args[0] as Expr, x, e.args[1] as Expr, y, unit, e.span, diags);
+        if (!pair) return null;
+        return { kind: 'decimal', min: Math.min(pair[0].min, pair[1].min), max: Math.max(pair[0].max, pair[1].max), scale: pair[0].scale };
+      }
+      return castError(e.op + ' 只能用在 (int, int) 或 (decimal, decimal)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')', '兩邊都改成 int 或相同 scale 的 decimal');
     }
     case 'abs': {
       const x = a as RType;
@@ -361,7 +477,18 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
         const maxAbs = Math.max(Math.abs(x.min), Math.abs(x.max));
         return { kind: 'int', min: minAbs, max: maxAbs };
       }
-      return castError('abs 只能用在 int，但這是 ' + typeLabel(x), 'abs 的參數必須是 int');
+      if (x.kind === 'decimal') {
+        const minAbs = x.min <= 0 && x.max >= 0 ? 0 : Math.min(Math.abs(x.min), Math.abs(x.max));
+        const maxAbs = Math.max(Math.abs(x.min), Math.abs(x.max));
+        return { kind: 'decimal', min: minAbs, max: maxAbs, scale: x.scale };
+      }
+      if (x.kind === 'declit') {
+        const scale = Math.max(fracLength(x.raw), 1);
+        const stamped = stampDecLit(e.args[0] as Expr, scale, unit, diags);
+        if (!stamped) return null;
+        return { kind: 'decimal', min: Math.abs(stamped.min), max: Math.abs(stamped.max), scale };
+      }
+      return castError('abs 只能用在 int 或 decimal，但這是 ' + typeLabel(x), 'abs 的參數必須是 int 或 decimal');
     }
     case 'trim':
     case 'upper':
@@ -401,6 +528,11 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
           return null;
         }
         return en;
+      }
+      if (isDecKind(th) || isDecKind(el)) {
+        const pair = unifyDecimalPair(e.args[1] as Expr, th, e.args[2] as Expr, el, unit, e.span, diags);
+        if (!pair) return null;
+        return { kind: 'decimal', min: Math.min(pair[0].min, pair[1].min), max: Math.max(pair[0].max, pair[1].max), scale: pair[0].scale };
       }
       if (th.kind !== el.kind) {
         return castError('if 的兩個分支型別不同：' + typeLabel(th) + ' 與 ' + typeLabel(el) + '（禁止隱式轉換）', '兩個分支必須回傳相同型別');
@@ -523,7 +655,7 @@ function checkEnumEmitExpr(
   return false;
 }
 
-function checkEmitType(actual: RType, target: RType, span: Span, field: string, unit: string, diags: Diagnostic[]): void {
+function checkEmitExpr(expr: Expr, actual: RType, target: RType, span: Span, field: string, unit: string, diags: Diagnostic[]): void {
   if (actual.kind === 'strlit') {
     if (target.kind === 'str') return;
     if (target.kind === 'enum') {
@@ -535,9 +667,28 @@ function checkEmitType(actual: RType, target: RType, span: Span, field: string, 
     diags.push(diag('E_IMPLICIT_CAST_FORBIDDEN', unit, span, 'emit ' + field + ' 需要 ' + typeLabel(target) + '，不能給字串字面量（禁止隱式轉換）'));
     return;
   }
+  if (actual.kind === 'declit') {
+    if (target.kind === 'decimal') {
+      stampDecLit(expr, target.scale, unit, diags);
+      return;
+    }
+    diags.push(diag('E_IMPLICIT_CAST_FORBIDDEN', unit, span, 'emit ' + field + ' 需要 ' + typeLabel(target) + '，不能給小數字面量（禁止隱式轉換）'));
+    return;
+  }
   if (actual.kind !== target.kind || (actual.kind === 'enum' && target.kind === 'enum' && !sameEnum(actual, target))) {
     diags.push(
       diag('E_IMPLICIT_CAST_FORBIDDEN', unit, span, 'emit ' + field + ' 型別不符：需要 ' + typeLabel(target) + '，但算出 ' + typeLabel(actual) + '（禁止隱式轉換）'),
+    );
+    return;
+  }
+  if (actual.kind === 'decimal' && target.kind === 'decimal' && actual.scale !== target.scale) {
+    diags.push(
+      diag(
+        'E_IMPLICIT_CAST_FORBIDDEN',
+        unit,
+        span,
+        'emit ' + field + ' 的 decimal scale 不符：需要 ' + target.scale + '，但算出 ' + actual.scale + '（禁止隱式轉換）',
+      ),
     );
   }
 }
@@ -585,7 +736,7 @@ function checkTransform(tr: TransformDecl, ctx: TypeCtx, seen: Set<string>): voi
       checkEnumEmitExpr(em.expr, target, env, em.field, unit, diags);
     } else {
       const actual = infer(em.expr, env, unit, diags);
-      if (actual) checkEmitType(actual, target, em.span, em.field, unit, diags);
+      if (actual) checkEmitExpr(em.expr, actual, target, em.span, em.field, unit, diags);
     }
   }
   for (const o of tr.outputs) {
@@ -618,6 +769,15 @@ function checkFlow(flow: FlowDecl, seen: Set<string>, knownRules: Set<string>, d
   const states = dupCheck(flow.states, '狀態');
   const effects = dupCheck(flow.effects, '副作用');
   const gates = dupCheck(flow.gates, '閘門');
+  const budgets = new Map<string, number>();
+  for (const b of flow.budgets) {
+    if (!IDENT.test(b.name)) diags.push(diag('E_BAD_IDENTIFIER', unit, b.span, 'budget 名稱 ' + b.name + ' 不合法（小寫英數底線）'));
+    if (budgets.has(b.name)) diags.push(diag('E_DUPLICATE', unit, b.span, '重複的 budget ' + b.name));
+    if (!Number.isInteger(b.limit) || b.limit < 1) {
+      diags.push(diag('E_BAD_MAX_LOOPS', unit, b.span, 'budget ' + b.name + ' 的上限必須是 >= 1 的整數'));
+    }
+    budgets.set(b.name, b.limit);
+  }
   if (flow.states.length === 0) diags.push(diag('E_SYNTAX', unit, flow.span, 'states 不可為空'));
 
   if (flow.start !== '' && !states.has(flow.start)) {
@@ -650,11 +810,20 @@ function checkFlow(flow: FlowDecl, seen: Set<string>, knownRules: Set<string>, d
     for (const g of edge.passes) {
       if (!gates.has(g)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'passes 的閘門 ' + g + ' 沒有在本 flow 的 (gates ...) 宣告', '在 flow 加上 (gates ... ' + g + ')'));
     }
+    for (const g of edge.clearsGates) {
+      if (!gates.has(g)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'clears_gates 的閘門 ' + g + ' 沒有在本 flow 的 (gates ...) 宣告', '在 flow 加上 (gates ... ' + g + ')'));
+    }
+    for (const rn of edge.clearsRules) {
+      if (!knownRules.has(rn)) diags.push(diag('E_UNKNOWN_RULE', unit, edge.span, 'clears_rules 指定的規則 ' + rn + ' 不存在於此檔案', '先在同檔案宣告 (rule ' + rn + ' ...) 或 (transform ' + rn + ' ...)'));
+    }
     for (const ef of edge.effects) {
       if (!effects.has(ef)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'effects 的副作用 ' + ef + ' 沒有在本 flow 的 (effects ...) 宣告', '在 flow 加上 (effects ... ' + ef + ')'));
     }
     for (const rn of edge.requiresRules) {
       if (!knownRules.has(rn)) diags.push(diag('E_UNKNOWN_RULE', unit, edge.span, 'requires_rule 指定的規則 ' + rn + ' 不存在於此檔案', '先在同檔案宣告 (rule ' + rn + ' ...) 或 (transform ' + rn + ' ...)'));
+    }
+    for (const b of edge.usesBudgets) {
+      if (!budgets.has(b)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'uses_budget 的預算 ' + b + ' 沒有在本 flow 的 (budget ' + b + ' N) 宣告', '在 flow 加上 (budget ' + b + ' <次數>)'));
     }
     if (edge.maxLoops !== null && (!Number.isInteger(edge.maxLoops) || edge.maxLoops < 1)) {
       diags.push(diag('E_BAD_MAX_LOOPS', unit, edge.span, 'max_loops 必須是 >= 1 的整數'));

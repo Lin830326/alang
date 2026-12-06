@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -20,6 +21,12 @@ func explainFormatType(ty RType) string {
 			return "整數"
 		}
 		return fmt.Sprintf("整數 (%d ~ %d)", ty.Min, ty.Max)
+	case TyDecimal:
+		div := float64(pow10(ty.Scale))
+		return fmt.Sprintf("定點數 (%s ~ %s，小數 %d 位)",
+			strconv.FormatFloat(float64(ty.Min)/div, 'f', -1, 64),
+			strconv.FormatFloat(float64(ty.Max)/div, 'f', -1, 64),
+			ty.Scale)
 	case TyStr:
 		return fmt.Sprintf("字串（長度 %d ~ %d）", ty.Min, ty.Max)
 	case TyBool:
@@ -34,6 +41,8 @@ func explainFormatType(ty RType) string {
 		return prefix + "列舉（" + strings.Join(ty.Values, " / ") + "）"
 	case TyStrLit:
 		return "字串 " + jsonQ(ty.Lit)
+	case TyDecLit:
+		return "小數 " + ty.Lit
 	}
 	return string(ty.Kind)
 }
@@ -51,6 +60,8 @@ func explainFormatExpr(e *Expr, wrapComplex bool) string {
 	switch e.Kind {
 	case ExprInt:
 		return fmt.Sprintf("%d", e.Int)
+	case ExprDec:
+		return e.Str
 	case ExprStr:
 		return jsonQ(e.Str)
 	case ExprBool:
@@ -300,9 +311,22 @@ func explainFlowSection(flow FlowDecl, out *[]string) {
 		return strings.Join(parts, ", ")
 	}
 	for _, e := range flow.Edges {
-		maxL := "—"
+		var maxParts []string
 		if e.MaxLoops != nil {
-			maxL = fmt.Sprintf("%d 次", *e.MaxLoops)
+			maxParts = append(maxParts, fmt.Sprintf("%d 次", *e.MaxLoops))
+		}
+		if len(e.UsesBudgets) > 0 {
+			maxParts = append(maxParts, "預算 "+fmtCellList(e.UsesBudgets))
+		}
+		if len(e.ClearsGates) > 0 {
+			maxParts = append(maxParts, "清除閘門 "+fmtCellList(e.ClearsGates))
+		}
+		if len(e.ClearsRules) > 0 {
+			maxParts = append(maxParts, "清除規則 "+fmtCellList(e.ClearsRules))
+		}
+		maxL := "—"
+		if len(maxParts) > 0 {
+			maxL = strings.Join(maxParts, "；")
 		}
 		*out = append(*out, fmt.Sprintf("| `%s` | `%s` | `%s` | %s | %s | %s | %s |",
 			explainEscCell(e.From), explainEscCell(e.Action), explainEscCell(e.To),
@@ -357,6 +381,8 @@ func EmitExplain(res CompileResult, sourceName string) string {
 				switch s.Kind {
 				case TyInt:
 					desc = explainFormatType(RType{Kind: TyInt, Min: s.Min, Max: s.Max})
+				case TyDecimal:
+					desc = fmt.Sprintf("定點數 (%s ~ %s，小數 %d 位)", s.MinRaw, s.MaxRaw, s.Scale)
 				case TyStr:
 					desc = explainFormatType(RType{Kind: TyStr, Min: s.Min, Max: s.Max})
 				case TyBool:

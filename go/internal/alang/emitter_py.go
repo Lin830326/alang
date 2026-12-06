@@ -13,6 +13,15 @@ func pyExpr(e *Expr) string {
 			return fmt.Sprintf("(%d)", e.Int)
 		}
 		return strconv.FormatInt(e.Int, 10)
+	case ExprDec:
+		v := int64(0)
+		if e.Ty != nil && e.Ty.Kind == TyDecimal {
+			v = e.Ty.Min
+		}
+		if v < 0 {
+			return fmt.Sprintf("(%d)", v)
+		}
+		return strconv.FormatInt(v, 10)
 	case ExprStr:
 		return jsonQ(e.Str)
 	case ExprBool:
@@ -21,6 +30,9 @@ func pyExpr(e *Expr) string {
 		}
 		return "False"
 	case ExprVar:
+		if e.Ty != nil && e.Ty.Kind == TyDecimal {
+			return "_dec_" + e.Name
+		}
 		return "_in_" + e.Name
 	case ExprCall:
 		a := make([]string, len(e.Args))
@@ -80,6 +92,8 @@ func pyType(ty RType) string {
 	switch ty.Kind {
 	case TyInt:
 		return "int"
+	case TyDecimal, TyDecLit:
+		return "float"
 	case TyBool:
 		return "bool"
 	default:
@@ -87,7 +101,7 @@ func pyType(ty RType) string {
 	}
 }
 
-func pyTypeChecks(varExpr, name string, ty RType, errPrefix string) []string {
+func pyTypeChecks(varExpr, name string, ty RType, errPrefix string, captureDec bool) []string {
 	push := func(r string) string { return "errors.append(" + jsonQ(errPrefix+name+":"+r) + ")" }
 	switch ty.Kind {
 	case TyInt:
@@ -97,6 +111,22 @@ func pyTypeChecks(varExpr, name string, ty RType, errPrefix string) []string {
 			fmt.Sprintf("elif %s < %d or %s > %d:", varExpr, ty.Min, varExpr, ty.Max),
 			"    " + push("out_of_range"),
 		}
+	case TyDecimal:
+		okVar, valVar := "_ok_"+name, "_val_"+name
+		if errPrefix != "" {
+			okVar, valVar = "_out_ok_"+name, "_out_val_"+name
+		}
+		lines := []string{
+			fmt.Sprintf("%s, %s = _to_decimal(%s, %d)", okVar, valVar, varExpr, ty.Scale),
+			"if not " + okVar + ":",
+			fmt.Sprintf("    errors.append(%s + str(%s))", jsonQ(errPrefix+name+":"), valVar),
+			fmt.Sprintf("elif int(%s) < %d or int(%s) > %d:", valVar, ty.Min, valVar, ty.Max),
+			"    " + push("out_of_range"),
+		}
+		if captureDec {
+			lines = append(lines, "else:", fmt.Sprintf("    _dec_%s = int(%s)", name, valVar))
+		}
+		return lines
 	case TyStr:
 		return []string{
 			"if type(" + varExpr + ") is not str:",
@@ -149,6 +179,7 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 		"from __future__ import annotations",
 		"",
 		"import datetime",
+		"import math",
 		"import re",
 		"from dataclasses import dataclass, field",
 		"from typing import Any",
@@ -166,10 +197,28 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 		"",
 		"def _date_diff(a: str, b: str) -> int:",
 		"    return (datetime.date.fromisoformat(a) - datetime.date.fromisoformat(b)).days",
+	}
+	if usesDecimalAst(ast) {
+		out = append(out,
+			"",
+			"def _to_decimal(value: Any, scale: int) -> tuple[bool, int | str]:",
+			"    if type(value) is bool or type(value) not in (int, float) or not math.isfinite(value):",
+			`        return (False, "not_number")`,
+			"    raw = value * (10 ** scale)",
+			"    rounded = round(raw)",
+			"    if not math.isfinite(raw) or abs(raw - rounded) > 1e-4:",
+			`        return (False, "bad_precision")`,
+			"    return (True, int(rounded))",
+			"",
+			"def _from_decimal(scaled: int, scale: int) -> float:",
+			"    return round(scaled) / (10 ** scale)",
+		)
+	}
+	out = append(out,
 		"",
 		"def _get(data: Any, name: str) -> Any:",
 		"    return data.get(name) if isinstance(data, dict) else getattr(data, name, None)",
-	}
+	)
 
 	for _, rule := range ast.Rules {
 		P := pascal(rule.Name)
@@ -180,7 +229,12 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 			out = append(out, "    _in_"+f.Name+" = _get(data, "+jsonQ(f.Name)+")")
 		}
 		for _, f := range rule.Resolved {
-			for _, l := range pyTypeChecks("_in_"+f.Name, f.Name, f.Ty, "") {
+			if f.Ty.Kind == TyDecimal {
+				out = append(out, "    _dec_"+f.Name+" = 0")
+			}
+		}
+		for _, f := range rule.Resolved {
+			for _, l := range pyTypeChecks("_in_"+f.Name, f.Name, f.Ty, "", true) {
 				out = append(out, "    "+l)
 			}
 		}
@@ -201,7 +255,12 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 			out = append(out, "    _in_"+f.Name+" = _get(data, "+jsonQ(f.Name)+")")
 		}
 		for _, f := range tr.ResolvedInputs {
-			for _, l := range pyTypeChecks("_in_"+f.Name, f.Name, f.Ty, "") {
+			if f.Ty.Kind == TyDecimal {
+				out = append(out, "    _dec_"+f.Name+" = 0")
+			}
+		}
+		for _, f := range tr.ResolvedInputs {
+			for _, l := range pyTypeChecks("_in_"+f.Name, f.Name, f.Ty, "", true) {
 				out = append(out, "    "+l)
 			}
 		}
@@ -209,13 +268,21 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 		for _, req := range tr.Requires {
 			out = append(out, "    if not "+pyExpr(req.Expr)+":", "        errors.append("+jsonQ(req.Code)+")")
 		}
+		outTypes := map[string]RType{}
+		for _, f := range tr.ResolvedOutputs {
+			outTypes[f.Name] = f.Ty
+		}
 		out = append(out, "    if errors:", `        return {"ok": False, "errors": errors}`, "    value: dict[str, Any] = {")
 		for _, em := range tr.Emits {
-			out = append(out, "        "+jsonQ(em.Field)+": "+pyExpr(em.Expr)+",")
+			body := pyExpr(em.Expr)
+			if oTy, ok := outTypes[em.Field]; ok && oTy.Kind == TyDecimal {
+				body = fmt.Sprintf("_from_decimal(%s, %d)", body, oTy.Scale)
+			}
+			out = append(out, "        "+jsonQ(em.Field)+": "+body+",")
 		}
 		out = append(out, "    }")
 		for _, f := range tr.ResolvedOutputs {
-			for _, l := range pyTypeChecks("value["+jsonQ(f.Name)+"]", f.Name, f.Ty, "output:") {
+			for _, l := range pyTypeChecks("value["+jsonQ(f.Name)+"]", f.Name, f.Ty, "output:", false) {
 				out = append(out, "    "+l)
 			}
 		}
@@ -258,28 +325,27 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 			"    loop_counts: dict[str, int] = field(default_factory=dict)",
 			"    history: list[dict[str, Any]] = field(default_factory=list)", "",
 			"_"+U+"_EDGES: list[dict[str, Any]] = [")
+		nonNil := func(s []string) []string {
+			if s == nil {
+				return []string{}
+			}
+			return s
+		}
 		for _, e := range flow.Edges {
-			passes := e.Passes
-			if passes == nil {
-				passes = []string{}
-			}
-			effects := e.Effects
-			if effects == nil {
-				effects = []string{}
-			}
-			reqs := e.RequiresRules
-			if reqs == nil {
-				reqs = []string{}
-			}
 			head := jsonQ(map[string]any{
 				"from": e.From, "to": e.To, "action": e.Action,
-				"passes": passes, "effects": effects, "requires_rules": reqs,
+				"passes": nonNil(e.Passes), "clears_gates": nonNil(e.ClearsGates), "clears_rules": nonNil(e.ClearsRules),
+				"effects": nonNil(e.Effects), "requires_rules": nonNil(e.RequiresRules), "uses_budgets": nonNil(e.UsesBudgets),
 			})
 			maxStr := "None"
 			if e.MaxLoops != nil {
 				maxStr = strconv.FormatInt(*e.MaxLoops, 10)
 			}
 			out = append(out, "    "+head[:len(head)-1]+`, "max_loops": `+maxStr+"},")
+		}
+		budgetLimits := map[string]int64{}
+		for _, b := range flow.Budgets {
+			budgetLimits[b.Name] = b.Limit
 		}
 		gatesByEff := map[string][]string{}
 		for _, rg := range flow.RequireGates {
@@ -290,6 +356,7 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 			rulesByEff[rr.Effect] = append(rulesByEff[rr.Effect], rr.Rule)
 		}
 		out = append(out, "]",
+			"_"+U+"_BUDGETS: dict[str, int] = "+jsonQ(budgetLimits),
 			"_"+U+"_EFFECT_GATES: dict[str, list[str]] = "+jsonQ(gatesByEff),
 			"_"+U+"_EFFECT_RULES: dict[str, list[str]] = "+jsonQ(rulesByEff),
 			"_"+U+"_RULE_CHECKERS: dict[str, Any] = {")
@@ -309,6 +376,9 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 			"    used = ctx.loop_counts.get(key, 0)",
 			`    if edge["max_loops"] is not None and used >= edge["max_loops"]:`,
 			`        return {"ok": False, "error": "loop_limit_exceeded"}`,
+			`    for b in edge["uses_budgets"]:`,
+			`        if ctx.loop_counts.get(f"budget:{b}", 0) >= _`+U+`_BUDGETS.get(b, 0):`,
+			`            return {"ok": False, "error": "loop_limit_exceeded"}`,
 			`    for rn in edge["requires_rules"]:`,
 			"        fn = _"+U+"_RULE_CHECKERS.get(rn)",
 			"        raw = rule_inputs.get(rn) if isinstance(rule_inputs, dict) else None",
@@ -317,8 +387,10 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 			"        res = fn(raw)",
 			`        if not res.get("ok"):`,
 			`            return {"ok": False, "error": f"rule_failed:{rn}", "rule_errors": res.get("errors", [])}`,
-			`    gates = list(dict.fromkeys([*ctx.passed_gates, *edge["passes"]]))`,
-			`    rules = list(dict.fromkeys([*ctx.passed_rules, *edge["requires_rules"]]))`,
+			`    cleared_gates = set(edge["clears_gates"])`,
+			`    cleared_rules = set(edge["clears_rules"])`,
+			`    gates = list(dict.fromkeys([*[g for g in ctx.passed_gates if g not in cleared_gates], *edge["passes"]]))`,
+			`    rules = list(dict.fromkeys([*[r for r in ctx.passed_rules if r not in cleared_rules], *edge["requires_rules"]]))`,
 			`    for effect in edge["effects"]:`,
 			`        for gate in _`+U+`_EFFECT_GATES.get(effect, []):`,
 			"            if gate not in gates:",
@@ -326,11 +398,14 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 			`        for rn in _`+U+`_EFFECT_RULES.get(effect, []):`,
 			"            if rn not in rules:",
 			`                return {"ok": False, "error": f"rule_missing:{rn}"}`,
+			`    next_loops = {**ctx.loop_counts, key: used + 1}`,
+			`    for b in edge["uses_budgets"]:`,
+			`        next_loops[f"budget:{b}"] = ctx.loop_counts.get(f"budget:{b}", 0) + 1`,
 			"    new_ctx = "+P+"Context(",
 			`        state=edge["to"],`,
 			"        passed_gates=gates,",
 			"        passed_rules=rules,",
-			"        loop_counts={**ctx.loop_counts, key: used + 1},",
+			"        loop_counts=next_loops,",
 			`        history=[*ctx.history, {"from": edge["from"], "to": edge["to"], "action": edge["action"], "effects": list(edge["effects"])}],`,
 			"    )",
 			`    return {"ok": True, "ctx": new_ctx, "effects": list(edge["effects"])}`)

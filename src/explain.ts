@@ -16,6 +16,8 @@ function formatRType(ty: RType): string {
     case 'int':
       if (ty.min <= Number.MIN_SAFE_INTEGER / 2 && ty.max >= Number.MAX_SAFE_INTEGER / 2) return '整數';
       return '整數 (' + ty.min + ' ~ ' + ty.max + ')';
+    case 'decimal':
+      return '定點數 (' + ty.min / 10 ** ty.scale + ' ~ ' + ty.max / 10 ** ty.scale + '，小數 ' + ty.scale + ' 位)';
     case 'str':
       return '字串（長度 ' + ty.min + ' ~ ' + ty.max + '）';
     case 'bool':
@@ -26,6 +28,8 @@ function formatRType(ty: RType): string {
       return (ty.name ? ty.name + '：' : '') + '列舉（' + ty.values.join(' / ') + '）';
     case 'strlit':
       return '字串 ' + JSON.stringify(ty.value);
+    case 'declit':
+      return '小數 ' + ty.raw;
   }
 }
 
@@ -34,6 +38,8 @@ function formatExpr(e: Expr, wrapComplex = false): string {
   switch (e.kind) {
     case 'int':
       return String(e.value);
+    case 'dec':
+      return e.raw;
     case 'str':
       return JSON.stringify(e.value);
     case 'bool':
@@ -205,6 +211,9 @@ function emitFlowSection(flow: FlowDecl, out: string[]): void {
   out.push('- **終止狀態**：' + flow.ends.map((s) => '`' + s + '`').join('、'));
   out.push('- **宣告副作用**：' + (flow.effects.length > 0 ? flow.effects.map((e) => '`' + e + '`').join('、') : '（無）'));
   out.push('- **人工／安全閘門**：' + (flow.gates.length > 0 ? flow.gates.map((g) => '`' + g + '`').join('、') : '（無）'));
+  if (flow.budgets.length > 0) {
+    out.push('- **共享迴圈預算**：' + flow.budgets.map((b) => '`' + b.name + '`（最多 ' + b.limit + ' 次）').join('、'));
+  }
   out.push('');
 
   out.push('**安全鐵律（靜態圖論證明）**');
@@ -241,7 +250,12 @@ function emitFlowSection(flow: FlowDecl, out: string[]): void {
     const rules = e.requiresRules.length > 0 ? e.requiresRules.map((r) => '`' + escCell(r) + '`').join(', ') : '—';
     const passes = e.passes.length > 0 ? e.passes.map((g) => '`' + escCell(g) + '`').join(', ') : '—';
     const effects = e.effects.length > 0 ? e.effects.map((x) => '`' + escCell(x) + '`').join(', ') : '—';
-    const maxL = e.maxLoops !== null ? String(e.maxLoops) + ' 次' : '—';
+    const maxParts: string[] = [];
+    if (e.maxLoops !== null) maxParts.push(String(e.maxLoops) + ' 次');
+    if (e.usesBudgets.length > 0) maxParts.push('預算 ' + e.usesBudgets.map((b) => '`' + escCell(b) + '`').join(', '));
+    if (e.clearsGates.length > 0) maxParts.push('清除閘門 ' + e.clearsGates.map((g) => '`' + escCell(g) + '`').join(', '));
+    if (e.clearsRules.length > 0) maxParts.push('清除規則 ' + e.clearsRules.map((r) => '`' + escCell(r) + '`').join(', '));
+    const maxL = maxParts.length > 0 ? maxParts.join('；') : '—';
     out.push(
       '| `' +
         escCell(e.from) +
@@ -308,6 +322,9 @@ export function emitExplain(res: CompileResult, sourceName: string): string {
         switch (s.kind) {
           case 'int':
             desc = formatRType({ kind: 'int', min: s.min, max: s.max });
+            break;
+          case 'decimal':
+            desc = '定點數 (' + s.minRaw + ' ~ ' + s.maxRaw + '，小數 ' + s.scale + ' 位)';
             break;
           case 'str':
             desc = formatRType({ kind: 'str', min: s.min, max: s.max });

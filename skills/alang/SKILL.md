@@ -9,22 +9,22 @@ description: 使用 A-Lang 撰寫並以 Z3 形式化驗證「資料檢核（rule
 
 ## 1. 四大鐵則（絕不妥協）
 
-1. **AI 解譯最快**：只有 S-expression 括號、原子、`"字串"`、整數；無小數、無語法糖。
-2. **禁止隱式轉換**：`int`、`str`、`bool`、`date`、`enum` 互不相通；`int` / `str` 必寫範圍。
+1. **AI 解譯最快**：只有 S-expression 括號、原子、`"字串"`、整數與宣告好位數的定點小數 `(decimal min max scale)`；無語法糖。
+2. **禁止隱式轉換**：`int`、`decimal`（不同 `scale` 亦同）、`str`、`bool`、`date`、`enum` 互不相通；`int` / `str` / `decimal` 必寫範圍。
 3. **禁止巨集與全域狀態**：拒絕 `defmacro`、quote（`'` `` ` `` `,`）與 `var` / `set!` / `global`。
-4. **強局部隔離**：`rule`/`transform` 只能讀取自己 `(inputs ...)`；`flow` 的狀態、閘門與副作用須在自己區塊內宣告。
+4. **強局部隔離**：`rule`/`transform` 只能讀取自己 `(inputs ...)`；`flow` 的狀態、閘門、預算與副作用須在自己區塊內宣告。
 
 ## 2. 語法速查
 
 - **頂層形式**：`(module "名")`、`(type 名 型別)`、`(rule ...)`、`(transform ...)`、`(flow ...)`。
-- **型別**：`(int 最小 最大)`、`(str 最小長 最大長)`、`bool`、`date`（`YYYY-MM-DD`）、`(enum "a" "b")`。
+- **型別**：`(int 最小 最大)`、`(decimal 最小 最大 小數位數)`（`scale` 為 `1..6`）、`(str 最小長 最大長)`、`bool`、`date`（`YYYY-MM-DD`）、`(enum "a" "b")`。
 - **運算子**：`= != < <= > >= + - len trim upper lower if and or not implies (date "YYYY-MM-DD") date_diff in min max abs`。
-  - `+/-` 嚴格二元；`and/or` 支援 2+ 參數；`(implies <前提> <結論>)`。
-  - `(date_diff d1 d2)` 回傳兩日期相減天數整數；`(in x v1 v2 ...)` 檢查多值集合（支援 `enum`）；`(min a b)` / `(max a b)` / `(abs a)` 為純 `int` 運算（皆可由 Z3 證明）。
+  - `+/-` 嚴格二元（支援 `int` 與同 `scale` `decimal`）；`and/or` 支援 2+ 參數；`(implies <前提> <結論>)`。
+  - `(date_diff d1 d2)` 回傳兩日期相減天數整數；`(in x v1 v2 ...)` 檢查多值集合（支援 `enum`/`decimal`）；`(min a b)` / `(max a b)` / `(abs a)` 支援 `int` 與同 `scale` `decimal`（皆可由 Z3 證明）。
   - `(trim s)` 可能將純空白縮短至 0，輸出建議寫 `(str 0 ...)`；`transform` 的 `(emit enum欄位 (if ... "a" "b"))` 支援巢狀分支並靜態檢查列舉成員。
 - **`transform`**：`(transform 名 (inputs ...) (outputs ...) (require <bool> "錯誤碼")* (emit 欄位 運算式)+)`。
-- **`flow`**：`(states ...)`、`(start ...)`、`(ends ...)`、`(effects ...)`、`(gates ...)`、`(require_gate <effect> <gate>)`、`(require_rule <effect> <rule>)`、`(edge 來源 目標 (action "名") (passes ...)? (requires_rule ...)? (effects ...)? (max_loops N)?)`。
-  - `(max_loops N)` 為單邊獨立計數；失敗／駁回分支直接寫一般 `edge`。
+- **`flow`**：`(states ...)`、`(start ...)`、`(ends ...)`、`(effects ...)`、`(gates ...)`、`(budget <名> N)*`、`(require_gate <effect> <gate>)`、`(require_rule <effect> <rule>)`、`(edge 來源 目標 (action "名") (passes ...)? (clears_gates ...)? (clears_rules ...)? (requires_rule ...)? (effects ...)? (uses_budget ...)? (max_loops N)?)`。
+  - `(max_loops N)` 為單邊獨立計數；`(budget <名> N)` + `(uses_budget <名>)` 可讓多條退回邊共用迴圈預算；`(clears_gates ...)` / `(clears_rules ...)` 在退回重審時清除舊憑證並由圖論驗證不會繞過重檢。
 
 ## 3. 自動化閉環指令
 

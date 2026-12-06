@@ -82,7 +82,7 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 		color[s] = 1
 		stack = append(stack, s)
 		for _, e := range out[s] {
-			if e.MaxLoops != nil {
+			if e.MaxLoops != nil || len(e.UsesBudgets) > 0 {
 				continue
 			}
 			c := color[e.To]
@@ -95,7 +95,7 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 				if !seenCycles[key] {
 					seenCycles[key] = true
 					*diags = append(*diags, makeDiag("E_UNBOUNDED_LOOP", unit, e.Span,
-						"存在沒有上限的循環："+strings.Join(cyc, " -> "), "在循環中至少一條邊加上 (max_loops N)", "error", map[string]any{"cycle": cyc}))
+						"存在沒有上限的循環："+strings.Join(cyc, " -> "), "在循環中至少一條邊加上 (max_loops N) 或 (uses_budget 名稱)", "error", map[string]any{"cycle": cyc}))
 				}
 			} else if c == 0 {
 				dfs(e.To)
@@ -110,11 +110,11 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 		}
 	}
 
-	// 4. 閘門與規則繞過
-	findBypass := func(effect string, satisfied func(EdgeDecl) bool) ([]string, *EdgeDecl) {
-		parent := map[string]string{flow.Start: ""}
-		visited := map[string]bool{flow.Start: true}
-		q := []string{flow.Start}
+	// 4. 閘門與規則繞過（含清除後路徑）
+	findBypassFrom := func(startState, effect string, satisfied func(EdgeDecl) bool) ([]string, *EdgeDecl) {
+		parent := map[string]string{startState: ""}
+		visited := map[string]bool{startState: true}
+		q := []string{startState}
 		pathTo := func(s string) []string {
 			var p []string
 			for cur := s; cur != ""; cur = parent[cur] {
@@ -145,7 +145,26 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 	}
 
 	for _, rg := range flow.RequireGates {
-		if path, edge := findBypass(rg.Effect, func(e EdgeDecl) bool { return slices.Contains(e.Passes, rg.Gate) }); edge != nil {
+		path, edge := findBypassFrom(flow.Start, rg.Effect, func(e EdgeDecl) bool { return slices.Contains(e.Passes, rg.Gate) })
+		if edge == nil {
+			for i := range flow.Edges {
+				ce := flow.Edges[i]
+				if !reach[ce.From] || !slices.Contains(ce.ClearsGates, rg.Gate) {
+					continue
+				}
+				if slices.Contains(ce.Effects, rg.Effect) && !slices.Contains(ce.Passes, rg.Gate) {
+					path = []string{ce.From, ce.To}
+					edge = &ce
+					break
+				}
+				if subPath, subEdge := findBypassFrom(ce.To, rg.Effect, func(e EdgeDecl) bool { return slices.Contains(e.Passes, rg.Gate) }); subEdge != nil {
+					path = append([]string{ce.From}, subPath...)
+					edge = subEdge
+					break
+				}
+			}
+		}
+		if edge != nil {
 			*diags = append(*diags, makeDiag("E_GATE_BYPASS", unit, edge.Span,
 				"副作用 "+rg.Effect+" 可以不經過閘門 "+rg.Gate+" 就被觸發："+strings.Join(path, " -> "),
 				"讓通往這個副作用的所有路徑都經過帶有 (passes "+rg.Gate+") 的 edge", "error",
@@ -153,7 +172,26 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 		}
 	}
 	for _, rr := range flow.RequireRules {
-		if path, edge := findBypass(rr.Effect, func(e EdgeDecl) bool { return slices.Contains(e.RequiresRules, rr.Rule) }); edge != nil {
+		path, edge := findBypassFrom(flow.Start, rr.Effect, func(e EdgeDecl) bool { return slices.Contains(e.RequiresRules, rr.Rule) })
+		if edge == nil {
+			for i := range flow.Edges {
+				ce := flow.Edges[i]
+				if !reach[ce.From] || !slices.Contains(ce.ClearsRules, rr.Rule) {
+					continue
+				}
+				if slices.Contains(ce.Effects, rr.Effect) && !slices.Contains(ce.RequiresRules, rr.Rule) {
+					path = []string{ce.From, ce.To}
+					edge = &ce
+					break
+				}
+				if subPath, subEdge := findBypassFrom(ce.To, rr.Effect, func(e EdgeDecl) bool { return slices.Contains(e.RequiresRules, rr.Rule) }); subEdge != nil {
+					path = append([]string{ce.From}, subPath...)
+					edge = subEdge
+					break
+				}
+			}
+		}
+		if edge != nil {
 			*diags = append(*diags, makeDiag("E_RULE_BYPASS", unit, edge.Span,
 				"副作用 "+rr.Effect+" 可以不經過規則 "+rr.Rule+" 檢核就被觸發："+strings.Join(path, " -> "),
 				"讓通往這個副作用的所有路徑都經過帶有 (requires_rule "+rr.Rule+") 的 edge", "error",

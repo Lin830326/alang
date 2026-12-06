@@ -114,13 +114,16 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 		}
 		if proof.Witness != nil {
 			for _, f := range u.inputs {
-				if f.Ty.Kind != TyInt && f.Ty.Kind != TyDate {
+				if f.Ty.Kind != TyInt && f.Ty.Kind != TyDecimal && f.Ty.Kind != TyDate {
 					continue
 				}
 				var badVal any = "2026-02-30"
 				errSuffix := "bad_date"
 				if f.Ty.Kind == TyInt {
 					badVal = f.Ty.Max + 1
+					errSuffix = "out_of_range"
+				} else if f.Ty.Kind == TyDecimal {
+					badVal = float64(f.Ty.Max+1) / float64(pow10(f.Ty.Scale))
 					errSuffix = "out_of_range"
 				}
 				expected := f.Name + ":" + errSuffix

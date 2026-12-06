@@ -85,7 +85,7 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
     color.set(s, 1);
     stack.push(s);
     for (const e of out.get(s) as EdgeDecl[]) {
-      if (e.maxLoops !== null) continue;
+      if (e.maxLoops !== null || e.usesBudgets.length > 0) continue;
       const c = color.get(e.to);
       if (c === 1) {
         const at = stack.indexOf(e.to);
@@ -99,7 +99,7 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
               unit,
               e.span,
               '存在沒有上限的循環：' + cycle.join(' -> '),
-              '在循環中至少一條邊加上 (max_loops N)',
+              '在循環中至少一條邊加上 (max_loops N) 或 (uses_budget 名稱)',
               'error',
               { cycle },
             ),
@@ -114,10 +114,10 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
   };
   for (const s of flow.states) if (color.get(s) === 0) dfs(s);
 
-  // 4. 閘門與規則安全性：禁走任何滿足條件的邊，看能不能觸發副作用
-  const findBypass = (effect: string, satisfied: (e: EdgeDecl) => boolean): { path: string[]; edge: EdgeDecl } | null => {
-    const parent = new Map<string, string | null>([[flow.start, null]]);
-    const q = [flow.start];
+  // 4. 閘門與規則安全性：從 start（以及所有清除該閘門/規則的邊之後）禁走任何滿足條件的邊，看能不能觸發副作用
+  const findBypassFrom = (startState: string, effect: string, satisfied: (e: EdgeDecl) => boolean): { path: string[]; edge: EdgeDecl } | null => {
+    const parent = new Map<string, string | null>([[startState, null]]);
+    const q = [startState];
     const pathTo = (s: string): string[] => {
       const path: string[] = [];
       let cur: string | null = s;
@@ -142,7 +142,21 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
   };
 
   for (const rg of flow.requireGates) {
-    const found = findBypass(rg.effect, (e) => e.passes.includes(rg.gate));
+    let found = findBypassFrom(flow.start, rg.effect, (e) => e.passes.includes(rg.gate));
+    if (!found) {
+      for (const ce of flow.edges) {
+        if (!reach.has(ce.from) || !ce.clearsGates.includes(rg.gate)) continue;
+        if (ce.effects.includes(rg.effect) && !ce.passes.includes(rg.gate)) {
+          found = { path: [ce.from, ce.to], edge: ce };
+          break;
+        }
+        const sub = findBypassFrom(ce.to, rg.effect, (e) => e.passes.includes(rg.gate));
+        if (sub) {
+          found = { path: [ce.from, ...sub.path], edge: sub.edge };
+          break;
+        }
+      }
+    }
     if (found) {
       diags.push(
         diag(
@@ -159,7 +173,21 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
   }
 
   for (const rr of flow.requireRules) {
-    const found = findBypass(rr.effect, (e) => e.requiresRules.includes(rr.rule));
+    let found = findBypassFrom(flow.start, rr.effect, (e) => e.requiresRules.includes(rr.rule));
+    if (!found) {
+      for (const ce of flow.edges) {
+        if (!reach.has(ce.from) || !ce.clearsRules.includes(rr.rule)) continue;
+        if (ce.effects.includes(rr.effect) && !ce.requiresRules.includes(rr.rule)) {
+          found = { path: [ce.from, ce.to], edge: ce };
+          break;
+        }
+        const sub = findBypassFrom(ce.to, rr.effect, (e) => e.requiresRules.includes(rr.rule));
+        if (sub) {
+          found = { path: [ce.from, ...sub.path], edge: sub.edge };
+          break;
+        }
+      }
+    }
     if (found) {
       diags.push(
         diag(
