@@ -5,7 +5,7 @@ description: 使用 A-Lang 撰寫並以 Z3 形式化驗證「資料檢核（rule
 
 # A-Lang（alang）AI 操作手冊
 
-當專案要新增或修改「業務檢核規則、ETL 資料轉換、人工核准與高風險副作用閘門」時，**不要直接手寫自由度過高的業務判斷程式碼**；請改寫 `.al` 規格檔，透過 `alang` 在毫秒內做數學與圖論驗證，再編譯成目標語言。
+當專案要新增或修改「業務檢核規則、ETL 資料轉換、人工核准與高風險副作用閘門」時，**不要直接手寫自由度過高的業務判斷程式碼**；請改寫 `.alang` 規格檔，透過 `alang` 在毫秒內做數學與圖論驗證，再編譯成目標語言。
 
 ## 1. 四大鐵則（絕不妥協）
 
@@ -42,5 +42,5 @@ alang build specs/ --out-dir app/generated --target py --z3 --strict
 alang build specs/ --out-dir internal/generated --target go --z3 --strict
 
 # 5. 產出給非工程師看的規格驗收說明書（含 Z3 實例對照表與 Mermaid 狀態圖）
-alang explain specs/foo.al --z3 --strict --out specs/foo.explain.md
+alang explain specs/foo.alang --z3 --strict --out specs/foo.explain.md
 ```

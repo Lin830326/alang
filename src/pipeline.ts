@@ -57,7 +57,7 @@ export function compile(source: string, opts: CompileOptions = {}): CompileResul
   const warnings = diagnostics.filter((d) => d.severity === 'warning').length;
   const ok = !hasError(diagnostics) && !(opts.strict === true && warnings > 0);
   const target: TargetLang = opts.target ?? 'ts';
-  const sourceName = opts.sourceName ?? 'input.al';
+  const sourceName = opts.sourceName ?? 'input.alang';
   const code = ok && opts.emit ? (target === 'py' ? emitPython(ast, sourceName) : emitTypeScript(ast, sourceName)) : null;
   const ts = target === 'ts' ? code : null;
   const testsTs = ok && opts.emitTests && target === 'ts' ? emitTests(ast, proofs, opts.testImportPath ?? './out.ts') : null;

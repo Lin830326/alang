@@ -92,11 +92,11 @@
 ## 6. 閉環工作流
 
 ```text
-1. 寫 .al            2. node src/cli.ts check 檔案_or_資料夾 --z3 --strict
+1. 寫 .alang         2. node src/cli.ts check 檔案_or_資料夾 --z3 --strict
 3. ok:false → 讀 diagnostics[].fix_hint 與 counterexample → 修改 → 回到 2
 4. ok:true  →
    TS:     alang build 檔案_or_資料夾 --out-dir dist --target ts --z3 --strict --emit-tests-dir dist
    Python: alang build 檔案_or_資料夾 --out-dir dist_py --target py --z3 --strict
    Go:     alang build 檔案_or_資料夾 --out-dir internal/gen --target go --z3 --strict
-   驗收單: alang explain 檔案.al --z3 --strict --out 檔案.explain.md
+   驗收單: alang explain 檔案.alang --z3 --strict --out 檔案.explain.md
 ```

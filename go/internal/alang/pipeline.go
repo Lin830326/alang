@@ -90,7 +90,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 	}
 	sourceName := opts.SourceName
 	if sourceName == "" {
-		sourceName = "input.al"
+		sourceName = "input.alang"
 	}
 	var code, testsTs string
 	if ok && opts.Emit {

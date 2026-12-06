@@ -1,6 +1,6 @@
 # 跨專案整合指南（將 A-Lang 推上獨立 GitHub 並接入任意專案）
 
-這份工具完全不綁定特定業務領域，只要三步就能讓 `akashic-works`、`akashic-aps` 或任何新專案共用同一套 `.al` 規格語言。
+這份工具完全不綁定特定業務領域，只要三步就能讓 `akashic-works`、`akashic-aps` 或任何新專案共用同一套 `.alang` 規格語言。
 
 ---
 
@@ -23,7 +23,7 @@ git push -u origin main
 
 ### 方式 A：直接用單一執行檔 `alang.exe`（最快）或掛載原始碼
 - 本機編好的 `alang.exe` 只有 **3.60 MB**、免裝 Node 即可在任何資料夾直接執行（也可在目標專案用 `node tools/alang/src/cli.ts`）。
-- 把業務規格統一放進目標專案的 `specs/*.al`。
+- 把業務規格統一放進目標專案的 `specs/*.alang`。
 - 一鍵驗證與編譯：
   - **TypeScript 專案**：
     ```bash
@@ -43,7 +43,7 @@ git push -u origin main
 2. 在目標專案的 `AGENTS.md` 加上一段：
    ```markdown
    ## 業務規則、資料轉換與審批流程（A-Lang）
-   - 修改 `specs/*.al` 後必須執行 `node tools/alang/src/cli.ts check specs --z3 --strict` 直到 `ok: true`。
+   - 修改 `specs/*.alang` 後必須執行 `node tools/alang/src/cli.ts check specs --z3 --strict` 直到 `ok: true`。
    - `src/specs_generated/` 由 `alang build` 自動產生，禁止人工或 AI 手改。
    ```
 

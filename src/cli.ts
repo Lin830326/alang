@@ -2,8 +2,8 @@
  * alang CLI（支援單檔與整個資料夾批次檢查／編譯，輸出一律為結構化 JSON）：
  *   alang check  <file_or_dir> [--z3] [--strict]
  *   alang build  <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]
- *   alang smt    <file.al>
- *   alang mermaid <file.al>
+ *   alang smt    <file.alang>
+ *   alang mermaid <file.alang>
  */
 
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -21,9 +21,9 @@ function usage(): never {
     '用法：\n' +
       '  alang check   <file_or_dir> [--z3] [--strict]\n' +
       '  alang build   <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]\n' +
-      '  alang explain <file.al> [--z3] [--strict] [--out <file.md>]\n' +
-      '  alang smt     <file.al>\n' +
-      '  alang mermaid <file.al>\n' +
+      '  alang explain <file.alang> [--z3] [--strict] [--out <file.md>]\n' +
+      '  alang smt     <file.alang>\n' +
+      '  alang mermaid <file.alang>\n' +
       '  alang version',
   );
   process.exit(2);
@@ -45,7 +45,7 @@ function collectAlFiles(targetPath: string): { isDir: boolean; files: string[] }
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && entry.name.endsWith('.al')) files.push(full);
+      else if (entry.isFile() && /\.(alang|al)$/.test(entry.name)) files.push(full);
     }
   };
   walk(targetPath);
@@ -150,8 +150,8 @@ switch (cmd) {
       const file = collected.files[0] as string;
       if (!outFile && !outDir) usage();
       const ext = target === 'py' ? '.py' : '.ts';
-      const dest = outFile ?? join(outDir as string, basename(file).replace(/\.al$/, ext));
-      const destTest = emitTestsFile ?? (emitTestsDir ? join(emitTestsDir, basename(file).replace(/\.al$/, '.test.ts')) : undefined);
+      const dest = outFile ?? join(outDir as string, basename(file).replace(/\.(alang|al)$/, ext));
+      const destTest = emitTestsFile ?? (emitTestsDir ? join(emitTestsDir, basename(file).replace(/\.(alang|al)$/, '.test.ts')) : undefined);
       const result = compile(readFileSync(file, 'utf8'), {
         z3,
         strict,
@@ -180,8 +180,8 @@ switch (cmd) {
     const ext = target === 'py' ? '.py' : '.ts';
     const results = collected.files.map((file) => {
       const relPath = relative(targetPath, file);
-      const dest = join(outDir, relPath.replace(/\.al$/, ext));
-      const destTest = emitTestsDir ? join(emitTestsDir, relPath.replace(/\.al$/, '.test.ts')) : undefined;
+      const dest = join(outDir, relPath.replace(/\.(alang|al)$/, ext));
+      const destTest = emitTestsDir ? join(emitTestsDir, relPath.replace(/\.(alang|al)$/, '.test.ts')) : undefined;
       const result = compile(readFileSync(file, 'utf8'), {
         z3,
         strict,

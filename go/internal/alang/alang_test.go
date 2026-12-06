@@ -40,13 +40,13 @@ func diagCodes(r CompileResult) []string {
 
 func TestGoodExamplesAndBench(t *testing.T) {
 	for _, rel := range []string{
-		"examples/outsourcing_rules.al",
-		"examples/defects_ai_flow.al",
-		"examples/outsourcing_etl.al",
-		"examples/quote_dual_approval.al",
-		"bench/shopfloor_alert.al",
-		"bench/quote_escalation.al",
-		"bench/erp_writeback.al",
+		"examples/outsourcing_rules.alang",
+		"examples/defects_ai_flow.alang",
+		"examples/outsourcing_etl.alang",
+		"examples/quote_dual_approval.alang",
+		"bench/shopfloor_alert.alang",
+		"bench/quote_escalation.alang",
+		"bench/erp_writeback.alang",
 	} {
 		t.Run(rel, func(t *testing.T) {
 			r := Compile(readRel(t, rel), CompileOptions{Z3: true, Strict: true, SourceName: filepath.Base(rel)})
@@ -59,7 +59,7 @@ func TestGoodExamplesAndBench(t *testing.T) {
 
 func TestBadExamples(t *testing.T) {
 	t.Run("bad_implicit_cast", func(t *testing.T) {
-		r := Compile(readRel(t, "examples/bad_implicit_cast.al"), CompileOptions{})
+		r := Compile(readRel(t, "examples/bad_implicit_cast.alang"), CompileOptions{})
 		if r.Ok {
 			t.Fatal("expected failure")
 		}
@@ -72,7 +72,7 @@ func TestBadExamples(t *testing.T) {
 	})
 
 	t.Run("bad_contradiction", func(t *testing.T) {
-		r := Compile(readRel(t, "examples/bad_contradiction.al"), CompileOptions{Z3: true})
+		r := Compile(readRel(t, "examples/bad_contradiction.alang"), CompileOptions{Z3: true})
 		if r.Ok || !slices.Contains(diagCodes(r), "E_RULE_CONTRADICTION") {
 			t.Fatalf("expected E_RULE_CONTRADICTION, got %+v", r.Diagnostics)
 		}
@@ -110,7 +110,7 @@ func TestBadExamples(t *testing.T) {
 	})
 
 	t.Run("bad_flow_bypass", func(t *testing.T) {
-		r := Compile(readRel(t, "examples/bad_flow_bypass.al"), CompileOptions{})
+		r := Compile(readRel(t, "examples/bad_flow_bypass.alang"), CompileOptions{})
 		codes := diagCodes(r)
 		for _, want := range []string{"E_GATE_BYPASS", "E_UNBOUNDED_LOOP", "E_UNREACHABLE_STATE"} {
 			if !slices.Contains(codes, want) {
@@ -120,14 +120,14 @@ func TestBadExamples(t *testing.T) {
 	})
 
 	t.Run("bad_output_overflow", func(t *testing.T) {
-		r := Compile(readRel(t, "examples/bad_output_overflow.al"), CompileOptions{Z3: true})
+		r := Compile(readRel(t, "examples/bad_output_overflow.alang"), CompileOptions{Z3: true})
 		if r.Ok || !slices.Contains(diagCodes(r), "E_OUTPUT_OUT_OF_RANGE") {
 			t.Fatalf("expected E_OUTPUT_OUT_OF_RANGE, got %+v", r.Diagnostics)
 		}
 	})
 
 	t.Run("bad_dead_require_and_strict", func(t *testing.T) {
-		src := readRel(t, "examples/bad_dead_require.al")
+		src := readRel(t, "examples/bad_dead_require.alang")
 		nonStrict := Compile(src, CompileOptions{Z3: true})
 		if !nonStrict.Ok || !slices.Contains(diagCodes(nonStrict), "W_DEAD_REQUIRE") {
 			t.Fatalf("expected ok + W_DEAD_REQUIRE, got %+v", nonStrict.Diagnostics)
@@ -155,8 +155,8 @@ func TestThreeTargetsEndToEnd(t *testing.T) {
 	tmp := t.TempDir()
 
 	// 1. 生成 TS + 自動測試並用 node --test 執行
-	for _, rel := range []string{"examples/outsourcing_etl.al", "examples/quote_dual_approval.al"} {
-		base := strings.TrimSuffix(filepath.Base(rel), ".al")
+	for _, rel := range []string{"examples/outsourcing_etl.alang", "examples/quote_dual_approval.alang"} {
+		base := strings.TrimSuffix(filepath.Base(rel), ".alang")
 		tsPath := filepath.Join(tmp, base+".ts")
 		testPath := filepath.Join(tmp, base+".test.ts")
 		res := Compile(readRel(t, rel), CompileOptions{
@@ -179,8 +179,8 @@ func TestThreeTargetsEndToEnd(t *testing.T) {
 	}
 
 	// 2. 生成 Python 3.12 並跑 py_compile
-	for _, rel := range []string{"examples/outsourcing_etl.al", "examples/quote_dual_approval.al"} {
-		base := strings.TrimSuffix(filepath.Base(rel), ".al")
+	for _, rel := range []string{"examples/outsourcing_etl.alang", "examples/quote_dual_approval.alang"} {
+		base := strings.TrimSuffix(filepath.Base(rel), ".alang")
 		pyPath := filepath.Join(tmp, base+".py")
 		res := Compile(readRel(t, rel), CompileOptions{Z3: true, Strict: true, Emit: true, Target: TargetPy, SourceName: filepath.Base(rel)})
 		if !res.Ok || res.Code == "" {
@@ -202,8 +202,8 @@ func TestThreeTargetsEndToEnd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(goDir, "go.mod"), []byte("module goverify\n\ngo 1.27\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{"examples/outsourcing_etl.al", "examples/quote_dual_approval.al"} {
-		base := strings.TrimSuffix(filepath.Base(rel), ".al")
+	for _, rel := range []string{"examples/outsourcing_etl.alang", "examples/quote_dual_approval.alang"} {
+		base := strings.TrimSuffix(filepath.Base(rel), ".alang")
 		res := Compile(readRel(t, rel), CompileOptions{Z3: true, Strict: true, Emit: true, Target: TargetGo, SourceName: filepath.Base(rel), GoPackage: "goverify"})
 		if !res.Ok || res.Code == "" {
 			t.Fatalf("go emit failed for %s: %+v", rel, res.Diagnostics)
@@ -264,7 +264,7 @@ func TestGeneratedGoSpecs(t *testing.T) {
 }
 
 func TestDiagnosticJSONShapeMatchesTS(t *testing.T) {
-	r := Compile(readRel(t, "examples/bad_output_overflow.al"), CompileOptions{Z3: true})
+	r := Compile(readRel(t, "examples/bad_output_overflow.alang"), CompileOptions{Z3: true})
 	b, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
@@ -294,11 +294,11 @@ func TestV05EnumOutputsBuiltinsAndExplain(t *testing.T) {
 			(emit spread (abs (- a b))))`
 
 	// 1. Go compile + Z3 proof + Explain
-	rZ3 := Compile(spec, CompileOptions{Z3: true, Strict: true, Emit: true, Target: TargetGo, SourceName: "ops_v05.al", GoPackage: "v05verify"})
+	rZ3 := Compile(spec, CompileOptions{Z3: true, Strict: true, Emit: true, Target: TargetGo, SourceName: "ops_v05.alang", GoPackage: "v05verify"})
 	if !rZ3.Ok || rZ3.Code == "" || rZ3.Summary.Z3 != "ok" {
 		t.Fatalf("compile failed: %+v", rZ3.Diagnostics)
 	}
-	md := EmitExplain(rZ3, "ops_v05.al")
+	md := EmitExplain(rZ3, "ops_v05.alang")
 	for _, want := range []string{"# 規格驗收說明：ops_v05", "Z3 實例驗收表", "✅ 應通過", "❌ 應擋下（`past_due`）", "日期差(due, today)", "較小值(a, b)", "絕對值(a - b)"} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("explain missing %q\n---\n%s", want, md)

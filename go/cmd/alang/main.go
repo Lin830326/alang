@@ -19,9 +19,9 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `用法：
   alang check   <file_or_dir> [--z3] [--strict]
   alang build   <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]
-  alang explain <file.al> [--z3] [--strict] [--out <file.md>]
-  alang smt     <file.al>
-  alang mermaid <file.al>
+  alang explain <file.alang> [--z3] [--strict] [--out <file.md>]
+  alang smt     <file.alang>
+  alang mermaid <file.alang>
   alang version`)
 	os.Exit(2)
 }
@@ -47,6 +47,17 @@ func argVal(args []string, flag string) string {
 	return ""
 }
 
+func hasSpecExt(name string) bool {
+	return strings.HasSuffix(name, ".alang") || strings.HasSuffix(name, ".al")
+}
+
+func trimSpecExt(name string) string {
+	if strings.HasSuffix(name, ".alang") {
+		return strings.TrimSuffix(name, ".alang")
+	}
+	return strings.TrimSuffix(name, ".al")
+}
+
 func collectAlFiles(targetPath string) (bool, []string, error) {
 	info, err := os.Stat(targetPath)
 	if err != nil {
@@ -60,7 +71,7 @@ func collectAlFiles(targetPath string) (bool, []string, error) {
 		if wErr != nil {
 			return wErr
 		}
-		if !d.IsDir() && strings.HasSuffix(d.Name(), ".al") {
+		if !d.IsDir() && hasSpecExt(d.Name()) {
 			files = append(files, p)
 		}
 		return nil
@@ -232,11 +243,11 @@ func main() {
 			f := files[0]
 			dest := outFile
 			if dest == "" {
-				dest = filepath.Join(outDir, strings.TrimSuffix(filepath.Base(f), ".al")+ext)
+				dest = filepath.Join(outDir, trimSpecExt(filepath.Base(f))+ext)
 			}
 			destTest := emitTestsFile
 			if destTest == "" && emitTestsDir != "" {
-				destTest = filepath.Join(emitTestsDir, strings.TrimSuffix(filepath.Base(f), ".al")+".test.ts")
+				destTest = filepath.Join(emitTestsDir, trimSpecExt(filepath.Base(f))+".test.ts")
 			}
 			src, err := os.ReadFile(f)
 			if err != nil {
@@ -276,10 +287,10 @@ func main() {
 		var totalMs float64
 		for _, f := range files {
 			relPath, _ := filepath.Rel(targetPath, f)
-			dest := filepath.Join(outDir, strings.TrimSuffix(relPath, ".al")+ext)
+			dest := filepath.Join(outDir, trimSpecExt(relPath)+ext)
 			destTest := ""
 			if emitTestsDir != "" {
-				destTest = filepath.Join(emitTestsDir, strings.TrimSuffix(relPath, ".al")+".test.ts")
+				destTest = filepath.Join(emitTestsDir, trimSpecExt(relPath)+".test.ts")
 			}
 			src, err := os.ReadFile(f)
 			if err != nil {

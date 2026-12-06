@@ -1,7 +1,7 @@
 # Milestone 2：AI 盲測閉環與 UX 調校報告
 
 測試日期：2026-12-05  
-測試條件：3 位獨立 AI 子代理（`alang-blind-author`）**僅允許閱讀 [AI_GUIDE.md](AI_GUIDE.md)**，嚴禁查看 `src/`、`examples/` 或 `tests/`，依自然語言業務需求獨立寫出 `.al` 規格，並跑通 `check --z3` → `build --z3 --emit-tests` → `node --test`。
+測試條件：3 位獨立 AI 子代理（`alang-blind-author`）**僅允許閱讀 [AI_GUIDE.md](AI_GUIDE.md)**，嚴禁查看 `src/`、`examples/` 或 `tests/`，依自然語言業務需求獨立寫出 `.alang` 規格，並跑通 `check --z3` → `build --z3 --emit-tests` → `node --test`。
 
 ---
 
@@ -9,9 +9,9 @@
 
 | 考題 | 檔案 | 過關輪數（`check --z3`） | 首次驗證耗時 | 調校後自動測試 | 涵蓋核心能力 |
 | --- | --- | --- | --- | --- | --- |
-| 1. 現場告警處置 | [bench/shopfloor_alert.al](bench/shopfloor_alert.al) | **1 輪**（0 err / 0 warn） | 23.84 ms | **8 / 8 通過** | `trim`/`upper`、負數區間輸出證明、雙閘門 + `max_loops 2` |
-| 2. 報價單雙關簽核 | [bench/quote_escalation.al](bench/quote_escalation.al) | **1 輪**（0 err / 0 warn） | 26.61 ms | **13 / 13 通過** | `enum` + `implies` 階梯折扣、雙主管閘門 + 雙向退回 `max_loops 3` |
-| 3. ERP 寫回防呆 | [bench/erp_writeback.al](bench/erp_writeback.al) | **1 輪**（0 err / 0 warn） | 27.05 ms | **15 / 15 通過** | 多 `date` 比較、`implies` 條件必填、`require_rule` + 重試迴圈 |
+| 1. 現場告警處置 | [bench/shopfloor_alert.alang](bench/shopfloor_alert.alang) | **1 輪**（0 err / 0 warn） | 23.84 ms | **8 / 8 通過** | `trim`/`upper`、負數區間輸出證明、雙閘門 + `max_loops 2` |
+| 2. 報價單雙關簽核 | [bench/quote_escalation.alang](bench/quote_escalation.alang) | **1 輪**（0 err / 0 warn） | 26.61 ms | **13 / 13 通過** | `enum` + `implies` 階梯折扣、雙主管閘門 + 雙向退回 `max_loops 3` |
+| 3. ERP 寫回防呆 | [bench/erp_writeback.alang](bench/erp_writeback.alang) | **1 輪**（0 err / 0 warn） | 27.05 ms | **15 / 15 通過** | 多 `date` 比較、`implies` 條件必填、`require_rule` + 重試迴圈 |
 
 > 3 個高複雜度商業情境全部 **1 輪直過**，驗證「極簡 S-expression + 一頁式手冊」大幅降低了自創語言常見的冷啟動成本。
 
