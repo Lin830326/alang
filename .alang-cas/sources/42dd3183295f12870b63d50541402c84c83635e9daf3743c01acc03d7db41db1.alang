@@ -1,0 +1,64 @@
+(module "alang_cognitive_architecture")
+
+(skill "alang-cognitive-memory"
+  (when "當人機 1-on-1 對話或 /swarm 蜂群需要分派三腦記憶層級（右腦 .md、左腦 .alang + .alang-cas、小腦知識圖譜）或進行免 Server 契約交接時觸發"))
+
+(type CognitiveBrain
+  (enum "right_brain_md" "left_brain_alang_cas" "cerebellum_graph"))
+
+(type HandoffTask
+  (record
+    (task_id (str 1 64))
+    (max_turns (int 1 16))
+    (require_z3 bool)))
+
+(type HandoffReceipt
+  (record
+    (task_id (str 1 64))
+    (tests_passed (int 0 10000))
+    (merkle_root (str 64 64))))
+
+; 左腦結晶記憶 Epoch 1：記錄 A-Lang Ω 基礎編譯與安全邊界
+(memory alang_core_memory
+  (epoch 1)
+  (parent_hash "genesis")
+  (evolution tighten)
+  (inputs
+    (z3_rlimit (int 1000 1000000))
+    (vec_unroll_max (int 1 128))
+    (decimal_scale (int 1 8))
+    (al2a_header_bytes (int 64 256)))
+  (invariant (<= z3_rlimit 800000) "z3_rlimit_bounded"
+    (note "Epoch 1 基線：Z3 求解步數必須有界，避免單次驗證卡死")
+    (author "principal:human:wuhe"))
+  (invariant (<= vec_unroll_max 64) "vec_unroll_bounded"
+    (note "Epoch 1 基線：有界向量量詞展開須有上限")
+    (author "principal:human:wuhe"))
+  (invariant (<= decimal_scale 6) "decimal_scale_cap"
+    (note "定點數精度鎖定 1..6 位，避免 IEEE-754 浮點誤差")
+    (author "principal:human:wuhe"))
+  (invariant (= al2a_header_bytes 128) "al2a_header_fixed_128b"
+    (note "AL2A 二進位信封標頭固定 128 bytes，含 Ed25519 簽章與協定雜湊")
+    (author "principal:human:wuhe")))
+
+; 三腦認知路由：依任務屬性決定歸屬左腦（.alang/.alang-cas）、小腦（知識圖譜）或右腦（.md）
+(transform route_cognitive_task
+  (inputs
+    (needs_formal_invariant bool)
+    (needs_topology_path bool))
+  (outputs
+    (target_brain CognitiveBrain))
+  (emit target_brain
+    (if needs_formal_invariant
+      "left_brain_alang_cas"
+      (if needs_topology_path
+        "cerebellum_graph"
+        "right_brain_md"))))
+
+; /swarm 免 Server 本地匯流排交接協定
+(protocol serverless_swarm_handoff
+  (roles coordinator_agent worker_agent)
+  (budget max_turns 4)
+  (deadline_ms 60000)
+  (step s1 (from coordinator_agent) (to worker_agent) (msg AssignContract HandoffTask))
+  (step s2 (from worker_agent) (to coordinator_agent) (msg SubmitVerified HandoffReceipt)))

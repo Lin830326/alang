@@ -1,40 +1,171 @@
 /**
  * alang CLI（支援單檔與整個資料夾批次檢查／編譯，輸出一律為結構化 JSON）：
- *   alang check  <file_or_dir> [--z3] [--strict]
- *   alang build  <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]
- *   alang smt    <file.alang>
- *   alang mermaid <file.alang>
+ *   Legacy 純 TS 子集：check / build (--target ts|py) / explain / smt / mermaid / version
+ *   v2.2.0 自動委派純 Go 核心引擎（dist/alang.exe | dist/alang | PATH alang）：
+ *     ir / run / memory / a2a / bus / grammar / complete / cert / cas / serve / lsp / mcp、
+ *     --target wasm|skill|alir|albc|go、.alir/.albc 檔案或含 v1/v2 原語的 .alang 規格
  */
 
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { emitMermaid } from './emitter_ts.ts';
 import { emitExplain } from './explain.ts';
 import { compile } from './pipeline.ts';
 import type { TargetLang } from './pipeline.ts';
 import { generateSmtLib2 } from './verifier_rule.ts';
 
-const VERSION = '0.6.1';
+const VERSION = '2.2.0';
+
+const DELEGATE_SUBCMDS = new Set([
+  'ir',
+  'run',
+  'memory',
+  'a2a',
+  'bus',
+  'grammar',
+  'complete',
+  'cert',
+  'cas',
+  'serve',
+  'lsp',
+  'mcp',
+]);
+
+const DELEGATE_TARGETS = new Set(['wasm', 'skill', 'alir', 'albc', 'go']);
+
+const V1_V2_MARKERS = [
+  '(import ',
+  '(memory ',
+  '(protocol ',
+  '(record ',
+  '(vec ',
+  'opinion',
+  'forall_vec',
+  'exists_vec',
+  'scale_mul',
+  'vec_map_sum',
+  'vec_sum',
+  'vec_lit',
+  '(skill ',
+  'promote_quorum',
+  'promote_verified',
+  '(ensures ',
+];
 
 function usage(): never {
   console.error(
     '用法：\n' +
-      '  alang check   <file_or_dir> [--z3] [--strict]\n' +
-      '  alang build   <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]\n' +
-      '  alang explain <file.alang> [--z3] [--strict] [--out <file.md>]\n' +
-      '  alang smt     <file.alang>\n' +
-      '  alang mermaid <file.alang>\n' +
+      '  alang check    <file_or_dir> [--z3] [--strict]\n' +
+      '  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]\n' +
+      '  alang explain  <file> [--z3] [--strict] [--out <file.md>]\n' +
+      '  alang smt      <file>\n' +
+      '  alang mermaid  <file>\n' +
+      '  alang ir       <file> [--to alir|alang|albc] [--out <file>] [--stats]\n' +
+      '  alang run      <file> --unit <name> [--input <json>] [--action <act>] [--ctx <json>] [--rule-inputs <json>] [--token <cap_json>]\n' +
+      '  alang memory   <evolve|merge|query|synthesize> ...\n' +
+      '  alang a2a      <partial-eval|solve|keygen|sign-token> ...\n' +
+      '  alang grammar  [--format gbnf|lark|json_schema] [--spec <file>] [--out <file>]\n' +
+      '  alang complete --prefix <alir_text_or_@file>\n' +
+      '  alang cert     <issue|verify> <spec_file> [--out <cert.json>] [--cert <cert.json>] [--priv <hex>]\n' +
+      '  alang cas      <commit|audit|verify-proof> --store <dir> [--file <spec>] [--human-authorized] [--author <name>] [--index <n>] [--proof <json>]\n' +
+      '  alang serve    [--addr <127.0.0.1:8080>] [--store <dir>]\n' +
+      '  alang lsp\n' +
+      '  alang mcp\n' +
       '  alang version',
   );
   process.exit(2);
 }
 
 function argVal(args: string[], flag: string): string | undefined {
-  const i = args.indexOf(flag);
-  if (i < 0) return undefined;
-  const val = args[i + 1];
-  if (!val || val.startsWith('--')) usage();
-  return val;
+  const prefix = flag + '=';
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (a === flag) {
+      const val = args[i + 1];
+      if (!val || val.startsWith('--')) usage();
+      return val;
+    }
+    if (a.startsWith(prefix)) {
+      return a.slice(prefix.length);
+    }
+  }
+  return undefined;
+}
+
+function findGoAlangBinary(): string {
+  const thisDir = dirname(fileURLToPath(import.meta.url));
+  const repoRoot = dirname(thisDir);
+  const binNames = process.platform === 'win32' ? ['alang.exe', 'alang'] : ['alang', 'alang.exe'];
+  const candidates: string[] = [];
+  for (const name of binNames) {
+    candidates.push(join(repoRoot, 'dist', name));
+    candidates.push(join(process.cwd(), 'dist', name));
+  }
+  for (const cand of candidates) {
+    if (existsSync(cand)) return cand;
+  }
+  return process.platform === 'win32' ? 'alang.exe' : 'alang';
+}
+
+function delegateToGoBinary(cliArgs: string[]): never {
+  const bin = findGoAlangBinary();
+  const res = spawnSync(bin, cliArgs, {
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  if (res.error) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          error: 'go_binary_not_found',
+          binary: bin,
+          message: `無法啟動純 Go 編譯器 (${bin})：${res.error.message}。請先執行：cd go && go build -o ../dist/alang.exe ./cmd/alang`,
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(2);
+  }
+  process.exit(res.status ?? 1);
+}
+
+function fileNeedsGoEngine(filePath: string): boolean {
+  const low = filePath.toLowerCase();
+  if (low.endsWith('.alir') || low.endsWith('.albc')) return true;
+  if (!low.endsWith('.alang') && !low.endsWith('.al')) return false;
+  try {
+    const content = readFileSync(filePath, 'utf8');
+    if (content.trimStart().startsWith('ALIR ')) return true;
+    return V1_V2_MARKERS.some((marker) => content.includes(marker));
+  } catch {
+    return false;
+  }
+}
+
+function pathNeedsGoEngine(targetPath: string): boolean {
+  try {
+    const st = statSync(targetPath);
+    if (!st.isDirectory()) return fileNeedsGoEngine(targetPath);
+    const stack = [targetPath];
+    while (stack.length > 0) {
+      const dir = stack.pop() as string;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+        } else if (entry.isFile() && /\.(alang|al|alir|albc)$/i.test(entry.name)) {
+          if (fileNeedsGoEngine(full)) return true;
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 function collectAlFiles(targetPath: string): { isDir: boolean; files: string[] } {
@@ -64,12 +195,24 @@ if (cmd === 'version' || cmd === '--version' || cmd === '-v') {
   console.log('alang ' + VERSION);
   process.exit(0);
 }
+if (!cmd) usage();
+
+// 1. 若為 v2 子命令，直接委派純 Go 引擎（完整 passthrough stdin/stdout/stderr 與 exit code）
+if (DELEGATE_SUBCMDS.has(cmd)) {
+  delegateToGoBinary(args);
+}
+
 const targetPath = args[1];
-if (!cmd || !targetPath) usage();
+if (!targetPath) usage();
+
+const targetArg = argVal(args, '--target') ?? 'ts';
+// 2. 若目標為 wasm / skill / alir / albc / go，或檔案含 .alir/.albc/v1/v2 語法，自動委派純 Go 引擎
+if (DELEGATE_TARGETS.has(targetArg) || pathNeedsGoEngine(targetPath)) {
+  delegateToGoBinary(args);
+}
 
 const z3 = args.includes('--z3');
 const strict = args.includes('--strict');
-const targetArg = argVal(args, '--target') ?? 'ts';
 if (targetArg !== 'ts' && targetArg !== 'py') usage();
 const target: TargetLang = targetArg;
 

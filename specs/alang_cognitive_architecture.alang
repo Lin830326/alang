@@ -1,0 +1,67 @@
+(module "alang_cognitive_architecture")
+
+(skill "alang-cognitive-memory"
+  (when "當人機 1-on-1 對話或 /swarm 蜂群需要分派四腦區認知架構（新皮質 .md、海馬迴知識圖譜、前額葉/前扣帶迴 Z3 驗證閘門、小腦/基底核 .alang-cas 與原生 VM 結晶反射）或進行免 Server 契約交接時觸發"))
+
+(type CognitiveBrain
+  (enum "neocortex_md" "hippocampus_graph" "pfc_acc_verifier" "cerebellum_cas_vm"))
+
+(type HandoffTask
+  (record
+    (task_id (str 1 64))
+    (max_turns (int 1 16))
+    (require_z3 bool)))
+
+(type HandoffReceipt
+  (record
+    (task_id (str 1 64))
+    (tests_passed (int 0 10000))
+    (merkle_root (str 64 64))))
+
+; 小腦結晶記憶 Epoch 3：正名為真實神經科學「四腦區認知架構」（維持既有核心數值邊界等價不退化）
+(memory alang_core_memory
+  (epoch 3)
+  (parent_hash "097d9bf373bd2e3467e4fe20885ea70fd004f0a0a8e2bbcfc441c21942fdb0cf")
+  (evolution invariant)
+  (inputs
+    (z3_rlimit (int 1000 1000000))
+    (vec_unroll_max (int 1 128))
+    (decimal_scale (int 1 8))
+    (al2a_header_bytes (int 64 256)))
+  (invariant (<= z3_rlimit 500000) "z3_rlimit_deterministic_500k"
+    (note "前額葉/ACC（Z3 驗證池）確定性步數上限鎖定 500,000，避免 CPU 抖動導致驗證不穩")
+    (author "principal:human:wuhe"))
+  (invariant (<= vec_unroll_max 32) "vec_unroll_max_32"
+    (note "有界向量量詞展開上限鎖定 32，維持毫秒級 QF_LIA 驗證")
+    (author "principal:human:wuhe"))
+  (invariant (<= decimal_scale 6) "decimal_scale_cap"
+    (note "定點數精度鎖定 1..6 位，避免 IEEE-754 浮點誤差")
+    (author "principal:human:wuhe"))
+  (invariant (= al2a_header_bytes 128) "al2a_header_fixed_128b"
+    (note "AL2A 二進位信封標頭固定 128 bytes，含 Ed25519 簽章與協定雜湊")
+    (author "principal:human:wuhe")))
+
+; 四腦區認知路由：依任務屬性決定歸屬小腦（已結晶肌肉反射）、前額葉/ACC（Z3 驗證與閘門）、海馬迴（圖譜拓撲）或新皮質（.md 敘事品味）
+(transform route_cognitive_task
+  (inputs
+    (is_crystallized_reflex bool)
+    (needs_conflict_or_gate_proof bool)
+    (needs_topology_path bool))
+  (outputs
+    (target_brain CognitiveBrain))
+  (emit target_brain
+    (if is_crystallized_reflex
+      "cerebellum_cas_vm"
+      (if needs_conflict_or_gate_proof
+        "pfc_acc_verifier"
+        (if needs_topology_path
+          "hippocampus_graph"
+          "neocortex_md")))))
+
+; /swarm 免 Server 本地匯流排交接協定
+(protocol serverless_swarm_handoff
+  (roles coordinator_agent worker_agent)
+  (budget max_turns 4)
+  (deadline_ms 60000)
+  (step s1 (from coordinator_agent) (to worker_agent) (msg AssignContract HandoffTask))
+  (step s2 (from worker_agent) (to coordinator_agent) (msg SubmitVerified HandoffReceipt)))

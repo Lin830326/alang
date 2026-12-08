@@ -1,5 +1,84 @@
 # Changelog
 
+## 2.2.0 (Three-Brain Memory Recall, Serverless Local Bus & Global MCP Wiring)
+- **免 Server 本地零信任匯流排（Serverless Local Bus）與崩潰復原會話持久化（`daemon.go`、`capability.go`、`main.go`、`mcp.go`）**：
+  - 所有 MPST 會話與 FencingToken 狀態於 `open` / `join` / `step` 時原子落盤至 `<store>/bus/sessions/<session_id>.json`；`NewOmegaDaemon` 啟動時自動依不可變收件匣重放重建狀態機堆疊，使 `alang serve` 支援崩潰復原。
+  - 新增 `ExecuteLocalBus`：透過跨進程目錄鎖（`<store>/bus/.lock` + 逾期鎖自動回收）與無鎖檔案異動監聽長輪詢，讓 `alang bus` CLI 與 MCP `alang_bus` 省略 `--server` / `server` 時自動改走本地原子匯流排（預設 `--store .alang-cas`），`/swarm` 多代理協作免開背景 Daemon、零殘留進程。
+- **左腦結晶記憶毫秒級喚醒摘要（`CASStore.Status`、`alang cas status`、`alang_cas{op:"status"}`）**：
+  - 單次呼叫即驗證 RFC-6962 Merkle 日誌完整性並輸出所有作用中 `memory` 之 Epoch、不變量、來源 `note` 與最新模組單元清單，解決 1-on-1 長對話壓縮（`/compact`）後的記憶斷層。
+- **GUI / MCP 環境 Z3 執行檔自動探測（`ResolveZ3Executable`）**：
+  - 依序探測 `ALANG_Z3_PATH`、`PATH`、`alang` 執行檔同目錄與 `~/.local/bin/z3(.exe)`，確保由 Antigravity / Claude Desktop 等精簡 `PATH` GUI 宿主啟動 `alang mcp` 時穩定載入 Z3。
+- **四腦區認知技能（`skills/alang-memory/SKILL.md`）與一鍵全域 MCP 安裝（`scripts/install.ps1` / `install.sh`）**：
+  - 安裝腳本自動同步 `alang` 與 `alang-memory` 雙技能，並以無 BOM UTF-8 冪等寫入 `~/.gemini/config/mcp_config.json` 註冊 `alang mcp`。
+  - 依真實認知神經科學正名為「四腦區認知架構（新皮質 `.md` ／ 海馬迴知識圖譜 ／ 前額葉＋前扣帶迴 `Z3` 驗證閘門 ／ 小腦＋基底核 `.alang-cas` 與原生 VM 結晶反射）」，並於本倉落實 [specs/alang_cognitive_architecture.alang](specs/alang_cognitive_architecture.alang)、`.alang-cas/` 多輪結晶帳本與 [docs/COGNITIVE_MEMORY.md](docs/COGNITIVE_MEMORY.md) 實機 Dogfooding。
+
+## 2.1.0 (Zero-Trust A2A Bus)
+- **零信任多 Agent 協商匯流排強化（6 大 Daemon 安全與信箱修補，`a2a.go`、`daemon.go`）**：
+  - **1. 角色 Ed25519 公鑰釘選（`POST /v1/a2a/session/join` & `open` `role_pub_keys`）**：每個 MPST 角色在會話內僅能綁定單一 32-byte Ed25519 公鑰（同鑰重連冪等），嚴格攔截跨角色冒充（`E_PROTOCOL_ROLE_IMPERSONATION`）、搶註角色（`E_ROLE_ALREADY_BOUND`）與重複公鑰（`E_KEY_ALREADY_BOUND`）。
+  - **2. 協定雜湊釘選與角色獨立單調 Fencing Token**：新增 `ComputeProtocolHash`，強制將 128-byte `"AL2A"` 信封標頭之 `ProtocolHash` 綁定至會話協定（防跨會話重放 `E_PROTOCOL_HASH_MISMATCH`），並以 `session_id:role` 隔離各角色獨立 Fencing Token 序列，且從已簽章 `_al2a_bundle` 擷取權威負載覆寫未簽章欄位。
+  - **3. 型別化負載線材驗證（`ValidatePayloadValue`）**：針對協定步驟宣告之 `ResolvedPayload` 遞迴檢核 `int` / `decimal` / `str` / `bool` / `date` / `enum` / `record` / `vec` / `opinion` 值域與結構，違規回傳 HTTP 422 `E_PROTOCOL_PAYLOAD_INVALID` 且不汙染會話狀態。
+  - **4. 強制 `requires_rule` / `requires_memory` 與五種協商語用原語**：支援並驗證 `PROPOSE`、`ASK_RESIDUAL`、`REFUTE_FARKAS`、`ACCEPT_WITNESS`、`COMMIT_RECEIPT`（`E_INVALID_PERFORMATIVE`）；在嚴格簽章模式下禁止略過步驟必檢規則／記憶（`E_PROTOCOL_RULE_MISSING` / `E_PROTOCOL_RULE_VIOLATED`），並支援以 `base_dir` 載入跨檔 `import` 協定規格。
+  - **5. 即時 Farkas 引理代數證明檢核**：若步驟附帶 `farkas_proof`，Daemon 於推進狀態前即以零 Z3 `VerifyFarkasProof` 獨立重驗，篡改證明立即拒絕（HTTP 422 `E_INVALID_FARKAS_PROOF`）。
+  - **6. 長輪詢角色收件匣與 RFC-6962 Merkle 對話稽核**：新增 `GET /v1/a2a/session/inbox`（支援 `role`、`since_seq` 與最高 30s 長輪詢即時喚醒）與 `GET /v1/a2a/session/transcript`（輸出全回合線材雜湊、位元組計數與 RFC-6962 `transcript_merkle_root`）。
+- **新增 `alang bus` CLI 子命令（`go/cmd/alang/main.go`）**：
+  - 提供 `alang bus open|join|send|inbox|transcript --server <url>`，支援 `--role-key role=hex`、`--key-file <json>`（相容 `alang a2a keygen` 輸出）、`@file` 負載載入與自動 Ed25519 `_al2a_bundle` AL2A 二進位封包簽章。
+- **擴充 `alang mcp` 至完整 13 支工具（`go/internal/alang/mcp.go`）**：
+  - 新增第 13 支工具 `alang_bus`（支援 `open` / `join` / `send` / `inbox` / `transcript` 與自動 AL2A 簽章封包），並同步升級 CLI、MCP Server 與操作指南至 `2.1.0`。
+- **3-Agent 零信任現場試煉架構（Live 3-Agent Trial Architecture）**：
+  - 支援三方獨立角色（如採購方、供應方與審計／法務仲裁方）各自持有獨立 Ed25519 金鑰，透過 `alang serve` + `alang bus` / `alang_bus` 進行有界多輪協商、符號殘差交換、Farkas 證明反駁與 RFC-6962 對話 Merkle 根獨立稽核。
+
+## 2.0.0 (A-Lang Ω)
+- **支柱一：模組化 DAG 匯入（`imports.go`）**：
+  - 新增頂層 `(import "<path>" [(sha256 "<64hex>")])` 語法與遞迴解析器 `ResolveImports`，支援 `.alang`/`.alir` 跨檔匯入共用型別、規則、轉換與記憶。
+  - 強制有向無環圖（DAG）循環偵測（`E_IMPORT_CYCLE`）、SHA-256 內容雜湊釘選防篡改（`E_IMPORT_HASH_MISMATCH`）與菱形匯入去重，維持各單元嚴格局部隔離。
+- **支柱二：有界向量量詞與越界證明**：
+  - 新增 `(vec_lit ...)`、`(at vec idx)`、`(vec_sum vec)`、`(vec_map_sum vec field)`、`(forall_vec x vec pred)` 與 `(exists_vec x vec pred)`。
+  - Z3 驗證器以有限展開編碼進 QF_LIA，靜態證明 `at` 索引恆在 `[0, len(vec))` 範圍內（`index_in_bounds`），並於 VM、TypeScript、Python 3.12 與 Go 達成一致執行語意。
+- **支柱三：零依賴純數值 WebAssembly 編譯器（`wasm_emitter.go`、`--target wasm`）**：
+  - 直接編譯純數值／標量單元為合法 W3C WebAssembly MVP（`.wasm`）二進位，內建 128-bit 歐幾里得除法與銀行家捨入 `$scale_mul`，匯出 `check_*`、`transform_*__ok` 與 `transform_*__*` 標量 ABI。
+- **支柱四：零 Z3 信任證明憑證與 Farkas 引理對偶證明（`farkas_checker.go`、`proof_cert.go`、`alang cert`）**：
+  - 以精確 `big.Rat` Phase-I 單形法（Bland 反循環規則）萃取最小正整數 Farkas 對偶乘子（$\lambda \ge 0, \lambda^T A = 0, \lambda^T b < 0$），驗收端僅以 `math/big` 即可獨立驗證（`E_INVALID_FARKAS_PROOF`），完全零 Z3 信任。
+  - 新增 `alang cert issue|verify` CLI 與 `alang_cert` MCP 工具，結合 ALIR 雜湊、Ed25519 數位簽章、Farkas 對偶證明與 VM 正反例回放。
+- **支柱五：平面暫存器位元組碼 VM 與常駐 Z3 求解器池（`alir_vm.go`、`solver_pool.go`）**：
+  - 實作非裝箱平面暫存器 SSA 位元組碼執行引擎與常駐 Z3 進程池，加速重複驗證與零 LLM 執行。
+- **支柱六：受約束解碼文法、型別堆疊前綴自動機與原生 LSP（`constrained_decoder.go`、`lsp.go`）**：
+  - 新增 `alang grammar [--format gbnf|lark|json_schema] [--spec <file>]` 與 `alang_grammar` MCP 工具，輸出 llama.cpp GBNF、vLLM/Outlines Lark CFG 或 JSON Schema，支援依規格特化已宣告變數與型別。
+  - 新增 `alang complete --prefix <alir_or_@file>` 與 `alang_complete` MCP 工具，由有狀態型別堆疊前綴自動機回傳嚴格型別過濾的 `allowed_tokens`。
+  - 新增原生 JSON-RPC 2.0 語言伺服器 `alang lsp`（即時 Z3 診斷發布、型別／認知安全格／溯源 Hover 與前綴自動機自動補全）。
+- **支柱七：持久化 CAS Merkle-DAG 透明稽核儲存庫與高併發常駐 Daemon（`cas_store.go`、`daemon.go`）**：
+  - 新增 `alang cas commit|audit|verify-proof` 與 `alang_cas` MCP 工具，提供內容定址不可變儲存庫、結晶記憶演化把關與 RFC-6962 Certificate Transparency Merkle 透明稽核日誌（含 Inclusion 與 Consistency 證明）。
+  - 新增 `alang serve --addr <addr> --store <dir>`，提供高併發 HTTP + 二進位 AL2A 與即時 MPST 多方會話協調常駐引擎。
+- **12 支 MCP 工具、Node CLI 無縫委派與 v2.0 旗艦規格**：
+  - `alang mcp` 升級至 `2.0.0`，工具擴充至完整 **12 支**（新增 `alang_grammar`、`alang_complete`、`alang_cert`、`alang_cas`，並擴充 `alang_build` 支援 `target: "wasm"`）。
+  - `src/cli.ts` 維持 100% 舊版純 TS 相容性，並針對 v2 子命令、目標與語法自動委派至純 Go 執行檔。
+  - 新增跨檔旗艦範例 [examples/omega_shared_types.alang](examples/omega_shared_types.alang) 與 [examples/omega_v2_fleet.alang](examples/omega_v2_fleet.alang)，並全面更新 [AI_GUIDE.md](AI_GUIDE.md)、[skills/alang/SKILL.md](skills/alang/SKILL.md)、[README.md](README.md) 與 [docs/translations/README.zh-TW.md](docs/translations/README.zh-TW.md)。
+
+## 1.0.0 (A-Lang Ω)
+- **三態同構編譯架構（Tri-Modal Isomorphism）**：
+  - 實作 `.alang`（人類審閱 S-Expression）↔ `.alir`（零括號、固定元數線性拓撲 SSA DAG，具備 Hash-Consing 與交換律 AC-Canonicalization）↔ `.albc`（44-byte `"ALBC"` 標頭 ＋ SHA-256 校驗 ＋ 16-byte 定寬節點二進位格式，任何 1-bit 篡改即報 `E_ALBC_INTEGRITY_MISMATCH`）無損雙向轉換。
+  - 新增 `alang ir <file> [--to alir|alang|albc] [--out <file>] [--stats]` 與 `--target alir|albc`，量化回報詞元精簡率、括號堆疊深度與正規化 SHA-256 雜湊。
+- **五階認知安全格與主觀邏輯（Epistemic Security Lattice & Subjective Logic）**：
+  - 新增五階安全格 `axiom < verified < grounded < claim < untrusted`，靜態追蹤污點傳播（`E_EPISTEMIC_TAINT_VIOLATION`）。
+  - 新增 Jøsang 主觀邏輯 `opinion` 型別 `(b, d, u, a)`（定點 ppm，強制單純形公理 `E_OPINION_SIMPLEX`）與 `belief`、`disbelief`、`uncertainty`、`expected_prob`、`decay`、`consensus`（靜態＋執行期防女巫回音室 `E_EPISTEMIC_ECHO_CHAMBER`）。
+  - 新增 `promote_quorum` 與 `promote_verified` 晉升原語，由 Z3 證明前置 `(require ...)` 足夠保證晉升門檻（否則報 `E_UNPROVEN_PROMOTION_GATE`）。
+- **結構型別、128-bit 精準定點算術與後置條件證明**：
+  - 新增 `(record ...)`（`get`、`record_lit`）與有界 `(vec ElemT min max)`（`len` 支援）。
+  - 新增 128-bit 精準縮放 `(scale_mul val num denom round_floor|round_ceil|round_half_even)`，強制編譯期常數有理因子以維持 QF_LIA 可判定性（`E_NONLINEAR_ARITH_FORBIDDEN`），於 Z3、原生 VM、TypeScript BigInt、Python `divmod` 與 Go `math/big` 保持 100% 位元一致。
+  - `transform` 新增 `(ensures <bool> "code")` 後置條件，由 Z3 證明於所有合法輸入下恆成立（否則報 `E_POSTCONDITION_VIOLATED` 並附反例）。
+- **結晶記憶帳本 `(memory ...)` 與 4 態 Z3 演化引擎**：
+  - 新增 `(memory ...)` 頂層原語（含 `epoch`、`parent_hash`、`evolution tighten|relax|invariant` 與 `(note ...)` / `(author ...)` 溯源），支援於 `flow` 與 `protocol` 中以 `require_memory` / `requires_memory` / `clears_memories` 綁定。
+  - 新增 `alang memory evolve`（4 態 Z3 演化：`SELF_UNSAT`、`EQUIVALENT_NOOP`、`STRICT_TIGHTENING` 含 `W_OVERCONSTRAINED_COLLAPSE`、`CONTROLLED_RELAXATION` 含 `E_MEMORY_ILLEGAL_RELAXATION`）、`alang memory merge`（半格合併＋冗餘不變量消去）、`alang memory query`（O(1) 區間／列舉查詢）與 `alang memory synthesize`（有界 E-Graph 同餘閉包壓縮＋跨單元 MDL 原語合成）。
+- **主體綁定乘積自動機 `flow`、Ed25519 能力憑證與零 LLM 原生 VM**：
+  - 升級 `flow` 驗證器為位元向量乘積自動機 `S × 2^|G| × 2^|R|`，精確捕獲多閘門交錯 `passes` / `clears_gates` / `clears_memories` 繞過漏洞；支援 `(gates (name human|verifier|agent|any))` 主體綁定。
+  - 新增純 Go 原生 VM（`alang run`）、Ed25519 Capability Token（簽發、衰減、驗證：`E_PRINCIPAL_UNAUTHORIZED`、`E_INVALID_CAPABILITY_SIG`、`E_EXPIRED_CAPABILITY`）、單調 Fencing Token（`E_STALE_FENCING_TOKEN`）與可驗證 Proof Certificate（`E_INVALID_PROOF_CERTIFICATE`）。
+- **MPST 多方會話協定 `protocol` 與符號殘差 A2A（0 LLM Token 協商）**：
+  - 新增 `(protocol ...)` 頂層原語，驗證因果可實現性（`E_PROTOCOL_CAUSAL_GAP`）與有界協商迴圈（`E_PROTOCOL_UNBOUNDED_LOOP`），並於 `alang explain` 產出 Mermaid `sequenceDiagram`。
+  - 新增 128-byte `"AL2A"` Ed25519 簽章封包（`E_INVALID_A2A_SIGNATURE`）與 `alang a2a partial-eval|solve|keygen|sign-token`，以符號部分求值與 Z3 最優化達成零 LLM Token 跨 Agent 求解。
+- **Dual-Brain Skill 編譯器與完整 8 支 MCP 工具**：
+  - 新增 `(skill "name" (when "..."))` 頂層原語與 `alang build --target skill`，一鍵生成 `SKILL.md`、`memory.alang`、`memory.alir`、`memory.albc` 與零依賴 Node ESM `scripts/guard.mjs`。
+  - 擴充 `alang mcp` 為完整 8 支工具：`alang_guide`、`alang_check`、`alang_build`、`alang_explain`、`alang_ir`、`alang_run`、`alang_memory`、`alang_a2a`。
+  - 新增端對端旗艦範例 [examples/omega_supply_chain.alang](examples/omega_supply_chain.alang) 並同步更新 [AI_GUIDE.md](AI_GUIDE.md)、[skills/alang/SKILL.md](skills/alang/SKILL.md)、[README.md](README.md) 與 [docs/translations/README.zh-TW.md](docs/translations/README.zh-TW.md)。
+
 ## 0.6.1
 - 新增 **零依賴內建 MCP Server（`alang mcp`）**：於純 Go 執行檔直接提供標準 stdio JSON-RPC 2.0 MCP 介面，暴露 `alang_guide`、`alang_check`、`alang_build`、`alang_explain` 四個工具，讓不開終端機的桌面 Agent 或自建 MiniMax／OpenAI-compatible 平台直接呼叫。
 - 新增 **一鍵跨平台安裝與全域常駐同步腳本**：`scripts/install.ps1`（Windows PowerShell 5.1+）與 `scripts/install.sh`（macOS / Linux），自動編譯安裝 `alang`、設定 `PATH`、並將 [skills/alang/SKILL.md](skills/alang/SKILL.md) 同步到 Antigravity（`~/.gemini/config/skills/alang`）、Claude Code（`~/.claude/skills/alang`）與 Codex（`~/.codex/skills/alang`）。

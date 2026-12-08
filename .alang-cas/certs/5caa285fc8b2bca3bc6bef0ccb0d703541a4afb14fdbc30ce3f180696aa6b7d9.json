@@ -1,0 +1,62 @@
+[
+  {
+    "version": "1.0",
+    "module_hash": "ed0bdbfdac8184242367fac8c7ca5696a6602cd6d9c5c6b1959b8c4d2bb826f6",
+    "unit": "route_cognitive_task",
+    "kind": "transform",
+    "rlimit": 500000,
+    "proven_properties": [
+      "all_requires_satisfiable"
+    ],
+    "witness": {
+      "is_crystallized_reflex": false,
+      "needs_conflict_or_gate_proof": false,
+      "needs_topology_path": false
+    },
+    "digest": "fa5cc498633f16059bb9e723cb1e9d902a07a152032a81a2608314c193832e2d"
+  },
+  {
+    "version": "1.0",
+    "module_hash": "ed0bdbfdac8184242367fac8c7ca5696a6602cd6d9c5c6b1959b8c4d2bb826f6",
+    "unit": "alang_core_memory",
+    "kind": "memory",
+    "rlimit": 500000,
+    "proven_properties": [
+      "all_requires_satisfiable",
+      "no_dead_requires"
+    ],
+    "witness": {
+      "al2a_header_bytes": 128,
+      "decimal_scale": 1,
+      "vec_unroll_max": 1,
+      "z3_rlimit": 1000
+    },
+    "counterexamples": {
+      "al2a_header_fixed_128b": {
+        "al2a_header_bytes": 129,
+        "decimal_scale": 6,
+        "vec_unroll_max": 32,
+        "z3_rlimit": 500000
+      },
+      "decimal_scale_cap": {
+        "al2a_header_bytes": 128,
+        "decimal_scale": 7,
+        "vec_unroll_max": 32,
+        "z3_rlimit": 500000
+      },
+      "vec_unroll_max_32": {
+        "al2a_header_bytes": 128,
+        "decimal_scale": 1,
+        "vec_unroll_max": 33,
+        "z3_rlimit": 500000
+      },
+      "z3_rlimit_deterministic_500k": {
+        "al2a_header_bytes": 128,
+        "decimal_scale": 1,
+        "vec_unroll_max": 1,
+        "z3_rlimit": 500001
+      }
+    },
+    "digest": "e27ae2695c62b1679a7186ba405f62439cd459214388bc5088226d292a6350a5"
+  }
+]

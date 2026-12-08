@@ -1,0 +1,1027 @@
+package alang
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/bits"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// AuditLeaf 表示寫入 RFC-6962 透明稽核日誌（audit/log.jsonl）的單筆不可竄改事件葉節點。
+type AuditLeaf struct {
+	Index              int    `json:"index"`
+	TimestampUnixMicro int64  `json:"timestamp_unix_micro"`
+	Kind               string `json:"kind"`
+	Module             string `json:"module"`
+	Unit               string `json:"unit,omitempty"`
+	ObjectHash         string `json:"object_hash"`
+	Author             string `json:"author"`
+	Detail             string `json:"detail,omitempty"`
+}
+
+// MerkleInclusionProof 為 RFC-6962 葉節點包含證明（Audit Path），可供獨立驗證器在無需下載完整日誌下重算根雜湊。
+type MerkleInclusionProof struct {
+	LeafIndex int      `json:"leaf_index"`
+	TreeSize  int      `json:"tree_size"`
+	LeafHash  string   `json:"leaf_hash"`
+	AuditPath []string `json:"audit_path"`
+	RootHash  string   `json:"root_hash"`
+}
+
+// MerkleConsistencyProof 為 RFC-6962 只增不改一致性證明（Consistency Proof），證明新樹嚴格為舊樹的 Append-Only 擴展。
+type MerkleConsistencyProof struct {
+	OldSize     int      `json:"old_size"`
+	NewSize     int      `json:"new_size"`
+	OldRoot     string   `json:"old_root"`
+	NewRoot     string   `json:"new_root"`
+	ProofHashes []string `json:"proof_hashes"`
+}
+
+// CASCommitReceipt 為 CASStore.CommitModule 的結構化提交回執。
+type CASCommitReceipt struct {
+	Ok               bool                    `json:"ok"`
+	ObjectHash       string                  `json:"object_hash"`
+	Module           string                  `json:"module"`
+	AuditIndex       int                     `json:"audit_index"`
+	MerkleRoot       string                  `json:"merkle_root"`
+	EvolutionReports []MemoryEvolutionReport `json:"evolution_reports,omitempty"`
+	ErrorCode        string                  `json:"error_code,omitempty"`
+	Message          string                  `json:"message,omitempty"`
+}
+
+// MemoryRef 記錄持久化於 refs/memories/<unit>.json 的結晶記憶帳本指標。
+type MemoryRef struct {
+	Unit       string `json:"unit"`
+	Module     string `json:"module,omitempty"`
+	Epoch      int64  `json:"epoch"`
+	HeadHash   string `json:"head_hash"`
+	ParentHash string `json:"parent_hash"`
+	UpdatedAt  int64  `json:"updated_at_unix_micro"`
+}
+
+// CASStore 為執行緒安全、持久化內容定址 Merkle-DAG 儲存庫與 RFC-6962 透明稽核日誌。
+type CASStore struct {
+	mu         sync.RWMutex
+	dir        string
+	leaves     []AuditLeaf
+	leafHashes [][32]byte
+}
+
+// OpenCASStore 開啟或初始化指定目錄的持久化 CASStore，並載入既有透明稽核日誌。
+func OpenCASStore(dir string) (*CASStore, error) {
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	if cleanDir == "" || cleanDir == "." && strings.TrimSpace(dir) == "" {
+		return nil, errors.New("CAS store directory must not be empty")
+	}
+
+	subdirs := []string{
+		filepath.Join(cleanDir, "objects"),
+		filepath.Join(cleanDir, "sources"),
+		filepath.Join(cleanDir, "certs"),
+		filepath.Join(cleanDir, "refs", "memories"),
+		filepath.Join(cleanDir, "audit"),
+	}
+	for _, sub := range subdirs {
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			return nil, fmt.Errorf("create CAS directory %s: %w", sub, err)
+		}
+	}
+
+	s := &CASStore{
+		dir: cleanDir,
+	}
+	if err := s.loadAuditLogLocked(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *CASStore) auditLogPath() string {
+	return filepath.Join(s.dir, "audit", "log.jsonl")
+}
+
+func (s *CASStore) objectPath(hashHex string) string {
+	return filepath.Join(s.dir, "objects", hashHex+".albc")
+}
+
+func (s *CASStore) sourcePath(hashHex string) string {
+	return filepath.Join(s.dir, "sources", hashHex+".alang")
+}
+
+func (s *CASStore) certPath(hashHex string) string {
+	return filepath.Join(s.dir, "certs", hashHex+".json")
+}
+
+func (s *CASStore) memoryRefPath(unit string) string {
+	return filepath.Join(s.dir, "refs", "memories", sanitizeCASName(unit)+".json")
+}
+
+func sanitizeCASName(name string) string {
+	var sb strings.Builder
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			sb.WriteByte(c)
+		} else {
+			sb.WriteByte('_')
+		}
+	}
+	out := sb.String()
+	if out == "" {
+		return "unnamed"
+	}
+	return out
+}
+
+func isValidSHA256Hex(h string) bool {
+	if len(h) != 64 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *CASStore) loadAuditLogLocked() error {
+	path := s.auditLogPath()
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("open audit log: %w", err)
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var leaf AuditLeaf
+		if err := json.Unmarshal([]byte(line), &leaf); err != nil {
+			return fmt.Errorf("corrupted audit log at line %d: %w", lineNo, err)
+		}
+		h, err := hashAuditLeaf(leaf)
+		if err != nil {
+			return fmt.Errorf("hash audit leaf at line %d: %w", lineNo, err)
+		}
+		s.leaves = append(s.leaves, leaf)
+		s.leafHashes = append(s.leafHashes, h)
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("scan audit log: %w", err)
+	}
+	return nil
+}
+
+// writeFileAtomic 先寫入同目錄暫存檔並 fsync，再原子替換目標路徑，確保崩潰不產生半寫入檔案。
+func writeFileAtomic(dst string, data []byte) error {
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, ".cas-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// CommitModule 以嚴格 Z3 編譯、結晶記憶演化驗證、ALBC 編碼與 ProofCertificate 簽發，
+// 原子化將模組提交至內容定址儲存庫並附加至 RFC-6962 透明稽核日誌。
+func (s *CASStore) CommitModule(src string, humanAuthorized bool, author string, privHex string) (CASCommitReceipt, error) {
+	return s.CommitModuleWithBaseDir(src, "", humanAuthorized, author, privHex)
+}
+
+// CommitModuleWithBaseDir 與 CommitModule 相同，但支援指定 baseDir 以解析相對路徑的 (import ...) 模組；
+// 當模組包含 import 時，會先將展開後的自包含 AST 投影回無 import 相依之 .alang 原始碼再用於記憶演化驗證與儲存，
+// 確保 CAS 快照與後續跨代 EvolveMemory 檢核完全自包含、無外部檔案路徑依賴。
+func (s *CASStore) CommitModuleWithBaseDir(src, baseDir string, humanAuthorized bool, author string, privHex string) (CASCommitReceipt, error) {
+	if strings.TrimSpace(src) == "" {
+		return CASCommitReceipt{
+			Ok:        false,
+			ErrorCode: "E_EMPTY_SOURCE",
+			Message:   "source must not be empty",
+		}, nil
+	}
+
+	// 1. 以 Z3 + Strict 編譯驗證（為避免併發提交導致記憶演化競態條件，整個演化檢核到寫入提交在寫鎖下原子執行。）
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	res := Compile(src, CompileOptions{Z3: true, Strict: true, BaseDir: baseDir})
+	if !res.Ok {
+		errCode := "E_COMPILE_FAILED"
+		msg := "module compilation failed"
+		for _, d := range res.Diagnostics {
+			if d.Severity == "error" {
+				errCode = d.Code
+				msg = d.Message
+				break
+			}
+		}
+		if errCode == "E_COMPILE_FAILED" && len(res.Diagnostics) > 0 {
+			errCode = res.Diagnostics[0].Code
+			msg = res.Diagnostics[0].Message
+		}
+		return CASCommitReceipt{
+			Ok:        false,
+			Module:    res.Ast.Module,
+			ErrorCode: errCode,
+			Message:   msg,
+		}, nil
+	}
+
+	// 1b. 若模組含有 import，將已解析完成的 AST（去除 Imports 宣告）投影為自包含 .alang 原始碼，
+	// 讓 EvolveMemory 與 sources/<hash>.alang 快照皆不依賴外部檔案系統路徑。
+	effectiveSrc := src
+	if len(res.Ast.Imports) > 0 {
+		flatAst := res.Ast
+		flatAst.Imports = nil
+		flatAlir, fErr := CompileToALIR(flatAst)
+		if fErr != nil {
+			return CASCommitReceipt{
+				Ok:        false,
+				Module:    res.Ast.Module,
+				ErrorCode: "E_ALIR_COMPILE",
+				Message:   fErr.Error(),
+			}, fErr
+		}
+		effectiveSrc = ProjectToAlang(flatAlir)
+	}
+
+	// 2. 針對所有 MemoryDecl 檢查是否已有先前版本，並以 Z3 驗證邏輯演化規則
+	type pendingRefUpdate struct {
+		unit       string
+		epoch      int64
+		parentHash string
+	}
+	var evoReports []MemoryEvolutionReport
+	pendingRefs := make([]pendingRefUpdate, 0, len(res.Ast.Memories))
+
+	for _, mem := range res.Ast.Memories {
+		refPath := s.memoryRefPath(mem.Name)
+		rawRef, err := os.ReadFile(refPath)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return CASCommitReceipt{
+					Ok:        false,
+					Module:    res.Ast.Module,
+					ErrorCode: "E_CAS_IO",
+					Message:   fmt.Sprintf("read memory ref %s: %v", mem.Name, err),
+				}, err
+			}
+			// 首次提交該結晶記憶
+			parentHash := mem.ParentHash
+			if parentHash == "" {
+				parentHash = "genesis"
+			}
+			pendingRefs = append(pendingRefs, pendingRefUpdate{
+				unit:       mem.Name,
+				epoch:      mem.Epoch,
+				parentHash: parentHash,
+			})
+			continue
+		}
+
+		var prevRef MemoryRef
+		if err := json.Unmarshal(rawRef, &prevRef); err != nil {
+			return CASCommitReceipt{
+				Ok:        false,
+				Module:    res.Ast.Module,
+				ErrorCode: "E_CAS_CORRUPT_REF",
+				Message:   fmt.Sprintf("unmarshal memory ref %s: %v", mem.Name, err),
+			}, err
+		}
+
+		oldSrcBytes, err := os.ReadFile(s.sourcePath(prevRef.HeadHash))
+		if err != nil {
+			return CASCommitReceipt{
+				Ok:        false,
+				Module:    res.Ast.Module,
+				ErrorCode: "E_CAS_MISSING_PARENT",
+				Message:   fmt.Sprintf("read previous source %s for memory %s: %v", prevRef.HeadHash, mem.Name, err),
+			}, err
+		}
+
+		rep, err := EvolveMemory(string(oldSrcBytes), effectiveSrc, mem.Name, humanAuthorized)
+		if err != nil {
+			return CASCommitReceipt{
+				Ok:        false,
+				Module:    res.Ast.Module,
+				ErrorCode: "E_MEMORY_EVOLUTION_ERROR",
+				Message:   err.Error(),
+			}, err
+		}
+		evoReports = append(evoReports, rep)
+		if !rep.Ok {
+			// 演化驗證失敗（例如 E_MEMORY_ILLEGAL_RELAXATION 或 SELF_UNSAT）：立即中止且不更動磁碟
+			return CASCommitReceipt{
+				Ok:               false,
+				Module:           res.Ast.Module,
+				EvolutionReports: evoReports,
+				ErrorCode:        rep.ErrorCode,
+				Message:          rep.Message,
+			}, nil
+		}
+
+		nextEpoch := prevRef.Epoch + 1
+		if mem.Epoch > nextEpoch {
+			nextEpoch = mem.Epoch
+		}
+		pendingRefs = append(pendingRefs, pendingRefUpdate{
+			unit:       mem.Name,
+			epoch:      nextEpoch,
+			parentHash: prevRef.HeadHash,
+		})
+	}
+
+	// 3. 編譯正規化 ALIR 與 .albc，並簽發 ProofCertificate
+	alirProg, err := CompileToALIR(res.Ast)
+	if err != nil {
+		return CASCommitReceipt{
+			Ok:        false,
+			Module:    res.Ast.Module,
+			ErrorCode: "E_ALIR_COMPILE",
+			Message:   err.Error(),
+		}, err
+	}
+	albcBytes, albcSum, err := EncodeALBC(alirProg)
+	if err != nil {
+		return CASCommitReceipt{
+			Ok:        false,
+			Module:    res.Ast.Module,
+			ErrorCode: "E_ALBC_ENCODE",
+			Message:   err.Error(),
+		}, err
+	}
+	objectHash := hex.EncodeToString(albcSum[:])
+
+	certs, err := IssueProofCertificates(res.Ast, res.Proofs, privHex)
+	if err != nil {
+		return CASCommitReceipt{
+			Ok:        false,
+			Module:    res.Ast.Module,
+			ErrorCode: "E_PROOF_CERT_ISSUE",
+			Message:   err.Error(),
+		}, err
+	}
+	certsJSON, err := json.MarshalIndent(certs, "", "  ")
+	if err != nil {
+		return CASCommitReceipt{
+			Ok:        false,
+			Module:    res.Ast.Module,
+			ErrorCode: "E_CAS_SERIALIZE",
+			Message:   err.Error(),
+		}, err
+	}
+
+	// 4. 寫入不可變內容定址物件（objects / sources / certs）
+	if err := writeFileAtomic(s.objectPath(objectHash), albcBytes); err != nil {
+		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
+	}
+	if err := writeFileAtomic(s.sourcePath(objectHash), []byte(effectiveSrc)); err != nil {
+		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
+	}
+	if err := writeFileAtomic(s.certPath(objectHash), certsJSON); err != nil {
+		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
+	}
+
+	nowMicro := time.Now().UnixMicro()
+
+	// 5. 原子更新所有結晶記憶 ref 指標
+	for _, upd := range pendingRefs {
+		ref := MemoryRef{
+			Unit:       upd.unit,
+			Module:     res.Ast.Module,
+			Epoch:      upd.epoch,
+			HeadHash:   objectHash,
+			ParentHash: upd.parentHash,
+			UpdatedAt:  nowMicro,
+		}
+		refBytes, mErr := json.MarshalIndent(ref, "", "  ")
+		if mErr != nil {
+			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_SERIALIZE", Message: mErr.Error()}, mErr
+		}
+		if wErr := writeFileAtomic(s.memoryRefPath(upd.unit), refBytes); wErr != nil {
+			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: wErr.Error()}, wErr
+		}
+	}
+
+	// 6. 附加不可竄改 AuditLeaf 至 audit/log.jsonl 並更新記憶體 Merkle 葉雜湊
+	authorName := strings.TrimSpace(author)
+	if authorName == "" {
+		authorName = "anonymous"
+	}
+	primaryUnit := ""
+	kind := "module_commit"
+	if len(res.Ast.Memories) > 0 {
+		primaryUnit = res.Ast.Memories[0].Name
+		if len(evoReports) > 0 {
+			kind = "memory_evolve"
+		} else {
+			kind = "memory_commit"
+		}
+	} else if len(res.Ast.Rules) > 0 {
+		primaryUnit = res.Ast.Rules[0].Name
+	} else if len(res.Ast.Transforms) > 0 {
+		primaryUnit = res.Ast.Transforms[0].Name
+	} else if len(res.Ast.Flows) > 0 {
+		primaryUnit = res.Ast.Flows[0].Name
+	} else if len(res.Ast.Protocols) > 0 {
+		primaryUnit = res.Ast.Protocols[0].Name
+	}
+
+	var detailParts []string
+	for _, er := range evoReports {
+		detailParts = append(detailParts, fmt.Sprintf("%s:%s", er.Unit, er.Status))
+	}
+
+	leafIndex := len(s.leaves)
+	leaf := AuditLeaf{
+		Index:              leafIndex,
+		TimestampUnixMicro: nowMicro,
+		Kind:               kind,
+		Module:             res.Ast.Module,
+		Unit:               primaryUnit,
+		ObjectHash:         objectHash,
+		Author:             authorName,
+		Detail:             strings.Join(detailParts, ","),
+	}
+
+	leafLine, err := json.Marshal(leaf)
+	if err != nil {
+		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_SERIALIZE", Message: err.Error()}, err
+	}
+	leafHash := merkleHashLeafBytes(leafLine)
+
+	f, err := os.OpenFile(s.auditLogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
+	}
+	if _, err := f.Write(append(leafLine, '\n')); err != nil {
+		_ = f.Close()
+		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
+	}
+	if err := f.Close(); err != nil {
+		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
+	}
+
+	s.leaves = append(s.leaves, leaf)
+	s.leafHashes = append(s.leafHashes, leafHash)
+
+	root := merkleTreeHash(s.leafHashes)
+	rootHex := hex.EncodeToString(root[:])
+	return CASCommitReceipt{
+		Ok:               true,
+		ObjectHash:       objectHash,
+		Module:           res.Ast.Module,
+		AuditIndex:       leafIndex,
+		MerkleRoot:       rootHex,
+		EvolutionReports: evoReports,
+		Message:          "committed to CAS store",
+	}, nil
+}
+
+// GetObjectALBC 依內容雜湊讀取並校驗 .albc 二進位物件。
+func (s *CASStore) GetObjectALBC(hashHex string) ([]byte, error) {
+	norm := strings.ToLower(strings.TrimSpace(hashHex))
+	if !isValidSHA256Hex(norm) {
+		return nil, fmt.Errorf("E_CAS_INVALID_HASH: invalid SHA-256 hex %q", hashHex)
+	}
+	s.mu.RLock()
+	path := s.objectPath(norm)
+	s.mu.RUnlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	_, sum, err := DecodeALBC(data)
+	if err != nil {
+		return nil, err
+	}
+	if hex.EncodeToString(sum[:]) != norm {
+		return nil, fmt.Errorf("E_ALBC_INTEGRITY_MISMATCH: content digest %x does not match requested hash %s", sum, norm)
+	}
+	return data, nil
+}
+
+// GetSource 依內容雜湊讀取對應的原始 .alang 原始碼。
+func (s *CASStore) GetSource(hashHex string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(hashHex))
+	if !isValidSHA256Hex(norm) {
+		return "", fmt.Errorf("E_CAS_INVALID_HASH: invalid SHA-256 hex %q", hashHex)
+	}
+	s.mu.RLock()
+	path := s.sourcePath(norm)
+	s.mu.RUnlock()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// ListAuditLeaves 回傳目前透明稽核日誌所有葉節點的不可變副本。
+func (s *CASStore) ListAuditLeaves() []AuditLeaf {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]AuditLeaf, len(s.leaves))
+	copy(out, s.leaves)
+	return out
+}
+
+// ---------- RFC-6962 Certificate Transparency Merkle Tree ----------
+
+func merkleHashLeafBytes(canonicalLeaf []byte) [32]byte {
+	buf := make([]byte, 1+len(canonicalLeaf))
+	buf[0] = 0x00
+	copy(buf[1:], canonicalLeaf)
+	return sha256.Sum256(buf)
+}
+
+func hashAuditLeaf(leaf AuditLeaf) ([32]byte, error) {
+	raw, err := json.Marshal(leaf)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return merkleHashLeafBytes(raw), nil
+}
+
+func merkleHashInterior(left, right [32]byte) [32]byte {
+	var buf [1 + 32 + 32]byte
+	buf[0] = 0x01
+	copy(buf[1:33], left[:])
+	copy(buf[33:65], right[:])
+	return sha256.Sum256(buf[:])
+}
+
+func merkleEmptyRoot() [32]byte {
+	return sha256.Sum256(nil)
+}
+
+func largestPowerOf2LessThan(n int) int {
+	return 1 << (bits.Len(uint(n-1)) - 1)
+}
+
+// merkleTreeHash 實作 RFC-6962 Section 2.1 的 MTH(D[0:n])。
+func merkleTreeHash(leaves [][32]byte) [32]byte {
+	n := len(leaves)
+	if n == 0 {
+		return merkleEmptyRoot()
+	}
+	if n == 1 {
+		return leaves[0]
+	}
+	k := largestPowerOf2LessThan(n)
+	left := merkleTreeHash(leaves[:k])
+	right := merkleTreeHash(leaves[k:])
+	return merkleHashInterior(left, right)
+}
+
+// ComputeMerkleRoot 計算目前透明稽核日誌的 RFC-6962 Merkle Tree Root（十六進位編碼）。
+func (s *CASStore) ComputeMerkleRoot() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	root := merkleTreeHash(s.leafHashes)
+	return hex.EncodeToString(root[:])
+}
+
+func merkleAuditPath(m int, leaves [][32]byte) [][32]byte {
+	n := len(leaves)
+	if n <= 1 {
+		return nil
+	}
+	k := largestPowerOf2LessThan(n)
+	if m < k {
+		sub := merkleAuditPath(m, leaves[:k])
+		return append(sub, merkleTreeHash(leaves[k:]))
+	}
+	sub := merkleAuditPath(m-k, leaves[k:])
+	return append(sub, merkleTreeHash(leaves[:k]))
+}
+
+// GenerateInclusionProof 產生指定 leafIndex 於當前稽核樹中的 RFC-6962 包含證明。
+func (s *CASStore) GenerateInclusionProof(leafIndex int) (MerkleInclusionProof, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n := len(s.leafHashes)
+	if n == 0 || leafIndex < 0 || leafIndex >= n {
+		return MerkleInclusionProof{}, fmt.Errorf("leaf index %d out of range for tree size %d", leafIndex, n)
+	}
+
+	rawPath := merkleAuditPath(leafIndex, s.leafHashes)
+	pathHex := make([]string, len(rawPath))
+	for i, h := range rawPath {
+		pathHex[i] = hex.EncodeToString(h[:])
+	}
+	root := merkleTreeHash(s.leafHashes)
+
+	return MerkleInclusionProof{
+		LeafIndex: leafIndex,
+		TreeSize:  n,
+		LeafHash:  hex.EncodeToString(s.leafHashes[leafIndex][:]),
+		AuditPath: pathHex,
+		RootHash:  hex.EncodeToString(root[:]),
+	}, nil
+}
+
+func decodeHash32(h string) ([32]byte, bool) {
+	var out [32]byte
+	raw, err := hex.DecodeString(strings.TrimSpace(h))
+	if err != nil || len(raw) != 32 {
+		return out, false
+	}
+	copy(out[:], raw)
+	return out, true
+}
+
+// VerifyMerkleInclusion 獨立驗證 RFC-6962 包含證明：僅憑 LeafHash、LeafIndex、TreeSize 與 AuditPath，
+// 使用 0x01 內部節點前綴重算根雜湊並比對 RootHash。
+func VerifyMerkleInclusion(proof MerkleInclusionProof) bool {
+	if proof.TreeSize <= 0 || proof.LeafIndex < 0 || proof.LeafIndex >= proof.TreeSize {
+		return false
+	}
+	leafHash, okLeaf := decodeHash32(proof.LeafHash)
+	rootHash, okRoot := decodeHash32(proof.RootHash)
+	if !okLeaf || !okRoot {
+		return false
+	}
+
+	path := make([][32]byte, len(proof.AuditPath))
+	for i, ph := range proof.AuditPath {
+		h, ok := decodeHash32(ph)
+		if !ok {
+			return false
+		}
+		path[i] = h
+	}
+
+	fn := proof.LeafIndex
+	sn := proof.TreeSize - 1
+	r := leafHash
+
+	for _, p := range path {
+		if sn == 0 {
+			return false
+		}
+		if (fn&1) == 1 || fn == sn {
+			r = merkleHashInterior(p, r)
+			for (fn&1) == 0 && fn != 0 {
+				fn >>= 1
+				sn >>= 1
+			}
+		} else {
+			r = merkleHashInterior(r, p)
+		}
+		fn >>= 1
+		sn >>= 1
+	}
+
+	return sn == 0 && bytes.Equal(r[:], rootHash[:])
+}
+
+// merkleSubproof 實作 RFC-6962 Section 2.1.2 的 SUBPROOF(m, D[n], b)。
+func merkleSubproof(m int, leaves [][32]byte, complete bool) [][32]byte {
+	n := len(leaves)
+	if m == n {
+		if complete {
+			return nil
+		}
+		return [][32]byte{merkleTreeHash(leaves)}
+	}
+	k := largestPowerOf2LessThan(n)
+	if m <= k {
+		sub := merkleSubproof(m, leaves[:k], complete)
+		return append(sub, merkleTreeHash(leaves[k:]))
+	}
+	sub := merkleSubproof(m-k, leaves[k:], false)
+	return append(sub, merkleTreeHash(leaves[:k]))
+}
+
+// GenerateConsistencyProof 產生從 oldSize 成長至 newSize 的 RFC-6962 只增不改一致性證明。
+func (s *CASStore) GenerateConsistencyProof(oldSize, newSize int) (MerkleConsistencyProof, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	total := len(s.leafHashes)
+	if oldSize < 0 || newSize < 0 || oldSize > newSize || newSize > total {
+		return MerkleConsistencyProof{}, fmt.Errorf("invalid consistency proof range [%d, %d] for tree size %d", oldSize, newSize, total)
+	}
+
+	oldRoot := merkleTreeHash(s.leafHashes[:oldSize])
+	newRoot := merkleTreeHash(s.leafHashes[:newSize])
+
+	var rawProof [][32]byte
+	if oldSize > 0 && oldSize < newSize {
+		rawProof = merkleSubproof(oldSize, s.leafHashes[:newSize], true)
+	}
+	proofHex := make([]string, len(rawProof))
+	for i, h := range rawProof {
+		proofHex[i] = hex.EncodeToString(h[:])
+	}
+
+	return MerkleConsistencyProof{
+		OldSize:     oldSize,
+		NewSize:     newSize,
+		OldRoot:     hex.EncodeToString(oldRoot[:]),
+		NewRoot:     hex.EncodeToString(newRoot[:]),
+		ProofHashes: proofHex,
+	}, nil
+}
+
+// CASMemoryDigest 為左腦結晶記憶帳本的精簡喚醒摘要，供 AI 單次呼叫快速恢復所有記憶不變量與來源註記。
+type CASMemoryDigest struct {
+	Unit               string   `json:"unit"`
+	Module             string   `json:"module,omitempty"`
+	Epoch              int64    `json:"epoch"`
+	HeadHash           string   `json:"head_hash"`
+	ParentHash         string   `json:"parent_hash,omitempty"`
+	UpdatedAtUnixMicro int64    `json:"updated_at_unix_micro"`
+	Inputs             []string `json:"inputs,omitempty"`
+	Invariants         []string `json:"invariants,omitempty"`
+}
+
+// CASModuleDigest 記錄 CAS 儲存庫中各模組最新提交的單元索引與溯源資訊。
+type CASModuleDigest struct {
+	Module             string   `json:"module"`
+	ObjectHash         string   `json:"object_hash"`
+	Author             string   `json:"author,omitempty"`
+	TimestampUnixMicro int64    `json:"timestamp_unix_micro"`
+	Rules              []string `json:"rules,omitempty"`
+	Memories           []string `json:"memories,omitempty"`
+	Transforms         []string `json:"transforms,omitempty"`
+	Flows              []string `json:"flows,omitempty"`
+	Protocols          []string `json:"protocols,omitempty"`
+}
+
+// CASStoreStatus 為 `alang cas status` 與 MCP `alang_cas{op:"status"}` 回傳的左腦記憶總覽。
+type CASStoreStatus struct {
+	Ok             bool              `json:"ok"`
+	StoreDir       string            `json:"store_dir"`
+	TreeSize       int               `json:"tree_size"`
+	MerkleRoot     string            `json:"merkle_root"`
+	IntegrityOk    bool              `json:"integrity_ok"`
+	ActiveMemories []CASMemoryDigest `json:"active_memories"`
+	LatestModules  []CASModuleDigest `json:"latest_modules"`
+}
+
+// Status 驗證透明稽核日誌完整性並輸出所有作用中結晶記憶（memory）與最新模組摘要，供 AI 毫秒級喚醒左腦記憶。
+func (s *CASStore) Status() (CASStoreStatus, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	integrityOk := len(s.leaves) == len(s.leafHashes)
+	if integrityOk {
+		for i, leaf := range s.leaves {
+			h, err := hashAuditLeaf(leaf)
+			if err != nil || !bytes.Equal(h[:], s.leafHashes[i][:]) {
+				integrityOk = false
+				break
+			}
+		}
+	}
+	root := merkleTreeHash(s.leafHashes)
+	rootHex := hex.EncodeToString(root[:])
+
+	// 1. 讀取所有 refs/memories/*.json 並解析對應記憶不變量
+	refsDir := filepath.Join(s.dir, "refs", "memories")
+	entries, err := os.ReadDir(refsDir)
+	if err != nil && !os.IsNotExist(err) {
+		return CASStoreStatus{}, fmt.Errorf("read memory refs: %w", err)
+	}
+	activeMemories := make([]CASMemoryDigest, 0, len(entries))
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+			continue
+		}
+		rawRef, err := os.ReadFile(filepath.Join(refsDir, ent.Name()))
+		if err != nil {
+			continue
+		}
+		var ref MemoryRef
+		if err := json.Unmarshal(rawRef, &ref); err != nil {
+			continue
+		}
+		digest := CASMemoryDigest{
+			Unit:               ref.Unit,
+			Module:             ref.Module,
+			Epoch:              ref.Epoch,
+			HeadHash:           ref.HeadHash,
+			ParentHash:         ref.ParentHash,
+			UpdatedAtUnixMicro: ref.UpdatedAt,
+		}
+		if srcBytes, err := os.ReadFile(s.sourcePath(ref.HeadHash)); err == nil {
+			comp := Compile(string(srcBytes), CompileOptions{Z3: false, Strict: false})
+			if comp.Ok {
+				for _, m := range comp.Ast.Memories {
+					if m.Name != ref.Unit {
+						continue
+					}
+					if len(m.Resolved) > 0 {
+						digest.Inputs = make([]string, 0, len(m.Resolved))
+						for _, f := range m.Resolved {
+							digest.Inputs = append(digest.Inputs, fmt.Sprintf("%s: %s", f.Name, explainFormatType(f.Ty)))
+						}
+					} else if len(m.Inputs) > 0 {
+						digest.Inputs = make([]string, 0, len(m.Inputs))
+						for _, in := range m.Inputs {
+							digest.Inputs = append(digest.Inputs, in.Name)
+						}
+					}
+					digest.Invariants = make([]string, 0, len(m.Invariants))
+					for _, inv := range m.Invariants {
+						exprStr := explainFormatExpr(inv.Expr, false)
+						line := exprStr
+						if inv.Code != "" {
+							line = fmt.Sprintf("[%s] %s", inv.Code, exprStr)
+						}
+						if inv.Note != "" {
+							line += fmt.Sprintf(" — %s", inv.Note)
+						}
+						digest.Invariants = append(digest.Invariants, line)
+					}
+					break
+				}
+			}
+		}
+		activeMemories = append(activeMemories, digest)
+	}
+	slices.SortFunc(activeMemories, func(a, b CASMemoryDigest) int {
+		return strings.Compare(a.Unit, b.Unit)
+	})
+
+	// 2. 由新到舊掃描稽核日誌，彙整每個模組最新提交與單元清單
+	seenModules := make(map[string]bool)
+	latestModules := make([]CASModuleDigest, 0)
+	for i := len(s.leaves) - 1; i >= 0; i-- {
+		leaf := s.leaves[i]
+		if (leaf.Kind != "module_commit" && leaf.Kind != "memory_commit" && leaf.Kind != "memory_evolve") || leaf.Module == "" {
+			continue
+		}
+		if seenModules[leaf.Module] {
+			continue
+		}
+		seenModules[leaf.Module] = true
+
+		mod := CASModuleDigest{
+			Module:             leaf.Module,
+			ObjectHash:         leaf.ObjectHash,
+			Author:             leaf.Author,
+			TimestampUnixMicro: leaf.TimestampUnixMicro,
+		}
+		if srcBytes, err := os.ReadFile(s.sourcePath(leaf.ObjectHash)); err == nil {
+			comp := Compile(string(srcBytes), CompileOptions{Z3: false, Strict: false})
+			if comp.Ok {
+				for _, r := range comp.Ast.Rules {
+					mod.Rules = append(mod.Rules, r.Name)
+				}
+				for _, m := range comp.Ast.Memories {
+					mod.Memories = append(mod.Memories, fmt.Sprintf("%s@e%d", m.Name, m.Epoch))
+				}
+				for _, tr := range comp.Ast.Transforms {
+					mod.Transforms = append(mod.Transforms, tr.Name)
+				}
+				for _, fl := range comp.Ast.Flows {
+					mod.Flows = append(mod.Flows, fl.Name)
+				}
+				for _, pr := range comp.Ast.Protocols {
+					mod.Protocols = append(mod.Protocols, pr.Name)
+				}
+			}
+		}
+		latestModules = append(latestModules, mod)
+	}
+
+	return CASStoreStatus{
+		Ok:             true,
+		StoreDir:       filepath.ToSlash(s.dir),
+		TreeSize:       len(s.leaves),
+		MerkleRoot:     rootHex,
+		IntegrityOk:    integrityOk,
+		ActiveMemories: activeMemories,
+		LatestModules:  latestModules,
+	}, nil
+}
+
+// VerifyMerkleConsistency 獨立驗證 RFC-6962 一致性證明，確保新版本稽核樹為舊版本的合法 Append-Only 擴展。
+func VerifyMerkleConsistency(proof MerkleConsistencyProof) bool {
+	first := proof.OldSize
+	second := proof.NewSize
+	if first < 0 || second < 0 || first > second {
+		return false
+	}
+	firstHash, okOld := decodeHash32(proof.OldRoot)
+	secondHash, okNew := decodeHash32(proof.NewRoot)
+	if !okOld || !okNew {
+		return false
+	}
+
+	if first == 0 {
+		empty := merkleEmptyRoot()
+		if len(proof.ProofHashes) != 0 || !bytes.Equal(firstHash[:], empty[:]) {
+			return false
+		}
+		if second == 0 {
+			return bytes.Equal(secondHash[:], empty[:])
+		}
+		return true
+	}
+	if first == second {
+		return len(proof.ProofHashes) == 0 && bytes.Equal(firstHash[:], secondHash[:])
+	}
+	if len(proof.ProofHashes) == 0 {
+		return false
+	}
+
+	rawPath := make([][32]byte, len(proof.ProofHashes))
+	for i, ph := range proof.ProofHashes {
+		h, ok := decodeHash32(ph)
+		if !ok {
+			return false
+		}
+		rawPath[i] = h
+	}
+
+	// RFC-9162 Section 2.1.4.2：若 first 為 2 的精確冪次，將 firstHash 置於證明路徑前端。
+	p := rawPath
+	if (first & (first - 1)) == 0 {
+		p = make([][32]byte, 0, len(rawPath)+1)
+		p = append(p, firstHash)
+		p = append(p, rawPath...)
+	}
+
+	fn := first - 1
+	sn := second - 1
+	for (fn & 1) == 1 {
+		fn >>= 1
+		sn >>= 1
+	}
+
+	fr := p[0]
+	sr := p[0]
+	for _, c := range p[1:] {
+		if sn == 0 {
+			return false
+		}
+		if (fn&1) == 1 || fn == sn {
+			fr = merkleHashInterior(c, fr)
+			sr = merkleHashInterior(c, sr)
+			for (fn&1) == 0 && fn != 0 {
+				fn >>= 1
+				sn >>= 1
+			}
+		} else {
+			sr = merkleHashInterior(sr, c)
+		}
+		fn >>= 1
+		sn >>= 1
+	}
+
+	return sn == 0 && bytes.Equal(fr[:], firstHash[:]) && bytes.Equal(sr[:], secondHash[:])
+}

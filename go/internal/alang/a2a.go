@@ -1,0 +1,1427 @@
+package alang
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	a2aMagic      = "AL2A"
+	a2aVersion    = uint8(2)
+	a2aHeaderSize = 128
+)
+
+// A2AEnvelope 為 Agent-to-Agent 零幻覺二進位封包：
+// 固定 128-byte 標頭 ("AL2A") + 64-byte Ed25519 簽章 + 32-byte 公鑰 + 任意二進位負載。
+type A2AEnvelope struct {
+	FencingToken   uint64   `json:"fencing_token"`
+	ProtocolHash   [32]byte `json:"protocol_hash"`
+	MemoryHash     [32]byte `json:"memory_hash"`
+	StateID        uint16   `json:"state_id"`
+	TurnCounter    uint16   `json:"turn_counter"`
+	DeadlineMicros uint32   `json:"deadline_micros"`
+	PubKey         []byte   `json:"pub_key"`
+	Payload        []byte   `json:"payload"`
+	Signature      []byte   `json:"signature"`
+}
+
+// EncodeA2AEnvelope 將 A2AEnvelope 編碼為 128-byte 標頭 + Ed25519 簽章 + 公鑰 + 負載之線材格式。
+// 簽章覆蓋完整 128-byte 標頭、公鑰與負載，任何 1-bit 篡改均會在解碼驗證時失敗。
+func EncodeA2AEnvelope(env A2AEnvelope, priv ed25519.PrivateKey) ([]byte, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("E_INVALID_A2A_SIGNATURE: invalid ed25519 private key length %d", len(priv))
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+	if len(env.PubKey) > 0 && !bytes.Equal(env.PubKey, pub) {
+		return nil, errors.New("E_INVALID_A2A_SIGNATURE: envelope PubKey does not match private key")
+	}
+
+	// 建構精確 128-byte 固定標頭：
+	// [0:4]   Magic "AL2A" (4)
+	// [4]     Version uint8 (1)
+	// [5]     Flags uint8 (1)
+	// [6:8]   StateID uint16 (2)
+	// [8:10]  TurnCounter uint16 (2)
+	// [10:12] PubKeyLen uint16 (2)
+	// [12:16] DeadlineMicros uint32 (4)
+	// [16:24] FencingToken uint64 (8)
+	// [24:56] ProtocolHash [32]byte (32)
+	// [56:88] MemoryHash [32]byte (32)
+	// [88:92] PayloadLen uint32 (4)
+	// [92:128] Reserved [36]byte (36)
+	var header [a2aHeaderSize]byte
+	copy(header[0:4], a2aMagic)
+	header[4] = a2aVersion
+	header[5] = 0 // flags
+	binary.LittleEndian.PutUint16(header[6:8], env.StateID)
+	binary.LittleEndian.PutUint16(header[8:10], env.TurnCounter)
+	binary.LittleEndian.PutUint16(header[10:12], uint16(len(pub)))
+	binary.LittleEndian.PutUint32(header[12:16], env.DeadlineMicros)
+	binary.LittleEndian.PutUint64(header[16:24], env.FencingToken)
+	copy(header[24:56], env.ProtocolHash[:])
+	copy(header[56:88], env.MemoryHash[:])
+	binary.LittleEndian.PutUint32(header[88:92], uint32(len(env.Payload)))
+	// header[92:128] 保留區固定為 0
+
+	// 組合簽章原文：Header(128) || PubKey(32) || Payload
+	signed := make([]byte, 0, a2aHeaderSize+len(pub)+len(env.Payload))
+	signed = append(signed, header[:]...)
+	signed = append(signed, pub...)
+	signed = append(signed, env.Payload...)
+	sig := ed25519.Sign(priv, signed)
+
+	// 線材輸出：Header(128) || Signature(64) || PubKey(32) || Payload
+	wire := make([]byte, 0, a2aHeaderSize+len(sig)+len(pub)+len(env.Payload))
+	wire = append(wire, header[:]...)
+	wire = append(wire, sig...)
+	wire = append(wire, pub...)
+	wire = append(wire, env.Payload...)
+	return wire, nil
+}
+
+// DecodeAndVerifyA2AEnvelope 驗證 128-byte AL2A 標頭與 Ed25519 簽章，失敗時回傳含 E_INVALID_A2A_SIGNATURE 的錯誤。
+func DecodeAndVerifyA2AEnvelope(wire []byte) (A2AEnvelope, error) {
+	if len(wire) < a2aHeaderSize+ed25519.SignatureSize {
+		return A2AEnvelope{}, errors.New("E_INVALID_A2A_SIGNATURE: truncated A2A envelope")
+	}
+	header := wire[:a2aHeaderSize]
+	if string(header[0:4]) != a2aMagic {
+		return A2AEnvelope{}, fmt.Errorf("E_INVALID_A2A_SIGNATURE: invalid magic %q", string(header[0:4]))
+	}
+	if header[4] != a2aVersion {
+		return A2AEnvelope{}, fmt.Errorf("E_INVALID_A2A_SIGNATURE: unsupported version %d", header[4])
+	}
+
+	stateID := binary.LittleEndian.Uint16(header[6:8])
+	turn := binary.LittleEndian.Uint16(header[8:10])
+	pubLen := binary.LittleEndian.Uint16(header[10:12])
+	deadline := binary.LittleEndian.Uint32(header[12:16])
+	fencing := binary.LittleEndian.Uint64(header[16:24])
+	var protoHash, memHash [32]byte
+	copy(protoHash[:], header[24:56])
+	copy(memHash[:], header[56:88])
+	payloadLen := binary.LittleEndian.Uint32(header[88:92])
+
+	if int(pubLen) != ed25519.PublicKeySize {
+		return A2AEnvelope{}, fmt.Errorf("E_INVALID_A2A_SIGNATURE: invalid public key length %d", pubLen)
+	}
+	expectedLen := uint64(a2aHeaderSize+ed25519.SignatureSize) + uint64(pubLen) + uint64(payloadLen)
+	if uint64(len(wire)) != expectedLen {
+		return A2AEnvelope{}, fmt.Errorf("E_INVALID_A2A_SIGNATURE: wire length mismatch (%d != %d)", len(wire), expectedLen)
+	}
+
+	sigStart := a2aHeaderSize
+	sigEnd := sigStart + ed25519.SignatureSize
+	pubEnd := sigEnd + int(pubLen)
+
+	sig := slices.Clone(wire[sigStart:sigEnd])
+	pub := slices.Clone(wire[sigEnd:pubEnd])
+	payload := slices.Clone(wire[pubEnd:])
+
+	signed := make([]byte, 0, a2aHeaderSize+len(pub)+len(payload))
+	signed = append(signed, header...)
+	signed = append(signed, pub...)
+	signed = append(signed, payload...)
+
+	if !ed25519.Verify(ed25519.PublicKey(pub), signed, sig) {
+		return A2AEnvelope{}, errors.New("E_INVALID_A2A_SIGNATURE: ed25519 signature verification failed")
+	}
+
+	return A2AEnvelope{
+		FencingToken:   fencing,
+		ProtocolHash:   protoHash,
+		MemoryHash:     memHash,
+		StateID:        stateID,
+		TurnCounter:    turn,
+		DeadlineMicros: deadline,
+		PubKey:         pub,
+		Payload:        payload,
+		Signature:      sig,
+	}, nil
+}
+
+// ---------- 部分求值殘差封包（Partial Evaluation Residual） ----------
+
+// ResidualPacket 封裝部分求值後的殘差約束：僅保留未知輸入與未摺疊之殘差條件，供零詞元 A2A 協商使用。
+type ResidualPacket struct {
+	Unit             string         `json:"unit"`
+	Known            map[string]any `json:"known"`
+	UnknownFields    []string       `json:"unknown_fields"`
+	UnsatImmediately bool           `json:"unsat_immediately"`
+	ViolatedCode     string         `json:"violated_code,omitempty"`
+	ResidualAlang    string         `json:"residual_alang"`
+	ResidualAlir     string         `json:"residual_alir"`
+	WorldHash        string         `json:"world_hash"`
+}
+
+// ResidualSolveResult 為 SolveResidualA2A 對等體約束交集與確定性最佳化求解結果。
+type ResidualSolveResult struct {
+	Ok        bool           `json:"ok"`
+	Status    string         `json:"status"`
+	Witness   map[string]any `json:"witness,omitempty"`
+	UnsatCore []string       `json:"unsat_core,omitempty"`
+}
+
+type peEnv struct {
+	vars      map[string]*Expr
+	recFields map[string]map[string]*Expr
+}
+
+func a2aValueToConstExpr(v any, ty RType) (*Expr, bool) {
+	switch ty.Kind {
+	case TyInt:
+		n, ok := meConvertInt(v)
+		if !ok {
+			return nil, false
+		}
+		return &Expr{Kind: ExprInt, Int: n, Ty: &RType{Kind: TyInt, Min: n, Max: n}}, true
+	case TyDecimal:
+		sv, ok := meConvertScaledDec(v, ty.Scale)
+		if !ok {
+			return nil, false
+		}
+		return &Expr{
+			Kind: ExprDec,
+			Str:  meFormatScaledDecimal(sv, ty.Scale),
+			Ty:   &RType{Kind: TyDecimal, Min: sv, Max: sv, Scale: ty.Scale},
+		}, true
+	case TyStr:
+		s, ok := v.(string)
+		if !ok {
+			return nil, false
+		}
+		return &Expr{Kind: ExprStr, Str: s, Ty: &RType{Kind: TyStrLit, Lit: s}}, true
+	case TyEnum:
+		s, ok := v.(string)
+		if !ok {
+			return nil, false
+		}
+		return &Expr{Kind: ExprStr, Str: s, Ty: &RType{Kind: TyStrLit, Lit: s}}, true
+	case TyBool:
+		b, ok := v.(bool)
+		if !ok {
+			return nil, false
+		}
+		return &Expr{Kind: ExprBool, Bool: b, Ty: &RType{Kind: TyBool}}, true
+	case TyDate:
+		s, ok := v.(string)
+		if !ok || !reIsoDate.MatchString(s) {
+			return nil, false
+		}
+		return &Expr{
+			Kind: ExprCall,
+			Op:   "date",
+			Args: []*Expr{{Kind: ExprStr, Str: s, Ty: &RType{Kind: TyStrLit, Lit: s}}},
+			Ty:   &RType{Kind: TyDate},
+		}, true
+	case TyOpinion:
+		var ov OpinionVal
+		if x, ok := v.(OpinionVal); ok {
+			ov = x
+		} else if m, ok := v.(map[string]any); ok {
+			b, okB := meConvertInt(m["b"])
+			d, okD := meConvertInt(m["d"])
+			u, okU := meConvertInt(m["u"])
+			a, okA := meConvertInt(m["a"])
+			if !okB || !okD || !okU || !okA {
+				return nil, false
+			}
+			ov = OpinionVal{B: b, D: d, U: u, A: a}
+		} else {
+			return nil, false
+		}
+		if !ov.Valid() {
+			return nil, false
+		}
+		return &Expr{
+			Kind: ExprCall,
+			Op:   "opinion",
+			Args: []*Expr{
+				{Kind: ExprInt, Int: ov.B, Ty: &RType{Kind: TyInt, Min: ov.B, Max: ov.B}},
+				{Kind: ExprInt, Int: ov.D, Ty: &RType{Kind: TyInt, Min: ov.D, Max: ov.D}},
+				{Kind: ExprInt, Int: ov.U, Ty: &RType{Kind: TyInt, Min: ov.U, Max: ov.U}},
+				{Kind: ExprInt, Int: ov.A, Ty: &RType{Kind: TyInt, Min: ov.A, Max: ov.A}},
+			},
+			Ty: &RType{Kind: TyOpinion},
+		}, true
+	}
+	return nil, false
+}
+
+func a2aIsConstDate(e *Expr) (string, bool) {
+	if e != nil && e.Kind == ExprCall && e.Op == "date" && len(e.Args) == 1 && e.Args[0].Kind == ExprStr {
+		return e.Args[0].Str, true
+	}
+	return "", false
+}
+
+func a2aConstDecVal(e *Expr) (int64, int, bool) {
+	if e == nil || e.Kind != ExprDec {
+		return 0, 0, false
+	}
+	if e.Ty != nil && e.Ty.Kind == TyDecimal {
+		return e.Ty.Min, e.Ty.Scale, true
+	}
+	scale := max(fracLength(e.Str), 1)
+	sv, reason := scaleDecimalRaw(e.Str, scale)
+	if reason != "" {
+		return 0, 0, false
+	}
+	return sv, scale, true
+}
+
+func a2aIsConstExpr(e *Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case ExprInt, ExprDec, ExprStr, ExprBool:
+		return true
+	case ExprCall:
+		if _, ok := a2aIsConstDate(e); ok {
+			return true
+		}
+		if e.Op == "opinion" && len(e.Args) == 4 {
+			return e.Args[0].Kind == ExprInt && e.Args[1].Kind == ExprInt && e.Args[2].Kind == ExprInt && e.Args[3].Kind == ExprInt
+		}
+	}
+	return false
+}
+
+func a2aConstEqual(a, b *Expr) (bool, bool) {
+	if !a2aIsConstExpr(a) || !a2aIsConstExpr(b) {
+		return false, false
+	}
+	if a.Kind == ExprInt && b.Kind == ExprInt {
+		return a.Int == b.Int, true
+	}
+	if a.Kind == ExprStr && b.Kind == ExprStr {
+		return a.Str == b.Str, true
+	}
+	if a.Kind == ExprBool && b.Kind == ExprBool {
+		return a.Bool == b.Bool, true
+	}
+	if a.Kind == ExprDec && b.Kind == ExprDec {
+		va, sa, oka := a2aConstDecVal(a)
+		vb, sb, okb := a2aConstDecVal(b)
+		if oka && okb && sa == sb {
+			return va == vb, true
+		}
+	}
+	if da, oka := a2aIsConstDate(a); oka {
+		if db, okb := a2aIsConstDate(b); okb {
+			return IsoToDay(da) == IsoToDay(db), true
+		}
+	}
+	return false, false
+}
+
+func a2aConstOrd(a, b *Expr) (int64, int64, bool) {
+	if a.Kind == ExprInt && b.Kind == ExprInt {
+		return a.Int, b.Int, true
+	}
+	if a.Kind == ExprDec && b.Kind == ExprDec {
+		va, sa, oka := a2aConstDecVal(a)
+		vb, sb, okb := a2aConstDecVal(b)
+		if oka && okb && sa == sb {
+			return va, vb, true
+		}
+	}
+	if da, oka := a2aIsConstDate(a); oka {
+		if db, okb := a2aIsConstDate(b); okb {
+			return IsoToDay(da), IsoToDay(db), true
+		}
+	}
+	return 0, 0, false
+}
+
+func a2aConstOpinion(e *Expr) (OpinionVal, bool) {
+	if e != nil && e.Kind == ExprCall && e.Op == "opinion" && len(e.Args) == 4 &&
+		e.Args[0].Kind == ExprInt && e.Args[1].Kind == ExprInt && e.Args[2].Kind == ExprInt && e.Args[3].Kind == ExprInt {
+		return OpinionVal{B: e.Args[0].Int, D: e.Args[1].Int, U: e.Args[2].Int, A: e.Args[3].Int}, true
+	}
+	return OpinionVal{}, false
+}
+
+// a2aPartialEvalExpr 執行代換與純運算常數摺疊，不改變語意地盡可能簡化表達式。
+func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
+	if e == nil {
+		return nil
+	}
+	switch e.Kind {
+	case ExprInt, ExprDec, ExprStr, ExprBool:
+		return egCloneExpr(e)
+	case ExprVar:
+		if rep, ok := env.vars[e.Name]; ok {
+			return egCloneExpr(rep)
+		}
+		return egCloneExpr(e)
+	case ExprCall:
+		// 優先處理 (get rec field) 已知欄位代換
+		if e.Op == "get" && len(e.Args) == 1 {
+			if e.Args[0].Kind == ExprVar {
+				if fm, ok := env.recFields[e.Args[0].Name]; ok {
+					if rep, has := fm[e.Name]; has {
+						return egCloneExpr(rep)
+					}
+				}
+			}
+			inner := a2aPartialEvalExpr(e.Args[0], env)
+			if inner.Kind == ExprCall && inner.Op == "record_lit" {
+				for i, fn := range inner.FieldNames {
+					if fn == e.Name && i < len(inner.Args) {
+						return egCloneExpr(inner.Args[i])
+					}
+				}
+			}
+			cp := *e
+			cp.Args = []*Expr{inner}
+			return &cp
+		}
+
+		args := make([]*Expr, len(e.Args))
+		for i, a := range e.Args {
+			args[i] = a2aPartialEvalExpr(a, env)
+		}
+
+		boolExpr := func(b bool) *Expr {
+			return &Expr{Kind: ExprBool, Bool: b, Ty: &RType{Kind: TyBool}}
+		}
+		intExpr := func(n int64) *Expr {
+			return &Expr{Kind: ExprInt, Int: n, Ty: &RType{Kind: TyInt, Min: n, Max: n}}
+		}
+		strExpr := func(s string) *Expr {
+			return &Expr{Kind: ExprStr, Str: s, Ty: &RType{Kind: TyStrLit, Lit: s}}
+		}
+		decExpr := func(sv int64, scale int) *Expr {
+			return &Expr{
+				Kind: ExprDec,
+				Str:  meFormatScaledDecimal(sv, scale),
+				Ty:   &RType{Kind: TyDecimal, Min: sv, Max: sv, Scale: scale},
+			}
+		}
+
+		switch e.Op {
+		case "and":
+			var kept []*Expr
+			for _, a := range args {
+				if a.Kind == ExprBool {
+					if !a.Bool {
+						return boolExpr(false)
+					}
+					continue
+				}
+				if a.Kind == ExprCall && a.Op == "and" {
+					kept = append(kept, a.Args...)
+					continue
+				}
+				kept = append(kept, a)
+			}
+			if len(kept) == 0 {
+				return boolExpr(true)
+			}
+			if len(kept) == 1 {
+				return kept[0]
+			}
+			return &Expr{Kind: ExprCall, Op: "and", Args: kept, Ty: &RType{Kind: TyBool}}
+
+		case "or":
+			var kept []*Expr
+			for _, a := range args {
+				if a.Kind == ExprBool {
+					if a.Bool {
+						return boolExpr(true)
+					}
+					continue
+				}
+				if a.Kind == ExprCall && a.Op == "or" {
+					kept = append(kept, a.Args...)
+					continue
+				}
+				kept = append(kept, a)
+			}
+			if len(kept) == 0 {
+				return boolExpr(false)
+			}
+			if len(kept) == 1 {
+				return kept[0]
+			}
+			return &Expr{Kind: ExprCall, Op: "or", Args: kept, Ty: &RType{Kind: TyBool}}
+
+		case "not":
+			if args[0].Kind == ExprBool {
+				return boolExpr(!args[0].Bool)
+			}
+			if args[0].Kind == ExprCall && args[0].Op == "not" && len(args[0].Args) == 1 {
+				return args[0].Args[0]
+			}
+
+		case "implies":
+			if args[0].Kind == ExprBool {
+				if !args[0].Bool {
+					return boolExpr(true)
+				}
+				return args[1]
+			}
+			if args[1].Kind == ExprBool {
+				if args[1].Bool {
+					return boolExpr(true)
+				}
+				return a2aPartialEvalExpr(&Expr{Kind: ExprCall, Op: "not", Args: []*Expr{args[0]}, Ty: &RType{Kind: TyBool}}, env)
+			}
+
+		case "if":
+			if args[0].Kind == ExprBool {
+				if args[0].Bool {
+					return args[1]
+				}
+				return args[2]
+			}
+			if FormatExprSExpr(args[1]) == FormatExprSExpr(args[2]) {
+				return args[1]
+			}
+
+		case "=", "!=":
+			if eq, ok := a2aConstEqual(args[0], args[1]); ok {
+				if e.Op == "!=" {
+					return boolExpr(!eq)
+				}
+				return boolExpr(eq)
+			}
+			if FormatExprSExpr(args[0]) == FormatExprSExpr(args[1]) {
+				return boolExpr(e.Op == "=")
+			}
+
+		case "<", "<=", ">", ">=":
+			if l, r, ok := a2aConstOrd(args[0], args[1]); ok {
+				switch e.Op {
+				case "<":
+					return boolExpr(l < r)
+				case "<=":
+					return boolExpr(l <= r)
+				case ">":
+					return boolExpr(l > r)
+				case ">=":
+					return boolExpr(l >= r)
+				}
+			}
+
+		case "+", "-":
+			if args[0].Kind == ExprInt && args[1].Kind == ExprInt {
+				if e.Op == "+" {
+					return intExpr(args[0].Int + args[1].Int)
+				}
+				return intExpr(args[0].Int - args[1].Int)
+			}
+			if args[0].Kind == ExprDec && args[1].Kind == ExprDec {
+				va, sa, oka := a2aConstDecVal(args[0])
+				vb, sb, okb := a2aConstDecVal(args[1])
+				if oka && okb && sa == sb {
+					if e.Op == "+" {
+						return decExpr(va+vb, sa)
+					}
+					return decExpr(va-vb, sa)
+				}
+			}
+			// 代數零元簡化
+			if e.Op == "+" {
+				if (args[1].Kind == ExprInt && args[1].Int == 0) || (args[1].Kind == ExprDec && egIsZeroDec(args[1].Str)) {
+					return args[0]
+				}
+				if (args[0].Kind == ExprInt && args[0].Int == 0) || (args[0].Kind == ExprDec && egIsZeroDec(args[0].Str)) {
+					return args[1]
+				}
+			} else if (args[1].Kind == ExprInt && args[1].Int == 0) || (args[1].Kind == ExprDec && egIsZeroDec(args[1].Str)) {
+				return args[0]
+			}
+
+		case "min", "max":
+			if args[0].Kind == ExprInt && args[1].Kind == ExprInt {
+				if e.Op == "min" {
+					return intExpr(min(args[0].Int, args[1].Int))
+				}
+				return intExpr(max(args[0].Int, args[1].Int))
+			}
+			if args[0].Kind == ExprDec && args[1].Kind == ExprDec {
+				va, sa, oka := a2aConstDecVal(args[0])
+				vb, sb, okb := a2aConstDecVal(args[1])
+				if oka && okb && sa == sb {
+					if e.Op == "min" {
+						return decExpr(min(va, vb), sa)
+					}
+					return decExpr(max(va, vb), sa)
+				}
+			}
+			if FormatExprSExpr(args[0]) == FormatExprSExpr(args[1]) {
+				return args[0]
+			}
+
+		case "abs":
+			if args[0].Kind == ExprInt {
+				v := args[0].Int
+				if v < 0 {
+					v = -v
+				}
+				return intExpr(v)
+			}
+			if args[0].Kind == ExprDec {
+				va, sa, oka := a2aConstDecVal(args[0])
+				if oka {
+					if va < 0 {
+						va = -va
+					}
+					return decExpr(va, sa)
+				}
+			}
+
+		case "scale_mul":
+			if args[1].Kind == ExprInt && args[2].Kind == ExprInt && args[2].Int > 0 {
+				if args[0].Kind == ExprInt {
+					return intExpr(ScaleMulExact(args[0].Int, args[1].Int, args[2].Int, e.RoundMode))
+				}
+				if args[0].Kind == ExprDec {
+					va, sa, oka := a2aConstDecVal(args[0])
+					if oka {
+						return decExpr(ScaleMulExact(va, args[1].Int, args[2].Int, e.RoundMode), sa)
+					}
+				}
+			}
+
+		case "len":
+			if args[0].Kind == ExprStr {
+				return intExpr(int64(utf8.RuneCountInString(args[0].Str)))
+			}
+
+		case "trim":
+			if args[0].Kind == ExprStr {
+				return strExpr(strings.TrimSpace(args[0].Str))
+			}
+		case "upper":
+			if args[0].Kind == ExprStr {
+				return strExpr(strings.ToUpper(args[0].Str))
+			}
+		case "lower":
+			if args[0].Kind == ExprStr {
+				return strExpr(strings.ToLower(args[0].Str))
+			}
+
+		case "date_diff":
+			if d0, ok0 := a2aIsConstDate(args[0]); ok0 {
+				if d1, ok1 := a2aIsConstDate(args[1]); ok1 {
+					return intExpr(IsoToDay(d0) - IsoToDay(d1))
+				}
+			}
+
+		case "in":
+			if a2aIsConstExpr(args[0]) {
+				allConst := true
+				for _, cand := range args[1:] {
+					eq, ok := a2aConstEqual(args[0], cand)
+					if ok && eq {
+						return boolExpr(true)
+					}
+					if !ok {
+						allConst = false
+					}
+				}
+				if allConst {
+					return boolExpr(false)
+				}
+			}
+
+		case "belief", "disbelief", "uncertainty", "expected_prob":
+			if ov, ok := a2aConstOpinion(args[0]); ok {
+				switch e.Op {
+				case "belief":
+					return intExpr(ov.B)
+				case "disbelief":
+					return intExpr(ov.D)
+				case "uncertainty":
+					return intExpr(ov.U)
+				case "expected_prob":
+					return intExpr(ov.ExpectedProb())
+				}
+			}
+
+		case "decay":
+			if ov, ok := a2aConstOpinion(args[0]); ok && args[1].Kind == ExprInt {
+				d := OpinionDecay(ov, args[1].Int)
+				if expr, okE := a2aValueToConstExpr(d, RType{Kind: TyOpinion}); okE {
+					return expr
+				}
+			}
+
+		case "consensus":
+			o1, ok1 := a2aConstOpinion(args[0])
+			o2, ok2 := a2aConstOpinion(args[1])
+			if ok1 && ok2 {
+				if res, err := OpinionConsensus(o1, o2); err == nil {
+					if expr, okE := a2aValueToConstExpr(res, RType{Kind: TyOpinion}); okE {
+						return expr
+					}
+				}
+			}
+		}
+
+		cp := *e
+		cp.Args = args
+		return &cp
+	}
+	return egCloneExpr(e)
+}
+
+func a2aCanonicalWorldHash(residualAlir string, known map[string]any) string {
+	kb, _ := json.Marshal(known)
+	h := sha256.Sum256([]byte(residualAlir + "\x00" + string(kb)))
+	return hex.EncodeToString(h[:])
+}
+
+// PartialEvalResidual 將已知輸入值代換進規則／記憶的所有條件並常數摺疊：
+// - 恆真子句直接消除
+// - 任一子句摺疊為 false 或已知值超出型別值域時，立即短路回報 UnsatImmediately=true 與 ViolatedCode
+// - 其餘未知輸入與殘差條件編譯為精簡的 ResidualAlang、ResidualAlir 與 SHA-256 WorldHash。
+func PartialEvalResidual(src, unitName string, known map[string]any) (ResidualPacket, error) {
+	ast, err := meParseAndCheck(src)
+	if err != nil {
+		return ResidualPacket{}, err
+	}
+	unit, ok := meFindUnit(ast, unitName)
+	if !ok {
+		return ResidualPacket{}, fmt.Errorf("unit %q not found", unitName)
+	}
+
+	knownCopy := make(map[string]any, len(known))
+	for k, v := range known {
+		knownCopy[k] = v
+	}
+
+	env := &peEnv{
+		vars:      map[string]*Expr{},
+		recFields: map[string]map[string]*Expr{},
+	}
+
+	inDeclByName := make(map[string]InputDecl, len(unit.inputs))
+	for _, in := range unit.inputs {
+		inDeclByName[in.Name] = in
+	}
+
+	var unknownFields []string
+	var remainingInputs []InputDecl
+	unsatNow := false
+	violatedCode := ""
+
+	for _, rf := range unit.resolved {
+		if rf.Ty.Kind == TyRecord {
+			// 支援巢狀 map[string]any 與點號鍵（如 "order.amount"）部分或完整已知
+			recKnown := map[string]any{}
+			if rawRec, exists := known[rf.Name]; exists {
+				if m, isMap := rawRec.(map[string]any); isMap {
+					for fk, fv := range m {
+						recKnown[fk] = fv
+					}
+				} else {
+					unsatNow = true
+					violatedCode = "E_DOMAIN_" + rf.Name
+					break
+				}
+			}
+			prefix := rf.Name + "."
+			for k, v := range known {
+				if strings.HasPrefix(k, prefix) {
+					recKnown[strings.TrimPrefix(k, prefix)] = v
+				}
+			}
+
+			knownFieldCnt := 0
+			for _, sub := range rf.Ty.Fields {
+				if fv, has := recKnown[sub.Name]; has {
+					if !meValueInRType(fv, sub.Ty) {
+						unsatNow = true
+						violatedCode = "E_DOMAIN_" + rf.Name + "_" + sub.Name
+						break
+					}
+					if cExpr, okC := a2aValueToConstExpr(fv, sub.Ty); okC {
+						if env.recFields[rf.Name] == nil {
+							env.recFields[rf.Name] = map[string]*Expr{}
+						}
+						env.recFields[rf.Name][sub.Name] = cExpr
+						knownFieldCnt++
+					}
+				}
+			}
+			if unsatNow {
+				break
+			}
+			if knownFieldCnt < len(rf.Ty.Fields) {
+				unknownFields = append(unknownFields, rf.Name)
+				remainingInputs = append(remainingInputs, inDeclByName[rf.Name])
+			}
+			continue
+		}
+
+		if v, exists := known[rf.Name]; exists {
+			if !meValueInRType(v, rf.Ty) {
+				unsatNow = true
+				violatedCode = "E_DOMAIN_" + rf.Name
+				break
+			}
+			if cExpr, okC := a2aValueToConstExpr(v, rf.Ty); okC {
+				env.vars[rf.Name] = cExpr
+				continue
+			}
+		}
+		unknownFields = append(unknownFields, rf.Name)
+		remainingInputs = append(remainingInputs, inDeclByName[rf.Name])
+	}
+
+	var residualClauses []RequireClause
+	if !unsatNow {
+		for _, cl := range unit.clauses {
+			folded := a2aPartialEvalExpr(cl.Expr, env)
+			if folded != nil && folded.Kind == ExprBool {
+				if !folded.Bool {
+					unsatNow = true
+					violatedCode = cl.Code
+					residualClauses = []RequireClause{{
+						Expr:   &Expr{Kind: ExprBool, Bool: false, Ty: &RType{Kind: TyBool}},
+						Code:   cl.Code,
+						Note:   cl.Note,
+						Author: cl.Author,
+					}}
+					break
+				}
+				// 恆真子句直接消除
+				continue
+			}
+			residualClauses = append(residualClauses, RequireClause{
+				Expr:   folded,
+				Code:   cl.Code,
+				Note:   cl.Note,
+				Author: cl.Author,
+			})
+		}
+	} else {
+		residualClauses = []RequireClause{{
+			Expr: &Expr{Kind: ExprBool, Bool: false, Ty: &RType{Kind: TyBool}},
+			Code: violatedCode,
+		}}
+	}
+
+	if unknownFields == nil {
+		unknownFields = []string{}
+	}
+
+	resAst := ProgramAst{
+		Module: unit.module,
+		Types:  unit.types,
+	}
+	if unit.isMemory {
+		resAst.Memories = []MemoryDecl{{
+			Name:       unit.name,
+			Epoch:      unit.epoch,
+			ParentHash: unit.parentHash,
+			Evolution:  unit.evolution,
+			Inputs:     remainingInputs,
+			Invariants: residualClauses,
+		}}
+	} else {
+		resAst.Rules = []RuleDecl{{
+			Name:     unit.name,
+			Inputs:   remainingInputs,
+			Requires: residualClauses,
+		}}
+	}
+
+	alirProg, err := CompileToALIR(resAst)
+	if err != nil {
+		return ResidualPacket{}, err
+	}
+	resAlang := ProjectToAlang(alirProg)
+	resAlir := FormatALIR(alirProg)
+	worldHash := a2aCanonicalWorldHash(resAlir, knownCopy)
+
+	return ResidualPacket{
+		Unit:             unit.name,
+		Known:            knownCopy,
+		UnknownFields:    unknownFields,
+		UnsatImmediately: unsatNow,
+		ViolatedCode:     violatedCode,
+		ResidualAlang:    resAlang,
+		ResidualAlir:     resAlir,
+		WorldHash:        worldHash,
+	}, nil
+}
+
+// ---------- 零詞元對等體約束交集與二分最佳化求解 ----------
+
+func a2aAssertKnownBindings(known map[string]any, resolved []ResolvedField) ([]string, []string) {
+	if len(known) == 0 {
+		return nil, nil
+	}
+	var asserts []string
+	var conflicts []string
+	for _, rf := range resolved {
+		if rf.Ty.Kind == TyRecord {
+			recVals := map[string]any{}
+			if raw, exists := known[rf.Name]; exists {
+				if m, ok := raw.(map[string]any); ok {
+					for k, v := range m {
+						recVals[k] = v
+					}
+				}
+			}
+			prefix := rf.Name + "."
+			for k, v := range known {
+				if strings.HasPrefix(k, prefix) {
+					recVals[strings.TrimPrefix(k, prefix)] = v
+				}
+			}
+			for _, sf := range rf.Ty.Fields {
+				if fv, has := recVals[sf.Name]; has {
+					if !meValueInRType(fv, sf.Ty) {
+						conflicts = append(conflicts, "known_domain_conflict:"+rf.Name+"."+sf.Name)
+						continue
+					}
+					if cExpr, okC := a2aValueToConstExpr(fv, sf.Ty); okC && canSmt(cExpr) {
+						asserts = append(asserts, fmt.Sprintf("(assert (= %s__%s %s))", rf.Name, sf.Name, smtExpr(cExpr)))
+					}
+				}
+			}
+			continue
+		}
+		if v, exists := known[rf.Name]; exists {
+			if !meValueInRType(v, rf.Ty) {
+				conflicts = append(conflicts, "known_domain_conflict:"+rf.Name)
+				continue
+			}
+			if cExpr, okC := a2aValueToConstExpr(v, rf.Ty); okC && canSmt(cExpr) {
+				asserts = append(asserts, fmt.Sprintf("(assert (= %s %s))", rf.Name, smtExpr(cExpr)))
+			}
+		}
+	}
+	return asserts, conflicts
+}
+
+// SolveResidualA2A 將對等 Agent 的記憶／規則與收到的 ResidualPacket 約束在 Z3 中做邏輯交集求解：
+// - 若無解，回傳 Ok: false、Status: "unsat" 與最小 UnsatCore
+// - 若 objective 指定有界整數／小數變數的 "maximize" 或 "minimize"，透過確定性二分搜尋 Z3 check-sat
+//   以 0 LLM Token 求出精確最優解 Witness。
+func SolveResidualA2A(peerSrc, peerUnit string, residual ResidualPacket, objective map[string]string) (ResidualSolveResult, error) {
+	if residual.UnsatImmediately {
+		var core []string
+		if residual.ViolatedCode != "" {
+			core = []string{residual.ViolatedCode}
+		}
+		return ResidualSolveResult{
+			Ok:        false,
+			Status:    "unsat",
+			UnsatCore: core,
+		}, nil
+	}
+
+	peerAst, err := meParseAndCheck(peerSrc)
+	if err != nil {
+		return ResidualSolveResult{}, fmt.Errorf("peer source error: %w", err)
+	}
+	pUnit, okP := meFindUnit(peerAst, peerUnit)
+	if !okP {
+		return ResidualSolveResult{}, fmt.Errorf("peer unit %q not found", peerUnit)
+	}
+
+	resSrc := residual.ResidualAlang
+	if strings.TrimSpace(resSrc) == "" {
+		resSrc = residual.ResidualAlir
+	}
+	var rUnit meUnitSpec
+	hasResUnit := false
+	if strings.TrimSpace(resSrc) != "" {
+		resAst, rErr := meParseAndCheck(resSrc)
+		if rErr != nil {
+			return ResidualSolveResult{}, fmt.Errorf("residual source error: %w", rErr)
+		}
+		rUnit, hasResUnit = meFindUnit(resAst, residual.Unit)
+		if !hasResUnit {
+			rUnit, hasResUnit = meFindUnit(resAst, "")
+		}
+	}
+
+	if !defaultZ3Pool.Available() {
+		return ResidualSolveResult{}, ErrZ3Unavailable
+	}
+
+	var combinedResolved []ResolvedField
+	if hasResUnit {
+		_, mergedRes, domConflicts := meMergeInputs(pUnit, rUnit)
+		if len(domConflicts) > 0 {
+			return ResidualSolveResult{
+				Ok:        false,
+				Status:    "unsat",
+				UnsatCore: domConflicts,
+			}, nil
+		}
+		combinedResolved = mergedRes
+	} else {
+		combinedResolved = pUnit.resolved
+	}
+
+	knownAsserts, knownConflicts := a2aAssertKnownBindings(residual.Known, combinedResolved)
+	if len(knownConflicts) > 0 {
+		return ResidualSolveResult{
+			Ok:        false,
+			Status:    "unsat",
+			UnsatCore: knownConflicts,
+		}, nil
+	}
+
+	// 建構基礎 SMT-LIB2 腳本
+	var leaves []smtLeafVar
+	baseLines := []string{"(set-option :produce-unsat-cores true)", "(set-logic ALL)"}
+	for _, f := range combinedResolved {
+		baseLines = append(baseLines, smtDeclareLeaves(f.Name, f.Ty, &leaves)...)
+	}
+	baseLines = append(baseLines, knownAsserts...)
+
+	leafTypes := make(map[string]RType, len(leaves))
+	leafByName := make(map[string]smtLeafVar, len(leaves))
+	varNames := make([]string, 0, len(leaves))
+	for _, lf := range leaves {
+		leafTypes[lf.smtName] = lf.ty
+		leafByName[lf.smtName] = lf
+		varNames = append(varNames, lf.smtName)
+	}
+	varList := strings.Join(varNames, " ")
+
+	bySym := map[string]string{}
+	var allSyms []string
+	var hardClauseLines []string
+
+	addUnitClauses := func(prefix string, list []RequireClause) {
+		for idx, c := range list {
+			if canSmt(c.Expr) {
+				sym := fmt.Sprintf("__%s%d", prefix, idx)
+				bySym[sym] = c.Code
+				allSyms = append(allSyms, sym)
+				exprStr := smtExpr(c.Expr)
+				baseLines = append(baseLines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" "+exprStr+"))")
+				hardClauseLines = append(hardClauseLines, "(assert "+exprStr+")")
+			}
+		}
+	}
+	addUnitClauses("peer_", pUnit.clauses)
+	if hasResUnit {
+		addUnitClauses("res_", rUnit.clauses)
+	}
+
+	// 1. 可行性檢查與初始見證
+	checkLines := slices.Clone(baseLines)
+	assumeAll := "()"
+	if len(allSyms) > 0 {
+		assumeAll = "(" + strings.Join(allSyms, " ") + ")"
+	}
+	checkLines = append(checkLines, `(echo "__Q_main__")`, "(check-sat-assuming "+assumeAll+")")
+	if len(varNames) > 0 {
+		checkLines = append(checkLines, `(echo "__V_main__")`, "(get-value ("+varList+"))")
+	}
+	checkLines = append(checkLines, `(echo "__C_main__")`, "(get-unsat-core)")
+
+	stdout, _, err := defaultZ3Pool.Query(strings.Join(checkLines, "\n"))
+	if err != nil {
+		return ResidualSolveResult{}, err
+	}
+	sec := splitSections(stdout)
+	ans := firstWord(sec["__Q_main__"])
+	if ans == "unsat" {
+		var core []string
+		if parsed, ok := parseSmtSx(sec["__C_main__"]); ok && parsed.isLst {
+			for _, it := range parsed.items {
+				if !it.isLst && !it.isStr {
+					if code, exists := bySym[it.atom]; exists {
+						core = append(core, code)
+					}
+				}
+			}
+		}
+		return ResidualSolveResult{
+			Ok:        false,
+			Status:    "unsat",
+			UnsatCore: core,
+		}, nil
+	}
+	if ans != "sat" {
+		return ResidualSolveResult{Ok: false, Status: ans}, nil
+	}
+
+	witness := map[string]any{}
+	if len(varNames) > 0 {
+		witness = parseGetValueStructured(sec["__V_main__"], combinedResolved, leafTypes)
+	}
+	if len(objective) == 0 {
+		return ResidualSolveResult{
+			Ok:      true,
+			Status:  "sat",
+			Witness: witness,
+		}, nil
+	}
+
+	// 2. 確定性二分搜尋最佳化（與 Z3 -in -smt2 rlimit 模式 100% 相容）
+	optBase := []string{"(set-logic ALL)"}
+	for _, f := range combinedResolved {
+		optBase = append(optBase, smtDeclare(f.Name, f.Ty)...)
+	}
+	optBase = append(optBase, knownAsserts...)
+	optBase = append(optBase, hardClauseLines...)
+
+	objKeys := make([]string, 0, len(objective))
+	for k := range objective {
+		objKeys = append(objKeys, k)
+	}
+	slices.Sort(objKeys)
+
+	optimizedAny := false
+	for _, rawKey := range objKeys {
+		dir := strings.ToLower(strings.TrimSpace(objective[rawKey]))
+		if dir != "maximize" && dir != "max" && dir != "minimize" && dir != "min" {
+			return ResidualSolveResult{}, fmt.Errorf("unsupported objective direction %q for %s (expected maximize or minimize)", objective[rawKey], rawKey)
+		}
+		maximize := dir == "maximize" || dir == "max"
+
+		smtKey := strings.ReplaceAll(rawKey, ".", "__")
+		lf, exists := leafByName[smtKey]
+		if !exists {
+			return ResidualSolveResult{}, fmt.Errorf("objective variable %q not found in intersected inputs", rawKey)
+		}
+		if lf.ty.Kind != TyInt && lf.ty.Kind != TyDecimal && lf.ty.Kind != TyDate {
+			return ResidualSolveResult{}, fmt.Errorf("objective variable %q has non-numeric type %s", rawKey, lf.ty.Kind)
+		}
+
+		lo, hi := lf.ty.Min, lf.ty.Max
+		if lf.ty.Kind == TyDate {
+			lo, hi = dayMin, dayMax
+		}
+
+		probeWithWitness := func(cond string) (int64, map[string]any, bool) {
+			lines := slices.Clone(optBase)
+			lines = append(lines,
+				"(assert "+cond+")",
+				`(echo "__Q__")`,
+				"(check-sat)",
+				`(echo "__V__")`,
+				"(get-value ("+varList+"))",
+			)
+			out, _, qErr := defaultZ3Pool.Query(strings.Join(lines, "\n"))
+			if qErr != nil {
+				return 0, nil, false
+			}
+			qSec := splitSections(out)
+			if firstWord(qSec["__Q__"]) != "sat" {
+				return 0, nil, false
+			}
+			vBlock := qSec["__V__"]
+			w := parseGetValueStructured(vBlock, combinedResolved, leafTypes)
+			// 直接從 S-expr 取原始整數值（保留 decimal 精確 scaled int64 與 date 整數日數）
+			rawVal, okV := a2aExtractRawLeafInt(vBlock, smtKey)
+			if !okV {
+				return 0, nil, false
+			}
+			return rawVal, w, true
+		}
+
+		// 以目前可行見證縮小初始搜尋區間
+		curVal, curW, okCur := probeWithWitness("true")
+		if !okCur {
+			return ResidualSolveResult{Ok: false, Status: "unsat"}, nil
+		}
+		witness = curW
+		bestVal := curVal
+
+		if maximize {
+			if curVal > lo {
+				lo = curVal
+			}
+			for lo < hi {
+				mid := lo + (hi-lo+1)/2
+				val, w, sat := probeWithWitness(fmt.Sprintf("(>= %s %s)", smtKey, smtInt(mid)))
+				if sat {
+					if val < mid {
+						val = mid
+					}
+					bestVal = val
+					witness = w
+					lo = val
+				} else {
+					hi = mid - 1
+				}
+			}
+		} else {
+			if curVal < hi {
+				hi = curVal
+			}
+			for lo < hi {
+				mid := lo + (hi-lo)/2
+				val, w, sat := probeWithWitness(fmt.Sprintf("(<= %s %s)", smtKey, smtInt(mid)))
+				if sat {
+					if val > mid {
+						val = mid
+					}
+					bestVal = val
+					witness = w
+					hi = val
+				} else {
+					lo = mid + 1
+				}
+			}
+		}
+
+		// 鎖定此目標最優值，支援多目標字典序最佳化
+		optBase = append(optBase, fmt.Sprintf("(assert (= %s %s))", smtKey, smtInt(bestVal)))
+		optimizedAny = true
+	}
+
+	status := "sat"
+	if optimizedAny {
+		status = "optimal"
+	}
+	return ResidualSolveResult{
+		Ok:      true,
+		Status:  status,
+		Witness: witness,
+	}, nil
+}
+
+func a2aExtractRawLeafInt(block, smtName string) (int64, bool) {
+	idx := strings.IndexByte(block, '(')
+	if idx < 0 {
+		return 0, false
+	}
+	sx, ok := parseSmtSx(block[idx:])
+	if !ok || !sx.isLst {
+		return 0, false
+	}
+	for _, pair := range sx.items {
+		if !pair.isLst || len(pair.items) != 2 || pair.items[0].isLst || pair.items[0].isStr {
+			continue
+		}
+		if pair.items[0].atom == smtName {
+			raw := smtValToGo(pair.items[1], RType{Kind: TyInt})
+			if n, okI := raw.(int64); okI {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// ---------- MPST 協定雜湊與有型別 Wire Payload 驗證（v2.1.0） ----------
+
+// ComputeProtocolHash 針對協定原始碼與協定名稱計算確定性、零依賴的 SHA-256 雜湊，
+// 供 AL2A 二進位信封之 ProtocolHash 欄位綁定會話協定拓撲。
+func ComputeProtocolHash(src, protoName string) ([32]byte, error) {
+	trimmedSrc := strings.TrimSpace(src)
+	if trimmedSrc == "" {
+		return [32]byte{}, errors.New("empty protocol source")
+	}
+	trimmedName := strings.TrimSpace(protoName)
+	if trimmedName == "" {
+		return [32]byte{}, errors.New("empty protocol name")
+	}
+	normSrc := strings.ReplaceAll(trimmedSrc, "\r\n", "\n")
+	return sha256.Sum256([]byte("alang-mpst-v2.1\x00" + trimmedName + "\x00" + normSrc)), nil
+}
+
+// ValidatePayloadValue 遞迴驗證 JSON 反序列化後的任意負載值是否符合已解析的 A-Lang RType 規格，
+// 涵蓋 int / decimal / str / bool / date / enum / record / vec / opinion，回傳清楚錯誤清單（空 slice 代表合法）。
+func ValidatePayloadValue(val any, ty RType, path string) []string {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		p = "payload"
+	}
+	var errs []string
+	if val == nil {
+		return []string{fmt.Sprintf("%s: value is required (got null)", p)}
+	}
+
+	switch ty.Kind {
+	case TyInt:
+		v, ok := toInt64Strict(val)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("%s: expected integer, got %T", p, val))
+			return errs
+		}
+		if (ty.Min != 0 || ty.Max != 0) && (v < ty.Min || v > ty.Max) {
+			errs = append(errs, fmt.Sprintf("%s: integer %d out of range [%d, %d]", p, v, ty.Min, ty.Max))
+		}
+
+	case TyDecimal:
+		var scaled int64
+		var ok bool
+		switch raw := val.(type) {
+		case string:
+			trimmed := strings.TrimSpace(raw)
+			if !reInt.MatchString(trimmed) && !reDecimal.MatchString(trimmed) {
+				errs = append(errs, fmt.Sprintf("%s: invalid decimal string %q", p, raw))
+				return errs
+			}
+			sv, reason := scaleDecimalRaw(trimmed, ty.Scale)
+			if reason != "" {
+				errs = append(errs, fmt.Sprintf("%s: decimal %q failed %s check (scale=%d)", p, raw, reason, ty.Scale))
+				return errs
+			}
+			scaled, ok = sv, true
+		case json.Number:
+			trimmed := strings.TrimSpace(raw.String())
+			if reInt.MatchString(trimmed) || reDecimal.MatchString(trimmed) {
+				sv, reason := scaleDecimalRaw(trimmed, ty.Scale)
+				if reason != "" {
+					errs = append(errs, fmt.Sprintf("%s: decimal %s failed %s check (scale=%d)", p, trimmed, reason, ty.Scale))
+					return errs
+				}
+				scaled, ok = sv, true
+			} else {
+				sv, reason := toDecimalVM(raw, ty.Scale)
+				if reason != "" {
+					errs = append(errs, fmt.Sprintf("%s: invalid decimal %s (%s)", p, trimmed, reason))
+					return errs
+				}
+				scaled, ok = sv, true
+			}
+		default:
+			sv, reason := toDecimalVM(val, ty.Scale)
+			if reason != "" {
+				errs = append(errs, fmt.Sprintf("%s: invalid decimal (%s)", p, reason))
+				return errs
+			}
+			scaled, ok = sv, true
+		}
+		if ok && (ty.Min != 0 || ty.Max != 0) && (scaled < ty.Min || scaled > ty.Max) {
+			errs = append(errs, fmt.Sprintf("%s: decimal %s out of range [%s, %s]",
+				p,
+				meFormatScaledDecimal(scaled, ty.Scale),
+				meFormatScaledDecimal(ty.Min, ty.Scale),
+				meFormatScaledDecimal(ty.Max, ty.Scale),
+			))
+		}
+
+	case TyStr:
+		s, ok := val.(string)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("%s: expected string, got %T", p, val))
+			return errs
+		}
+		rLen := int64(utf8.RuneCountInString(s))
+		if ty.Min > 0 && rLen < ty.Min {
+			errs = append(errs, fmt.Sprintf("%s: string length %d < min %d", p, rLen, ty.Min))
+		}
+		if ty.Max > 0 && rLen > ty.Max {
+			errs = append(errs, fmt.Sprintf("%s: string length %d > max %d", p, rLen, ty.Max))
+		}
+
+	case TyStrLit:
+		s, ok := val.(string)
+		if !ok || s != ty.Lit {
+			errs = append(errs, fmt.Sprintf("%s: expected literal %q", p, ty.Lit))
+		}
+
+	case TyBool:
+		if _, ok := val.(bool); !ok {
+			errs = append(errs, fmt.Sprintf("%s: expected boolean, got %T", p, val))
+		}
+
+	case TyDate:
+		s, ok := val.(string)
+		if !ok || !isIsoDateVM(s) {
+			errs = append(errs, fmt.Sprintf("%s: expected ISO date YYYY-MM-DD", p))
+		}
+
+	case TyEnum:
+		s, ok := val.(string)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("%s: expected enum string, got %T", p, val))
+			return errs
+		}
+		if !slices.Contains(ty.Values, s) {
+			errs = append(errs, fmt.Sprintf("%s: %q not in enum [%s]", p, s, strings.Join(ty.Values, ", ")))
+		}
+
+	case TyRecord:
+		m, ok := val.(map[string]any)
+		if !ok || m == nil {
+			errs = append(errs, fmt.Sprintf("%s: expected record object, got %T", p, val))
+			return errs
+		}
+		for _, f := range ty.Fields {
+			fv, exists := m[f.Name]
+			if !exists || fv == nil {
+				errs = append(errs, fmt.Sprintf("%s.%s: missing required field", p, f.Name))
+				continue
+			}
+			errs = append(errs, ValidatePayloadValue(fv, f.Ty, p+"."+f.Name)...)
+		}
+
+	case TyVec:
+		rv := reflect.ValueOf(val)
+		if rv.Kind() != reflect.Slice {
+			errs = append(errs, fmt.Sprintf("%s: expected array/vec, got %T", p, val))
+			return errs
+		}
+		n := int64(rv.Len())
+		if ty.Min > 0 && n < ty.Min {
+			errs = append(errs, fmt.Sprintf("%s: vec length %d < min %d", p, n, ty.Min))
+		}
+		if ty.Max > 0 && n > ty.Max {
+			errs = append(errs, fmt.Sprintf("%s: vec length %d > max %d", p, n, ty.Max))
+		}
+		if ty.Elem != nil {
+			for i := 0; i < rv.Len(); i++ {
+				elem := rv.Index(i).Interface()
+				errs = append(errs, ValidatePayloadValue(elem, *ty.Elem, fmt.Sprintf("%s[%d]", p, i))...)
+			}
+		}
+
+	case TyOpinion:
+		switch ov := val.(type) {
+		case OpinionVal:
+			if !ov.Valid() {
+				errs = append(errs, fmt.Sprintf("%s: invalid opinion simplex (b+d+u must equal %d)", p, OpinionScale))
+			}
+		case *OpinionVal:
+			if ov == nil || !ov.Valid() {
+				errs = append(errs, fmt.Sprintf("%s: invalid opinion simplex", p))
+			}
+		case map[string]any:
+			bf, okB := toFloat64Strict(ov["b"])
+			df, okD := toFloat64Strict(ov["d"])
+			uf, okU := toFloat64Strict(ov["u"])
+			af, okA := toFloat64Strict(ov["a"])
+			if !okB || !okD || !okU || !okA {
+				errs = append(errs, fmt.Sprintf("%s: opinion requires numeric fields b, d, u, a", p))
+				return errs
+			}
+			// 同時支援正規化浮點 [0,1]（|b+d+u-1| <= 1e-6）與 A-Lang 定點 PPM 整數 [0..1_000_000]（b+d+u == 1_000_000）
+			floatUnitValid := bf >= 0 && bf <= 1 && df >= 0 && df <= 1 && uf >= 0 && uf <= 1 && af >= 0 && af <= 1 &&
+				math.Abs((bf+df+uf)-1.0) <= 1e-6
+			bi, okBI := toInt64Strict(ov["b"])
+			di, okDI := toInt64Strict(ov["d"])
+			ui, okUI := toInt64Strict(ov["u"])
+			ai, okAI := toInt64Strict(ov["a"])
+			ppmValid := okBI && okDI && okUI && okAI && OpinionVal{B: bi, D: di, U: ui, A: ai}.Valid()
+			if !floatUnitValid && !ppmValid {
+				errs = append(errs, fmt.Sprintf("%s: opinion (b,d,u,a) must satisfy [0,1] with |b+d+u-1|<=1e-6 or PPM [0,%d] with b+d+u=%d", p, OpinionScale, OpinionScale))
+			}
+		default:
+			errs = append(errs, fmt.Sprintf("%s: expected opinion object, got %T", p, val))
+		}
+	}
+
+	return errs
+}

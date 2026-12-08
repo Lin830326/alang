@@ -28,10 +28,11 @@ done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SKILL_SRC="$REPO_ROOT/skills/alang/SKILL.md"
+MEMORY_SKILL_SRC="$REPO_ROOT/skills/alang-memory/SKILL.md"
 EXE_PATH="$BIN_DIR/alang"
 
-if [[ ! -f "$SKILL_SRC" ]]; then
-  echo "ERROR: SKILL.md not found at $SKILL_SRC" >&2
+if [[ ! -f "$SKILL_SRC" || ! -f "$MEMORY_SKILL_SRC" ]]; then
+  echo "ERROR: SKILL.md not found under $REPO_ROOT/skills/" >&2
   exit 1
 fi
 
@@ -58,15 +59,15 @@ for t in "${TARGETS[@]}"; do
   case "$t" in
     agy)
       detect="$HOME/.gemini"
-      dest_dir="$HOME/.gemini/config/skills/alang"
+      skill_root="$HOME/.gemini/config/skills"
       ;;
     claude)
       detect="$HOME/.claude"
-      dest_dir="$HOME/.claude/skills/alang"
+      skill_root="$HOME/.claude/skills"
       ;;
     codex)
       detect="$HOME/.codex"
-      dest_dir="$HOME/.codex/skills/alang"
+      skill_root="$HOME/.codex/skills"
       ;;
     *)
       echo "WARN: unknown target '$t' (expected agy|claude|codex)" >&2
@@ -74,9 +75,10 @@ for t in "${TARGETS[@]}"; do
       ;;
   esac
   if [[ "$EXPLICIT" -eq 1 || -d "$detect" ]]; then
-    mkdir -p "$dest_dir"
-    cp "$SKILL_SRC" "$dest_dir/SKILL.md"
-    SYNCED+=("$dest_dir/SKILL.md")
+    mkdir -p "$skill_root/alang" "$skill_root/alang-memory"
+    cp "$SKILL_SRC" "$skill_root/alang/SKILL.md"
+    cp "$MEMORY_SKILL_SRC" "$skill_root/alang-memory/SKILL.md"
+    SYNCED+=("$skill_root/alang/SKILL.md" "$skill_root/alang-memory/SKILL.md")
   fi
 done
 

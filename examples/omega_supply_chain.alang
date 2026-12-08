@@ -1,0 +1,71 @@
+(module "omega_supply_chain")
+
+(skill "omega-supply-chain"
+  (when "當需要執行供應鏈報價審核、AI 估價共識晉升、128-bit 精準定點計價、雙主體簽核狀態機或跨 Agent 採購協商時觸發"))
+
+(type Money (decimal 0.00 100000000.00 2))
+(type QuoteReq (record (sku (str 3 32)) (qty (int 1 10000)) (unit_price Money)))
+
+(memory procurement_invariants
+  (epoch 1)
+  (parent_hash "genesis")
+  (evolution tighten)
+  (inputs
+    (req QuoteReq)
+    (cost Money)
+    (discount_bps (int 0 5000)))
+  (invariant (>= (get req unit_price) cost) "price_below_cost"
+    (note "成本紅線：單價不得低於基準成本")
+    (author "principal:human:cfo"))
+  (invariant (<= discount_bps 3500) "discount_exceeds_cap"
+    (note "供應鏈最高折讓不得超過 35%")
+    (author "principal:human:cfo")))
+
+(transform settle_ai_quote
+  (inputs
+    (ai_est Money (epistemic claim))
+    (confidence opinion))
+  (outputs
+    (approved_base Money)
+    (net_price Money))
+  (require (> ai_est 0.00) "ai_est_must_be_positive")
+  (require (and (>= (belief confidence) 800000) (<= (uncertainty confidence) 150000)) "quorum_not_met")
+  (emit approved_base (promote_quorum ai_est confidence 800000 150000))
+  (emit net_price (scale_mul (promote_quorum ai_est confidence 800000 150000) 9500 10000 round_half_even))
+  (ensures (<= net_price approved_base) "net_le_base"))
+
+(flow order_execution
+  (states draft quoted fin_checked cfo_approved committed cancelled)
+  (start draft)
+  (ends committed cancelled)
+  (effects erp_commit)
+  (gates (fin_verify verifier) (cfo_sign human))
+  (budget retry_pool 3)
+  (require_gate erp_commit fin_verify)
+  (require_gate erp_commit cfo_sign)
+  (require_memory erp_commit procurement_invariants)
+
+  (edge draft        quoted       (action "submit_quote")       (requires_memory procurement_invariants))
+  (edge quoted       fin_checked  (action "verify_finance")     (passes fin_verify))
+  (edge quoted       draft        (action "revise_quote")       (clears_memories procurement_invariants) (uses_budget retry_pool))
+  (edge quoted       cancelled    (action "cancel_quote"))
+  (edge fin_checked  cfo_approved (action "cfo_approve")        (passes cfo_sign))
+  (edge fin_checked  draft        (action "cfo_reject_revise")  (clears_gates fin_verify) (clears_memories procurement_invariants) (uses_budget retry_pool))
+  (edge fin_checked  cancelled    (action "cfo_abort"))
+  (edge cfo_approved committed    (action "commit_erp")         (effects erp_commit))
+  (edge cfo_approved cancelled    (action "void_approved")))
+
+(protocol buyer_seller_negotiation
+  (roles buyer_agent seller_agent escrow_verifier)
+  (budget max_turns 8)
+  (deadline_ms 1500)
+  (step s1 (from buyer_agent) (to seller_agent) (msg rfq QuoteReq))
+  (choice (at seller_agent)
+    (branch accept
+      (step s2_accept (from seller_agent) (to escrow_verifier) (msg lock_quote QuoteReq) (requires_memory procurement_invariants))
+      (step s3_settle (from escrow_verifier) (to buyer_agent) (msg settlement_cert Money)))
+    (branch counter
+      (step s2_counter (from seller_agent) (to buyer_agent) (msg counter_price Money))
+      (loop_to s1 (uses_budget max_turns)))
+    (branch abort
+      (step s2_abort (from seller_agent) (to buyer_agent) (msg reject_reason (str 1 120))))))

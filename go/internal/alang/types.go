@@ -75,7 +75,16 @@ const (
 	TyEnum    TypeKind = "enum"
 	TyStrLit  TypeKind = "strlit"
 	TyDecLit  TypeKind = "declit"
+	TyRecord  TypeKind = "record"
+	TyVec     TypeKind = "vec"
+	TyOpinion TypeKind = "opinion"
 )
+
+type RecordFieldSpec struct {
+	Name string
+	Type TypeRef
+	Span Span
+}
 
 type TypeSpec struct {
 	Kind   TypeKind
@@ -85,13 +94,17 @@ type TypeSpec struct {
 	MaxRaw string
 	Scale  int
 	Values []string
+	Fields []RecordFieldSpec
+	Elem   *TypeRef
 }
 
 type TypeRef struct {
-	IsNamed bool
-	Name    string
-	Spec    TypeSpec
-	Span    Span
+	IsNamed           bool
+	Name              string
+	Spec              TypeSpec
+	Epistemic         EpistemicLevel
+	ExplicitEpistemic bool
+	Span              Span
 }
 
 type TypeDecl struct {
@@ -101,13 +114,17 @@ type TypeDecl struct {
 }
 
 type RType struct {
-	Kind   TypeKind
-	Min    int64
-	Max    int64
-	Scale  int
-	Values []string
-	Name   string
-	Lit    string
+	Kind              TypeKind
+	Min               int64
+	Max               int64
+	Scale             int
+	Values            []string
+	Name              string
+	Lit               string
+	Fields            []ResolvedField
+	Elem              *RType
+	Epistemic         EpistemicLevel
+	ExplicitEpistemic bool
 }
 
 type ResolvedField struct {
@@ -129,29 +146,61 @@ const (
 )
 
 type Expr struct {
-	Kind ExprKind
-	Name string
-	Int  int64
-	Str  string
-	Bool bool
-	Op   string
-	Args []*Expr
-	Span Span
-	Ty   *RType
+	Kind           ExprKind
+	Name           string
+	Int            int64
+	Str            string
+	Bool           bool
+	Op             string
+	Args           []*Expr
+	FieldNames     []string // record_lit 的欄位名稱對照（與 Args 一一對應）
+	RoundMode      string   // scale_mul 的捨入模式：round_floor | round_ceil | round_half_even
+	VecElemRef     *TypeRef // vec_lit 的元素型別參考
+	Span           Span
+	Ty             *RType
+	Epistemic      EpistemicLevel
+	OpinionSources []string
 }
 
-// ---------- rule / transform / flow ----------
+// PromotionObligation 記錄 transform / rule / memory 內的認知晉升證明義務（由 Z3 驗證）。
+type PromotionObligation struct {
+	Kind           string // "quorum" | "verified"
+	OpExpr         *Expr  // promote_quorum 的 opinion 運算式
+	MinBelief      int64
+	MaxUncertainty int64
+	GuardExpr      *Expr // promote_verified 的布林守衛運算式
+	Span           Span
+}
+
+// IndexBoundObligation 記錄向量索引存取 (at vec idx) 的邊界證明義務（由 Z3 驗證 0 <= idx < len(vec)）。
+type IndexBoundObligation struct {
+	VecExpr *Expr
+	IdxExpr *Expr
+	Span    Span
+}
+
+// ---------- skill / rule / transform / memory / flow / protocol ----------
+
+type SkillDecl struct {
+	Name string
+	When string
+	Span Span
+}
 
 type InputDecl struct {
-	Name string
-	Type TypeRef
-	Span Span
+	Name              string
+	Type              TypeRef
+	Epistemic         EpistemicLevel
+	ExplicitEpistemic bool
+	Span              Span
 }
 
 type RequireClause struct {
-	Expr *Expr
-	Code string
-	Span Span
+	Expr   *Expr
+	Code   string
+	Note   string
+	Author string
+	Span   Span
 }
 
 type EmitClause struct {
@@ -161,11 +210,13 @@ type EmitClause struct {
 }
 
 type RuleDecl struct {
-	Name     string
-	Inputs   []InputDecl
-	Requires []RequireClause
-	Span     Span
-	Resolved []ResolvedField
+	Name        string
+	Inputs      []InputDecl
+	Requires    []RequireClause
+	Span        Span
+	Resolved    []ResolvedField
+	Promotions  []PromotionObligation
+	IndexBounds []IndexBoundObligation
 }
 
 type TransformDecl struct {
@@ -174,9 +225,26 @@ type TransformDecl struct {
 	Outputs         []InputDecl
 	Requires        []RequireClause
 	Emits           []EmitClause
+	Ensures         []RequireClause
 	Span            Span
 	ResolvedInputs  []ResolvedField
 	ResolvedOutputs []ResolvedField
+	Promotions      []PromotionObligation
+	IndexBounds     []IndexBoundObligation
+}
+
+// MemoryDecl 為結晶記憶帳本原語：支援 epoch、Merkle parent_hash、演化策略與帶溯源的不變量。
+type MemoryDecl struct {
+	Name        string
+	Epoch       int64
+	ParentHash  string
+	Evolution   string // "tighten" | "relax" | "invariant"
+	Inputs      []InputDecl
+	Invariants  []RequireClause
+	Span        Span
+	Resolved    []ResolvedField
+	Promotions  []PromotionObligation
+	IndexBounds []IndexBoundObligation
 }
 
 type RuleProof struct {
@@ -220,24 +288,68 @@ type RequireRule struct {
 }
 
 type FlowDecl struct {
-	Name         string
-	States       []string
-	StateSpans   map[string]Span
-	Start        string
-	Ends         []string
-	Effects      []string
-	Gates        []string
-	Budgets      []BudgetDecl
-	RequireGates []RequireGate
-	RequireRules []RequireRule
-	Edges        []EdgeDecl
-	Span         Span
+	Name           string
+	States         []string
+	StateSpans     map[string]Span
+	Start          string
+	Ends           []string
+	Effects        []string
+	Gates          []string
+	GatePrincipals map[string]string // gate -> "any" | "human" | "verifier" | "agent"
+	Budgets        []BudgetDecl
+	RequireGates   []RequireGate
+	RequireRules   []RequireRule
+	Edges          []EdgeDecl
+	Span           Span
+}
+
+// ProtocolDecl 為 Agent-to-Agent 多方會話型別（Multiparty Session Types, MPST）原語。
+type ProtoNode struct {
+	Kind            string // "step" | "choice" | "loop_to"
+	ID              string
+	From            string
+	To              string
+	MsgName         string
+	PayloadType     TypeRef
+	ResolvedPayload *RType
+	RequiresRules   []string
+	AtRole          string
+	Branches        []ProtoBranch
+	LoopTarget      string
+	UsesBudgets     []string
+	Span            Span
+}
+
+type ProtoBranch struct {
+	Name  string
+	Nodes []ProtoNode
+	Span  Span
+}
+
+type ProtocolDecl struct {
+	Name       string
+	Roles      []string
+	Budgets    []BudgetDecl
+	DeadlineMs int64
+	Nodes      []ProtoNode
+	Span       Span
+}
+
+// ImportDecl 記錄頂層模組匯入宣告：(import "path.alang") 或 (import "path.alang" (sha256 "..."))。
+type ImportDecl struct {
+	Path      string
+	PinSHA256 string
+	Span      Span
 }
 
 type ProgramAst struct {
 	Module     string
+	Imports    []ImportDecl
+	Skill      *SkillDecl
 	Types      []TypeDecl
 	Rules      []RuleDecl
 	Transforms []TransformDecl
+	Memories   []MemoryDecl
 	Flows      []FlowDecl
+	Protocols  []ProtocolDecl
 }

@@ -1,0 +1,61 @@
+[
+  {
+    "version": "1.0",
+    "module_hash": "54be9baca6622fc9dd6911f575bc9d012313c0ab479472bd9fb229ad69a16997",
+    "unit": "route_cognitive_task",
+    "kind": "transform",
+    "rlimit": 500000,
+    "proven_properties": [
+      "all_requires_satisfiable"
+    ],
+    "witness": {
+      "needs_formal_invariant": false,
+      "needs_topology_path": false
+    },
+    "digest": "754d3e91a65e1e8f05d544a9582a3f8be71c06e164fba7e34b09a58623c2f372"
+  },
+  {
+    "version": "1.0",
+    "module_hash": "54be9baca6622fc9dd6911f575bc9d012313c0ab479472bd9fb229ad69a16997",
+    "unit": "alang_core_memory",
+    "kind": "memory",
+    "rlimit": 500000,
+    "proven_properties": [
+      "all_requires_satisfiable",
+      "no_dead_requires"
+    ],
+    "witness": {
+      "al2a_header_bytes": 128,
+      "decimal_scale": 1,
+      "vec_unroll_max": 1,
+      "z3_rlimit": 1000
+    },
+    "counterexamples": {
+      "al2a_header_fixed_128b": {
+        "al2a_header_bytes": 129,
+        "decimal_scale": 6,
+        "vec_unroll_max": 64,
+        "z3_rlimit": 800000
+      },
+      "decimal_scale_cap": {
+        "al2a_header_bytes": 128,
+        "decimal_scale": 7,
+        "vec_unroll_max": 64,
+        "z3_rlimit": 800000
+      },
+      "vec_unroll_bounded": {
+        "al2a_header_bytes": 128,
+        "decimal_scale": 1,
+        "vec_unroll_max": 65,
+        "z3_rlimit": 800000
+      },
+      "z3_rlimit_bounded": {
+        "al2a_header_bytes": 128,
+        "decimal_scale": 1,
+        "vec_unroll_max": 1,
+        "z3_rlimit": 800001
+      }
+    },
+    "digest": "074ee4540f95235498f040b1e6692a599d58ba0a9fb6f0385f5a231a63ff4d75"
+  }
+]

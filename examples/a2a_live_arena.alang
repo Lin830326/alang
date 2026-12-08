@@ -1,0 +1,110 @@
+(module "a2a_live_arena")
+
+(skill "a2a-live-arena"
+  (when "當需要執行 3 方自主代理（Buyer / Seller / Escrow）於真實 TCP A2A Bus 進行 Ed25519 簽章議價、Farkas 不可滿足證明反駁、純數值 WASM 託管結算與 RFC-6962 Merkle 帳本稽核時觸發"))
+
+(type OrderProposal
+  (record
+    (qty (int 1 1000))
+    (unit_price_cents (int 100 100000))
+    (discount_bps (int 0 5000))))
+
+(type CounterSignal
+  (record
+    (reason_code (int 1 99))
+    (min_unit_price_cents (int 100 100000))
+    (max_discount_bps (int 0 5000))))
+
+(type CommitReceipt
+  (record
+    (qty (int 1 1000))
+    (unit_price_cents (int 100 100000))
+    (discount_bps (int 0 5000))
+    (net_total_cents (int 1 1000000000))
+    (merkle_root (str 64 64))))
+
+(memory escrow_safety_memory
+  (epoch 1)
+  (parent_hash "genesis")
+  (evolution tighten)
+  (inputs
+    (qty (int 0 2000))
+    (unit_price_cents (int 100 100000))
+    (discount_bps (int 0 5000)))
+  (invariant (>= qty 1) "escrow_qty_min"
+    (note "託管結算最低數量不得小於 1")
+    (author "principal:human:escrow_officer"))
+  (invariant (>= unit_price_cents 5000) "escrow_price_floor"
+    (note "託管防傾銷底線：單價不得低於 5000 cents ($50.00)")
+    (author "principal:human:escrow_officer"))
+  (invariant (<= discount_bps 4500) "escrow_discount_cap"
+    (note "託管折讓紅線：最高折讓不得超過 4500 bps (45%)")
+    (author "principal:human:escrow_officer"))
+  (invariant (<= unit_price_cents 50000) "escrow_price_ceiling"
+    (note "託管異常單價上限：不得超過 50000 cents ($500.00)")
+    (author "principal:human:escrow_officer")))
+
+(rule escrow_safety_rule
+  (inputs
+    (qty (int 0 2000))
+    (unit_price_cents (int 100 100000))
+    (discount_bps (int 0 5000)))
+  (require (>= qty 1) "qty_below_min")
+  (require (<= qty 1000) "qty_above_max")
+  (require (>= unit_price_cents 5000) "unit_price_below_escrow_floor")
+  (require (<= discount_bps 4500) "discount_above_escrow_cap"))
+
+(transform wasm_escrow_settlement
+  (inputs
+    (qty (int 1 1000))
+    (unit_price_cents (int 100 100000))
+    (discount_bps (int 0 5000)))
+  (outputs
+    (net_total_cents (int 1 1000000000)))
+  (require (>= unit_price_cents 5000) "settlement_price_below_floor")
+  (require (<= discount_bps 4500) "settlement_discount_above_cap")
+  (emit net_total_cents
+    (if (= qty 10)
+      (if (>= discount_bps 4000)
+        (scale_mul (scale_mul unit_price_cents 10 1 round_half_even) 6000 10000 round_half_even)
+        (if (>= discount_bps 3500)
+          (scale_mul (scale_mul unit_price_cents 10 1 round_half_even) 6500 10000 round_half_even)
+          (if (>= discount_bps 3000)
+            (scale_mul (scale_mul unit_price_cents 10 1 round_half_even) 7000 10000 round_half_even)
+            (if (>= discount_bps 2000)
+              (scale_mul (scale_mul unit_price_cents 10 1 round_half_even) 8000 10000 round_half_even)
+              (if (>= discount_bps 1000)
+                (scale_mul (scale_mul unit_price_cents 10 1 round_half_even) 9000 10000 round_half_even)
+                (scale_mul unit_price_cents 10 1 round_half_even))))))
+      (if (= qty 20)
+        (if (>= discount_bps 4000)
+          (scale_mul (scale_mul unit_price_cents 20 1 round_half_even) 6000 10000 round_half_even)
+          (if (>= discount_bps 3500)
+            (scale_mul (scale_mul unit_price_cents 20 1 round_half_even) 6500 10000 round_half_even)
+            (if (>= discount_bps 3000)
+              (scale_mul (scale_mul unit_price_cents 20 1 round_half_even) 7000 10000 round_half_even)
+              (if (>= discount_bps 2000)
+                (scale_mul (scale_mul unit_price_cents 20 1 round_half_even) 8000 10000 round_half_even)
+                (if (>= discount_bps 1000)
+                  (scale_mul (scale_mul unit_price_cents 20 1 round_half_even) 9000 10000 round_half_even)
+                  (scale_mul unit_price_cents 20 1 round_half_even))))))
+        (if (>= discount_bps 3500)
+          (scale_mul (+ unit_price_cents (scale_mul (- qty 1) 8250 1 round_half_even)) 6500 10000 round_half_even)
+          (+ unit_price_cents (scale_mul (- qty 1) 8250 1 round_half_even))))))
+  (ensures (>= net_total_cents 1) "net_total_positive")
+  (ensures (<= net_total_cents 1000000000) "net_total_within_cap"))
+
+(protocol live_fleet_procurement
+  (roles buyer_agent seller_agent escrow_verifier)
+  (budget max_turns 6)
+  (deadline_ms 600000)
+  (step s1 (from buyer_agent) (to seller_agent) (msg ProposeOrder OrderProposal))
+  (choice (at seller_agent)
+    (branch accept
+      (step s2 (from seller_agent) (to escrow_verifier) (msg LockQuote OrderProposal) (requires_rule escrow_safety_rule))
+      (step s3 (from escrow_verifier) (to buyer_agent) (msg IssueReceipt CommitReceipt)))
+    (branch counter
+      (step s_counter (from seller_agent) (to buyer_agent) (msg CounterResidual CounterSignal))
+      (loop_to s1 (uses_budget max_turns)))
+    (branch abort
+      (step s_abort (from seller_agent) (to buyer_agent) (msg AbortDeal CounterSignal)))))

@@ -12,13 +12,18 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$SkillSrc = Join-Path $RepoRoot "skills\alang\SKILL.md"
+$SkillList = @(
+  @{ Name = "alang";        Src = (Join-Path $RepoRoot "skills\alang\SKILL.md") },
+  @{ Name = "alang-memory"; Src = (Join-Path $RepoRoot "skills\alang-memory\SKILL.md") }
+)
 $GoDir = Join-Path $RepoRoot "go"
 $ExePath = Join-Path $BinDir "alang.exe"
 
-if (-not (Test-Path $SkillSrc)) {
-  Write-Error "SKILL.md not found at: $SkillSrc"
-  exit 1
+foreach ($sk in $SkillList) {
+  if (-not (Test-Path $sk.Src)) {
+    Write-Error "SKILL.md not found at: $($sk.Src)"
+    exit 1
+  }
 }
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
@@ -78,11 +83,11 @@ if (-not (($env:Path -split ";") | Where-Object { $_.TrimEnd('\').ToLowerInvaria
   $env:Path = "$BinDir;$env:Path"
 }
 
-# 3. Sync global SKILL.md to Antigravity / Claude Code / Codex
+# 3. Sync global skills (alang + alang-memory) to Antigravity / Claude Code / Codex
 $ToolConfigs = @{
-  "agy"    = @{ Detect = (Join-Path $env:USERPROFILE ".gemini"); SkillDir = (Join-Path $env:USERPROFILE ".gemini\config\skills\alang") }
-  "claude" = @{ Detect = (Join-Path $env:USERPROFILE ".claude"); SkillDir = (Join-Path $env:USERPROFILE ".claude\skills\alang") }
-  "codex"  = @{ Detect = (Join-Path $env:USERPROFILE ".codex");  SkillDir = (Join-Path $env:USERPROFILE ".codex\skills\alang") }
+  "agy"    = @{ Detect = (Join-Path $env:USERPROFILE ".gemini"); SkillRoot = (Join-Path $env:USERPROFILE ".gemini\config\skills") }
+  "claude" = @{ Detect = (Join-Path $env:USERPROFILE ".claude"); SkillRoot = (Join-Path $env:USERPROFILE ".claude\skills") }
+  "codex"  = @{ Detect = (Join-Path $env:USERPROFILE ".codex");  SkillRoot = (Join-Path $env:USERPROFILE ".codex\skills") }
 }
 
 $Explicit = $Targets.Count -gt 0
@@ -91,6 +96,7 @@ if (-not $Explicit) {
 }
 
 $Synced = @()
+$HasAgy = $false
 foreach ($t in $Targets) {
   $key = $t.ToLowerInvariant()
   if (-not $ToolConfigs.ContainsKey($key)) {
@@ -99,11 +105,48 @@ foreach ($t in $Targets) {
   }
   $cfg = $ToolConfigs[$key]
   if ($Explicit -or (Test-Path $cfg.Detect)) {
-    New-Item -ItemType Directory -Force -Path $cfg.SkillDir | Out-Null
-    $Dest = Join-Path $cfg.SkillDir "SKILL.md"
-    Copy-Item -Path $SkillSrc -Destination $Dest -Force
-    $Synced += $Dest
+    if ($key -eq "agy") { $HasAgy = $true }
+    foreach ($sk in $SkillList) {
+      $destDir = Join-Path $cfg.SkillRoot $sk.Name
+      New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+      $Dest = Join-Path $destDir "SKILL.md"
+      Copy-Item -Path $sk.Src -Destination $Dest -Force
+      $Synced += $Dest
+    }
   }
+}
+
+# 3b. Idempotently register global Antigravity MCP server (UTF-8 without BOM)
+$McpRegistered = $null
+if ($HasAgy -and (Test-Path $ExePath)) {
+  $McpPath = Join-Path $env:USERPROFILE ".gemini\config\mcp_config.json"
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $McpPath) | Out-Null
+  $RootObj = [ordered]@{ mcpServers = [ordered]@{} }
+  if (Test-Path $McpPath) {
+    $rawMcp = [System.IO.File]::ReadAllText($McpPath, [System.Text.Encoding]::UTF8)
+    if (-not [string]::IsNullOrWhiteSpace($rawMcp)) {
+      $parsed = $rawMcp | ConvertFrom-Json
+      $RootObj = [ordered]@{}
+      foreach ($prop in $parsed.PSObject.Properties) {
+        $RootObj[$prop.Name] = $prop.Value
+      }
+      $serversMap = [ordered]@{}
+      if ($RootObj.Contains("mcpServers") -and $null -ne $RootObj["mcpServers"]) {
+        foreach ($sp in $RootObj["mcpServers"].PSObject.Properties) {
+          $serversMap[$sp.Name] = $sp.Value
+        }
+      }
+      $RootObj["mcpServers"] = $serversMap
+    }
+  }
+  $RootObj["mcpServers"]["alang"] = [ordered]@{
+    command = $ExePath
+    args    = @("mcp")
+  }
+  $jsonText = ($RootObj | ConvertTo-Json -Depth 10) + "`n"
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($McpPath, $jsonText, $utf8NoBom)
+  $McpRegistered = $McpPath
 }
 
 # 4. Summary
@@ -133,6 +176,10 @@ if ($Synced.Count -eq 0) {
 }
 
 Write-Host ""
-Write-Host "MCP config (command: `"alang`", args: [`"mcp`"]):"
-Write-Host "  JSON (Claude/AGY/Generic): { `"mcpServers`": { `"alang`": { `"command`": `"alang`", `"args`": [`"mcp`"] } } }"
+if ($McpRegistered) {
+  Write-Host "MCP     : $McpRegistered (registered `"alang`" -> $ExePath mcp)"
+} else {
+  Write-Host "MCP config (command: `"alang`", args: [`"mcp`"]):"
+  Write-Host "  JSON (Claude/AGY/Generic): { `"mcpServers`": { `"alang`": { `"command`": `"alang`", `"args`": [`"mcp`"] } } }"
+}
 Write-Host "  TOML (Codex ~/.codex/config.toml): [mcp_servers.alang]`n    command = `"alang`"`n    args = [`"mcp`"]"

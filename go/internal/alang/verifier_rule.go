@@ -1,11 +1,8 @@
 package alang
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -28,19 +25,23 @@ type dTerm struct {
 }
 
 type verifiableUnit struct {
-	unit     string
-	kind     string
-	span     Span
-	inputs   []ResolvedField
-	requires []RequireClause
-	outputs  []ResolvedField
-	emits    []EmitClause
+	unit        string
+	kind        string
+	span        Span
+	inputs      []ResolvedField
+	requires    []RequireClause
+	outputs     []ResolvedField
+	emits       []EmitClause
+	ensures     []RequireClause
+	promotions  []PromotionObligation
+	indexBounds []IndexBoundObligation
 }
 
 const (
-	dZero  = "ZERO"
-	dayMin = int64(0)
-	dayMax = int64(36524)
+	dZero        = "ZERO"
+	dayMin       = int64(0)
+	dayMax       = int64(36524)
+	maxVecUnroll = int64(32)
 )
 
 var dayEpoch = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -276,14 +277,144 @@ func cycleInfo(cycle []dEdge) map[string]any {
 	}
 }
 
-// ---------- SMT-LIB2 ----------
+// ---------- SMT-LIB2（含 record / opinion / vec / scale_mul / decay / ensures / promotion） ----------
+
+func canSmtElem(e *Expr) bool {
+	if e == nil {
+		return false
+	}
+	if e.Kind == ExprCall {
+		if e.Op == "record_lit" {
+			for _, a := range e.Args {
+				if !canSmtElem(a) {
+					return false
+				}
+			}
+			return true
+		}
+		if e.Op == "vec_lit" {
+			return canSmtVec(e)
+		}
+	}
+	return canSmt(e)
+}
+
+func canSmtRecordExpr(e *Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case ExprVar:
+		return true
+	case ExprCall:
+		switch e.Op {
+		case "get":
+			return canSmtRecordExpr(e.Args[0])
+		case "at":
+			return canSmtVec(e.Args[0]) && canSmt(e.Args[1])
+		case "record_lit":
+			for _, a := range e.Args {
+				if !canSmtElem(a) {
+					return false
+				}
+			}
+			return true
+		case "if":
+			return canSmt(e.Args[0]) && canSmtRecordExpr(e.Args[1]) && canSmtRecordExpr(e.Args[2])
+		case "promote_quorum", "promote_verified":
+			return canSmtRecordExpr(e.Args[0])
+		}
+	}
+	return false
+}
+
+func canSmtVecLen(e *Expr) bool {
+	if e == nil || e.Ty == nil || e.Ty.Kind != TyVec {
+		return false
+	}
+	switch e.Kind {
+	case ExprVar:
+		return true
+	case ExprCall:
+		switch e.Op {
+		case "vec_lit":
+			return true
+		case "get":
+			return canSmtRecordExpr(e.Args[0])
+		case "at":
+			return canSmtVec(e.Args[0]) && canSmt(e.Args[1])
+		case "if":
+			return canSmt(e.Args[0]) && canSmtVecLen(e.Args[1]) && canSmtVecLen(e.Args[2])
+		case "promote_quorum", "promote_verified":
+			return canSmtVecLen(e.Args[0])
+		}
+	}
+	return false
+}
+
+func canSmtVec(e *Expr) bool {
+	if e == nil || e.Ty == nil || e.Ty.Kind != TyVec || e.Ty.Max > maxVecUnroll {
+		return false
+	}
+	switch e.Kind {
+	case ExprVar:
+		return true
+	case ExprCall:
+		switch e.Op {
+		case "vec_lit":
+			if int64(len(e.Args)) > maxVecUnroll {
+				return false
+			}
+			for _, a := range e.Args {
+				if !canSmtElem(a) {
+					return false
+				}
+			}
+			return true
+		case "get":
+			return canSmtRecordExpr(e.Args[0])
+		case "at":
+			return canSmtVec(e.Args[0]) && canSmt(e.Args[1])
+		case "if":
+			return canSmt(e.Args[0]) && canSmtVec(e.Args[1]) && canSmtVec(e.Args[2])
+		case "promote_quorum", "promote_verified":
+			return canSmtVec(e.Args[0])
+		}
+	}
+	return false
+}
 
 func canSmt(e *Expr) bool {
+	if e == nil {
+		return false
+	}
 	if e.Kind != ExprCall {
 		return true
 	}
-	if e.Op == "trim" || e.Op == "upper" || e.Op == "lower" {
+	switch e.Op {
+	case "trim", "upper", "lower", "consensus", "record_lit":
 		return false
+	case "expected_prob":
+		// expected_prob = b + floor(u*a/1e6)：僅在 a 為常數時維持線性 QF_LIA
+		if e.Args[0].Kind == ExprCall && e.Args[0].Op == "opinion" && e.Args[0].Args[3].Kind == ExprInt {
+			return canSmt(e.Args[0])
+		}
+		return false
+	case "len":
+		if e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
+			return canSmtVecLen(e.Args[0])
+		}
+		return canSmt(e.Args[0])
+	case "get":
+		return canSmtRecordExpr(e.Args[0])
+	case "vec_lit":
+		return canSmtVec(e)
+	case "at":
+		return canSmtVec(e.Args[0]) && canSmt(e.Args[1])
+	case "vec_sum", "vec_map_sum":
+		return canSmtVec(e.Args[0])
+	case "forall_vec", "exists_vec":
+		return canSmtVec(e.Args[0]) && canSmt(e.Args[1])
 	}
 	for _, a := range e.Args {
 		if !canSmt(a) {
@@ -304,7 +435,440 @@ func smtInt(n int64) string {
 	return strconv.FormatInt(n, 10)
 }
 
+func smtScaleMul(valExpr string, num, denom int64, mode string) string {
+	prod := fmt.Sprintf("(* %s %s)", valExpr, smtInt(num))
+	d := smtInt(denom)
+	q := fmt.Sprintf("(div %s %s)", prod, d)
+	r := fmt.Sprintf("(mod %s %s)", prod, d)
+	switch mode {
+	case "round_floor":
+		return q
+	case "round_ceil":
+		return fmt.Sprintf("(let ((__q %s) (__r %s)) (ite (= __r 0) __q (+ __q 1)))", q, r)
+	case "round_half_even":
+		return fmt.Sprintf("(let ((__q %s) (__r %s)) (ite (< (* 2 __r) %s) __q (ite (> (* 2 __r) %s) (+ __q 1) (ite (= (mod __q 2) 0) __q (+ __q 1)))))", q, r, d, d)
+	default:
+		return q
+	}
+}
+
+type boundExpr struct {
+	e   *Expr
+	ctx *smtCtx
+}
+
+type smtCtx struct {
+	sym  map[string]string
+	expr map[string]boundExpr
+}
+
+func newSmtCtx(subst map[string]string) *smtCtx {
+	if len(subst) == 0 {
+		return nil
+	}
+	return &smtCtx{sym: subst}
+}
+
+func (c *smtCtx) clone() *smtCtx {
+	nc := &smtCtx{
+		sym:  map[string]string{},
+		expr: map[string]boundExpr{},
+	}
+	if c != nil {
+		for k, v := range c.sym {
+			nc.sym[k] = v
+		}
+		for k, v := range c.expr {
+			nc.expr[k] = v
+		}
+	}
+	return nc
+}
+
+func (c *smtCtx) lookupSym(name string) (string, bool) {
+	if c == nil || c.sym == nil {
+		return "", false
+	}
+	v, ok := c.sym[name]
+	return v, ok
+}
+
+func (c *smtCtx) lookupExpr(name string) (boundExpr, bool) {
+	if c == nil || c.expr == nil {
+		return boundExpr{}, false
+	}
+	v, ok := c.expr[name]
+	return v, ok
+}
+
+func smtDefaultVal(ty *RType) string {
+	if ty == nil {
+		return "0"
+	}
+	switch ty.Kind {
+	case TyBool:
+		return "false"
+	case TyStr, TyEnum:
+		return smtStr("")
+	default:
+		return "0"
+	}
+}
+
+func resolveVecExpr(e *Expr, ctx *smtCtx) (*Expr, *smtCtx) {
+	for e != nil {
+		if e.Kind == ExprCall && (e.Op == "promote_quorum" || e.Op == "promote_verified") {
+			e = e.Args[0]
+			continue
+		}
+		if e.Kind == ExprVar {
+			if be, ok := ctx.lookupExpr(e.Name); ok {
+				e = be.e
+				ctx = be.ctx
+				continue
+			}
+		}
+		break
+	}
+	return e, ctx
+}
+
+func smtPathExprCtx(e *Expr, ctx *smtCtx) string {
+	if e.Kind == ExprVar {
+		if rep, ok := ctx.lookupSym(e.Name); ok {
+			return rep
+		}
+		return e.Name
+	}
+	if e.Kind == ExprCall {
+		switch e.Op {
+		case "get":
+			return smtPathExprCtx(e.Args[0], ctx) + "__" + e.Name
+		case "promote_quorum", "promote_verified":
+			return smtPathExprCtx(e.Args[0], ctx)
+		}
+	}
+	return "unknown"
+}
+
+func smtPathExpr(e *Expr, subst map[string]string) string {
+	return smtPathExprCtx(e, newSmtCtx(subst))
+}
+
+func smtBuildAtIte(idxSmt string, elems []string, fallbackTy *RType) string {
+	if len(elems) == 0 {
+		return smtDefaultVal(fallbackTy)
+	}
+	if len(elems) == 1 {
+		return elems[0]
+	}
+	acc := elems[len(elems)-1]
+	for i := len(elems) - 2; i >= 0; i-- {
+		acc = fmt.Sprintf("(ite (= __idx %d) %s %s)", i, elems[i], acc)
+	}
+	return fmt.Sprintf("(let ((__idx %s)) %s)", idxSmt, acc)
+}
+
+func smtVecLen(e *Expr, ctx *smtCtx) string {
+	v, vctx := resolveVecExpr(e, ctx)
+	if v == nil {
+		return "0"
+	}
+	if v.Kind == ExprCall {
+		switch v.Op {
+		case "vec_lit":
+			return smtInt(int64(len(v.Args)))
+		case "if":
+			return fmt.Sprintf("(ite %s %s %s)", smtExprCtx(v.Args[0], vctx), smtVecLen(v.Args[1], vctx), smtVecLen(v.Args[2], vctx))
+		case "at":
+			return smtAtFieldAccess(v.Args[0], v.Args[1], []string{"len"}, &RType{Kind: TyInt}, vctx)
+		}
+	}
+	return smtPathExprCtx(v, vctx) + "__len"
+}
+
+func smtAtFieldAccess(vecExpr, idxExpr *Expr, fields []string, resTy *RType, ctx *smtCtx) string {
+	v, vctx := resolveVecExpr(vecExpr, ctx)
+	idxSmt := smtExprCtx(idxExpr, ctx)
+	if v == nil {
+		return smtDefaultVal(resTy)
+	}
+	if v.Kind == ExprCall && v.Op == "if" {
+		return fmt.Sprintf("(ite %s %s %s)",
+			smtExprCtx(v.Args[0], vctx),
+			smtAtFieldAccess(v.Args[1], idxExpr, fields, resTy, ctx),
+			smtAtFieldAccess(v.Args[2], idxExpr, fields, resTy, ctx),
+		)
+	}
+	if v.Kind == ExprCall && v.Op == "vec_lit" {
+		elems := make([]string, len(v.Args))
+		for i, arg := range v.Args {
+			if len(fields) == 0 {
+				elems[i] = smtExprCtx(arg, vctx)
+			} else if len(fields) == 1 && fields[0] == "len" && arg.Ty != nil && arg.Ty.Kind == TyVec {
+				elems[i] = smtVecLen(arg, vctx)
+			} else {
+				elems[i] = smtFieldAccess(arg, fields, resTy, vctx)
+			}
+		}
+		return smtBuildAtIte(idxSmt, elems, resTy)
+	}
+	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
+		return smtDefaultVal(resTy)
+	}
+	maxN := int(v.Ty.Max)
+	if int64(maxN) > maxVecUnroll {
+		maxN = int(maxVecUnroll)
+	}
+	base := smtPathExprCtx(v, vctx)
+	suffix := ""
+	if len(fields) > 0 {
+		suffix = "__" + strings.Join(fields, "__")
+	}
+	elems := make([]string, maxN)
+	for i := 0; i < maxN; i++ {
+		elems[i] = fmt.Sprintf("%s__elem_%d%s", base, i, suffix)
+	}
+	return smtBuildAtIte(idxSmt, elems, resTy)
+}
+
+func smtFieldAccess(e *Expr, fields []string, resTy *RType, ctx *smtCtx) string {
+	if e == nil {
+		return smtDefaultVal(resTy)
+	}
+	if len(fields) == 0 {
+		return smtExprCtx(e, ctx)
+	}
+	switch e.Kind {
+	case ExprVar:
+		if be, ok := ctx.lookupExpr(e.Name); ok {
+			return smtFieldAccess(be.e, fields, resTy, be.ctx)
+		}
+		base := e.Name
+		if rep, ok := ctx.lookupSym(e.Name); ok {
+			base = rep
+		}
+		return base + "__" + strings.Join(fields, "__")
+	case ExprCall:
+		switch e.Op {
+		case "get":
+			next := make([]string, 0, len(fields)+1)
+			next = append(next, e.Name)
+			next = append(next, fields...)
+			return smtFieldAccess(e.Args[0], next, resTy, ctx)
+		case "record_lit":
+			for i, fn := range e.FieldNames {
+				if fn == fields[0] {
+					if len(fields) == 1 {
+						return smtExprCtx(e.Args[i], ctx)
+					}
+					return smtFieldAccess(e.Args[i], fields[1:], resTy, ctx)
+				}
+			}
+			return smtDefaultVal(resTy)
+		case "at":
+			return smtAtFieldAccess(e.Args[0], e.Args[1], fields, resTy, ctx)
+		case "if":
+			return fmt.Sprintf("(ite %s %s %s)",
+				smtExprCtx(e.Args[0], ctx),
+				smtFieldAccess(e.Args[1], fields, resTy, ctx),
+				smtFieldAccess(e.Args[2], fields, resTy, ctx),
+			)
+		case "promote_quorum", "promote_verified":
+			return smtFieldAccess(e.Args[0], fields, resTy, ctx)
+		}
+	}
+	return smtDefaultVal(resTy)
+}
+
+func smtVecSum(vecExpr *Expr, field string, ctx *smtCtx) string {
+	v, vctx := resolveVecExpr(vecExpr, ctx)
+	if v == nil {
+		return "0"
+	}
+	if v.Kind == ExprCall && v.Op == "if" {
+		return fmt.Sprintf("(ite %s %s %s)",
+			smtExprCtx(v.Args[0], vctx),
+			smtVecSum(v.Args[1], field, vctx),
+			smtVecSum(v.Args[2], field, vctx),
+		)
+	}
+	if v.Kind == ExprCall && v.Op == "vec_lit" {
+		if len(v.Args) == 0 {
+			return "0"
+		}
+		terms := make([]string, len(v.Args))
+		for i, arg := range v.Args {
+			if field == "" {
+				terms[i] = smtExprCtx(arg, vctx)
+			} else {
+				terms[i] = smtFieldAccess(arg, []string{field}, &RType{Kind: TyInt}, vctx)
+			}
+		}
+		if len(terms) == 1 {
+			return terms[0]
+		}
+		return "(+ " + strings.Join(terms, " ") + ")"
+	}
+	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
+		return "0"
+	}
+	maxN := int(v.Ty.Max)
+	if int64(maxN) > maxVecUnroll {
+		maxN = int(maxVecUnroll)
+	}
+	base := smtPathExprCtx(v, vctx)
+	lenSmt := base + "__len"
+	suffix := ""
+	if field != "" {
+		suffix = "__" + field
+	}
+	terms := make([]string, maxN)
+	for i := 0; i < maxN; i++ {
+		terms[i] = fmt.Sprintf("(ite (< %d %s) %s__elem_%d%s 0)", i, lenSmt, base, i, suffix)
+	}
+	if len(terms) == 1 {
+		return terms[0]
+	}
+	return "(+ " + strings.Join(terms, " ") + ")"
+}
+
+func smtVecQuant(isForall bool, varName string, vecExpr, bodyExpr *Expr, ctx *smtCtx) string {
+	v, vctx := resolveVecExpr(vecExpr, ctx)
+	emptyVal := "false"
+	if isForall {
+		emptyVal = "true"
+	}
+	if v == nil {
+		return emptyVal
+	}
+	if v.Kind == ExprCall && v.Op == "if" {
+		return fmt.Sprintf("(ite %s %s %s)",
+			smtExprCtx(v.Args[0], vctx),
+			smtVecQuant(isForall, varName, v.Args[1], bodyExpr, ctx),
+			smtVecQuant(isForall, varName, v.Args[2], bodyExpr, ctx),
+		)
+	}
+	if v.Kind == ExprCall && v.Op == "vec_lit" {
+		if len(v.Args) == 0 {
+			return emptyVal
+		}
+		clauses := make([]string, len(v.Args))
+		for i, arg := range v.Args {
+			sub := ctx.clone()
+			delete(sub.sym, varName)
+			sub.expr[varName] = boundExpr{e: arg, ctx: vctx}
+			clauses[i] = smtExprCtx(bodyExpr, sub)
+		}
+		if len(clauses) == 1 {
+			return clauses[0]
+		}
+		if isForall {
+			return "(and " + strings.Join(clauses, " ") + ")"
+		}
+		return "(or " + strings.Join(clauses, " ") + ")"
+	}
+	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
+		return emptyVal
+	}
+	maxN := int(v.Ty.Max)
+	if int64(maxN) > maxVecUnroll {
+		maxN = int(maxVecUnroll)
+	}
+	base := smtPathExprCtx(v, vctx)
+	lenSmt := base + "__len"
+	clauses := make([]string, maxN)
+	for i := 0; i < maxN; i++ {
+		sub := ctx.clone()
+		delete(sub.expr, varName)
+		sub.sym[varName] = fmt.Sprintf("%s__elem_%d", base, i)
+		p := smtExprCtx(bodyExpr, sub)
+		if isForall {
+			clauses[i] = fmt.Sprintf("(=> (< %d %s) %s)", i, lenSmt, p)
+		} else {
+			clauses[i] = fmt.Sprintf("(and (< %d %s) %s)", i, lenSmt, p)
+		}
+	}
+	if len(clauses) == 1 {
+		return clauses[0]
+	}
+	if isForall {
+		return "(and " + strings.Join(clauses, " ") + ")"
+	}
+	return "(or " + strings.Join(clauses, " ") + ")"
+}
+
+// smtOpinionCompCtx 回傳 opinion 運算式的指定分量（"b" | "d" | "u" | "a"）之 SMT-LIB2 表示。
+func smtOpinionCompCtx(e *Expr, comp string, ctx *smtCtx) string {
+	if e.Kind == ExprVar {
+		if be, ok := ctx.lookupExpr(e.Name); ok {
+			return smtOpinionCompCtx(be.e, comp, be.ctx)
+		}
+		name := e.Name
+		if rep, ok := ctx.lookupSym(name); ok {
+			name = rep
+		}
+		return name + "__" + comp
+	}
+	if e.Kind == ExprCall {
+		switch e.Op {
+		case "get":
+			return smtFieldAccess(e, []string{comp}, &RType{Kind: TyInt}, ctx)
+		case "at":
+			return smtAtFieldAccess(e.Args[0], e.Args[1], []string{comp}, &RType{Kind: TyInt}, ctx)
+		case "opinion":
+			switch comp {
+			case "b":
+				return smtExprCtx(e.Args[0], ctx)
+			case "d":
+				return smtExprCtx(e.Args[1], ctx)
+			case "u":
+				return smtExprCtx(e.Args[2], ctx)
+			case "a":
+				return smtExprCtx(e.Args[3], ctx)
+			}
+		case "decay":
+			f := e.Args[1].Int
+			b0 := smtOpinionCompCtx(e.Args[0], "b", ctx)
+			d0 := smtOpinionCompCtx(e.Args[0], "d", ctx)
+			nb := smtScaleMul(b0, f, OpinionScale, "round_floor")
+			nd := smtScaleMul(d0, f, OpinionScale, "round_floor")
+			switch comp {
+			case "b":
+				return nb
+			case "d":
+				return nd
+			case "u":
+				return fmt.Sprintf("(- %d (+ %s %s))", OpinionScale, nb, nd)
+			case "a":
+				return smtOpinionCompCtx(e.Args[0], "a", ctx)
+			}
+		case "if":
+			c := smtExprCtx(e.Args[0], ctx)
+			t := smtOpinionCompCtx(e.Args[1], comp, ctx)
+			el := smtOpinionCompCtx(e.Args[2], comp, ctx)
+			return fmt.Sprintf("(ite %s %s %s)", c, t, el)
+		case "promote_quorum", "promote_verified":
+			return smtOpinionCompCtx(e.Args[0], comp, ctx)
+		}
+	}
+	return "0"
+}
+
+// smtOpinionComp 回傳 opinion 運算式的指定分量（"b" | "d" | "u" | "a"）之 SMT-LIB2 表示。
+func smtOpinionComp(e *Expr, comp string, subst map[string]string) string {
+	return smtOpinionCompCtx(e, comp, newSmtCtx(subst))
+}
+
 func smtExpr(e *Expr) string {
+	return smtExprCtx(e, nil)
+}
+
+func smtExprSubst(e *Expr, subst map[string]string) string {
+	return smtExprCtx(e, newSmtCtx(subst))
+}
+
+func smtExprCtx(e *Expr, ctx *smtCtx) string {
 	switch e.Kind {
 	case ExprInt:
 		return smtInt(e.Int)
@@ -321,14 +885,57 @@ func smtExpr(e *Expr) string {
 		}
 		return "false"
 	case ExprVar:
+		if be, ok := ctx.lookupExpr(e.Name); ok {
+			return smtExprCtx(be.e, be.ctx)
+		}
+		if rep, ok := ctx.lookupSym(e.Name); ok {
+			return rep
+		}
 		return e.Name
 	case ExprCall:
-		if e.Op == "date" {
+		switch e.Op {
+		case "date":
 			return smtInt(IsoToDay(e.Args[0].Str))
+		case "get":
+			return smtFieldAccess(e.Args[0], []string{e.Name}, e.Ty, ctx)
+		case "at":
+			return smtAtFieldAccess(e.Args[0], e.Args[1], nil, e.Ty, ctx)
+		case "vec_sum":
+			return smtVecSum(e.Args[0], "", ctx)
+		case "vec_map_sum":
+			return smtVecSum(e.Args[0], e.Name, ctx)
+		case "forall_vec":
+			return smtVecQuant(true, e.Name, e.Args[0], e.Args[1], ctx)
+		case "exists_vec":
+			return smtVecQuant(false, e.Name, e.Args[0], e.Args[1], ctx)
+		case "vec_lit":
+			// 獨立出現時回傳其長度常數；在 len/at/vec_sum/vec_map_sum/forall_vec/exists_vec 中已完整展開
+			return smtInt(int64(len(e.Args)))
+		case "len":
+			if e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
+				return smtVecLen(e.Args[0], ctx)
+			}
+			return "(str.len " + smtExprCtx(e.Args[0], ctx) + ")"
+		case "scale_mul":
+			return smtScaleMul(smtExprCtx(e.Args[0], ctx), e.Args[1].Int, e.Args[2].Int, e.RoundMode)
+		case "belief":
+			return smtOpinionCompCtx(e.Args[0], "b", ctx)
+		case "disbelief":
+			return smtOpinionCompCtx(e.Args[0], "d", ctx)
+		case "uncertainty":
+			return smtOpinionCompCtx(e.Args[0], "u", ctx)
+		case "expected_prob":
+			b := smtOpinionCompCtx(e.Args[0], "b", ctx)
+			u := smtOpinionCompCtx(e.Args[0], "u", ctx)
+			aConst := e.Args[0].Args[3].Int
+			return fmt.Sprintf("(+ %s %s)", b, smtScaleMul(u, aConst, OpinionScale, "round_floor"))
+		case "promote_quorum", "promote_verified":
+			return smtExprCtx(e.Args[0], ctx)
 		}
+
 		a := make([]string, len(e.Args))
 		for i, arg := range e.Args {
-			a[i] = smtExpr(arg)
+			a[i] = smtExprCtx(arg, ctx)
 		}
 		switch e.Op {
 		case "=":
@@ -339,8 +946,6 @@ func smtExpr(e *Expr) string {
 			return "(" + e.Op + " " + a[0] + " " + a[1] + ")"
 		case "date_diff":
 			return "(- " + a[0] + " " + a[1] + ")"
-		case "len":
-			return "(str.len " + a[0] + ")"
 		case "in":
 			if len(a) == 2 {
 				return "(= " + a[0] + " " + a[1] + ")"
@@ -371,26 +976,37 @@ func smtExpr(e *Expr) string {
 	return "true"
 }
 
-func smtDeclare(name string, ty RType) []string {
+// smtLeafVar 記錄展平後的 SMT 葉節點變數及其所屬型別，供 get-value 還原巢狀結構。
+type smtLeafVar struct {
+	smtName string
+	ty      RType
+}
+
+func smtDeclareLeaves(name string, ty RType, leaves *[]smtLeafVar) []string {
 	switch ty.Kind {
 	case TyInt, TyDecimal:
+		*leaves = append(*leaves, smtLeafVar{smtName: name, ty: ty})
 		return []string{
 			"(declare-const " + name + " Int)",
 			fmt.Sprintf("(assert (and (>= %s %s) (<= %s %s)))", name, smtInt(ty.Min), name, smtInt(ty.Max)),
 		}
 	case TyStr:
+		*leaves = append(*leaves, smtLeafVar{smtName: name, ty: ty})
 		return []string{
 			"(declare-const " + name + " String)",
 			fmt.Sprintf("(assert (and (>= (str.len %s) %d) (<= (str.len %s) %d)))", name, ty.Min, name, ty.Max),
 		}
 	case TyBool:
+		*leaves = append(*leaves, smtLeafVar{smtName: name, ty: ty})
 		return []string{"(declare-const " + name + " Bool)"}
 	case TyDate:
+		*leaves = append(*leaves, smtLeafVar{smtName: name, ty: ty})
 		return []string{
 			"(declare-const " + name + " Int)",
 			fmt.Sprintf("(assert (and (>= %s %d) (<= %s %d)))", name, dayMin, name, dayMax),
 		}
 	case TyEnum:
+		*leaves = append(*leaves, smtLeafVar{smtName: name, ty: ty})
 		parts := make([]string, len(ty.Values))
 		for i, v := range ty.Values {
 			parts[i] = "(= " + name + " " + smtStr(v) + ")"
@@ -399,8 +1015,45 @@ func smtDeclare(name string, ty RType) []string {
 			"(declare-const " + name + " String)",
 			"(assert (or " + strings.Join(parts, " ") + "))",
 		}
+	case TyOpinion:
+		var out []string
+		for _, c := range []string{"b", "d", "u", "a"} {
+			cn := name + "__" + c
+			*leaves = append(*leaves, smtLeafVar{smtName: cn, ty: RType{Kind: TyInt, Min: 0, Max: OpinionScale}})
+			out = append(out,
+				"(declare-const "+cn+" Int)",
+				fmt.Sprintf("(assert (and (>= %s 0) (<= %s %d)))", cn, cn, OpinionScale),
+			)
+		}
+		out = append(out, fmt.Sprintf("(assert (= (+ %s__b (+ %s__d %s__u)) %d))", name, name, name, OpinionScale))
+		return out
+	case TyRecord:
+		var out []string
+		for _, f := range ty.Fields {
+			out = append(out, smtDeclareLeaves(name+"__"+f.Name, f.Ty, leaves)...)
+		}
+		return out
+	case TyVec:
+		ln := name + "__len"
+		*leaves = append(*leaves, smtLeafVar{smtName: ln, ty: RType{Kind: TyInt, Min: ty.Min, Max: ty.Max}})
+		out := []string{
+			"(declare-const " + ln + " Int)",
+			fmt.Sprintf("(assert (and (>= %s %d) (<= %s %d)))", ln, ty.Min, ln, ty.Max),
+		}
+		if ty.Elem != nil && ty.Max <= maxVecUnroll {
+			for i := int64(0); i < ty.Max; i++ {
+				elemName := fmt.Sprintf("%s__elem_%d", name, i)
+				out = append(out, smtDeclareLeaves(elemName, *ty.Elem, leaves)...)
+			}
+		}
+		return out
 	}
 	return nil
+}
+
+func smtDeclare(name string, ty RType) []string {
+	var dummy []smtLeafVar
+	return smtDeclareLeaves(name, ty, &dummy)
 }
 
 func GenerateSmtLib2(name string, inputs []ResolvedField, requires []RequireClause) string {
@@ -413,14 +1066,14 @@ func GenerateSmtLib2(name string, inputs []ResolvedField, requires []RequireClau
 		if canSmt(req.Expr) {
 			lines = append(lines, "(assert "+smtExpr(req.Expr)+")")
 		} else {
-			lines = append(lines, "; (skipped: 含字串轉換函式 trim/upper/lower)")
+			lines = append(lines, "; (skipped: 含非 SMT 運算子)")
 		}
 	}
 	lines = append(lines, "(check-sat)", "(get-model)")
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// ---------- Z3 單次進程 + 值解析 ----------
+// ---------- Z3 輸出 S-expr 與值反解 ----------
 
 type smtSx struct {
 	atom  string
@@ -538,25 +1191,74 @@ func smtValToGo(sx smtSx, ty RType) any {
 	return raw
 }
 
-func parseGetValue(block string, typeByName map[string]RType) map[string]any {
-	out := map[string]any{}
+func reconstructFieldVal(prefix string, ty RType, flat map[string]any) any {
+	switch ty.Kind {
+	case TyRecord:
+		m := make(map[string]any, len(ty.Fields))
+		for _, f := range ty.Fields {
+			m[f.Name] = reconstructFieldVal(prefix+"__"+f.Name, f.Ty, flat)
+		}
+		return m
+	case TyOpinion:
+		toI := func(k string) int64 {
+			if v, ok := flat[k].(int64); ok {
+				return v
+			}
+			return 0
+		}
+		return map[string]any{
+			"b": toI(prefix + "__b"),
+			"d": toI(prefix + "__d"),
+			"u": toI(prefix + "__u"),
+			"a": toI(prefix + "__a"),
+		}
+	case TyVec:
+		n := int64(0)
+		if v, ok := flat[prefix+"__len"].(int64); ok {
+			n = v
+		}
+		if n < 0 {
+			n = 0
+		}
+		if ty.Elem != nil && ty.Max <= maxVecUnroll {
+			if n > ty.Max {
+				n = ty.Max
+			}
+			res := make([]any, n)
+			for i := int64(0); i < n; i++ {
+				res[i] = reconstructFieldVal(fmt.Sprintf("%s__elem_%d", prefix, i), *ty.Elem, flat)
+			}
+			return res
+		}
+		if n > 8 {
+			n = 8
+		}
+		return make([]any, n)
+	default:
+		return flat[prefix]
+	}
+}
+
+func parseGetValueStructured(block string, inputs []ResolvedField, leafTypes map[string]RType) map[string]any {
+	flat := map[string]any{}
 	idx := strings.IndexByte(block, '(')
-	if idx < 0 {
-		return out
-	}
-	sx, ok := parseSmtSx(block[idx:])
-	if !ok || !sx.isLst {
-		return out
-	}
-	for _, pair := range sx.items {
-		if !pair.isLst || len(pair.items) != 2 || pair.items[0].isLst || pair.items[0].isStr {
-			continue
+	if idx >= 0 {
+		if sx, ok := parseSmtSx(block[idx:]); ok && sx.isLst {
+			for _, pair := range sx.items {
+				if !pair.isLst || len(pair.items) != 2 || pair.items[0].isLst || pair.items[0].isStr {
+					continue
+				}
+				ty, exists := leafTypes[pair.items[0].atom]
+				if !exists {
+					continue
+				}
+				flat[pair.items[0].atom] = smtValToGo(pair.items[1], ty)
+			}
 		}
-		ty, exists := typeByName[pair.items[0].atom]
-		if !exists {
-			continue
-		}
-		out[pair.items[0].atom] = smtValToGo(pair.items[1], ty)
+	}
+	out := make(map[string]any, len(inputs))
+	for _, f := range inputs {
+		out[f.Name] = reconstructFieldVal(f.Name, f.Ty, flat)
 	}
 	return out
 }
@@ -593,15 +1295,52 @@ func firstWord(s string) string {
 	return fields[0]
 }
 
+func exprFreeVarsDefined(e *Expr, allowed map[string]bool) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case ExprVar:
+		return allowed[e.Name]
+	case ExprCall:
+		if e.Op == "forall_vec" || e.Op == "exists_vec" {
+			if !exprFreeVarsDefined(e.Args[0], allowed) {
+				return false
+			}
+			next := make(map[string]bool, len(allowed)+1)
+			for k, v := range allowed {
+				next[k] = v
+			}
+			next[e.Name] = true
+			return exprFreeVarsDefined(e.Args[1], next)
+		}
+		for _, a := range e.Args {
+			if !exprFreeVarsDefined(a, allowed) {
+				return false
+			}
+		}
+		return true
+	default:
+		return true
+	}
+}
+
 func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]bool, hasContradiction bool) (string, *RuleProof) {
-	if _, err := exec.LookPath("z3"); err != nil {
+	if !defaultZ3Pool.Available() {
 		return "unavailable", nil
 	}
-	typeByName := make(map[string]RType, len(u.inputs))
-	varNames := make([]string, len(u.inputs))
-	for i, f := range u.inputs {
-		typeByName[f.Name] = f.Ty
-		varNames[i] = f.Name
+	var leaves []smtLeafVar
+	lines := []string{"(set-option :produce-unsat-cores true)", "(set-logic ALL)"}
+	inputNames := make(map[string]bool, len(u.inputs))
+	for _, f := range u.inputs {
+		inputNames[f.Name] = true
+		lines = append(lines, smtDeclareLeaves(f.Name, f.Ty, &leaves)...)
+	}
+	leafTypes := make(map[string]RType, len(leaves))
+	varNames := make([]string, len(leaves))
+	for i, lf := range leaves {
+		leafTypes[lf.smtName] = lf.ty
+		varNames[i] = lf.smtName
 	}
 	varList := strings.Join(varNames, " ")
 
@@ -627,21 +1366,90 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		sym   string
 	}
 	var intOutChecks []oobCheck
+	outSubst := map[string]string{}
+	ensCtx := &smtCtx{sym: map[string]string{}, expr: map[string]boundExpr{}}
+	safeOutCtx := &smtCtx{sym: map[string]string{}, expr: map[string]boundExpr{}}
+	allowedIdxVars := make(map[string]bool, len(u.inputs)+len(u.outputs))
+	for k := range inputNames {
+		allowedIdxVars[k] = true
+	}
 	for _, o := range u.outputs {
-		if o.Ty.Kind != TyInt && o.Ty.Kind != TyDecimal {
-			continue
-		}
 		for _, em := range u.emits {
-			if em.Field == o.Name && canSmt(em.Expr) {
-				intOutChecks = append(intOutChecks, oobCheck{field: o.Name, ty: o.Ty, expr: em.Expr, sym: "__oob_" + o.Name})
+			if em.Field == o.Name && (canSmt(em.Expr) || canSmtElem(em.Expr)) {
+				ensCtx.expr[o.Name] = boundExpr{e: em.Expr, ctx: nil}
+				if !inputNames[o.Name] {
+					safeOutCtx.expr[o.Name] = boundExpr{e: em.Expr, ctx: nil}
+					allowedIdxVars[o.Name] = true
+				}
+				if canSmt(em.Expr) {
+					outSubst[o.Name] = smtExpr(em.Expr)
+					ensCtx.sym[o.Name] = outSubst[o.Name]
+					if !inputNames[o.Name] {
+						safeOutCtx.sym[o.Name] = outSubst[o.Name]
+					}
+					if o.Ty.Kind == TyInt || o.Ty.Kind == TyDecimal {
+						intOutChecks = append(intOutChecks, oobCheck{field: o.Name, ty: o.Ty, expr: em.Expr, sym: "__oob_" + o.Name})
+					}
+				}
 			}
 		}
 	}
 
-	lines := []string{"(set-option :produce-unsat-cores true)", "(set-logic ALL)"}
-	for _, f := range u.inputs {
-		lines = append(lines, smtDeclare(f.Name, f.Ty)...)
+	type ensCheck struct {
+		ens RequireClause
+		idx int
+		sym string
 	}
+	var ensChecks []ensCheck
+	for idx, ens := range u.ensures {
+		if canSmt(ens.Expr) {
+			sym := fmt.Sprintf("__ens_viol_%d", idx)
+			ensChecks = append(ensChecks, ensCheck{ens: ens, idx: idx, sym: sym})
+		}
+	}
+
+	type promCheck struct {
+		prom PromotionObligation
+		idx  int
+		sym  string
+	}
+	var promChecks []promCheck
+	for idx, p := range u.promotions {
+		var condSmt string
+		if p.Kind == "quorum" && canSmt(p.OpExpr) {
+			b := smtOpinionComp(p.OpExpr, "b", nil)
+			uc := smtOpinionComp(p.OpExpr, "u", nil)
+			condSmt = fmt.Sprintf("(and (>= %s %s) (<= %s %s))", b, smtInt(p.MinBelief), uc, smtInt(p.MaxUncertainty))
+		} else if p.Kind == "verified" && canSmt(p.GuardExpr) {
+			condSmt = smtExpr(p.GuardExpr)
+		}
+		if condSmt != "" {
+			sym := fmt.Sprintf("__prom_viol_%d", idx)
+			lines = append(lines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" (not "+condSmt+")))")
+			promChecks = append(promChecks, promCheck{prom: p, idx: idx, sym: sym})
+		}
+	}
+
+	type idxCheck struct {
+		ib  IndexBoundObligation
+		idx int
+		sym string
+	}
+	var idxChecks []idxCheck
+	for idx, ib := range u.indexBounds {
+		if canSmtVecLen(ib.VecExpr) && canSmt(ib.IdxExpr) &&
+			exprFreeVarsDefined(ib.VecExpr, allowedIdxVars) && exprFreeVarsDefined(ib.IdxExpr, allowedIdxVars) {
+			sym := fmt.Sprintf("__oob_idx_%d", idx)
+			idxSmt := smtExprCtx(ib.IdxExpr, safeOutCtx)
+			lenSmt := smtVecLen(ib.VecExpr, safeOutCtx)
+			lines = append(lines,
+				"(declare-const "+sym+" Bool)",
+				fmt.Sprintf("(assert (= %s (or (< %s 0) (>= %s %s))))", sym, idxSmt, idxSmt, lenSmt),
+			)
+			idxChecks = append(idxChecks, idxCheck{ib: ib, idx: idx, sym: sym})
+		}
+	}
+
 	for _, r := range smtReqs {
 		lines = append(lines, "(declare-const "+r.sym+" Bool)", "(assert (= "+r.sym+" "+smtExpr(r.req.Expr)+"))")
 	}
@@ -650,13 +1458,17 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		lines = append(lines, "(declare-const "+oob.sym+" Bool)",
 			fmt.Sprintf("(assert (= %s (or (< %s %s) (> %s %s))))", oob.sym, e, smtInt(oob.ty.Min), e, smtInt(oob.ty.Max)))
 	}
+	for _, ec := range ensChecks {
+		e := smtExprCtx(ec.ens.Expr, ensCtx)
+		lines = append(lines, "(declare-const "+ec.sym+" Bool)", "(assert (= "+ec.sym+" (not "+e+")))")
+	}
 
 	assumeAll := "()"
 	if len(allProps) > 0 {
 		assumeAll = "(" + strings.Join(allProps, " ") + ")"
 	}
 	lines = append(lines, `(echo "__Q_main__")`, "(check-sat-assuming "+assumeAll+")")
-	if len(u.inputs) > 0 {
+	if len(varNames) > 0 {
 		lines = append(lines, `(echo "__V_main__")`, "(get-value ("+varList+"))")
 	}
 	lines = append(lines, `(echo "__C_main__")`, "(get-unsat-core)")
@@ -671,7 +1483,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			}
 		}
 		lines = append(lines, fmt.Sprintf(`(echo "__Q_neg_%d__")`, r.idx), "(check-sat-assuming ("+strings.Join(others, " ")+"))")
-		if len(u.inputs) > 0 {
+		if len(varNames) > 0 {
 			lines = append(lines, fmt.Sprintf(`(echo "__V_neg_%d__")`, r.idx), "(get-value ("+varList+"))")
 		}
 		lines = append(lines, fmt.Sprintf(`(echo "__Q_dom_%d__")`, r.idx), "(check-sat-assuming ((not "+r.sym+")))")
@@ -679,25 +1491,41 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	for _, oob := range intOutChecks {
 		assump := append(slices.Clone(allProps), oob.sym)
 		lines = append(lines, `(echo "__Q_oob_`+oob.field+`__")`, "(check-sat-assuming ("+strings.Join(assump, " ")+"))")
-		if len(u.inputs) > 0 {
+		if len(varNames) > 0 {
 			lines = append(lines, `(echo "__V_oob_`+oob.field+`__")`, "(get-value ("+varList+"))")
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "z3", "-in")
-	cmd.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
-		// z3 在 unsat 時呼叫 get-value 會回傳 exit code 1；僅在找不到執行檔時視為 unavailable
-		if errors.Is(err, exec.ErrNotFound) {
-			return "unavailable", nil
+	for _, ec := range ensChecks {
+		assump := append(slices.Clone(allProps), ec.sym)
+		lines = append(lines, fmt.Sprintf(`(echo "__Q_ens_%d__")`, ec.idx), "(check-sat-assuming ("+strings.Join(assump, " ")+"))")
+		if len(varNames) > 0 {
+			lines = append(lines, fmt.Sprintf(`(echo "__V_ens_%d__")`, ec.idx), "(get-value ("+varList+"))")
+		}
+	}
+	for _, pc := range promChecks {
+		assump := append(slices.Clone(allProps), pc.sym)
+		lines = append(lines, fmt.Sprintf(`(echo "__Q_prom_%d__")`, pc.idx), "(check-sat-assuming ("+strings.Join(assump, " ")+"))")
+		if len(varNames) > 0 {
+			lines = append(lines, fmt.Sprintf(`(echo "__V_prom_%d__")`, pc.idx), "(get-value ("+varList+"))")
+		}
+	}
+	for _, ic := range idxChecks {
+		assump := append(slices.Clone(allProps), ic.sym)
+		lines = append(lines, fmt.Sprintf(`(echo "__Q_idx_%d__")`, ic.idx), "(check-sat-assuming ("+strings.Join(assump, " ")+"))")
+		if len(varNames) > 0 {
+			lines = append(lines, fmt.Sprintf(`(echo "__V_idx_%d__")`, ic.idx), "(get-value ("+varList+"))")
 		}
 	}
 
-	sec := splitSections(stdout.String())
+	stdout, _, err := defaultZ3Pool.Query(strings.Join(lines, "\n"))
+	if err != nil {
+		if errors.Is(err, ErrZ3Unavailable) {
+			return "unavailable", nil
+		}
+		return "ok", nil
+	}
+
+	sec := splitSections(stdout)
 	mainAns := firstWord(sec["__Q_main__"])
 	if mainAns != "sat" && mainAns != "unsat" {
 		return "ok", nil
@@ -722,7 +1550,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		if !hasContradiction {
 			*diags = append(*diags, makeDiag("E_RULE_CONTRADICTION", u.unit, u.span,
 				u.kind+" "+u.unit+" 的條件互相矛盾（z3 證明為 unsat）：["+strings.Join(coreCodes, ", ")+"]",
-				"刪除或修正衝突的 require；unsat_core 列出最小衝突子集", "error",
+				"刪除或修正衝突的 require / invariant；unsat_core 列出最小衝突子集", "error",
 				map[string]any{"source": "z3", "unsat_core": coreCodes}))
 		} else {
 			for i := range *diags {
@@ -742,8 +1570,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		RequireCounterexamples: map[string]map[string]any{},
 		ProvenProperties:       []string{"all_requires_satisfiable"},
 	}
-	if len(u.inputs) > 0 {
-		proof.Witness = parseGetValue(sec["__V_main__"], typeByName)
+	if len(varNames) > 0 {
+		proof.Witness = parseGetValueStructured(sec["__V_main__"], u.inputs, leafTypes)
 	} else {
 		proof.Witness = map[string]any{}
 	}
@@ -752,19 +1580,19 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	for _, r := range smtReqs {
 		negAns := firstWord(sec[fmt.Sprintf("__Q_neg_%d__", r.idx)])
 		if negAns == "sat" {
-			if len(u.inputs) > 0 {
-				proof.RequireCounterexamples[r.req.Code] = parseGetValue(sec[fmt.Sprintf("__V_neg_%d__", r.idx)], typeByName)
+			if len(varNames) > 0 {
+				proof.RequireCounterexamples[r.req.Code] = parseGetValueStructured(sec[fmt.Sprintf("__V_neg_%d__", r.idx)], u.inputs, leafTypes)
 			}
 		} else if negAns == "unsat" {
 			hasDeadOrTaut = true
 			domAns := firstWord(sec[fmt.Sprintf("__Q_dom_%d__", r.idx)])
 			if domAns == "unsat" && !tautologyCodes[r.req.Code] {
 				*diags = append(*diags, makeDiag("W_TAUTOLOGY", u.unit, r.req.Span,
-					`require "`+r.req.Code+`" 在型別範圍內永遠為真，不會擋下任何輸入`, "刪除這條 require，或收緊型別範圍", "warning", nil))
+					`require "`+r.req.Code+`" 在型別範圍內永遠為真，不會擋下任何輸入`, "刪除這條條件，或收緊型別範圍", "warning", nil))
 			} else if domAns == "sat" {
 				*diags = append(*diags, makeDiag("W_DEAD_REQUIRE", u.unit, r.req.Span,
 					`require "`+r.req.Code+`" 已被其他條件吸收（死規則）：只要前面條件成立，它就永遠不會被觸發`,
-					"刪除這條冗餘的 require，或調整條件範圍讓它獨立把關", "warning", nil))
+					"刪除這條冗餘的條件，或調整條件範圍讓它獨立把關", "warning", nil))
 			}
 		}
 	}
@@ -776,8 +1604,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		oobAns := firstWord(sec["__Q_oob_"+oob.field+"__"])
 		if oobAns == "sat" {
 			badInput := map[string]any{}
-			if len(u.inputs) > 0 {
-				badInput = parseGetValue(sec["__V_oob_"+oob.field+"__"], typeByName)
+			if len(varNames) > 0 {
+				badInput = parseGetValueStructured(sec["__V_oob_"+oob.field+"__"], u.inputs, leafTypes)
 			}
 			var minShown, maxShown any = oob.ty.Min, oob.ty.Max
 			minText, maxText := strconv.FormatInt(oob.ty.Min, 10), strconv.FormatInt(oob.ty.Max, 10)
@@ -796,6 +1624,60 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			proof.ProvenProperties = append(proof.ProvenProperties, "output_within_bounds:"+oob.field)
 		}
 	}
+
+	for _, ec := range ensChecks {
+		ensAns := firstWord(sec[fmt.Sprintf("__Q_ens_%d__", ec.idx)])
+		if ensAns == "sat" {
+			badInput := map[string]any{}
+			if len(varNames) > 0 {
+				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_ens_%d__", ec.idx)], u.inputs, leafTypes)
+			}
+			*diags = append(*diags, makeDiag("E_POSTCONDITION_VIOLATED", u.unit, ec.ens.Span,
+				fmt.Sprintf(`後置條件 ensures "%s" 無法在所有合法輸入下恆成立（Z3 找到反例）`, ec.ens.Code),
+				"修正 emit 計算邏輯或補齊前置 (require ...) 限制", "error",
+				map[string]any{"postcondition": ec.ens.Code, "input": badInput}))
+		} else if ensAns == "unsat" {
+			proof.ProvenProperties = append(proof.ProvenProperties, "postcondition_proven:"+ec.ens.Code)
+		}
+	}
+
+	for _, pc := range promChecks {
+		pAns := firstWord(sec[fmt.Sprintf("__Q_prom_%d__", pc.idx)])
+		if pAns == "sat" {
+			badInput := map[string]any{}
+			if len(varNames) > 0 {
+				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_prom_%d__", pc.idx)], u.inputs, leafTypes)
+			}
+			*diags = append(*diags, makeDiag("E_UNPROVEN_PROMOTION_GATE", u.unit, pc.prom.Span,
+				fmt.Sprintf("認知晉升閘門 promote_%s 缺乏前置 (require ...) 保證（Z3 證明存在未達門檻卻晉升的反例）", pc.prom.Kind),
+				"補上對應的 (require (and (>= (belief op) min_b) (<= (uncertainty op) max_u)) \"quorum_gate\") 條件", "error",
+				map[string]any{"promotion_kind": pc.prom.Kind, "input": badInput}))
+		} else if pAns == "unsat" {
+			proof.ProvenProperties = append(proof.ProvenProperties, "epistemic_promotion_proven:"+pc.prom.Kind)
+		}
+	}
+
+	allIdxProven := len(idxChecks) > 0
+	for _, ic := range idxChecks {
+		idxAns := firstWord(sec[fmt.Sprintf("__Q_idx_%d__", ic.idx)])
+		if idxAns == "sat" {
+			allIdxProven = false
+			badInput := map[string]any{}
+			if len(varNames) > 0 {
+				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_idx_%d__", ic.idx)], u.inputs, leafTypes)
+			}
+			*diags = append(*diags, makeDiag("E_INDEX_OUT_OF_BOUNDS", u.unit, ic.ib.Span,
+				"向量索引存取 (at ...) 在合法輸入下可能越界（Z3 證明存在 idx < 0 或 idx >= len(vec) 的反例）",
+				"補上前置條件 (require (and (>= idx 0) (< idx (len vec))) \"idx_in_bounds\") 確保索引在合法範圍內", "error",
+				map[string]any{"input": badInput}))
+		} else if idxAns != "unsat" {
+			allIdxProven = false
+		}
+	}
+	if allIdxProven {
+		proof.ProvenProperties = append(proof.ProvenProperties, "index_in_bounds")
+	}
+
 	return "ok", proof
 }
 
@@ -809,10 +1691,13 @@ func VerifyRules(ast ProgramAst, useZ3 bool) ([]Diagnostic, string, []RuleProof)
 
 	var units []verifiableUnit
 	for _, r := range ast.Rules {
-		units = append(units, verifiableUnit{unit: r.Name, kind: "rule", span: r.Span, inputs: r.Resolved, requires: r.Requires})
+		units = append(units, verifiableUnit{unit: r.Name, kind: "rule", span: r.Span, inputs: r.Resolved, requires: r.Requires, promotions: r.Promotions, indexBounds: r.IndexBounds})
 	}
 	for _, t := range ast.Transforms {
-		units = append(units, verifiableUnit{unit: t.Name, kind: "transform", span: t.Span, inputs: t.ResolvedInputs, requires: t.Requires, outputs: t.ResolvedOutputs, emits: t.Emits})
+		units = append(units, verifiableUnit{unit: t.Name, kind: "transform", span: t.Span, inputs: t.ResolvedInputs, requires: t.Requires, outputs: t.ResolvedOutputs, emits: t.Emits, ensures: t.Ensures, promotions: t.Promotions, indexBounds: t.IndexBounds})
+	}
+	for _, m := range ast.Memories {
+		units = append(units, verifiableUnit{unit: m.Name, kind: "memory", span: m.Span, inputs: m.Resolved, requires: m.Invariants, promotions: m.Promotions, indexBounds: m.IndexBounds})
 	}
 
 	for _, u := range units {

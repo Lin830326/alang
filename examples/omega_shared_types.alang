@@ -1,0 +1,7 @@
+(module "omega_shared_types")
+
+(type Money (decimal 0.00 1000000.00 2))
+(type LineItem (record
+  (unit_price Money)
+  (qty (int 1 1000))
+  (discount_bps (int 0 3000))))

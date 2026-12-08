@@ -1,6 +1,7 @@
 package alang
 
 import (
+	"encoding/hex"
 	"math"
 	"sort"
 	"strings"
@@ -10,9 +11,13 @@ import (
 type TargetLang string
 
 const (
-	TargetTS TargetLang = "ts"
-	TargetPy TargetLang = "py"
-	TargetGo TargetLang = "go"
+	TargetTS    TargetLang = "ts"
+	TargetPy    TargetLang = "py"
+	TargetGo    TargetLang = "go"
+	TargetWasm  TargetLang = "wasm"
+	TargetSkill TargetLang = "skill"
+	TargetALIR  TargetLang = "alir"
+	TargetALBC  TargetLang = "albc"
 )
 
 type CompileOptions struct {
@@ -24,12 +29,15 @@ type CompileOptions struct {
 	TestImportPath string
 	SourceName     string
 	GoPackage      string
+	BaseDir        string
 }
 
 type CompileSummary struct {
 	Rules      int    `json:"rules"`
 	Transforms int    `json:"transforms"`
+	Memories   int    `json:"memories,omitempty"`
 	Flows      int    `json:"flows"`
+	Protocols  int    `json:"protocols,omitempty"`
 	Errors     int    `json:"errors"`
 	Warnings   int    `json:"warnings"`
 	Z3         string `json:"z3"`
@@ -44,12 +52,26 @@ type CompileResult struct {
 	Ast         ProgramAst     `json:"-"`
 	Code        string         `json:"-"`
 	TestsTs     string         `json:"-"`
+	SkillBundle *SkillBundle   `json:"-"`
+	AlbcBytes   []byte         `json:"-"`
+	AlbcHashHex string         `json:"-"`
+	WasmBytes   []byte         `json:"-"`
+	WasmExports []string       `json:"wasm_exports,omitempty"`
 }
 
 func Compile(source string, opts CompileOptions) CompileResult {
 	t0 := time.Now()
 	clean := strings.TrimPrefix(source, "\uFEFF")
-	ast, diags := ParseProgram(clean)
+	var ast ProgramAst
+	var diags []Diagnostic
+	if IsALIRSource(clean) {
+		ast, _, diags = ParseALIR(clean)
+	} else {
+		ast, diags = ParseProgram(clean)
+	}
+	if len(ast.Imports) > 0 {
+		diags = append(diags, ResolveImports(&ast, opts.BaseDir)...)
+	}
 	diags = append(diags, CheckProgram(&ast)...)
 
 	z3 := "off"
@@ -93,12 +115,51 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		sourceName = "input.alang"
 	}
 	var code, testsTs string
+	var albcBytes []byte
+	var albcHashHex string
+	var wasmBytes []byte
+	var wasmExports []string
 	if ok && opts.Emit {
 		switch target {
 		case TargetPy:
 			code = EmitPython(ast, sourceName)
 		case TargetGo:
 			code = EmitGo(ast, sourceName, opts.GoPackage)
+		case TargetWasm:
+			raw, err := EmitWasmBinary(ast)
+			if err != nil {
+				diags = append(diags, makeDiag("E_EMIT_WASM", sourceName, Span{Line: 1, Col: 1}, "WASM 編譯失敗："+err.Error(), "", "error", nil))
+				errCnt++
+				ok = false
+			} else {
+				wasmBytes = raw
+				wasmExports = InspectWasmExports(ast)
+			}
+		case TargetALIR:
+			alirProg, err := CompileToALIR(ast)
+			if err != nil {
+				diags = append(diags, makeDiag("E_EMIT_ALIR", sourceName, Span{Line: 1, Col: 1}, "ALIR 轉譯失敗："+err.Error(), "", "error", nil))
+				errCnt++
+				ok = false
+			} else {
+				code = FormatALIR(alirProg)
+			}
+		case TargetALBC:
+			alirProg, err := CompileToALIR(ast)
+			if err != nil {
+				diags = append(diags, makeDiag("E_EMIT_ALBC", sourceName, Span{Line: 1, Col: 1}, "ALIR 轉譯失敗："+err.Error(), "", "error", nil))
+				errCnt++
+				ok = false
+			} else if raw, sum, err := EncodeALBC(alirProg); err != nil {
+				diags = append(diags, makeDiag("E_EMIT_ALBC", sourceName, Span{Line: 1, Col: 1}, "ALBC 編碼失敗："+err.Error(), "", "error", nil))
+				errCnt++
+				ok = false
+			} else {
+				albcBytes = raw
+				albcHashHex = hex.EncodeToString(sum[:])
+			}
+		case TargetSkill:
+			// 於組裝完 CompileResult 後呼叫 EmitSkillBundle，確保 Proofs 完整注入 SKILL.md
 		default:
 			code = EmitTypeScript(ast, sourceName)
 		}
@@ -112,13 +173,15 @@ func Compile(source string, opts CompileOptions) CompileResult {
 	}
 
 	ms := math.Round(float64(time.Since(t0).Microseconds())/10.0) / 100.0
-	return CompileResult{
+	res := CompileResult{
 		Ok:        ok,
 		ElapsedMs: ms,
 		Summary: CompileSummary{
 			Rules:      len(ast.Rules),
 			Transforms: len(ast.Transforms),
+			Memories:   len(ast.Memories),
 			Flows:      len(ast.Flows),
+			Protocols:  len(ast.Protocols),
 			Errors:     errCnt,
 			Warnings:   warnCnt,
 			Z3:         z3,
@@ -128,5 +191,23 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		Ast:         ast,
 		Code:        code,
 		TestsTs:     testsTs,
+		AlbcBytes:   albcBytes,
+		AlbcHashHex: albcHashHex,
+		WasmBytes:   wasmBytes,
+		WasmExports: wasmExports,
 	}
+	if ok && opts.Emit && target == TargetSkill {
+		bundle, err := EmitSkillBundle(res, clean)
+		if err != nil {
+			res.Diagnostics = append(res.Diagnostics, makeDiag("E_EMIT_SKILL", sourceName, Span{Line: 1, Col: 1}, "Skill Bundle 產出失敗："+err.Error(), "", "error", nil))
+			res.Summary.Errors++
+			res.Ok = false
+		} else {
+			res.SkillBundle = &bundle
+			res.Code = bundle.SkillMD
+			res.AlbcBytes = bundle.MemoryAlbc
+			res.AlbcHashHex = bundle.AlbcHashHex
+		}
+	}
+	return res
 }

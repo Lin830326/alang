@@ -1,0 +1,84 @@
+(module "omega_v2_fleet")
+
+(import "omega_shared_types.alang")
+
+(skill "omega-v2-fleet"
+  (when "當需要驗證車隊採購明細向量、編譯純數值 WebAssembly 定價核心、維護結晶記憶政策、執行雙主體派車簽核流程或進行多方車隊協商時觸發"))
+
+(rule fleet_manifest_guard
+  (inputs
+    (items (vec LineItem 1 8))
+    (lead_idx (int 0 7))
+    (min_unit_price Money)
+    (budget_cap Money))
+  (require (< lead_idx (len items)) "lead_idx_in_bounds")
+  (require (forall_vec item items (>= (get item unit_price) min_unit_price)) "item_below_floor")
+  (require (exists_vec item items (>= (get item qty) 10)) "bulk_item_required")
+  (require (<= (vec_map_sum items unit_price) budget_cap) "manifest_exceeds_budget")
+  (require (>= (get (at items lead_idx) qty) 2) "lead_item_min_qty"))
+
+(transform wasm_net_pricing
+  (inputs
+    (gross_amount Money)
+    (fleet_fee Money))
+  (outputs
+    (discounted Money)
+    (payable Money))
+  (require (>= gross_amount 100.00) "gross_below_minimum")
+  (require (<= fleet_fee gross_amount) "fee_exceeds_gross")
+  (require (<= (+ gross_amount fleet_fee) 1000000.00) "total_within_money_cap")
+  (emit discounted (scale_mul gross_amount 9250 10000 round_half_even))
+  (emit payable (+ (scale_mul gross_amount 9250 10000 round_half_even) fleet_fee))
+  (ensures (<= discounted gross_amount) "discount_non_increasing")
+  (ensures (>= payable discounted) "payable_ge_discounted"))
+
+(memory fleet_policy_memory
+  (epoch 1)
+  (parent_hash "genesis")
+  (evolution tighten)
+  (inputs
+    (lead_item LineItem)
+    (cost_floor Money))
+  (invariant (>= (get lead_item unit_price) cost_floor) "unit_price_below_floor"
+    (note "車隊採購單價不得低於核定成本底線")
+    (author "principal:human:fleet_director"))
+  (invariant (<= (get lead_item discount_bps) 2500) "discount_cap_25pct"
+    (note "車隊合約折讓上限為 25%")
+    (author "principal:human:fleet_director")))
+
+(flow fleet_dispatch_flow
+  (states draft manifest_checked finance_verified director_approved dispatched cancelled)
+  (start draft)
+  (ends dispatched cancelled)
+  (effects release_fleet_order)
+  (gates (finance_audit verifier) (director_sign human))
+  (budget revision_budget 3)
+  (require_gate release_fleet_order finance_audit)
+  (require_gate release_fleet_order director_sign)
+  (require_rule release_fleet_order fleet_manifest_guard)
+  (require_memory release_fleet_order fleet_policy_memory)
+
+  (edge draft             manifest_checked  (action "validate_manifest") (requires_rule fleet_manifest_guard) (requires_memory fleet_policy_memory))
+  (edge manifest_checked  finance_verified  (action "audit_finance")     (passes finance_audit))
+  (edge manifest_checked  draft             (action "revise_manifest")   (clears_rules fleet_manifest_guard) (clears_memories fleet_policy_memory) (uses_budget revision_budget))
+  (edge manifest_checked  cancelled         (action "cancel_manifest"))
+  (edge finance_verified  director_approved (action "director_approve")  (passes director_sign))
+  (edge finance_verified  draft             (action "director_reject")   (clears_gates finance_audit) (clears_rules fleet_manifest_guard) (clears_memories fleet_policy_memory) (uses_budget revision_budget))
+  (edge finance_verified  cancelled         (action "director_abort"))
+  (edge director_approved dispatched        (action "dispatch_order")    (effects release_fleet_order))
+  (edge director_approved cancelled         (action "void_dispatch")))
+
+(protocol fleet_consortium_protocol
+  (roles dispatcher_agent supplier_agent audit_verifier)
+  (budget max_rounds 6)
+  (deadline_ms 2000)
+  (step p1_rfq (from dispatcher_agent) (to supplier_agent) (msg fleet_rfq LineItem))
+  (choice (at supplier_agent)
+    (branch accept
+      (step p2_lock (from supplier_agent) (to audit_verifier) (msg locked_item LineItem) (requires_memory fleet_policy_memory))
+      (step p3_confirm (from audit_verifier) (to dispatcher_agent) (msg confirmed_total Money)))
+    (branch counter
+      (step p2_counter (from supplier_agent) (to dispatcher_agent) (msg counter_offer Money))
+      (loop_to p1_rfq (uses_budget max_rounds)))
+    (branch reject
+      (step p2_reject (from supplier_agent) (to dispatcher_agent) (msg reject_note (str 1 120))))))

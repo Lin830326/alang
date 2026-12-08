@@ -1,0 +1,2274 @@
+package alang
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const omegaDaemonVersion = "2.2.0"
+
+// A2AMailboxMessage 表示 A2A 會話匯流排中每一步經過驗證並入箱的不可變稽核訊息。
+type A2AMailboxMessage struct {
+	Seq              int                  `json:"seq"`
+	TurnCount        int                  `json:"turn_count"`
+	ExecutedStepID   string               `json:"executed_step_id"`
+	ExecutedBranch   string               `json:"executed_branch,omitempty"`
+	FromRole         string               `json:"from_role"`
+	ToRole           string               `json:"to_role"`
+	MsgName          string               `json:"msg_name"`
+	Performative     string               `json:"performative,omitempty"`
+	Payload          any                  `json:"payload,omitempty"`
+	Residual         *ResidualPacket      `json:"residual,omitempty"`
+	ResidualResult   *ResidualSolveResult `json:"residual_result,omitempty"`
+	FarkasProof      *FarkasProof         `json:"farkas_proof,omitempty"`
+	FarkasVerified   *bool                `json:"farkas_verified,omitempty"`
+	VerifiedEnvelope map[string]any       `json:"verified_envelope,omitempty"`
+	WireSHA256       string               `json:"wire_sha256,omitempty"`
+	WireBytes        int                  `json:"wire_bytes"`
+	TimestampMicro   int64                `json:"timestamp_unix_micro"`
+}
+
+// MPSTSessionState 為即時多方會話型別（MPST）會話狀態快照。
+type MPSTSessionState struct {
+	SessionID         string           `json:"session_id"`
+	ProtocolName      string           `json:"protocol_name"`
+	ExpectedRole      string           `json:"expected_role"`
+	CurrentStepID     string           `json:"current_step_id"`
+	AvailableBranches []string         `json:"available_branches,omitempty"`
+	RemainingBudgets  map[string]int64 `json:"remaining_budgets"`
+	DeadlineUnixMicro int64            `json:"deadline_unix_micro"`
+	TurnCount         int              `json:"turn_count"`
+	Completed         bool             `json:"completed"`
+	History           []string         `json:"history,omitempty"`
+}
+
+type protoFrame struct {
+	nodes []ProtoNode
+	idx   int
+}
+
+type mpstSession struct {
+	mu                sync.Mutex
+	id                string
+	source            string
+	baseDir           string
+	ast               ProgramAst
+	protocol          ProtocolDecl
+	protocolHash      [32]byte
+	requireSignedAL2A bool
+	knownRoles        map[string]bool
+	roleKeys          map[string]string // role -> lowercase 64-hex Ed25519 pubkey
+	stack             []protoFrame
+	remainingBudgets  map[string]int64
+	deadlineUnixMicro int64
+	turnCount         int
+	history           []string
+	mailbox           []A2AMailboxMessage
+	waiters           map[chan struct{}]struct{}
+}
+
+// OmegaDaemon 為高併發多 Agent HTTP + 二進位 AL2A 執行期與 MPST 會話常駐服務。
+type OmegaDaemon struct {
+	store   *CASStore
+	fencing *FencingTracker
+
+	mu       sync.RWMutex
+	sessions map[string]*mpstSession
+	flows    map[string]FlowRuntimeCtx
+}
+
+// NewOmegaDaemon 建立具備持久化 CASStore、FencingTracker、MPST 會話註冊表與 Flow 狀態註冊表的 OmegaDaemon，
+// 並自動從 <storeDir>/bus/sessions/ 還原既有未過期與歷史 MPST 會話（支援崩潰復原與免 Server 本地匯流排）。
+func NewOmegaDaemon(storeDir string) (*OmegaDaemon, error) {
+	store, err := OpenCASStore(storeDir)
+	if err != nil {
+		return nil, err
+	}
+	d := &OmegaDaemon{
+		store:    store,
+		fencing:  NewFencingTracker(),
+		sessions: make(map[string]*mpstSession),
+		flows:    make(map[string]FlowRuntimeCtx),
+	}
+	_ = d.loadPersistedSessions()
+	return d, nil
+}
+
+// Store 回傳 Daemon 持有的持久化 CASStore。
+func (d *OmegaDaemon) Store() *CASStore {
+	return d.store
+}
+
+// Fencing 回傳 Daemon 持有的單調遞增 FencingTracker。
+func (d *OmegaDaemon) Fencing() *FencingTracker {
+	return d.fencing
+}
+
+// ServeOmegaDaemon 綁定監聽位址並在背景提供 HTTP 服務直到 ctx.Done()，立即回傳實際綁定的 listener.Addr().String()。
+func ServeOmegaDaemon(ctx context.Context, addr, storeDir string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	daemon, err := NewOmegaDaemon(storeDir)
+	if err != nil {
+		return "", err
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return "", fmt.Errorf("listen %s: %w", addr, err)
+	}
+
+	srv := &http.Server{
+		Handler:           daemon.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	return ln.Addr().String(), nil
+}
+
+// Handler 回傳 OmegaDaemon 的完整 HTTP 路由處理器。
+func (d *OmegaDaemon) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", d.handleHealthz)
+	mux.HandleFunc("/v1/cas/commit", d.handleCASCommit)
+	mux.HandleFunc("/v1/cas/audit", d.handleCASAudit)
+	mux.HandleFunc("/v1/vm/run", d.handleVMRun)
+	mux.HandleFunc("/v1/a2a/session/open", d.handleA2ASessionOpen)
+	mux.HandleFunc("/v1/a2a/session/join", d.handleA2ASessionJoin)
+	mux.HandleFunc("/v1/a2a/session/step", d.handleA2ASessionStep)
+	mux.HandleFunc("/v1/a2a/session/inbox", d.handleA2ASessionInbox)
+	mux.HandleFunc("/v1/a2a/session/transcript", d.handleA2ASessionTranscript)
+	return mux
+}
+
+// ---------- JSON 請求／回應工具 ----------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func decodeJSONBody(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	limited := io.LimitReader(r.Body, 16*1024*1024)
+	dec := json.NewDecoder(limited)
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	return nil
+}
+
+func generateDaemonSessionID() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("sess-%d", time.Now().UnixNano())
+	}
+	return "sess-" + hex.EncodeToString(buf[:])
+}
+
+// ---------- 1. GET /healthz ----------
+
+func (d *OmegaDaemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error_code": "E_METHOD_NOT_ALLOWED"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"version":     omegaDaemonVersion,
+		"merkle_root": d.store.ComputeMerkleRoot(),
+	})
+}
+
+// ---------- 2. POST /v1/cas/commit ----------
+
+type casCommitRequest struct {
+	Source          string `json:"source"`
+	BaseDir         string `json:"base_dir,omitempty"`
+	HumanAuthorized bool   `json:"human_authorized"`
+	Author          string `json:"author"`
+	PrivHex         string `json:"priv_hex"`
+}
+
+func (d *OmegaDaemon) handleCASCommit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error_code": "E_METHOD_NOT_ALLOWED"})
+		return
+	}
+	var req casCommitRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, CASCommitReceipt{
+			Ok:        false,
+			ErrorCode: "E_BAD_JSON",
+			Message:   err.Error(),
+		})
+		return
+	}
+
+	receipt, err := d.store.CommitModuleWithBaseDir(req.Source, req.BaseDir, req.HumanAuthorized, req.Author, req.PrivHex)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, receipt)
+		return
+	}
+	if !receipt.Ok {
+		status := http.StatusUnprocessableEntity
+		switch receipt.ErrorCode {
+		case "E_MEMORY_ILLEGAL_RELAXATION", "E_MEMORY_SELF_UNSAT":
+			status = http.StatusConflict
+		case "E_EMPTY_SOURCE":
+			status = http.StatusBadRequest
+		}
+		writeJSON(w, status, receipt)
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
+}
+
+// ---------- 3. GET /v1/cas/audit?index=N ----------
+
+type casAuditResponse struct {
+	Ok               bool                    `json:"ok"`
+	MerkleRoot       string                  `json:"merkle_root"`
+	TreeSize         int                     `json:"tree_size"`
+	InclusionProof   *MerkleInclusionProof   `json:"inclusion_proof,omitempty"`
+	ConsistencyProof *MerkleConsistencyProof `json:"consistency_proof,omitempty"`
+	Leaves           []AuditLeaf             `json:"leaves,omitempty"`
+	ErrorCode        string                  `json:"error_code,omitempty"`
+	Message          string                  `json:"message,omitempty"`
+}
+
+func (d *OmegaDaemon) handleCASAudit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, casAuditResponse{Ok: false, ErrorCode: "E_METHOD_NOT_ALLOWED"})
+		return
+	}
+
+	q := r.URL.Query()
+	indexParam := strings.TrimSpace(q.Get("index"))
+	oldSizeParam := strings.TrimSpace(q.Get("old_size"))
+	newSizeParam := strings.TrimSpace(q.Get("new_size"))
+
+	var inclProof *MerkleInclusionProof
+	var consProof *MerkleConsistencyProof
+	var merkleRoot string
+	var treeSize int
+
+	if indexParam != "" {
+		idx, err := strconv.Atoi(indexParam)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, casAuditResponse{
+				Ok:        false,
+				ErrorCode: "E_INVALID_INDEX",
+				Message:   fmt.Sprintf("invalid index %q", indexParam),
+			})
+			return
+		}
+		p, err := d.store.GenerateInclusionProof(idx)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, casAuditResponse{
+				Ok:        false,
+				ErrorCode: "E_AUDIT_INDEX_OUT_OF_RANGE",
+				Message:   err.Error(),
+			})
+			return
+		}
+		inclProof = &p
+		merkleRoot = p.RootHash
+		treeSize = p.TreeSize
+	}
+
+	if oldSizeParam != "" {
+		oldSz, err := strconv.Atoi(oldSizeParam)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, casAuditResponse{
+				Ok:        false,
+				ErrorCode: "E_INVALID_SIZE",
+				Message:   fmt.Sprintf("invalid old_size %q", oldSizeParam),
+			})
+			return
+		}
+		var newSz int
+		if newSizeParam != "" {
+			newSz, err = strconv.Atoi(newSizeParam)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, casAuditResponse{
+					Ok:        false,
+					ErrorCode: "E_INVALID_SIZE",
+					Message:   fmt.Sprintf("invalid new_size %q", newSizeParam),
+				})
+				return
+			}
+		} else {
+			newSz = len(d.store.ListAuditLeaves())
+		}
+		cp, err := d.store.GenerateConsistencyProof(oldSz, newSz)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, casAuditResponse{
+				Ok:        false,
+				ErrorCode: "E_INVALID_CONSISTENCY_RANGE",
+				Message:   err.Error(),
+			})
+			return
+		}
+		consProof = &cp
+		if merkleRoot == "" {
+			merkleRoot = cp.NewRoot
+			treeSize = cp.NewSize
+		}
+	}
+
+	if inclProof == nil && consProof == nil {
+		leaves := d.store.ListAuditLeaves()
+		writeJSON(w, http.StatusOK, casAuditResponse{
+			Ok:         true,
+			MerkleRoot: d.store.ComputeMerkleRoot(),
+			TreeSize:   len(leaves),
+			Leaves:     leaves,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, casAuditResponse{
+		Ok:               true,
+		MerkleRoot:       merkleRoot,
+		TreeSize:         treeSize,
+		InclusionProof:   inclProof,
+		ConsistencyProof: consProof,
+	})
+}
+
+// ---------- 4. POST /v1/vm/run ----------
+
+type vmRunRequest struct {
+	Source     string                    `json:"source"`
+	ObjectHash string                    `json:"object_hash,omitempty"`
+	Unit       string                    `json:"unit"`
+	Input      map[string]any            `json:"input,omitempty"`
+	Action     string                    `json:"action,omitempty"`
+	SessionID  string                    `json:"session_id,omitempty"`
+	Ctx        *FlowRuntimeCtx           `json:"ctx,omitempty"`
+	RuleInputs map[string]map[string]any `json:"rule_inputs,omitempty"`
+	Token      *CapabilityToken          `json:"token,omitempty"`
+}
+
+type vmRunResponse struct {
+	Ok         bool            `json:"ok"`
+	Kind       string          `json:"kind,omitempty"`
+	Unit       string          `json:"unit,omitempty"`
+	Value      map[string]any  `json:"value,omitempty"`
+	Errors     []string        `json:"errors,omitempty"`
+	Ctx        *FlowRuntimeCtx `json:"ctx,omitempty"`
+	Effects    []string        `json:"effects,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	RuleErrors []string        `json:"ruleErrors,omitempty"`
+}
+
+func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, vmRunResponse{Ok: false, Error: "E_METHOD_NOT_ALLOWED"})
+		return
+	}
+	var req vmRunRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, vmRunResponse{Ok: false, Error: "E_BAD_JSON: " + err.Error()})
+		return
+	}
+
+	src := req.Source
+	if strings.TrimSpace(src) == "" && strings.TrimSpace(req.ObjectHash) != "" {
+		loaded, err := d.store.GetSource(req.ObjectHash)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, vmRunResponse{Ok: false, Error: "E_CAS_OBJECT_NOT_FOUND: " + err.Error()})
+			return
+		}
+		src = loaded
+	}
+	if strings.TrimSpace(src) == "" {
+		writeJSON(w, http.StatusBadRequest, vmRunResponse{Ok: false, Error: "E_EMPTY_SOURCE: source or object_hash is required"})
+		return
+	}
+
+	ast, err := meParseAndCheck(src)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, vmRunResponse{Ok: false, Error: err.Error()})
+		return
+	}
+
+	unit := strings.TrimSpace(req.Unit)
+	if unit == "" {
+		switch {
+		case len(ast.Flows) == 1 && req.Action != "":
+			unit = ast.Flows[0].Name
+		case len(ast.Rules) == 1 && len(ast.Memories) == 0 && len(ast.Transforms) == 0 && len(ast.Flows) == 0:
+			unit = ast.Rules[0].Name
+		case len(ast.Memories) == 1 && len(ast.Rules) == 0 && len(ast.Transforms) == 0 && len(ast.Flows) == 0:
+			unit = ast.Memories[0].Name
+		case len(ast.Transforms) == 1 && len(ast.Rules) == 0 && len(ast.Memories) == 0 && len(ast.Flows) == 0:
+			unit = ast.Transforms[0].Name
+		case len(ast.Flows) == 1 && len(ast.Rules) == 0 && len(ast.Memories) == 0 && len(ast.Transforms) == 0:
+			unit = ast.Flows[0].Name
+		default:
+			writeJSON(w, http.StatusBadRequest, vmRunResponse{Ok: false, Error: "E_MISSING_UNIT: unit name is required"})
+			return
+		}
+	}
+
+	for i := range ast.Rules {
+		if ast.Rules[i].Name == unit {
+			res := EvalRuleVM(ast, unit, req.Input)
+			writeJSON(w, http.StatusOK, vmRunResponse{
+				Ok:     res.Ok,
+				Kind:   "rule",
+				Unit:   unit,
+				Errors: res.Errors,
+			})
+			return
+		}
+	}
+	for i := range ast.Memories {
+		if ast.Memories[i].Name == unit {
+			res := EvalMemoryVM(ast, unit, req.Input)
+			writeJSON(w, http.StatusOK, vmRunResponse{
+				Ok:     res.Ok,
+				Kind:   "memory",
+				Unit:   unit,
+				Errors: res.Errors,
+			})
+			return
+		}
+	}
+	for i := range ast.Transforms {
+		if ast.Transforms[i].Name == unit {
+			res := EvalTransformVM(ast, unit, req.Input)
+			writeJSON(w, http.StatusOK, vmRunResponse{
+				Ok:     res.Ok,
+				Kind:   "transform",
+				Unit:   unit,
+				Value:  res.Value,
+				Errors: res.Errors,
+			})
+			return
+		}
+	}
+	for i := range ast.Flows {
+		if ast.Flows[i].Name == unit {
+			var flowCtx FlowRuntimeCtx
+			if req.Ctx != nil {
+				flowCtx = *req.Ctx
+				if flowCtx.PassedGates == nil {
+					flowCtx.PassedGates = []string{}
+				}
+				if flowCtx.PassedRules == nil {
+					flowCtx.PassedRules = []string{}
+				}
+				if flowCtx.LoopCounts == nil {
+					flowCtx.LoopCounts = map[string]int64{}
+				}
+			} else if req.SessionID != "" {
+				d.mu.RLock()
+				saved, ok := d.flows[req.SessionID]
+				d.mu.RUnlock()
+				if ok {
+					flowCtx = cloneFlowRuntimeCtx(saved)
+				} else {
+					var cErr error
+					flowCtx, cErr = CreateFlowCtxVM(ast, unit)
+					if cErr != nil {
+						writeJSON(w, http.StatusBadRequest, vmRunResponse{Ok: false, Kind: "flow", Unit: unit, Error: cErr.Error()})
+						return
+					}
+				}
+			} else {
+				var cErr error
+				flowCtx, cErr = CreateFlowCtxVM(ast, unit)
+				if cErr != nil {
+					writeJSON(w, http.StatusBadRequest, vmRunResponse{Ok: false, Kind: "flow", Unit: unit, Error: cErr.Error()})
+					return
+				}
+			}
+
+			if strings.TrimSpace(req.Action) == "" {
+				if req.SessionID != "" {
+					d.mu.Lock()
+					d.flows[req.SessionID] = cloneFlowRuntimeCtx(flowCtx)
+					d.mu.Unlock()
+				}
+				writeJSON(w, http.StatusOK, vmRunResponse{
+					Ok:   true,
+					Kind: "flow",
+					Unit: unit,
+					Ctx:  &flowCtx,
+				})
+				return
+			}
+
+			stepRes := StepFlowVM(ast, unit, flowCtx, req.Action, req.RuleInputs, req.Token, d.fencing)
+			if stepRes.Ok && req.SessionID != "" {
+				d.mu.Lock()
+				d.flows[req.SessionID] = cloneFlowRuntimeCtx(stepRes.Ctx)
+				d.mu.Unlock()
+			}
+			var outCtx *FlowRuntimeCtx
+			if stepRes.Ok {
+				c := stepRes.Ctx
+				outCtx = &c
+			}
+			writeJSON(w, http.StatusOK, vmRunResponse{
+				Ok:         stepRes.Ok,
+				Kind:       "flow",
+				Unit:       unit,
+				Ctx:        outCtx,
+				Effects:    stepRes.Effects,
+				Error:      stepRes.Error,
+				RuleErrors: stepRes.RuleErrors,
+			})
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusNotFound, vmRunResponse{
+		Ok:    false,
+		Unit:  unit,
+		Error: "unknown_unit:" + unit,
+	})
+}
+
+func cloneFlowRuntimeCtx(c FlowRuntimeCtx) FlowRuntimeCtx {
+	loops := make(map[string]int64, len(c.LoopCounts))
+	for k, v := range c.LoopCounts {
+		loops[k] = v
+	}
+	return FlowRuntimeCtx{
+		State:       c.State,
+		PassedGates: slices.Clone(c.PassedGates),
+		PassedRules: slices.Clone(c.PassedRules),
+		LoopCounts:  loops,
+		LastFencing: c.LastFencing,
+	}
+}
+
+// ---------- 5. MPST 會話狀態機核心引擎 ----------
+
+func normalizeProtoStack(stack []protoFrame) []protoFrame {
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		if top.idx < len(top.nodes) {
+			break
+		}
+		stack = stack[:len(stack)-1]
+	}
+	return stack
+}
+
+func cloneProtoStack(stack []protoFrame) []protoFrame {
+	out := make([]protoFrame, len(stack))
+	copy(out, stack)
+	return out
+}
+
+func findProtoStepTarget(nodes []ProtoNode, targetID string) ([]protoFrame, bool) {
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Kind == "step" && n.ID == targetID {
+			return []protoFrame{{nodes: nodes, idx: i}}, true
+		}
+		if n.Kind == "choice" {
+			for bi := range n.Branches {
+				if sub, ok := findProtoStepTarget(n.Branches[bi].Nodes, targetID); ok {
+					res := make([]protoFrame, 0, 1+len(sub))
+					res = append(res, protoFrame{nodes: nodes, idx: i + 1})
+					res = append(res, sub...)
+					return res, true
+				}
+			}
+		}
+	}
+	return nil, false
+}
+
+// advanceLoops 在進入下一步或結束前自動處理連續的 loop_to 跳轉與預算扣除。
+func advanceLoops(rootNodes []ProtoNode, stack []protoFrame, budgets map[string]int64) ([]protoFrame, string, string) {
+	for {
+		stack = normalizeProtoStack(stack)
+		if len(stack) == 0 {
+			return stack, "", ""
+		}
+		top := &stack[len(stack)-1]
+		node := top.nodes[top.idx]
+		if node.Kind != "loop_to" {
+			return stack, "", ""
+		}
+		for _, bName := range node.UsesBudgets {
+			rem, exists := budgets[bName]
+			if !exists || rem <= 0 {
+				return nil, "E_PROTOCOL_BUDGET_EXCEEDED", fmt.Sprintf("protocol loop budget %q exhausted before loop_to %s", bName, node.LoopTarget)
+			}
+		}
+		for _, bName := range node.UsesBudgets {
+			budgets[bName]--
+		}
+		targetStack, ok := findProtoStepTarget(rootNodes, node.LoopTarget)
+		if !ok {
+			return nil, "E_PROTOCOL_CAUSAL_GAP", fmt.Sprintf("loop_to target %q not found", node.LoopTarget)
+		}
+		stack = targetStack
+	}
+}
+
+func (s *mpstSession) snapshotLocked() MPSTSessionState {
+	stack := normalizeProtoStack(s.stack)
+	budgetsCopy := make(map[string]int64, len(s.remainingBudgets))
+	maps.Copy(budgetsCopy, s.remainingBudgets)
+
+	st := MPSTSessionState{
+		SessionID:         s.id,
+		ProtocolName:      s.protocol.Name,
+		RemainingBudgets:  budgetsCopy,
+		DeadlineUnixMicro: s.deadlineUnixMicro,
+		TurnCount:         s.turnCount,
+		History:           slices.Clone(s.history),
+	}
+
+	if len(stack) == 0 {
+		st.Completed = true
+		return st
+	}
+	top := stack[len(stack)-1]
+	node := top.nodes[top.idx]
+	switch node.Kind {
+	case "step":
+		st.ExpectedRole = node.From
+		st.CurrentStepID = node.ID
+	case "choice":
+		st.ExpectedRole = node.AtRole
+		st.CurrentStepID = ""
+		branches := make([]string, len(node.Branches))
+		for i, br := range node.Branches {
+			branches[i] = br.Name
+		}
+		st.AvailableBranches = branches
+	}
+	return st
+}
+
+func (s *mpstSession) notifyWaitersLocked() {
+	for ch := range s.waiters {
+		close(ch)
+		delete(s.waiters, ch)
+	}
+}
+
+func (s *mpstSession) boundRolesCopyLocked() map[string]string {
+	out := make(map[string]string, len(s.roleKeys))
+	maps.Copy(out, s.roleKeys)
+	return out
+}
+
+func (s *mpstSession) filterInboxLocked(role string, sinceSeq int) []A2AMailboxMessage {
+	out := make([]A2AMailboxMessage, 0)
+	for _, m := range s.mailbox {
+		if m.Seq <= sinceSeq {
+			continue
+		}
+		if role == "" || m.ToRole == role || m.ToRole == "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func normalizeEd25519PubKeyHex(raw string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if len(norm) != ed25519.PublicKeySize*2 {
+		return "", fmt.Errorf("invalid Ed25519 public key hex length %d (expected %d)", len(norm), ed25519.PublicKeySize*2)
+	}
+	decoded, err := hex.DecodeString(norm)
+	if err != nil || len(decoded) != ed25519.PublicKeySize {
+		return "", fmt.Errorf("invalid Ed25519 public key hex")
+	}
+	return norm, nil
+}
+
+func isValidA2APerformative(p string) bool {
+	switch p {
+	case "PROPOSE", "ASK_RESIDUAL", "REFUTE_FARKAS", "ACCEPT_WITNESS", "COMMIT_RECEIPT":
+		return true
+	default:
+		return false
+	}
+}
+
+func requiredUnitInputNames(ast ProgramAst, unit string) ([]string, bool) {
+	for i := range ast.Rules {
+		if ast.Rules[i].Name == unit {
+			names := make([]string, len(ast.Rules[i].Inputs))
+			for j, in := range ast.Rules[i].Inputs {
+				names[j] = in.Name
+			}
+			return names, true
+		}
+	}
+	for i := range ast.Memories {
+		if ast.Memories[i].Name == unit {
+			names := make([]string, len(ast.Memories[i].Inputs))
+			for j, in := range ast.Memories[i].Inputs {
+				names[j] = in.Name
+			}
+			return names, true
+		}
+	}
+	for i := range ast.Transforms {
+		if ast.Transforms[i].Name == unit {
+			names := make([]string, len(ast.Transforms[i].Inputs))
+			for j, in := range ast.Transforms[i].Inputs {
+				names[j] = in.Name
+			}
+			return names, true
+		}
+	}
+	return nil, false
+}
+
+func payloadMatchesRuleInputs(payloadMap map[string]any, inputNames []string) bool {
+	if len(inputNames) == 0 || len(payloadMap) == 0 {
+		return false
+	}
+	for _, name := range inputNames {
+		if _, exists := payloadMap[name]; !exists {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeJSONValueUseNumber(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func remarshalInto(src any, dst any) error {
+	b, err := json.Marshal(src)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return dec.Decode(dst)
+}
+
+func normalizeMailboxMessage(m A2AMailboxMessage) A2AMailboxMessage {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return m
+	}
+	var norm A2AMailboxMessage
+	if err := json.Unmarshal(raw, &norm); err != nil {
+		return m
+	}
+	return norm
+}
+
+// ---------- 6. POST /v1/a2a/session/open ----------
+
+type a2aSessionOpenRequest struct {
+	Source            string            `json:"source"`
+	BaseDir           string            `json:"base_dir,omitempty"`
+	ProtocolName      string            `json:"protocol_name"`
+	RequireSignedAL2A bool              `json:"require_signed_al2a,omitempty"`
+	RolePubKeys       map[string]string `json:"role_pub_keys,omitempty"`
+}
+
+type a2aSessionOpenResponse struct {
+	Ok                bool              `json:"ok"`
+	SessionID         string            `json:"session_id,omitempty"`
+	Protocol          string            `json:"protocol,omitempty"`
+	ProtocolName      string            `json:"protocol_name,omitempty"`
+	ProtocolHash      string            `json:"protocol_hash,omitempty"`
+	RequireSignedAL2A bool              `json:"require_signed_al2a"`
+	BoundRoles        map[string]string `json:"bound_roles,omitempty"`
+	ExpectedRole      string            `json:"expected_role,omitempty"`
+	CurrentStepID     string            `json:"current_step_id,omitempty"`
+	AvailableBranches []string          `json:"available_branches,omitempty"`
+	RemainingBudgets  map[string]int64  `json:"remaining_budgets,omitempty"`
+	DeadlineUnixMicro int64             `json:"deadline_unix_micro,omitempty"`
+	Completed         bool              `json:"completed,omitempty"`
+	State             MPSTSessionState  `json:"state,omitempty"`
+	Code              string            `json:"code,omitempty"`
+	ErrorCode         string            `json:"error_code,omitempty"`
+	Error             string            `json:"error,omitempty"`
+	Message           string            `json:"message,omitempty"`
+}
+
+func writeOpenError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, a2aSessionOpenResponse{
+		Ok:        false,
+		Code:      code,
+		ErrorCode: code,
+		Error:     msg,
+		Message:   msg,
+	})
+}
+
+func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeOpenError(w, http.StatusMethodNotAllowed, "E_METHOD_NOT_ALLOWED", "method not allowed")
+		return
+	}
+	var req a2aSessionOpenRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeOpenError(w, http.StatusBadRequest, "E_BAD_JSON", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Source) == "" {
+		writeOpenError(w, http.StatusBadRequest, "E_EMPTY_SOURCE", "source is required")
+		return
+	}
+
+	// 靜態編譯、匯入模組展開（支援 base_dir）與 MPST 因果／有界迴圈驗證
+	compRes := Compile(req.Source, CompileOptions{
+		Z3:      false,
+		Strict:  false,
+		BaseDir: strings.TrimSpace(req.BaseDir),
+	})
+	if !compRes.Ok {
+		errCode := "E_PROTOCOL_INVALID"
+		msg := "protocol validation failed"
+		for _, diag := range compRes.Diagnostics {
+			if diag.Severity == "error" {
+				errCode = diag.Code
+				msg = diag.Message
+				break
+			}
+		}
+		writeOpenError(w, http.StatusUnprocessableEntity, errCode, msg)
+		return
+	}
+
+	var proto *ProtocolDecl
+	wantName := strings.TrimSpace(req.ProtocolName)
+	if wantName == "" && len(compRes.Ast.Protocols) == 1 {
+		proto = &compRes.Ast.Protocols[0]
+	} else {
+		for i := range compRes.Ast.Protocols {
+			if compRes.Ast.Protocols[i].Name == wantName {
+				proto = &compRes.Ast.Protocols[i]
+				break
+			}
+		}
+	}
+	if proto == nil {
+		writeOpenError(w, http.StatusNotFound, "E_UNKNOWN_PROTOCOL", fmt.Sprintf("protocol %q not found", req.ProtocolName))
+		return
+	}
+
+	protoHash, err := ComputeProtocolHash(req.Source, proto.Name)
+	if err != nil {
+		writeOpenError(w, http.StatusBadRequest, "E_PROTOCOL_INVALID", err.Error())
+		return
+	}
+
+	knownRoles := make(map[string]bool, len(proto.Roles))
+	for _, rName := range proto.Roles {
+		knownRoles[rName] = true
+	}
+
+	// 驗證並預綁定 role_pub_keys（角色必在 proto.Roles、公鑰為 32-byte hex、禁止同一公鑰跨角色重複綁定）
+	roleKeys := make(map[string]string, len(req.RolePubKeys))
+	if len(req.RolePubKeys) > 0 {
+		roleNames := make([]string, 0, len(req.RolePubKeys))
+		for rk := range req.RolePubKeys {
+			roleNames = append(roleNames, rk)
+		}
+		slices.Sort(roleNames)
+		keyOwner := make(map[string]string, len(req.RolePubKeys))
+		for _, rawRole := range roleNames {
+			rName := strings.TrimSpace(rawRole)
+			if !knownRoles[rName] {
+				writeOpenError(w, http.StatusBadRequest, "E_PROTOCOL_UNKNOWN_ROLE", fmt.Sprintf("unknown protocol role %q", rName))
+				return
+			}
+			pubHex, kErr := normalizeEd25519PubKeyHex(req.RolePubKeys[rawRole])
+			if kErr != nil {
+				writeOpenError(w, http.StatusBadRequest, "E_INVALID_PUBKEY", fmt.Sprintf("role %q: %v", rName, kErr))
+				return
+			}
+			if prevRole, dup := keyOwner[pubHex]; dup && prevRole != rName {
+				writeOpenError(w, http.StatusForbidden, "E_KEY_ALREADY_BOUND", fmt.Sprintf("public key already bound to role %q", prevRole))
+				return
+			}
+			keyOwner[pubHex] = rName
+			roleKeys[rName] = pubHex
+		}
+	}
+
+	budgets := make(map[string]int64, len(proto.Budgets))
+	for _, b := range proto.Budgets {
+		budgets[b.Name] = b.Limit
+	}
+	var deadlineMicro int64
+	if proto.DeadlineMs > 0 {
+		deadlineMicro = time.Now().UnixMicro() + proto.DeadlineMs*1000
+	}
+
+	initStack := normalizeProtoStack([]protoFrame{{nodes: proto.Nodes, idx: 0}})
+	sessID := generateDaemonSessionID()
+	sess := &mpstSession{
+		id:                sessID,
+		source:            req.Source,
+		baseDir:           strings.TrimSpace(req.BaseDir),
+		ast:               compRes.Ast,
+		protocol:          *proto,
+		protocolHash:      protoHash,
+		requireSignedAL2A: req.RequireSignedAL2A,
+		knownRoles:        knownRoles,
+		roleKeys:          roleKeys,
+		stack:             initStack,
+		remainingBudgets:  budgets,
+		deadlineUnixMicro: deadlineMicro,
+		mailbox:           []A2AMailboxMessage{},
+		waiters:           make(map[chan struct{}]struct{}),
+	}
+
+	d.mu.Lock()
+	d.sessions[sessID] = sess
+	d.mu.Unlock()
+
+	_ = d.saveSessionLocked(sess)
+
+	state := sess.snapshotLocked()
+	protoHashHex := hex.EncodeToString(protoHash[:])
+	writeJSON(w, http.StatusOK, a2aSessionOpenResponse{
+		Ok:                true,
+		SessionID:         sessID,
+		Protocol:          state.ProtocolName,
+		ProtocolName:      state.ProtocolName,
+		ProtocolHash:      protoHashHex,
+		RequireSignedAL2A: sess.requireSignedAL2A,
+		BoundRoles:        sess.boundRolesCopyLocked(),
+		ExpectedRole:      state.ExpectedRole,
+		CurrentStepID:     state.CurrentStepID,
+		AvailableBranches: state.AvailableBranches,
+		RemainingBudgets:  state.RemainingBudgets,
+		DeadlineUnixMicro: state.DeadlineUnixMicro,
+		Completed:         state.Completed,
+		State:             state,
+	})
+}
+
+// ---------- 6b. POST /v1/a2a/session/join ----------
+
+type a2aSessionJoinRequest struct {
+	SessionID string `json:"session_id"`
+	Role      string `json:"role"`
+	PubKeyHex string `json:"pub_key_hex"`
+}
+
+type a2aSessionJoinResponse struct {
+	Ok           bool              `json:"ok"`
+	SessionID    string            `json:"session_id,omitempty"`
+	Role         string            `json:"role,omitempty"`
+	PubKeyHex    string            `json:"pub_key_hex,omitempty"`
+	ProtocolHash string            `json:"protocol_hash,omitempty"`
+	BoundRoles   map[string]string `json:"bound_roles,omitempty"`
+	Code         string            `json:"code,omitempty"`
+	ErrorCode    string            `json:"error_code,omitempty"`
+	Error        string            `json:"error,omitempty"`
+	Message      string            `json:"message,omitempty"`
+}
+
+func writeJoinError(w http.ResponseWriter, status int, sessID, code, msg string) {
+	writeJSON(w, status, a2aSessionJoinResponse{
+		Ok:        false,
+		SessionID: sessID,
+		Code:      code,
+		ErrorCode: code,
+		Error:     msg,
+		Message:   msg,
+	})
+}
+
+func (d *OmegaDaemon) handleA2ASessionJoin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJoinError(w, http.StatusMethodNotAllowed, "", "E_METHOD_NOT_ALLOWED", "method not allowed")
+		return
+	}
+	var req a2aSessionJoinRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJoinError(w, http.StatusBadRequest, "", "E_BAD_JSON", err.Error())
+		return
+	}
+
+	sessID := strings.TrimSpace(req.SessionID)
+	d.mu.RLock()
+	sess, exists := d.sessions[sessID]
+	d.mu.RUnlock()
+	if !exists {
+		writeJoinError(w, http.StatusNotFound, sessID, "E_SESSION_NOT_FOUND", fmt.Sprintf("session %q not found", req.SessionID))
+		return
+	}
+
+	role := strings.TrimSpace(req.Role)
+	pubHex, err := normalizeEd25519PubKeyHex(req.PubKeyHex)
+	if err != nil {
+		writeJoinError(w, http.StatusBadRequest, sessID, "E_INVALID_PUBKEY", err.Error())
+		return
+	}
+
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+
+	if !sess.knownRoles[role] {
+		writeJoinError(w, http.StatusBadRequest, sess.id, "E_PROTOCOL_UNKNOWN_ROLE", fmt.Sprintf("role %q is not declared in protocol %q", role, sess.protocol.Name))
+		return
+	}
+
+	if existingKey, bound := sess.roleKeys[role]; bound {
+		if existingKey != pubHex {
+			writeJoinError(w, http.StatusForbidden, sess.id, "E_ROLE_ALREADY_BOUND", fmt.Sprintf("role %q is already bound to a different public key", role))
+			return
+		}
+		// 同一角色以相同公鑰重複加入 -> 冪等 200 OK
+		writeJSON(w, http.StatusOK, a2aSessionJoinResponse{
+			Ok:           true,
+			SessionID:    sess.id,
+			Role:         role,
+			PubKeyHex:    pubHex,
+			ProtocolHash: hex.EncodeToString(sess.protocolHash[:]),
+			BoundRoles:   sess.boundRolesCopyLocked(),
+		})
+		return
+	}
+
+	for otherRole, otherKey := range sess.roleKeys {
+		if otherRole != role && otherKey == pubHex {
+			writeJoinError(w, http.StatusForbidden, sess.id, "E_KEY_ALREADY_BOUND", fmt.Sprintf("public key is already bound to role %q", otherRole))
+			return
+		}
+	}
+
+	sess.roleKeys[role] = pubHex
+	_ = d.saveSessionLocked(sess)
+	writeJSON(w, http.StatusOK, a2aSessionJoinResponse{
+		Ok:           true,
+		SessionID:    sess.id,
+		Role:         role,
+		PubKeyHex:    pubHex,
+		ProtocolHash: hex.EncodeToString(sess.protocolHash[:]),
+		BoundRoles:   sess.boundRolesCopyLocked(),
+	})
+}
+
+// ---------- 7. POST /v1/a2a/session/step ----------
+
+type a2aSessionStepRequest struct {
+	SessionID      string                    `json:"session_id"`
+	Role           string                    `json:"role"`
+	StepID         string                    `json:"step_id,omitempty"`
+	Branch         string                    `json:"branch,omitempty"`
+	Performative   string                    `json:"performative,omitempty"`
+	Payload        any                       `json:"payload,omitempty"`
+	FarkasProof    *FarkasProof              `json:"farkas_proof,omitempty"`
+	AL2AWireBase64 string                    `json:"al2a_wire_base64,omitempty"`
+	Residual       *ResidualPacket           `json:"residual,omitempty"`
+	PeerUnit       string                    `json:"peer_unit,omitempty"`
+	PeerSource     string                    `json:"peer_source,omitempty"`
+	Objective      map[string]string         `json:"objective,omitempty"`
+	RuleInputs     map[string]map[string]any `json:"rule_inputs,omitempty"`
+}
+
+type a2aEnvelopeSummary struct {
+	FencingToken   uint64 `json:"fencing_token"`
+	StateID        uint16 `json:"state_id"`
+	TurnCounter    uint16 `json:"turn_counter"`
+	DeadlineMicros uint32 `json:"deadline_micros"`
+	PubKeyHex      string `json:"pub_key_hex"`
+	ProtocolHash   string `json:"protocol_hash,omitempty"`
+	PayloadSize    int    `json:"payload_size"`
+}
+
+type a2aSessionStepResponse struct {
+	Ok                bool                 `json:"ok"`
+	SessionID         string               `json:"session_id,omitempty"`
+	Seq               int                  `json:"seq,omitempty"`
+	ExecutedStepID    string               `json:"executed_step_id,omitempty"`
+	ExecutedRole      string               `json:"executed_role,omitempty"`
+	ExecutedBranch    string               `json:"executed_branch,omitempty"`
+	ExpectedRole      string               `json:"expected_role,omitempty"`
+	CurrentStepID     string               `json:"current_step_id,omitempty"`
+	AvailableBranches []string             `json:"available_branches,omitempty"`
+	RemainingBudgets  map[string]int64     `json:"remaining_budgets,omitempty"`
+	DeadlineUnixMicro int64                `json:"deadline_unix_micro,omitempty"`
+	Completed         bool                 `json:"completed,omitempty"`
+	State             MPSTSessionState     `json:"state,omitempty"`
+	VerifiedEnvelope  *a2aEnvelopeSummary  `json:"verified_envelope,omitempty"`
+	ResidualResult    *ResidualSolveResult `json:"residual_result,omitempty"`
+	Witness           map[string]any       `json:"witness,omitempty"`
+	FarkasVerified    *bool                `json:"farkas_verified,omitempty"`
+	Code              string               `json:"code,omitempty"`
+	ErrorCode         string               `json:"error_code,omitempty"`
+	Error             string               `json:"error,omitempty"`
+	Details           []string             `json:"details,omitempty"`
+	Message           any                  `json:"message,omitempty"`
+}
+
+func writeStepError(w http.ResponseWriter, status int, sessID string, curState MPSTSessionState, code, msg string, details []string) {
+	writeJSON(w, status, a2aSessionStepResponse{
+		Ok:                false,
+		SessionID:         sessID,
+		ExpectedRole:      curState.ExpectedRole,
+		CurrentStepID:     curState.CurrentStepID,
+		AvailableBranches: curState.AvailableBranches,
+		RemainingBudgets:  curState.RemainingBudgets,
+		DeadlineUnixMicro: curState.DeadlineUnixMicro,
+		Completed:         curState.Completed,
+		State:             curState,
+		Code:              code,
+		ErrorCode:         code,
+		Error:             msg,
+		Details:           details,
+		Message:           msg,
+	})
+}
+
+func decodeBase64Flexible(s string) ([]byte, error) {
+	trimmed := strings.TrimSpace(s)
+	if raw, err := base64.StdEncoding.DecodeString(trimmed); err == nil {
+		return raw, nil
+	}
+	if raw, err := base64.RawStdEncoding.DecodeString(trimmed); err == nil {
+		return raw, nil
+	}
+	return base64.URLEncoding.DecodeString(trimmed)
+}
+
+func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, a2aSessionStepResponse{
+			Ok:        false,
+			Code:      "E_METHOD_NOT_ALLOWED",
+			ErrorCode: "E_METHOD_NOT_ALLOWED",
+			Error:     "method not allowed",
+			Message:   "method not allowed",
+		})
+		return
+	}
+	var req a2aSessionStepRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, a2aSessionStepResponse{
+			Ok:        false,
+			Code:      "E_BAD_JSON",
+			ErrorCode: "E_BAD_JSON",
+			Error:     err.Error(),
+			Message:   err.Error(),
+		})
+		return
+	}
+
+	d.mu.RLock()
+	sess, exists := d.sessions[strings.TrimSpace(req.SessionID)]
+	d.mu.RUnlock()
+	if !exists {
+		msg := fmt.Sprintf("session %q not found", req.SessionID)
+		writeJSON(w, http.StatusNotFound, a2aSessionStepResponse{
+			Ok:        false,
+			SessionID: req.SessionID,
+			Code:      "E_SESSION_NOT_FOUND",
+			ErrorCode: "E_SESSION_NOT_FOUND",
+			Error:     msg,
+			Message:   msg,
+		})
+		return
+	}
+
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+
+	curState := sess.snapshotLocked()
+
+	// 1. 檢查會話是否已終止
+	if curState.Completed {
+		writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_COMPLETED", "protocol session has already completed", nil)
+		return
+	}
+
+	// 2. 檢查協定 Deadline 是否已逾期
+	if sess.deadlineUnixMicro > 0 && time.Now().UnixMicro() > sess.deadlineUnixMicro {
+		writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_DEADLINE_EXCEEDED", fmt.Sprintf("protocol deadline %d exceeded", sess.deadlineUnixMicro), nil)
+		return
+	}
+
+	// 3. 驗證 HTTP 傳入的 performative（若非空）
+	effectivePerformative := strings.TrimSpace(req.Performative)
+	if effectivePerformative != "" && !isValidA2APerformative(effectivePerformative) {
+		writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE", fmt.Sprintf("invalid performative %q", effectivePerformative), nil)
+		return
+	}
+
+	// 4. 強制檢查 MPST 角色輪次順序（錯誤角色必回 HTTP 409 + E_PROTOCOL_TURN_VIOLATION）
+	role := strings.TrimSpace(req.Role)
+	if role != curState.ExpectedRole {
+		writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_TURN_VIOLATION", fmt.Sprintf("expected role %q, got %q", curState.ExpectedRole, role), nil)
+		return
+	}
+
+	// 5. 於候選副本上識別並推進 MPST 步進／分支（所有前置檢查未通過前絕不汙染會話狀態）
+	candStack := cloneProtoStack(normalizeProtoStack(sess.stack))
+	candBudgets := make(map[string]int64, len(sess.remainingBudgets))
+	maps.Copy(candBudgets, sess.remainingBudgets)
+
+	top := &candStack[len(candStack)-1]
+	node := top.nodes[top.idx]
+
+	var executedStep ProtoNode
+	hasExecutedStep := false
+	executedBranch := ""
+
+	switch node.Kind {
+	case "step":
+		wantStep := strings.TrimSpace(req.StepID)
+		if wantStep != "" && wantStep != node.ID {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_STEP_MISMATCH", fmt.Sprintf("expected step_id %q, got %q", node.ID, wantStep), nil)
+			return
+		}
+		executedStep = node
+		hasExecutedStep = true
+		top.idx++
+
+	case "choice":
+		wantBranch := strings.TrimSpace(req.Branch)
+		wantStep := strings.TrimSpace(req.StepID)
+		var chosen *ProtoBranch
+		if wantBranch != "" {
+			for i := range node.Branches {
+				if node.Branches[i].Name == wantBranch {
+					chosen = &node.Branches[i]
+					break
+				}
+			}
+			if chosen == nil {
+				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_INVALID_BRANCH",
+					fmt.Sprintf("unknown branch %q (available: %s)", wantBranch, strings.Join(curState.AvailableBranches, ", ")), nil)
+				return
+			}
+		} else if wantStep != "" {
+			for i := range node.Branches {
+				if len(node.Branches[i].Nodes) > 0 && node.Branches[i].Nodes[0].Kind == "step" && node.Branches[i].Nodes[0].ID == wantStep {
+					chosen = &node.Branches[i]
+					break
+				}
+			}
+			if chosen == nil {
+				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_INVALID_BRANCH",
+					fmt.Sprintf("no branch starts with step_id %q (available branches: %s)", wantStep, strings.Join(curState.AvailableBranches, ", ")), nil)
+				return
+			}
+		} else {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_BRANCH_REQUIRED",
+				fmt.Sprintf("choice at %q requires branch (%s)", node.AtRole, strings.Join(curState.AvailableBranches, ", ")), nil)
+			return
+		}
+
+		executedBranch = chosen.Name
+		top.idx++
+		if len(chosen.Nodes) > 0 {
+			candStack = append(candStack, protoFrame{nodes: chosen.Nodes, idx: 0})
+			brTop := &candStack[len(candStack)-1]
+			firstNode := brTop.nodes[0]
+			if firstNode.Kind == "step" {
+				if firstNode.From != role {
+					writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_TURN_VIOLATION",
+						fmt.Sprintf("branch %q step %q requires role %q, got %q", chosen.Name, firstNode.ID, firstNode.From, role), nil)
+					return
+				}
+				if wantStep != "" && wantStep != firstNode.ID {
+					writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_STEP_MISMATCH",
+						fmt.Sprintf("branch %q expects step_id %q, got %q", chosen.Name, firstNode.ID, wantStep), nil)
+					return
+				}
+				executedStep = firstNode
+				hasExecutedStep = true
+				brTop.idx++
+			}
+		}
+
+	default:
+		writeStepError(w, http.StatusInternalServerError, sess.id, curState, "E_PROTOCOL_INTERNAL", fmt.Sprintf("unexpected protocol node kind %q", node.Kind), nil)
+		return
+	}
+
+	// 6. 角色公鑰綁定與 AL2A 簽章信封、ProtocolHash、單調 FencingToken 及簽章負載解包驗證
+	effectivePayload := req.Payload
+	effectiveResidual := req.Residual
+	effectiveFarkas := req.FarkasProof
+	effectiveRuleInputs := req.RuleInputs
+	effectivePeerUnit := strings.TrimSpace(req.PeerUnit)
+	effectivePeerSource := strings.TrimSpace(req.PeerSource)
+	effectiveObjective := req.Objective
+
+	boundKeyHex, roleIsBound := sess.roleKeys[role]
+	strictRole := sess.requireSignedAL2A || (roleIsBound && boundKeyHex != "")
+	fencingScope := sess.id
+	if strictRole {
+		fencingScope = sess.id + ":" + role
+	}
+
+	var verifiedEnv *A2AEnvelope
+	var rawWireBytes []byte
+
+	if strictRole && strings.TrimSpace(req.AL2AWireBase64) == "" {
+		writeStepError(w, http.StatusForbidden, sess.id, curState, "E_PROTOCOL_ROLE_IMPERSONATION", "signed AL2A envelope required", nil)
+		return
+	}
+
+	if strings.TrimSpace(req.AL2AWireBase64) != "" {
+		wire, err := decodeBase64Flexible(req.AL2AWireBase64)
+		if err != nil {
+			writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_A2A_SIGNATURE", "invalid base64 for al2a_wire_base64: "+err.Error(), nil)
+			return
+		}
+		env, err := DecodeAndVerifyA2AEnvelope(wire)
+		if err != nil {
+			writeStepError(w, http.StatusUnauthorized, sess.id, curState, "E_INVALID_A2A_SIGNATURE", err.Error(), nil)
+			return
+		}
+		if strictRole {
+			if !roleIsBound || boundKeyHex == "" {
+				writeStepError(w, http.StatusForbidden, sess.id, curState, "E_PROTOCOL_ROLE_UNBOUND", fmt.Sprintf("role %q has no bound Ed25519 public key (call /v1/a2a/session/join first)", role), nil)
+				return
+			}
+			actualPubHex := strings.ToLower(hex.EncodeToString(env.PubKey))
+			if actualPubHex != boundKeyHex {
+				writeStepError(w, http.StatusForbidden, sess.id, curState, "E_PROTOCOL_ROLE_IMPERSONATION",
+					fmt.Sprintf("envelope public key %s does not match bound key for role %q", actualPubHex, role), nil)
+				return
+			}
+		}
+
+		// ProtocolHash 綁定檢核：嚴格模式必須完全等於 sess.protocolHash（拒絕全零與舊版僅名雜湊）；
+		// 非嚴格舊模式保留與既有 sha256(protocolName) 測試之相容，但仍拒絕錯誤雜湊。
+		var zeroHash [32]byte
+		legacyNameHash := sha256.Sum256([]byte(sess.protocol.Name))
+		if strictRole {
+			if env.ProtocolHash == zeroHash || env.ProtocolHash != sess.protocolHash {
+				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_HASH_MISMATCH",
+					fmt.Sprintf("envelope protocol_hash %x does not match session protocol_hash %x", env.ProtocolHash, sess.protocolHash), nil)
+				return
+			}
+		} else {
+			if env.ProtocolHash != zeroHash && env.ProtocolHash != sess.protocolHash && env.ProtocolHash != legacyNameHash {
+				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_HASH_MISMATCH",
+					fmt.Sprintf("envelope protocol_hash %x does not match session protocol_hash %x", env.ProtocolHash, sess.protocolHash), nil)
+				return
+			}
+		}
+
+		// 預檢 FencingToken（尚未提交，避免後續驗證失敗汙染 FencingTracker）
+		if err := d.fencing.checkStale(fencingScope, env.FencingToken); err != nil {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_STALE_FENCING_TOKEN", err.Error(), nil)
+			return
+		}
+
+		// 從已驗章的 env.Payload 提取權威負載：
+		// - 若為 {"_al2a_bundle": true, ...} 則以簽章內欄位完全覆寫未簽章 HTTP 欄位，防止夾帶與篡改
+		// - 否則於嚴格模式下以已簽章 JSON 負載作為權威 payload
+		if len(env.Payload) > 0 {
+			if rawObj, decErr := decodeJSONValueUseNumber(env.Payload); decErr == nil {
+				if bundleMap, isMap := rawObj.(map[string]any); isMap {
+					if isBundle, _ := bundleMap["_al2a_bundle"].(bool); isBundle {
+						if pRaw, ok := bundleMap["performative"]; ok && pRaw != nil {
+							ps, okS := pRaw.(string)
+							if !okS {
+								writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE", "bundle performative must be a string", nil)
+								return
+							}
+							effectivePerformative = strings.TrimSpace(ps)
+						} else {
+							effectivePerformative = ""
+						}
+
+						if v, ok := bundleMap["payload"]; ok {
+							effectivePayload = v
+						} else {
+							effectivePayload = nil
+						}
+
+						if v, ok := bundleMap["residual"]; ok && v != nil {
+							var rp ResidualPacket
+							if err := remarshalInto(v, &rp); err != nil {
+								writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle residual: "+err.Error(), nil)
+								return
+							}
+							effectiveResidual = &rp
+						} else {
+							effectiveResidual = nil
+						}
+
+						if v, ok := bundleMap["farkas_proof"]; ok && v != nil {
+							var fp FarkasProof
+							if err := remarshalInto(v, &fp); err != nil {
+								writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle farkas_proof: "+err.Error(), nil)
+								return
+							}
+							effectiveFarkas = &fp
+						} else {
+							effectiveFarkas = nil
+						}
+
+						if v, ok := bundleMap["rule_inputs"]; ok && v != nil {
+							var ri map[string]map[string]any
+							if err := remarshalInto(v, &ri); err != nil {
+								writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle rule_inputs: "+err.Error(), nil)
+								return
+							}
+							effectiveRuleInputs = ri
+						} else {
+							effectiveRuleInputs = nil
+						}
+
+						if v, ok := bundleMap["peer_unit"].(string); ok && strings.TrimSpace(v) != "" {
+							effectivePeerUnit = strings.TrimSpace(v)
+						}
+						if v, ok := bundleMap["peer_source"].(string); ok && strings.TrimSpace(v) != "" {
+							effectivePeerSource = strings.TrimSpace(v)
+						}
+						if v, ok := bundleMap["objective"]; ok && v != nil {
+							var obj map[string]string
+							if err := remarshalInto(v, &obj); err == nil {
+								effectiveObjective = obj
+							}
+						}
+					} else if strictRole && effectiveResidual == nil {
+						effectivePayload = rawObj
+					}
+				} else if strictRole && effectiveResidual == nil {
+					effectivePayload = rawObj
+				}
+			}
+		}
+
+		// 若簽章 bundle 覆寫了 performative，重新驗證合法性
+		if effectivePerformative != "" && !isValidA2APerformative(effectivePerformative) {
+			writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE", fmt.Sprintf("invalid performative %q", effectivePerformative), nil)
+			return
+		}
+
+		verifiedEnv = &env
+		rawWireBytes = wire
+	}
+
+	// 7. 有型別 Wire Payload 遞迴驗證（ResolvedPayload != nil）
+	if hasExecutedStep && executedStep.ResolvedPayload != nil {
+		if effectivePayload != nil {
+			if pErrs := ValidatePayloadValue(effectivePayload, *executedStep.ResolvedPayload, "payload"); len(pErrs) > 0 {
+				writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_PROTOCOL_PAYLOAD_INVALID",
+					fmt.Sprintf("step %s payload validation failed: %s", executedStep.ID, strings.Join(pErrs, "; ")), pErrs)
+				return
+			}
+		} else if sess.requireSignedAL2A && effectiveResidual == nil {
+			writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_PROTOCOL_PAYLOAD_INVALID", "typed payload required", nil)
+			return
+		}
+	}
+
+	// 8. 強制檢核步驟宣告的 requires_rule / requires_memory（嚴格模式缺輸入必回 409 E_PROTOCOL_RULE_MISSING；違規回 409 E_PROTOCOL_RULE_VIOLATED）
+	if hasExecutedStep && len(executedStep.RequiresRules) > 0 {
+		payloadMap, payloadIsMap := effectivePayload.(map[string]any)
+		for _, rn := range executedStep.RequiresRules {
+			var inMap map[string]any
+			if effectiveRuleInputs != nil {
+				inMap = effectiveRuleInputs[rn]
+			}
+			if inMap == nil && payloadIsMap {
+				if reqInputs, found := requiredUnitInputNames(sess.ast, rn); found && payloadMatchesRuleInputs(payloadMap, reqInputs) {
+					inMap = payloadMap
+				}
+			}
+			if inMap != nil {
+				if ok, rErrs := evalFlowRequiredUnitVM(sess.ast, rn, inMap); !ok {
+					writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_RULE_VIOLATED",
+						fmt.Sprintf("step %s failed required rule/memory %s: %v", executedStep.ID, rn, rErrs), rErrs)
+					return
+				}
+			} else if sess.requireSignedAL2A {
+				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_RULE_MISSING", "missing required rule input for "+rn, nil)
+				return
+			}
+		}
+	}
+
+	// 9. 零信任 Farkas 證明數學檢核（任何竄改或偽造證明必回 422 E_INVALID_FARKAS_PROOF）
+	var farkasVerified *bool
+	if effectiveFarkas != nil {
+		if err := VerifyFarkasProof(*effectiveFarkas); err != nil {
+			writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_INVALID_FARKAS_PROOF", err.Error(), nil)
+			return
+		}
+		v := true
+		farkasVerified = &v
+	}
+
+	// 10. 自動推進後續 loop_to 並檢核預算（超支回 HTTP 409 + E_PROTOCOL_BUDGET_EXCEEDED）
+	nextStack, loopErrCode, loopErrMsg := advanceLoops(sess.protocol.Nodes, candStack, candBudgets)
+	if loopErrCode != "" {
+		writeStepError(w, http.StatusConflict, sess.id, curState, loopErrCode, loopErrMsg, nil)
+		return
+	}
+
+	// 11. 若附帶 ResidualPacket，執行零 LLM Token 的 Z3 交集與最優化求解
+	var residualRes *ResidualSolveResult
+	var witness map[string]any
+	if effectiveResidual != nil {
+		peerSrc := effectivePeerSource
+		if peerSrc == "" {
+			peerSrc = sess.source
+		}
+		res, err := SolveResidualA2A(peerSrc, effectivePeerUnit, *effectiveResidual, effectiveObjective)
+		if err != nil {
+			writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_RESIDUAL_SOLVE_FAILED", err.Error(), nil)
+			return
+		}
+		residualRes = &res
+		witness = res.Witness
+	}
+
+	// 12. 全部檢核通過後，原子推進 FencingToken、會話狀態、入箱訊息並喚醒所有長輪詢等待者
+	var envSummary *a2aEnvelopeSummary
+	var envMap map[string]any
+	if verifiedEnv != nil {
+		if err := d.fencing.ValidateAndAdvance(fencingScope, verifiedEnv.FencingToken); err != nil {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_STALE_FENCING_TOKEN", err.Error(), nil)
+			return
+		}
+		pubHex := hex.EncodeToString(verifiedEnv.PubKey)
+		protoHashHex := hex.EncodeToString(verifiedEnv.ProtocolHash[:])
+		envSummary = &a2aEnvelopeSummary{
+			FencingToken:   verifiedEnv.FencingToken,
+			StateID:        verifiedEnv.StateID,
+			TurnCounter:    verifiedEnv.TurnCounter,
+			DeadlineMicros: verifiedEnv.DeadlineMicros,
+			PubKeyHex:      pubHex,
+			ProtocolHash:   protoHashHex,
+			PayloadSize:    len(verifiedEnv.Payload),
+		}
+		envMap = map[string]any{
+			"fencing_token":   verifiedEnv.FencingToken,
+			"state_id":        verifiedEnv.StateID,
+			"turn_counter":    verifiedEnv.TurnCounter,
+			"deadline_micros": verifiedEnv.DeadlineMicros,
+			"pub_key_hex":     pubHex,
+			"protocol_hash":   protoHashHex,
+			"payload_size":    len(verifiedEnv.Payload),
+		}
+	}
+
+	sess.stack = nextStack
+	sess.remainingBudgets = candBudgets
+	sess.turnCount++
+	histEntry := role
+	if executedBranch != "" {
+		histEntry += ":" + executedBranch
+	}
+	if hasExecutedStep {
+		histEntry += ":" + executedStep.ID
+	}
+	sess.history = append(sess.history, histEntry)
+
+	var wireBytes int
+	var wireSHA256 string
+	if len(rawWireBytes) > 0 {
+		wireBytes = len(rawWireBytes)
+		sum := sha256.Sum256(rawWireBytes)
+		wireSHA256 = hex.EncodeToString(sum[:])
+	} else {
+		fallbackWire, _ := json.Marshal(map[string]any{
+			"performative": effectivePerformative,
+			"payload":      effectivePayload,
+			"residual":     effectiveResidual,
+			"farkas_proof": effectiveFarkas,
+		})
+		wireBytes = len(fallbackWire)
+		sum := sha256.Sum256(fallbackWire)
+		wireSHA256 = hex.EncodeToString(sum[:])
+	}
+
+	fromRole := role
+	toRole := ""
+	msgName := ""
+	stepID := ""
+	if hasExecutedStep {
+		fromRole = executedStep.From
+		toRole = executedStep.To
+		msgName = executedStep.MsgName
+		stepID = executedStep.ID
+	}
+
+	mailboxMsg := normalizeMailboxMessage(A2AMailboxMessage{
+		Seq:              len(sess.mailbox) + 1,
+		TurnCount:        sess.turnCount,
+		ExecutedStepID:   stepID,
+		ExecutedBranch:   executedBranch,
+		FromRole:         fromRole,
+		ToRole:           toRole,
+		MsgName:          msgName,
+		Performative:     effectivePerformative,
+		Payload:          effectivePayload,
+		Residual:         effectiveResidual,
+		ResidualResult:   residualRes,
+		FarkasProof:      effectiveFarkas,
+		FarkasVerified:   farkasVerified,
+		VerifiedEnvelope: envMap,
+		WireSHA256:       wireSHA256,
+		WireBytes:        wireBytes,
+		TimestampMicro:   time.Now().UnixMicro(),
+	})
+	sess.mailbox = append(sess.mailbox, mailboxMsg)
+	_ = d.saveSessionLocked(sess)
+	sess.notifyWaitersLocked()
+
+	nextState := sess.snapshotLocked()
+	resp := a2aSessionStepResponse{
+		Ok:                true,
+		SessionID:         sess.id,
+		Seq:               mailboxMsg.Seq,
+		ExecutedStepID:    stepID,
+		ExecutedRole:      role,
+		ExecutedBranch:    executedBranch,
+		ExpectedRole:      nextState.ExpectedRole,
+		CurrentStepID:     nextState.CurrentStepID,
+		AvailableBranches: nextState.AvailableBranches,
+		RemainingBudgets:  nextState.RemainingBudgets,
+		DeadlineUnixMicro: nextState.DeadlineUnixMicro,
+		Completed:         nextState.Completed,
+		State:             nextState,
+		VerifiedEnvelope:  envSummary,
+		ResidualResult:    residualRes,
+		Witness:           witness,
+		FarkasVerified:    farkasVerified,
+		Message:           &mailboxMsg,
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// ---------- 8. GET /v1/a2a/session/inbox ----------
+
+type a2aSessionInboxResponse struct {
+	Ok        bool                `json:"ok"`
+	SessionID string              `json:"session_id,omitempty"`
+	Role      string              `json:"role,omitempty"`
+	SinceSeq  int                 `json:"since_seq"`
+	LatestSeq int                 `json:"latest_seq"`
+	YourTurn  bool                `json:"your_turn"`
+	Completed bool                `json:"completed"`
+	State     MPSTSessionState    `json:"state,omitempty"`
+	Messages  []A2AMailboxMessage `json:"messages"`
+	Code      string              `json:"code,omitempty"`
+	ErrorCode string              `json:"error_code,omitempty"`
+	Error     string              `json:"error,omitempty"`
+	Message   string              `json:"message,omitempty"`
+}
+
+func writeInboxError(w http.ResponseWriter, status int, sessID, code, msg string) {
+	writeJSON(w, status, a2aSessionInboxResponse{
+		Ok:        false,
+		SessionID: sessID,
+		Messages:  []A2AMailboxMessage{},
+		Code:      code,
+		ErrorCode: code,
+		Error:     msg,
+		Message:   msg,
+	})
+}
+
+func (d *OmegaDaemon) handleA2ASessionInbox(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeInboxError(w, http.StatusMethodNotAllowed, "", "E_METHOD_NOT_ALLOWED", "method not allowed")
+		return
+	}
+
+	q := r.URL.Query()
+	sessID := strings.TrimSpace(q.Get("session_id"))
+	if sessID == "" {
+		writeInboxError(w, http.StatusBadRequest, "", "E_MISSING_SESSION_ID", "session_id query parameter is required")
+		return
+	}
+	role := strings.TrimSpace(q.Get("role"))
+
+	sinceSeq := 0
+	if rawSince := strings.TrimSpace(q.Get("since_seq")); rawSince != "" {
+		v, err := strconv.Atoi(rawSince)
+		if err != nil || v < 0 {
+			writeInboxError(w, http.StatusBadRequest, sessID, "E_INVALID_PARAM", fmt.Sprintf("invalid since_seq %q", rawSince))
+			return
+		}
+		sinceSeq = v
+	}
+
+	waitMs := 0
+	if rawWait := strings.TrimSpace(q.Get("wait_ms")); rawWait != "" {
+		v, err := strconv.Atoi(rawWait)
+		if err != nil || v < 0 {
+			writeInboxError(w, http.StatusBadRequest, sessID, "E_INVALID_PARAM", fmt.Sprintf("invalid wait_ms %q", rawWait))
+			return
+		}
+		if v > 30000 {
+			v = 30000
+		}
+		waitMs = v
+	}
+
+	d.mu.RLock()
+	sess, exists := d.sessions[sessID]
+	d.mu.RUnlock()
+	if !exists {
+		writeInboxError(w, http.StatusNotFound, sessID, "E_SESSION_NOT_FOUND", fmt.Sprintf("session %q not found", sessID))
+		return
+	}
+
+	var deadline time.Time
+	if waitMs > 0 {
+		deadline = time.Now().Add(time.Duration(waitMs) * time.Millisecond)
+	}
+
+	for {
+		sess.mu.Lock()
+		state := sess.snapshotLocked()
+		msgs := sess.filterInboxLocked(role, sinceSeq)
+		latestSeq := len(sess.mailbox)
+		yourTurn := !state.Completed && role != "" && state.ExpectedRole == role
+
+		if len(msgs) > 0 || waitMs <= 0 || state.Completed || (role != "" && state.ExpectedRole == role) {
+			sess.mu.Unlock()
+			writeJSON(w, http.StatusOK, a2aSessionInboxResponse{
+				Ok:        true,
+				SessionID: sess.id,
+				Role:      role,
+				SinceSeq:  sinceSeq,
+				LatestSeq: latestSeq,
+				YourTurn:  yourTurn,
+				Completed: state.Completed,
+				State:     state,
+				Messages:  msgs,
+			})
+			return
+		}
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			sess.mu.Unlock()
+			writeJSON(w, http.StatusOK, a2aSessionInboxResponse{
+				Ok:        true,
+				SessionID: sess.id,
+				Role:      role,
+				SinceSeq:  sinceSeq,
+				LatestSeq: latestSeq,
+				YourTurn:  yourTurn,
+				Completed: state.Completed,
+				State:     state,
+				Messages:  msgs,
+			})
+			return
+		}
+
+		ch := make(chan struct{})
+		if sess.waiters == nil {
+			sess.waiters = make(map[chan struct{}]struct{})
+		}
+		sess.waiters[ch] = struct{}{}
+		sess.mu.Unlock()
+
+		timer := time.NewTimer(remaining)
+		select {
+		case <-ch:
+			timer.Stop()
+		case <-timer.C:
+			sess.mu.Lock()
+			delete(sess.waiters, ch)
+			sess.mu.Unlock()
+		case <-r.Context().Done():
+			timer.Stop()
+			sess.mu.Lock()
+			delete(sess.waiters, ch)
+			sess.mu.Unlock()
+			return
+		}
+	}
+}
+
+// ---------- 9. GET /v1/a2a/session/transcript ----------
+
+type a2aSessionTranscriptResponse struct {
+	Ok                   bool                `json:"ok"`
+	SessionID            string              `json:"session_id,omitempty"`
+	Protocol             string              `json:"protocol,omitempty"`
+	ProtocolName         string              `json:"protocol_name,omitempty"`
+	ProtocolHash         string              `json:"protocol_hash,omitempty"`
+	RequireSignedAL2A    bool                `json:"require_signed_al2a"`
+	BoundRoles           map[string]string   `json:"bound_roles"`
+	State                MPSTSessionState    `json:"state,omitempty"`
+	TotalTurns           int                 `json:"total_turns"`
+	TotalWireBytes       int                 `json:"total_wire_bytes"`
+	TranscriptMerkleRoot string              `json:"transcript_merkle_root,omitempty"`
+	Messages             []A2AMailboxMessage `json:"messages"`
+	Code                 string              `json:"code,omitempty"`
+	ErrorCode            string              `json:"error_code,omitempty"`
+	Error                string              `json:"error,omitempty"`
+	Message              string              `json:"message,omitempty"`
+}
+
+func writeTranscriptError(w http.ResponseWriter, status int, sessID, code, msg string) {
+	writeJSON(w, status, a2aSessionTranscriptResponse{
+		Ok:         false,
+		SessionID:  sessID,
+		BoundRoles: map[string]string{},
+		Messages:   []A2AMailboxMessage{},
+		Code:       code,
+		ErrorCode:  code,
+		Error:      msg,
+		Message:    msg,
+	})
+}
+
+func (d *OmegaDaemon) handleA2ASessionTranscript(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeTranscriptError(w, http.StatusMethodNotAllowed, "", "E_METHOD_NOT_ALLOWED", "method not allowed")
+		return
+	}
+
+	sessID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	if sessID == "" {
+		writeTranscriptError(w, http.StatusBadRequest, "", "E_MISSING_SESSION_ID", "session_id query parameter is required")
+		return
+	}
+
+	d.mu.RLock()
+	sess, exists := d.sessions[sessID]
+	d.mu.RUnlock()
+	if !exists {
+		writeTranscriptError(w, http.StatusNotFound, sessID, "E_SESSION_NOT_FOUND", fmt.Sprintf("session %q not found", sessID))
+		return
+	}
+
+	sess.mu.Lock()
+	state := sess.snapshotLocked()
+	msgs := slices.Clone(sess.mailbox)
+	if msgs == nil {
+		msgs = []A2AMailboxMessage{}
+	}
+	boundRoles := sess.boundRolesCopyLocked()
+	protoHashHex := hex.EncodeToString(sess.protocolHash[:])
+	reqSigned := sess.requireSignedAL2A
+	totalTurns := sess.turnCount
+	sess.mu.Unlock()
+
+	leafHashes := make([][32]byte, len(msgs))
+	totalWireBytes := 0
+	for i, m := range msgs {
+		totalWireBytes += m.WireBytes
+		rawLeaf, err := json.Marshal(m)
+		if err != nil {
+			rawLeaf = []byte("{}")
+		}
+		leafHashes[i] = merkleHashLeafBytes(rawLeaf)
+	}
+	root := merkleTreeHash(leafHashes)
+
+	writeJSON(w, http.StatusOK, a2aSessionTranscriptResponse{
+		Ok:                   true,
+		SessionID:            sess.id,
+		Protocol:             state.ProtocolName,
+		ProtocolName:         state.ProtocolName,
+		ProtocolHash:         protoHashHex,
+		RequireSignedAL2A:    reqSigned,
+		BoundRoles:           boundRoles,
+		State:                state,
+		TotalTurns:           totalTurns,
+		TotalWireBytes:       totalWireBytes,
+		TranscriptMerkleRoot: hex.EncodeToString(root[:]),
+		Messages:             msgs,
+	})
+}
+
+// ---------- 10. Serverless Local Bus & Crash-Safe Session Persistence ----------
+
+type persistedMPSTSession struct {
+	ID                string               `json:"id"`
+	Source            string               `json:"source"`
+	BaseDir           string               `json:"base_dir,omitempty"`
+	ProtocolName      string               `json:"protocol_name"`
+	ProtocolHashHex   string               `json:"protocol_hash_hex"`
+	RequireSignedAL2A bool                 `json:"require_signed_al2a"`
+	RoleKeys          map[string]string    `json:"role_keys"`
+	RemainingBudgets  map[string]int64     `json:"remaining_budgets"`
+	DeadlineUnixMicro int64                `json:"deadline_unix_micro"`
+	TurnCount         int                  `json:"turn_count"`
+	History           []string             `json:"history,omitempty"`
+	Mailbox           []A2AMailboxMessage  `json:"mailbox"`
+	FencingTokens     map[string]uint64    `json:"fencing_tokens,omitempty"`
+	UpdatedUnixMicro  int64                `json:"updated_unix_micro"`
+}
+
+func (d *OmegaDaemon) busSessionsDir() string {
+	return filepath.Join(d.store.dir, "bus", "sessions")
+}
+
+func (d *OmegaDaemon) sessionFilePath(sessionID string) string {
+	return filepath.Join(d.busSessionsDir(), sanitizeCASName(sessionID)+".json")
+}
+
+func (d *OmegaDaemon) saveSessionLocked(sess *mpstSession) error {
+	if d == nil || d.store == nil || sess == nil {
+		return nil
+	}
+	dir := d.busSessionsDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	budgetsCopy := make(map[string]int64, len(sess.remainingBudgets))
+	maps.Copy(budgetsCopy, sess.remainingBudgets)
+	rec := persistedMPSTSession{
+		ID:                sess.id,
+		Source:            sess.source,
+		BaseDir:           sess.baseDir,
+		ProtocolName:      sess.protocol.Name,
+		ProtocolHashHex:   hex.EncodeToString(sess.protocolHash[:]),
+		RequireSignedAL2A: sess.requireSignedAL2A,
+		RoleKeys:          sess.boundRolesCopyLocked(),
+		RemainingBudgets:  budgetsCopy,
+		DeadlineUnixMicro: sess.deadlineUnixMicro,
+		TurnCount:         sess.turnCount,
+		History:           slices.Clone(sess.history),
+		Mailbox:           slices.Clone(sess.mailbox),
+		FencingTokens:     d.fencing.exportSessionTokens(sess.id),
+		UpdatedUnixMicro:  time.Now().UnixMicro(),
+	}
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(d.sessionFilePath(sess.id), raw)
+}
+
+func replayMailboxStack(proto ProtocolDecl, mailbox []A2AMailboxMessage) ([]protoFrame, error) {
+	stack := normalizeProtoStack([]protoFrame{{nodes: proto.Nodes, idx: 0}})
+	replayBudgets := make(map[string]int64, len(proto.Budgets))
+	for _, b := range proto.Budgets {
+		replayBudgets[b.Name] = b.Limit
+	}
+	for _, m := range mailbox {
+		stack = normalizeProtoStack(stack)
+		if len(stack) == 0 {
+			break
+		}
+		top := &stack[len(stack)-1]
+		node := top.nodes[top.idx]
+		switch node.Kind {
+		case "step":
+			top.idx++
+		case "choice":
+			var chosen *ProtoBranch
+			for i := range node.Branches {
+				if node.Branches[i].Name == m.ExecutedBranch {
+					chosen = &node.Branches[i]
+					break
+				}
+			}
+			if chosen == nil {
+				return nil, fmt.Errorf("replay branch %q not found", m.ExecutedBranch)
+			}
+			top.idx++
+			if len(chosen.Nodes) > 0 {
+				stack = append(stack, protoFrame{nodes: chosen.Nodes, idx: 0})
+				brTop := &stack[len(stack)-1]
+				if brTop.nodes[0].Kind == "step" {
+					brTop.idx++
+				}
+			}
+		}
+		nextStack, errCode, errMsg := advanceLoops(proto.Nodes, stack, replayBudgets)
+		if errCode != "" {
+			return nil, fmt.Errorf("replay loop %s: %s", errCode, errMsg)
+		}
+		stack = nextStack
+	}
+	return stack, nil
+}
+
+func (d *OmegaDaemon) loadPersistedSessions() error {
+	if d == nil || d.store == nil {
+		return nil
+	}
+	dir := d.busSessionsDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") || strings.HasPrefix(ent.Name(), ".cas-tmp-") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, ent.Name()))
+		if err != nil {
+			continue
+		}
+		var rec persistedMPSTSession
+		if err := json.Unmarshal(raw, &rec); err != nil || rec.ID == "" || strings.TrimSpace(rec.Source) == "" {
+			continue
+		}
+		compRes := Compile(rec.Source, CompileOptions{
+			Z3:      false,
+			Strict:  false,
+			BaseDir: rec.BaseDir,
+		})
+		if !compRes.Ok {
+			continue
+		}
+		var proto *ProtocolDecl
+		for i := range compRes.Ast.Protocols {
+			if compRes.Ast.Protocols[i].Name == rec.ProtocolName {
+				proto = &compRes.Ast.Protocols[i]
+				break
+			}
+		}
+		if proto == nil {
+			continue
+		}
+		stack, err := replayMailboxStack(*proto, rec.Mailbox)
+		if err != nil {
+			continue
+		}
+		var protoHash [32]byte
+		if hb, err := hex.DecodeString(rec.ProtocolHashHex); err == nil && len(hb) == 32 {
+			copy(protoHash[:], hb)
+		} else if h, err := ComputeProtocolHash(rec.Source, proto.Name); err == nil {
+			protoHash = h
+		}
+		knownRoles := make(map[string]bool, len(proto.Roles))
+		for _, rName := range proto.Roles {
+			knownRoles[rName] = true
+		}
+		roleKeys := make(map[string]string, len(rec.RoleKeys))
+		maps.Copy(roleKeys, rec.RoleKeys)
+		budgets := make(map[string]int64, len(rec.RemainingBudgets))
+		maps.Copy(budgets, rec.RemainingBudgets)
+		mailbox := rec.Mailbox
+		if mailbox == nil {
+			mailbox = []A2AMailboxMessage{}
+		}
+		sess := &mpstSession{
+			id:                rec.ID,
+			source:            rec.Source,
+			baseDir:           rec.BaseDir,
+			ast:               compRes.Ast,
+			protocol:          *proto,
+			protocolHash:      protoHash,
+			requireSignedAL2A: rec.RequireSignedAL2A,
+			knownRoles:        knownRoles,
+			roleKeys:          roleKeys,
+			stack:             stack,
+			remainingBudgets:  budgets,
+			deadlineUnixMicro: rec.DeadlineUnixMicro,
+			turnCount:         rec.TurnCount,
+			history:           rec.History,
+			mailbox:           mailbox,
+			waiters:           make(map[chan struct{}]struct{}),
+		}
+		d.sessions[rec.ID] = sess
+		d.fencing.importTokens(rec.FencingTokens)
+	}
+	return nil
+}
+
+type localBusResponseWriter struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func newLocalBusResponseWriter() *localBusResponseWriter {
+	return &localBusResponseWriter{
+		header: make(http.Header),
+		code:   http.StatusOK,
+	}
+}
+
+func (w *localBusResponseWriter) Header() http.Header         { return w.header }
+func (w *localBusResponseWriter) WriteHeader(statusCode int)  { w.code = statusCode }
+func (w *localBusResponseWriter) Write(p []byte) (int, error) { return w.body.Write(p) }
+
+func withLocalBusLock(storeDir string, fn func() error) error {
+	cleanDir := filepath.Clean(strings.TrimSpace(storeDir))
+	if cleanDir == "" || (cleanDir == "." && strings.TrimSpace(storeDir) == "") {
+		cleanDir = ".alang-cas"
+	}
+	busDir := filepath.Join(cleanDir, "bus")
+	if err := os.MkdirAll(busDir, 0o755); err != nil {
+		return fmt.Errorf("create local bus dir: %w", err)
+	}
+	lockDir := filepath.Join(busDir, ".lock")
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		err := os.Mkdir(lockDir, 0o755)
+		if err == nil {
+			defer os.Remove(lockDir)
+			return fn()
+		}
+		if !os.IsExist(err) {
+			return fmt.Errorf("acquire local bus lock: %w", err)
+		}
+		if info, statErr := os.Stat(lockDir); statErr == nil {
+			if time.Since(info.ModTime()) > 30*time.Second {
+				_ = os.RemoveAll(lockDir)
+				continue
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timeout acquiring local bus lock at %s", lockDir)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func runLocalBusOnce(storeDir, method, pathAndQuery string, reqBody any) (int, []byte, error) {
+	var bodyBytes []byte
+	if reqBody != nil {
+		var err error
+		bodyBytes, err = json.Marshal(reqBody)
+		if err != nil {
+			return 0, nil, err
+		}
+	}
+	var status int
+	var respBytes []byte
+	err := withLocalBusLock(storeDir, func() error {
+		d, err := NewOmegaDaemon(storeDir)
+		if err != nil {
+			return err
+		}
+		var reader io.Reader
+		if len(bodyBytes) > 0 {
+			reader = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequest(method, "http://local-bus"+pathAndQuery, reader)
+		if err != nil {
+			return err
+		}
+		if len(bodyBytes) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := newLocalBusResponseWriter()
+		d.Handler().ServeHTTP(rec, req)
+		status = rec.code
+		respBytes = append([]byte(nil), rec.body.Bytes()...)
+		return nil
+	})
+	return status, respBytes, err
+}
+
+// ExecuteLocalBus 以免啟動背景 TCP Daemon 的方式（Serverless Local Bus），透過跨進程原子鎖與
+// <storeDir>/bus/sessions/<id>.json 持久化狀態執行完整的零信任 A2A 匯流排操作。
+func ExecuteLocalBus(storeDir, method, pathAndQuery string, reqBody any, waitMs int) (int, []byte, error) {
+	if strings.TrimSpace(storeDir) == "" {
+		storeDir = ".alang-cas"
+	}
+	parsedURL, err := url.Parse(pathAndQuery)
+	if err != nil {
+		return 0, nil, err
+	}
+	if parsedURL.Path != "/v1/a2a/session/inbox" || waitMs <= 0 {
+		return runLocalBusOnce(storeDir, method, pathAndQuery, reqBody)
+	}
+
+	if waitMs > 30000 {
+		waitMs = 30000
+	}
+	q := parsedURL.Query()
+	sessID := strings.TrimSpace(q.Get("session_id"))
+	q.Set("wait_ms", "0")
+	parsedURL.RawQuery = q.Encode()
+	noWaitTarget := parsedURL.RequestURI()
+
+	isInboxReady := func(code int, raw []byte) bool {
+		if code != http.StatusOK {
+			return true
+		}
+		var snap struct {
+			Messages  []json.RawMessage `json:"messages"`
+			Completed bool              `json:"completed"`
+			YourTurn  bool              `json:"your_turn"`
+		}
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return true
+		}
+		return len(snap.Messages) > 0 || snap.Completed || snap.YourTurn
+	}
+
+	status, raw, err := runLocalBusOnce(storeDir, method, noWaitTarget, nil)
+	if err != nil || isInboxReady(status, raw) {
+		return status, raw, err
+	}
+
+	sessionFile := filepath.Join(filepath.Clean(storeDir), "bus", "sessions", sanitizeCASName(sessID)+".json")
+	var lastMod time.Time
+	var lastSize int64 = -1
+	if info, statErr := os.Stat(sessionFile); statErr == nil {
+		lastMod = info.ModTime()
+		lastSize = info.Size()
+	}
+
+	deadline := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
+	for time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		info, statErr := os.Stat(sessionFile)
+		if statErr == nil && (!info.ModTime().Equal(lastMod) || info.Size() != lastSize) {
+			lastMod = info.ModTime()
+			lastSize = info.Size()
+			status, raw, err = runLocalBusOnce(storeDir, method, noWaitTarget, nil)
+			if err != nil || isInboxReady(status, raw) {
+				return status, raw, err
+			}
+		}
+	}
+	return runLocalBusOnce(storeDir, method, noWaitTarget, nil)
+}
