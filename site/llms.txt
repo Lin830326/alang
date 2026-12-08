@@ -1,0 +1,24 @@
+# A-Lang Ω (alang v2.2.0)
+
+> Mathematical guardrails, four-brain crystallized memory, and zero-trust multi-agent protocols for AI agents — verified by Z3 in milliseconds, compiled to WebAssembly, TypeScript, Python 3.12, Go, and Agent Skills with zero external runtime dependencies.
+
+## Documentation Pages (Raw Markdown)
+- [10-Minute Quickstart](https://lin830326.github.io/alang/quickstart.md): Step-by-step tutorial building `quote_guard.alang` (bounded decimal types, Z3 contradiction detection, 128-bit pricing postconditions, human-only approval flow, `.alang-cas` crystallization, WASM/TS/Py/Go compilation).
+- [Language & MCP Manual](https://lin830326.github.io/alang/manual.md): Reference for types, bounded vectors, 5-level epistemic security lattice, Farkas zero-Z3-trust certificates, four-brain cognitive memory, serverless local A2A bus, and all 13 MCP tools.
+
+## Canonical Repository References
+- [AI_GUIDE.md](https://raw.githubusercontent.com/Lin830326/alang/main/AI_GUIDE.md): Complete one-page v2.2.0 syntax, operator table, error code table, and CLI/MCP reference for AI coding agents.
+- [docs/COGNITIVE_MEMORY.md](https://raw.githubusercontent.com/Lin830326/alang/main/docs/COGNITIVE_MEMORY.md): Four-Brain Cognitive Memory anchor (Neocortex `.md`, Hippocampus graph, PFC+ACC Z3/flow, Cerebellum `.alang-cas`/VM).
+- [specs/alang_cognitive_architecture.alang](https://raw.githubusercontent.com/Lin830326/alang/main/specs/alang_cognitive_architecture.alang): Dogfooded Epoch 3 memory ledger specification and serverless swarm handoff protocol.
+- [examples/omega_v2_fleet.alang](https://raw.githubusercontent.com/Lin830326/alang/main/examples/omega_v2_fleet.alang): Flagship modular DAG import, bounded vector quantifiers, and 1.1 KB WASM pricing spec.
+
+## Five Core Invariants
+1. Tri-modal isomorphism: `.alang` <-> zero-bracket `.alir` <-> SHA-256 verified `.albc`; no macros, no quote, no global mutable state.
+2. Explicit bounds on every `int`, `decimal` (`scale 1..6`), `str`, `vec`, and `record`; zero implicit casts.
+3. 5-level epistemic lattice (`axiom < verified < grounded < claim < untrusted`) with Z3-proven promotion gates and anti-echo-chamber `consensus`.
+4. Principal-bound `flow` gates (`human`, `verifier`, `agent`, `any`) preventing AI self-signing via Ed25519 Capability + Fencing Tokens.
+5. Deterministic verification loop: `alang check <file> --z3 --strict` -> fix via JSON `code` / `unsat_core` / `fix_hint` -> `alang cas commit` / `alang cert issue` / `alang build`.
+
+## Global MCP Server (`alang mcp` — 13 Tools)
+`alang_guide`, `alang_check`, `alang_build`, `alang_explain`, `alang_ir`, `alang_run`, `alang_memory`, `alang_a2a`, `alang_grammar`, `alang_complete`, `alang_cert`, `alang_cas`, `alang_bus`.
+Note: When invoking `alang_cas` or `alang_bus` through a globally registered MCP server, pass the absolute workspace path as `store_dir` (e.g. `/path/to/repo/.alang-cas`).

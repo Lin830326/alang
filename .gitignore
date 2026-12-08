@@ -1,1 +1,4 @@
 dist/
+.alang-cas/bus/.lock
+.DS_Store
+Thumbs.db

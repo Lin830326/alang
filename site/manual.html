@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>A-Lang Ω Manual — 語法、四腦區記憶、零信任匯流排與 13 支 MCP 工具</title>
+  <meta name="description" content="A-Lang Ω v2.2.0 完整語言參考手冊：型別系統、有界向量、五階認知安全格、Farkas 憑證、四腦區結晶記憶、免 Server 零信任匯流排與 13 支 MCP 工具。">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+  <script>
+    try {
+      var t = localStorage.getItem('alang-theme');
+      var d = (t === 'light' || t === 'dark') ? t : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', d);
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-left">
+      <button id="menu-toggle" class="icon-btn menu-btn" type="button" aria-label="開啟導覽選單" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark" aria-hidden="true">Ω</span>
+        <span>A-Lang Ω</span>
+      </a>
+      <span class="version-tag">v2.2.0</span>
+    </div>
+
+    <div class="header-right">
+      <nav class="header-nav" aria-label="主要導覽">
+        <a href="index.html" data-en="Overview">總覽</a>
+        <a href="quickstart.html" data-en="Quickstart">10 分鐘上手</a>
+        <a href="manual.html" aria-current="page" data-en="Manual">語言手冊</a>
+        <a href="llms.txt">llms.txt</a>
+      </nav>
+      <div class="header-actions">
+        <button id="lang-toggle" class="icon-btn" type="button" aria-label="切換語言">
+          <span class="lang-label">EN</span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切換色彩主題">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span class="theme-label">深色</span>
+        </button>
+        <a class="icon-btn" href="https://github.com/Lin830326/alang" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+  <div class="doc-shell">
+    <aside id="doc-sidebar" class="sidebar" aria-label="文件導覽">
+      <div class="sidebar-mobile-head">
+        <span class="brand"><span class="brand-mark" aria-hidden="true">Ω</span> A-Lang Ω</span>
+        <button id="sidebar-close" class="icon-btn" type="button" aria-label="關閉導覽選單">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-filter">
+        <svg class="filter-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="sidebar-filter-input" type="search" placeholder="篩選章節" data-placeholder-en="Filter chapters" aria-label="篩選文件章節">
+        <kbd>/</kbd>
+      </div>
+
+      <div class="sidebar-group">
+        <p class="sidebar-group-title" data-en="Get started">快速入門</p>
+        <a class="sidebar-link" href="index.html" data-en="Overview">總覽與核心定位</a>
+        <a class="sidebar-link" href="quickstart.html" data-en="10-minute quickstart">10 分鐘實作 Quickstart</a>
+      </div>
+
+      <div class="sidebar-group">
+        <p class="sidebar-group-title" data-en="Language manual">語言手冊</p>
+        <a class="sidebar-link" href="#types-lattice" data-en="Types, vectors and lattice">型別、有界向量與認知格</a>
+        <a class="sidebar-link" href="#rules-transforms" data-en="Rules, pricing and Farkas">規則、定點計價與憑證</a>
+        <a class="sidebar-link" href="#four-brain-memory" data-en="Four-brain cognitive memory">四腦區認知記憶與 CAS</a>
+        <a class="sidebar-link" href="#flows-protocols" data-en="Flows and serverless bus">簽核流程與免 Server 匯流排</a>
+        <a class="sidebar-link" href="#cli-mcp" data-en="CLI and 13 MCP tools">CLI 與 13 支 MCP 工具</a>
+      </div>
+    </aside>
+
+    <main class="doc-main">
+      <article class="doc-article">
+        <div class="llm-banner">
+          <span data-en="Complete AI reference manual: open manual.md or llms.txt for raw plain-text ingestion.">完整 AI 參考手冊：可直接讀取 <code>manual.md</code> 或 <code>llms.txt</code>。</span>
+          <span class="llm-banner-links">
+            <a href="llms.txt">llms.txt</a>
+            <a href="manual.md">manual.md</a>
+          </span>
+        </div>
+
+        <nav aria-label="麵包屑">
+          <ol class="breadcrumb">
+            <li><a href="index.html" data-en="Docs">文件</a></li>
+            <li aria-hidden="true">/</li>
+            <li aria-current="page" data-en="Manual">語言手冊</li>
+          </ol>
+        </nav>
+
+        <h1 class="page-title" data-en="A-Lang Ω v2.2.0 language manual">A-Lang Ω v2.2.0 語言手冊</h1>
+        <p class="page-lead" data-en="Everything in A-Lang Ω is designed around deterministic decidability: nine top-level forms, tri-modal isomorphism (.alang / .alir / .albc), bounded vectors, epistemic taint safety, crystallized memory evolution, and zero-trust multi-agent protocols.">A-Lang Ω 的所有設計都圍繞著「毫秒級可判定性」與「零幻覺執行」：九種頂層原語、三態同構（<code>.alang</code> ↔ <code>.alir</code> ↔ <code>.albc</code>）、有界向量量詞、五階認知安全格、結晶記憶演化與免 Server 零信任協定。</p>
+
+        <h2 id="types-lattice" data-en="Types, bounded vectors and epistemic lattice">型別系統、有界向量與五階認知安全格</h2>
+        <p data-en="A-Lang forbids bare unbounded primitives and implicit casts. Modular DAG imports share base types across files with optional SHA-256 content pinning.">A-Lang 禁止裸寫無界型別與隱式轉型，並支援無環 DAG 跨檔匯入（可選配 SHA-256 雜湊釘選防篡改）。</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-en="Construct">型別 / 語法</th>
+                <th data-en="Meaning and proof guarantee">語意與靜態／Z3 保證</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>(int min max)</code></td>
+                <td data-en="Bounded signed integer; arithmetic overflow and out-of-range outputs are caught statically.">有界整數；運算溢位與輸出越界一律在編譯期以 Z3 捕獲。</td>
+              </tr>
+              <tr>
+                <td><code>(decimal min max scale)</code></td>
+                <td data-en="128-bit fixed-point decimal (scale 1..6); eliminates IEEE-754 floating-point drift.">128-bit 精準定點數（小數位數 <code>1..6</code>），徹底杜絕浮點誤差。</td>
+              </tr>
+              <tr>
+                <td><code>(vec ElemT min max)</code></td>
+                <td data-en="Bounded vector supporting forall_vec, exists_vec, vec_sum, vec_map_sum, and Z3 bounds-proven (at vec idx).">有界向量，支援 <code>forall_vec</code>、<code>exists_vec</code>、<code>vec_map_sum</code> 與 Z3 越界證明 <code>at</code>。</td>
+              </tr>
+              <tr>
+                <td><code>opinion</code> / <code>consensus</code></td>
+                <td data-en="Josang subjective logic tuple (b, d, u, a) in ppm enforcing b+d+u=1000000 and anti-echo-chamber ancestry checks.">Jøsang 主觀邏輯意見 <code>(b, d, u, a)</code>，強制單純形公理並禁止共享證據祖先（<code>E_EPISTEMIC_ECHO_CHAMBER</code>）。</td>
+              </tr>
+              <tr>
+                <td><code>(epistemic level)</code></td>
+                <td data-en="5-level lattice: axiom < verified < grounded < claim < untrusted. Untrusted values require Z3-proven promotion gates.">五階污點格 <code>axiom &lt; verified &lt; grounded &lt; claim &lt; untrusted</code>，未經 Z3 晉升閘門不得流入高可信輸出。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="rules-transforms" data-en="Rules, 128-bit pricing, WASM and Farkas certificates">規則、128-bit 定點計價、WASM 與零 Z3 憑證</h2>
+        <p data-en="Pure numeric units compile directly to W3C WebAssembly MVP binaries (.wasm) with bit-exact 128-bit $scale_mul. For high-assurance delivery, alang cert extracts minimal integer Farkas dual multipliers so verifiers validate UNSAT proofs using only math/big — zero Z3 trust required.">純數值單元可直接輸出 W3C WebAssembly MVP 二進位模組（<code>--target wasm</code>），內建位元一致的 128-bit <code>$scale_mul</code>。高風險交付時，<code>alang cert</code> 會以 Phase-I 單形法萃取最小整數 Farkas 對偶乘子並附上 Ed25519 簽章，驗收端無需安裝或信任 Z3 即可獨立核驗。</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">Modular import + vector quantifier + Farkas cert</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>(<span class="tok-kw">import</span> <span class="tok-str">"omega_shared_types.alang"</span>)
+
+(<span class="tok-kw">rule</span> fleet_manifest_guard
+  (<span class="tok-kw">inputs</span> (items (<span class="tok-type">vec</span> <span class="tok-type">LineItem</span> <span class="tok-num">1</span> <span class="tok-num">8</span>)) (lead_idx (<span class="tok-type">int</span> <span class="tok-num">0</span> <span class="tok-num">7</span>)) (floor <span class="tok-type">Money</span>) (cap <span class="tok-type">Money</span>))
+  (<span class="tok-kw">require</span> (&lt; lead_idx (len items)) <span class="tok-str">"lead_idx_in_bounds"</span>)
+  (<span class="tok-kw">require</span> (forall_vec item items (&gt;= (get item unit_price) floor)) <span class="tok-str">"item_below_floor"</span>)
+  (<span class="tok-kw">require</span> (&lt;= (vec_map_sum items unit_price) cap) <span class="tok-str">"manifest_exceeds_budget"</span>)
+  (<span class="tok-kw">require</span> (&gt;= (get (at items lead_idx) qty) <span class="tok-num">2</span>) <span class="tok-str">"lead_item_min_qty"</span>))</code></pre>
+        </div>
+
+        <h2 id="four-brain-memory" data-en="Four-brain cognitive memory and CAS store">四腦區認知記憶與持久化 CAS 帳本</h2>
+        <p data-en="Versioned (memory ...) units evolve across epochs under a 4-state Z3 classifier: SELF_UNSAT, EQUIVALENT_NOOP, STRICT_TIGHTENING, and CONTROLLED_RELAXATION. Unapproved weakening of prior invariants is rejected with E_MEMORY_ILLEGAL_RELAXATION.">版本化的 <code>(memory ...)</code> 單元在跨 Epoch 演化時由 Z3 進行四態判定（<code>SELF_UNSAT</code>、<code>EQUIVALENT_NOOP</code>、<code>STRICT_TIGHTENING</code>、<code>CONTROLLED_RELAXATION</code>）；未獲人工授權偷偷放寬舊紅線會立即觸發 <code>E_MEMORY_ILLEGAL_RELAXATION</code>。</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">specs/alang_cognitive_architecture.alang</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>(<span class="tok-kw">memory</span> alang_core_memory
+  (<span class="tok-kw">epoch</span> <span class="tok-num">3</span>)
+  (<span class="tok-kw">parent_hash</span> <span class="tok-str">"097d9bf373bd2e3467e4fe20885ea70fd004f0a0a8e2bbcfc441c21942fdb0cf"</span>)
+  (<span class="tok-kw">evolution</span> invariant)
+  (<span class="tok-kw">inputs</span>
+    (z3_rlimit (<span class="tok-type">int</span> <span class="tok-num">1000</span> <span class="tok-num">1000000</span>))
+    (vec_unroll_max (<span class="tok-type">int</span> <span class="tok-num">1</span> <span class="tok-num">128</span>))
+    (decimal_scale (<span class="tok-type">int</span> <span class="tok-num">1</span> <span class="tok-num">8</span>))
+    (al2a_header_bytes (<span class="tok-type">int</span> <span class="tok-num">64</span> <span class="tok-num">256</span>)))
+  (<span class="tok-kw">invariant</span> (&lt;= z3_rlimit <span class="tok-num">500000</span>) <span class="tok-str">"z3_rlimit_deterministic_500k"</span>
+    (<span class="tok-kw">note</span> <span class="tok-str">"前額葉/ACC 確定性驗證步數上限鎖定 500,000"</span>)
+    (<span class="tok-kw">author</span> <span class="tok-str">"principal:human:wuhe"</span>)))</code></pre>
+        </div>
+
+        <h2 id="flows-protocols" data-en="Approval flows, MPST protocols and serverless local bus">主體簽核流程與免 Server 零信任匯流排</h2>
+        <p data-en="In v2.2.0, alang bus and MCP tool alang_bus automatically run over .alang-cas atomic directory locks when --server is omitted — allowing /swarm multi-agent handoffs with Ed25519 role pinning, typed payload validation, Farkas verification, and an RFC-6962 transcript Merkle root without running a background daemon.">v2.2.0 起，<code>alang bus</code> 與 MCP <code>alang_bus</code> 省略 <code>--server</code> 時自動改走 <code>.alang-cas</code> 本地原子鎖與長輪詢，讓 <code>/swarm</code> 多代理協作不必啟動背景 Daemon 就能享有角色 Ed25519 公鑰釘選、型別化負載檢核、Farkas 反駁證明與 RFC-6962 對話 Merkle 稽核。</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">Serverless Local Bus workflow</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>alang bus open       --store .alang-cas --file specs/alang_cognitive_architecture.alang --protocol serverless_swarm_handoff --require-signed
+alang bus join       --store .alang-cas --session &lt;sid&gt; --role coordinator_agent --key-file coord.key.json
+alang bus send       --store .alang-cas --session &lt;sid&gt; --role coordinator_agent --performative PROPOSE --payload @task.json --key-file coord.key.json --fencing 1 --proto-hash &lt;64-hex&gt;
+alang bus inbox      --store .alang-cas --session &lt;sid&gt; --role worker_agent --since 0 --wait-ms 5000
+alang bus transcript --store .alang-cas --session &lt;sid&gt;</code></pre>
+        </div>
+
+        <h2 id="cli-mcp" data-en="CLI and 13 built-in MCP tools">CLI 與 13 支內建 MCP 工具速查</h2>
+
+        <div class="callout">
+          <p class="callout-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <span data-en="Global MCP tip">全域 MCP 呼叫小提醒</span>
+          </p>
+          <p data-en="When calling alang_cas or alang_bus through a globally registered MCP server, pass the absolute workspace path in store_dir (for example /repo/.alang-cas) so the server always reads the active project ledger rather than the daemon's default working directory.">透過全域註冊的 MCP Server 呼叫 <code>alang_cas</code> 或 <code>alang_bus</code> 時，建議顯式帶上當前專案的絕對路徑 <code>store_dir</code>（例如 <code>/path/to/project/.alang-cas</code>），避免因背景程序工作目錄不同而讀到空帳本。</p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-en="MCP Tool">MCP 工具</th>
+                <th data-en="CLI Equivalent">對應 CLI 子命令</th>
+                <th data-en="Purpose">用途</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>alang_guide</code></td><td><code>AI_GUIDE.md</code></td><td data-en="Load concise v2.2.0 syntax and error-code guide.">回傳精簡 v2.2.0 語法與錯誤碼指南。</td></tr>
+              <tr><td><code>alang_check</code></td><td><code>alang check --z3 --strict</code></td><td data-en="Run static, Z3 SMT, product-automaton, and MPST verification.">執行靜態、Z3 SMT、乘積自動機與協定證明。</td></tr>
+              <tr><td><code>alang_build</code></td><td><code>alang build --target ...</code></td><td data-en="Emit TS, Python 3.12, Go, WebAssembly, Skill, ALIR, or ALBC.">編譯為 TS、Python、Go、WASM、Skill、ALIR 或 ALBC。</td></tr>
+              <tr><td><code>alang_explain</code></td><td><code>alang explain</code></td><td data-en="Generate deterministic Markdown acceptance docs and Mermaid graphs.">零 LLM 產出人類驗收文件與 Mermaid 狀態圖。</td></tr>
+              <tr><td><code>alang_ir</code></td><td><code>alang ir</code></td><td data-en="Tri-modal conversion (.alang / .alir / .albc) with canonical SHA-256.">三態同構轉換與正規化 SHA-256 統計。</td></tr>
+              <tr><td><code>alang_run</code></td><td><code>alang run</code></td><td data-en="Execute rules and transforms on the zero-LLM flat-register VM.">於零 LLM 平面暫存器 VM 即時執行規則與轉換。</td></tr>
+              <tr><td><code>alang_memory</code></td><td><code>alang memory evolve|merge|query|synthesize</code></td><td data-en="4-state Z3 memory evolution, semilattice merge, O(1) query, E-Graph synthesis.">4 態 Z3 記憶演化、半格合併、查詢與原語合成。</td></tr>
+              <tr><td><code>alang_a2a</code></td><td><code>alang a2a keygen|partial-eval|solve|sign-token</code></td><td data-en="Ed25519 keys, capability tokens, and 0-LLM-token symbolic residual solving.">Ed25519 金鑰、能力憑證與 0-Token 符號殘差求解。</td></tr>
+              <tr><td><code>alang_grammar</code></td><td><code>alang grammar</code></td><td data-en="Export GBNF, Lark CFG, or JSON Schema constrained decoding grammars.">匯出 GBNF / Lark / JSON Schema 受約束解碼文法。</td></tr>
+              <tr><td><code>alang_complete</code></td><td><code>alang complete</code></td><td data-en="Query the stateful Type-Stack Prefix Automaton for allowed next tokens.">查詢型別堆疊前綴自動機的合法下一詞元遮罩。</td></tr>
+              <tr><td><code>alang_cert</code></td><td><code>alang cert issue|verify</code></td><td data-en="Issue and independently verify zero-Z3-trust Farkas Proof Certificates.">簽發與獨立驗證零 Z3 信任 Farkas 證明憑證。</td></tr>
+              <tr><td><code>alang_cas</code></td><td><code>alang cas status|commit|audit|verify-proof</code></td><td data-en="Sub-15ms memory recall, atomic commits, and RFC-6962 inclusion proofs.">15ms 記憶喚醒、原子提交與 RFC-6962 包含證明。</td></tr>
+              <tr><td><code>alang_bus</code></td><td><code>alang bus open|join|send|inbox|transcript</code></td><td data-en="Zero-trust multi-agent bus (serverless local .alang-cas or HTTP daemon).">零信任多代理協商匯流排（免 Server 本地或遠端模式）。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="doc-pager">
+          <a class="pager-card" href="quickstart.html">
+            <span class="pager-dir" data-en="Previous">上一頁</span>
+            <span class="pager-title" data-en="10-minute Quickstart">10 分鐘實作 Quickstart</span>
+          </a>
+          <a class="pager-card pager-card--next" href="index.html">
+            <span class="pager-dir" data-en="Back to top">回到首頁</span>
+            <span class="pager-title" data-en="Overview and Interactive Inspector">總覽與互動檢視器</span>
+          </a>
+        </div>
+
+        <footer class="site-footer">
+          <span>A-Lang Ω v2.2.0 · MIT License</span>
+          <span>
+            <a href="llms.txt">llms.txt</a> ·
+            <a href="quickstart.md">quickstart.md</a> ·
+            <a href="manual.md">manual.md</a>
+          </span>
+        </footer>
+      </article>
+    </main>
+
+    <aside class="toc-aside" aria-label="本頁目錄">
+      <p class="toc-title" data-en="On this page">本頁目錄</p>
+      <ul class="toc-list">
+        <li><a href="#types-lattice" data-en="Types and lattice">型別、向量與認知格</a></li>
+        <li><a href="#rules-transforms" data-en="Rules, WASM and Farkas">規則、WASM 與憑證</a></li>
+        <li><a href="#four-brain-memory" data-en="Four-brain memory">四腦區記憶與 CAS</a></li>
+        <li><a href="#flows-protocols" data-en="Flows and local bus">簽核流程與匯流排</a></li>
+        <li><a href="#cli-mcp" data-en="CLI and 13 MCP tools">CLI 與 13 支 MCP 工具</a></li>
+      </ul>
+      <div class="toc-meta-box">
+        <a href="manual.md" data-en="View raw Markdown (.md)">檢視純文字 Markdown（.md）</a>
+        <a href="llms.txt" data-en="Open llms.txt index">開啟 AI 索引（llms.txt）</a>
+      </div>
+    </aside>
+  </div>
+</body>
+</html>

@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>A-Lang Ω — 專為 AI Agent 打造的形式化規格與四腦區結晶記憶語言</title>
+  <meta name="description" content="A-Lang Ω (alang v2.2.0)：毫秒內完成 Z3 形式化證明，將業務規則、定點計價、結晶記憶與零信任多代理協定編譯為 WebAssembly、TypeScript、Python 3.12 與 Go。">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+  <script>
+    try {
+      var t = localStorage.getItem('alang-theme');
+      var d = (t === 'light' || t === 'dark') ? t : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', d);
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-left">
+      <button id="menu-toggle" class="icon-btn menu-btn" type="button" aria-label="開啟導覽選單" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark" aria-hidden="true">Ω</span>
+        <span>A-Lang Ω</span>
+      </a>
+      <span class="version-tag">v2.2.0</span>
+    </div>
+
+    <div class="header-right">
+      <nav class="header-nav" aria-label="主要導覽">
+        <a href="index.html" aria-current="page" data-en="Overview">總覽</a>
+        <a href="quickstart.html" data-en="Quickstart">10 分鐘上手</a>
+        <a href="manual.html" data-en="Manual">語言手冊</a>
+        <a href="llms.txt">llms.txt</a>
+      </nav>
+      <div class="header-actions">
+        <button id="lang-toggle" class="icon-btn" type="button" aria-label="切換語言">
+          <span class="lang-label">EN</span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切換色彩主題">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span class="theme-label">深色</span>
+        </button>
+        <a class="icon-btn" href="https://github.com/Lin830326/alang" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+  <div class="doc-shell doc-shell--home">
+    <aside id="doc-sidebar" class="sidebar" aria-label="文件導覽">
+      <div class="sidebar-mobile-head">
+        <span class="brand"><span class="brand-mark" aria-hidden="true">Ω</span> A-Lang Ω</span>
+        <button id="sidebar-close" class="icon-btn" type="button" aria-label="關閉導覽選單">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-filter">
+        <svg class="filter-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="sidebar-filter-input" type="search" placeholder="篩選章節" data-placeholder-en="Filter chapters" aria-label="篩選文件章節">
+        <kbd>/</kbd>
+      </div>
+
+      <div class="sidebar-group">
+        <p class="sidebar-group-title" data-en="Get started">快速入門</p>
+        <a class="sidebar-link" href="index.html" aria-current="page" data-en="Overview">總覽與核心定位</a>
+        <a class="sidebar-link" href="quickstart.html" data-en="10-minute quickstart">10 分鐘實作 Quickstart</a>
+        <a class="sidebar-link" href="quickstart.html#setup" data-en="Install and MCP setup">一鍵安裝與 MCP 接線</a>
+      </div>
+
+      <div class="sidebar-group">
+        <p class="sidebar-group-title" data-en="Language manual">語言手冊</p>
+        <a class="sidebar-link" href="manual.html#types-lattice" data-en="Types, vectors and lattice">型別、有界向量與認知格</a>
+        <a class="sidebar-link" href="manual.html#rules-transforms" data-en="Rules, pricing and WASM">規則、定點計價與 WASM</a>
+        <a class="sidebar-link" href="manual.html#four-brain-memory" data-en="Four-brain cognitive memory">四腦區認知記憶與 CAS</a>
+        <a class="sidebar-link" href="manual.html#flows-protocols" data-en="Approval flows and local bus">簽核流程與免 Server 匯流排</a>
+      </div>
+
+      <div class="sidebar-group">
+        <p class="sidebar-group-title" data-en="Toolchain and AI">工具鏈與 AI 介面</p>
+        <a class="sidebar-link" href="manual.html#cli-mcp" data-en="CLI and 13 MCP tools">CLI 與 13 支 MCP 工具</a>
+        <a class="sidebar-link" href="llms.txt" data-en="llms.txt index">llms.txt（AI 索引）</a>
+        <a class="sidebar-link" href="quickstart.md" data-en="Raw quickstart.md">quickstart.md 純文字版</a>
+      </div>
+    </aside>
+
+    <main class="home-main">
+      <div class="home-container">
+        <div class="llm-banner">
+          <span data-en="AI-ready documentation: feed llms.txt to your coding agent, or open the .md companion of any guide.">給 AI 代理直讀的文件：可將 llms.txt 交給代理，或直接開啟各頁的 .md 純文字版。</span>
+          <span class="llm-banner-links">
+            <a href="llms.txt">llms.txt</a>
+            <a href="quickstart.md">quickstart.md</a>
+            <a href="manual.md">manual.md</a>
+          </span>
+        </div>
+
+        <section class="hero-split">
+          <div>
+            <div class="meta-row">
+              <span class="proof-tag proof-tag--ok">Z3 · PROVEN · 14ms</span>
+              <span class="proof-tag proof-tag--accent">FARKAS · 0-Z3-TRUST</span>
+              <span class="proof-tag">RFC-6962 · MERKLE CAS</span>
+            </div>
+
+            <h1 class="hero-title" data-en="Mathematical guardrails and permanent muscle memory for AI agents">給 AI Agent 數學級護欄，與不會退化的結晶記憶</h1>
+            <p class="page-lead" data-en="Write business rules, 128-bit fixed-point pricing, crystallized memory ledgers, human approval flows, and multi-agent contracts in one concise .alang file. Z3 proves them before code runs, then compiles to WebAssembly, TypeScript, Python 3.12, and Go with zero runtime dependencies.">把業務規則、128-bit 定點計價、長期記憶不變量、人類簽核流程與多代理協商寫進同一份簡潔的 <code>.alang</code> 規格。程式碼執行前先過 Z3 數學證明，再零依賴編譯為 WebAssembly、TypeScript、Python 3.12 與 Go。</p>
+
+            <div class="btn-row">
+              <a class="btn btn--primary" href="quickstart.html" data-en="Start 10-minute quickstart">開始 10 分鐘 Quickstart</a>
+              <a class="btn btn--secondary" href="manual.html" data-en="Read language manual">閱讀完整語言手冊</a>
+            </div>
+          </div>
+
+          <div class="inspector-card" data-tabs>
+            <div class="inspector-head">
+              <div class="tab-list" role="tablist" aria-label="互動式規格與證明範例" style="margin:0; border:0; padding:0;">
+                <button class="tab-btn" role="tab" aria-selected="true" aria-controls="insp-pricing" id="tab-insp-pricing" type="button" data-en="1. Pricing and WASM">1. 定點計價與 WASM</button>
+                <button class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-unsat" id="tab-insp-unsat" type="button" data-en="2. Contradiction caught">2. 矛盾即時攔截</button>
+                <button class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-gate" id="tab-insp-gate" type="button" data-en="3. Gate bypass blocked">3. 簽核繞過封鎖</button>
+                <button class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-cas" id="tab-insp-cas" type="button" data-en="4. Memory recall">4. 小腦記憶喚醒</button>
+              </div>
+              <span class="proof-tag">alang 2.2.0</span>
+            </div>
+
+            <div id="insp-pricing" class="tab-panel" role="tabpanel" aria-labelledby="tab-insp-pricing">
+              <div class="inspector-grid">
+                <div>
+                  <div class="inspector-pane-label">
+                    <span>quote_guard.alang</span>
+                    <span class="proof-tag proof-tag--ok">128-bit decimal</span>
+                  </div>
+                  <div class="code-block">
+                    <div class="code-header">
+                      <span class="code-filename">transform net_quote</span>
+                      <button class="copy-btn" type="button">Copy</button>
+                    </div>
+<pre><code>(<span class="tok-kw">type</span> <span class="tok-type">Money</span> (<span class="tok-type">decimal</span> <span class="tok-num">0.00</span> <span class="tok-num">10000000.00</span> <span class="tok-num">2</span>))
+
+(<span class="tok-kw">transform</span> net_quote
+  (<span class="tok-kw">inputs</span>  (gross <span class="tok-type">Money</span>) (fee <span class="tok-type">Money</span>))
+  (<span class="tok-kw">outputs</span> (net <span class="tok-type">Money</span>) (payable <span class="tok-type">Money</span>))
+  (<span class="tok-kw">require</span> (&gt;= gross <span class="tok-num">100.00</span>) <span class="tok-str">"gross_below_min"</span>)
+  (<span class="tok-kw">require</span> (&lt;= (+ gross fee) <span class="tok-num">10000000.00</span>) <span class="tok-str">"cap"</span>)
+  (<span class="tok-kw">emit</span> net (scale_mul gross <span class="tok-num">9250</span> <span class="tok-num">10000</span> round_half_even))
+  (<span class="tok-kw">emit</span> payable (+ (scale_mul gross <span class="tok-num">9250</span> <span class="tok-num">10000</span> round_half_even) fee))
+  (<span class="tok-kw">ensures</span> (&lt;= net gross) <span class="tok-str">"discount_non_increasing"</span>))</code></pre>
+                  </div>
+                </div>
+                <div>
+                  <div class="inspector-pane-label">
+                    <span>alang check + build --target wasm</span>
+                    <span class="proof-tag proof-tag--ok">0 errors · 1.1 KB wasm</span>
+                  </div>
+                  <div class="code-block">
+                    <div class="code-header">
+                      <span class="code-filename">Z3 + Farkas + WASM ABI</span>
+                      <button class="copy-btn" type="button">Copy</button>
+                    </div>
+<pre><code>{
+  <span class="tok-str">"ok"</span>: <span class="tok-type">true</span>,
+  <span class="tok-str">"z3_ms"</span>: <span class="tok-num">14</span>,
+  <span class="tok-str">"postconditions_proven"</span>: [<span class="tok-str">"discount_non_increasing"</span>],
+  <span class="tok-str">"farkas_dual_proofs"</span>: <span class="tok-num">5</span>,
+  <span class="tok-str">"wasm_exports"</span>: [
+    <span class="tok-str">"transform_net_quote__ok"</span>,
+    <span class="tok-str">"transform_net_quote__net"</span>,
+    <span class="tok-str">"transform_net_quote__payable"</span>
+  ],
+  <span class="tok-str">"vm_sample"</span>: { <span class="tok-str">"net"</span>: <span class="tok-str">"185.00"</span>, <span class="tok-str">"payable"</span>: <span class="tok-str">"205.00"</span> }
+}</code></pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="insp-unsat" class="tab-panel" role="tabpanel" aria-labelledby="tab-insp-unsat" hidden>
+              <div class="inspector-grid">
+                <div>
+                  <div class="inspector-pane-label">
+                    <span>bad_margin.alang</span>
+                    <span class="proof-tag proof-tag--err">logical conflict</span>
+                  </div>
+                  <div class="code-block">
+                    <div class="code-header">
+                      <span class="code-filename">rule conflict_demo</span>
+                      <button class="copy-btn" type="button">Copy</button>
+                    </div>
+<pre><code>(<span class="tok-kw">rule</span> conflict_demo
+  (<span class="tok-kw">inputs</span>
+    (discount_pct (<span class="tok-type">int</span> <span class="tok-num">0</span> <span class="tok-num">50</span>)))
+  <span class="tok-com">; 兩條規則在任何輸入下都無法同時成立</span>
+  (<span class="tok-kw">require</span> (&lt;= discount_pct <span class="tok-num">15</span>) <span class="tok-str">"vip_cap_15"</span>)
+  (<span class="tok-kw">require</span> (&gt;= discount_pct <span class="tok-num">20</span>) <span class="tok-str">"promo_min_20"</span>))</code></pre>
+                  </div>
+                </div>
+                <div>
+                  <div class="inspector-pane-label">
+                    <span>alang check --z3 --strict</span>
+                    <span class="proof-tag proof-tag--err">E_RULE_CONTRADICTION</span>
+                  </div>
+                  <div class="code-block">
+                    <div class="code-header">
+                      <span class="code-filename">Structured JSON diagnostic</span>
+                      <button class="copy-btn" type="button">Copy</button>
+                    </div>
+<pre><code>{
+  <span class="tok-str">"ok"</span>: <span class="tok-err">false</span>,
+  <span class="tok-str">"diagnostics"</span>: [{
+    <span class="tok-str">"code"</span>: <span class="tok-str">"E_RULE_CONTRADICTION"</span>,
+    <span class="tok-str">"unit"</span>: <span class="tok-str">"conflict_demo"</span>,
+    <span class="tok-str">"unsat_core"</span>: [<span class="tok-str">"vip_cap_15"</span>, <span class="tok-str">"promo_min_20"</span>],
+    <span class="tok-str">"fix_hint"</span>: <span class="tok-str">"放寬 vip_cap_15 上限或降低 promo_min_20 下限，使區間交集非空"</span>
+  }]
+}</code></pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="insp-gate" class="tab-panel" role="tabpanel" aria-labelledby="tab-insp-gate" hidden>
+              <div class="inspector-grid">
+                <div>
+                  <div class="inspector-pane-label">
+                    <span>bypass_flow.alang</span>
+                    <span class="proof-tag proof-tag--err">gate bypass</span>
+                  </div>
+                  <div class="code-block">
+                    <div class="code-header">
+                      <span class="code-filename">flow unsafe_send</span>
+                      <button class="copy-btn" type="button">Copy</button>
+                    </div>
+<pre><code>(<span class="tok-kw">flow</span> unsafe_send
+  (<span class="tok-kw">states</span> draft approved sent)
+  (<span class="tok-kw">start</span> draft) (<span class="tok-kw">ends</span> sent)
+  (<span class="tok-kw">effects</span> issue_contract)
+  (<span class="tok-kw">gates</span> (manager_sign human))
+  (<span class="tok-kw">require_gate</span> issue_contract manager_sign)
+  <span class="tok-com">; 危險捷徑：略過 manager_sign 直接觸發副作用</span>
+  (<span class="tok-kw">edge</span> draft sent (<span class="tok-kw">action</span> <span class="tok-str">"fast_send"</span>) (<span class="tok-kw">effects</span> issue_contract)))</code></pre>
+                  </div>
+                </div>
+                <div>
+                  <div class="inspector-pane-label">
+                    <span>Product-automaton check</span>
+                    <span class="proof-tag proof-tag--err">E_GATE_BYPASS</span>
+                  </div>
+                  <div class="code-block">
+                    <div class="code-header">
+                      <span class="code-filename">Counterexample path</span>
+                      <button class="copy-btn" type="button">Copy</button>
+                    </div>
+<pre><code>{
+  <span class="tok-str">"ok"</span>: <span class="tok-err">false</span>,
+  <span class="tok-str">"diagnostics"</span>: [{
+    <span class="tok-str">"code"</span>: <span class="tok-str">"E_GATE_BYPASS"</span>,
+    <span class="tok-str">"effect"</span>: <span class="tok-str">"issue_contract"</span>,
+    <span class="tok-str">"missing_gate"</span>: <span class="tok-str">"manager_sign (principal: human)"</span>,
+    <span class="tok-str">"counterexample_path"</span>: [<span class="tok-str">"draft --[fast_send]--&gt; sent"</span>],
+    <span class="tok-str">"fix_hint"</span>: <span class="tok-str">"移除捷徑邊或要求前置邊通過 (passes manager_sign)"</span>
+  }]
+}</code></pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="insp-cas" class="tab-panel" role="tabpanel" aria-labelledby="tab-insp-cas" hidden>
+              <div class="inspector-grid">
+                <div>
+                  <div class="inspector-pane-label">
+                    <span>alang cas status --store .alang-cas</span>
+                    <span class="proof-tag proof-tag--ok">recall &lt; 15ms</span>
+                  </div>
+                  <div class="code-block">
+                    <div class="code-header">
+                      <span class="code-filename">Cerebellum recall command</span>
+                      <button class="copy-btn" type="button">Copy</button>
+                    </div>
+<pre><code><span class="tok-com"># 新開對話或 /compact 壓縮後，一秒喚醒已結晶紅線</span>
+alang cas status --store .alang-cas
+
+<span class="tok-com"># 或經由 MCP 工具呼叫（建議帶入專案絕對路徑）</span>
+alang_cas {
+  <span class="tok-str">"op"</span>: <span class="tok-str">"status"</span>,
+  <span class="tok-str">"store_dir"</span>: <span class="tok-str">"/path/to/repo/.alang-cas"</span>
+}</code></pre>
+                  </div>
+                </div>
+                <div>
+                  <div class="inspector-pane-label">
+                    <span>RFC-6962 verified ledger</span>
+                    <span class="proof-tag proof-tag--ok">integrity_ok: true</span>
+                  </div>
+                  <div class="code-block">
+                    <div class="code-header">
+                      <span class="code-filename">Active memory Epoch 3</span>
+                      <button class="copy-btn" type="button">Copy</button>
+                    </div>
+<pre><code>{
+  <span class="tok-str">"ok"</span>: <span class="tok-type">true</span>,
+  <span class="tok-str">"tree_size"</span>: <span class="tok-num">3</span>,
+  <span class="tok-str">"integrity_ok"</span>: <span class="tok-type">true</span>,
+  <span class="tok-str">"merkle_root"</span>: <span class="tok-str">"d673ea86...21bc322"</span>,
+  <span class="tok-str">"active_memories"</span>: [{
+    <span class="tok-str">"unit"</span>: <span class="tok-str">"alang_core_memory"</span>,
+    <span class="tok-str">"epoch"</span>: <span class="tok-num">3</span>,
+    <span class="tok-str">"invariants"</span>: [
+      <span class="tok-str">"z3_rlimit &lt;= 500000"</span>,
+      <span class="tok-str">"vec_unroll_max &lt;= 32"</span>,
+      <span class="tok-str">"decimal_scale &lt;= 6"</span>,
+      <span class="tok-str">"al2a_header_bytes = 128"</span>
+    ]
+  }]
+}</code></pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="stats-grid" aria-label="核心指標">
+          <div class="stat-card">
+            <div class="stat-label" data-en="Built-in MCP tools">內建 MCP 工具</div>
+            <div class="stat-figure">13</div>
+            <div class="stat-sub" data-en="Single stdio Go binary">單一 Go 執行檔零依賴</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label" data-en="Compile targets">編譯目標</div>
+            <div class="stat-figure">6</div>
+            <div class="stat-sub">WASM · TS · Py · Go · Skill · ALBC</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label" data-en="Runtime dependencies">外部執行期依賴</div>
+            <div class="stat-figure">0</div>
+            <div class="stat-sub" data-en="Pure Go 1.27 stdlib">純 Go 1.27 標準庫</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label" data-en="CAS recall and VM">小腦喚醒與原生 VM</div>
+            <div class="stat-figure">&lt; 25ms</div>
+            <div class="stat-sub" data-en="Zero-LLM deterministic reflex">零 LLM 確定性肌肉反射</div>
+          </div>
+        </section>
+
+        <section class="home-section">
+          <h2 id="four-brain" data-en="Four-brain cognitive architecture">四腦區認知記憶架構</h2>
+          <p data-en="A-Lang Ω models memory consolidation after real cognitive neuroscience: explore in Markdown and code graphs, verify conflicts and human gates with Z3, then crystallize proven invariants into a Merkle-transparent ledger for sub-25ms execution.">對齊真實神經科學的記憶固著生命週期：先在新皮質與海馬迴摸索脈絡，經過前額葉與前扣帶迴（Z3 + <code>evolve</code>）抓矛盾並上鎖閘門，最後下沉結晶進小腦帳本（<code>.alang-cas/</code> + <code>.wasm</code>），下次只要 25 毫秒零幻覺直出。</p>
+
+          <div class="brain-grid">
+            <div class="brain-card">
+              <span class="brain-step">01 · NEOCORTEX</span>
+              <h3 class="brain-name" data-en="Neocortex">大腦新皮質</h3>
+              <span class="brain-carrier">.md / SKILL.md</span>
+              <p class="brain-desc" data-en="Narrative context, design taste, tone, and open-ended architectural judgment.">存語言敘事、背景脈絡、設計品味與無法寫成死公式的直覺。</p>
+            </div>
+            <div class="brain-card">
+              <span class="brain-step">02 · HIPPOCAMPUS</span>
+              <h3 class="brain-name" data-en="Hippocampus">海馬迴</h3>
+              <span class="brain-carrier">CodeGraph / graphify</span>
+              <p class="brain-desc" data-en="Spatial topology of files, symbol call paths, and cross-module dependencies.">負責空間拓撲索引、函式呼叫鏈與檔案相依地圖。</p>
+            </div>
+            <div class="brain-card brain-card--core">
+              <span class="brain-step">03 · PFC + ACC</span>
+              <h3 class="brain-name" data-en="Prefrontal and ACC">前額葉與前扣帶迴</h3>
+              <span class="brain-carrier">Z3 / evolve / flow / protocol</span>
+              <p class="brain-desc" data-en="Detects rule contradictions (unsat_core) and enforces non-self-signable human gates.">寫入前抓新舊記憶打架，強制攔截未經人類授權的動作。</p>
+            </div>
+            <div class="brain-card brain-card--core">
+              <span class="brain-step">04 · CEREBELLUM</span>
+              <h3 class="brain-name" data-en="Cerebellum and VM">小腦與基底核</h3>
+              <span class="brain-carrier">.alang-cas / .albc / .wasm</span>
+              <p class="brain-desc" data-en="Crystallized invariants and fixed-point pricing executed as fast zero-LLM reflexes.">練熟硬化的數值紅線與計價反射，毫秒級零幻覺直出。</p>
+            </div>
+          </div>
+
+          <div class="doc-pager">
+            <a class="pager-card" href="manual.html">
+              <span class="pager-dir" data-en="Reference">完整規格</span>
+              <span class="pager-title" data-en="Language and MCP Manual">語言與 13 支 MCP 工具手冊</span>
+            </a>
+            <a class="pager-card pager-card--next" href="quickstart.html">
+              <span class="pager-dir" data-en="Recommended next step">建議下一步</span>
+              <span class="pager-title" data-en="10-minute Quickstart Tutorial">開始 10 分鐘實作 Quickstart</span>
+            </a>
+          </div>
+        </section>
+
+        <footer class="site-footer">
+          <span>A-Lang Ω v2.2.0 · MIT License</span>
+          <span>
+            <a href="llms.txt">llms.txt</a> ·
+            <a href="quickstart.md">quickstart.md</a> ·
+            <a href="manual.md">manual.md</a> ·
+            <a href="https://github.com/Lin830326/alang" target="_blank" rel="noopener">GitHub</a>
+          </span>
+        </footer>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

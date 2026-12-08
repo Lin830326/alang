@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>A-Lang Ω Quickstart — 10 分鐘從零寫出經 Z3 證明的規格與 WASM</title>
+  <meta name="description" content="仿 Mojo Quickstart 的漸進式實作導覽：10 分鐘打造 quote_guard.alang，體驗 Z3 抓矛盾、128-bit 定點計價、人類簽核閘門、小腦結晶記憶與多語言編譯。">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+  <script>
+    try {
+      var t = localStorage.getItem('alang-theme');
+      var d = (t === 'light' || t === 'dark') ? t : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', d);
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-left">
+      <button id="menu-toggle" class="icon-btn menu-btn" type="button" aria-label="開啟導覽選單" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark" aria-hidden="true">Ω</span>
+        <span>A-Lang Ω</span>
+      </a>
+      <span class="version-tag">v2.2.0</span>
+    </div>
+
+    <div class="header-right">
+      <nav class="header-nav" aria-label="主要導覽">
+        <a href="index.html" data-en="Overview">總覽</a>
+        <a href="quickstart.html" aria-current="page" data-en="Quickstart">10 分鐘上手</a>
+        <a href="manual.html" data-en="Manual">語言手冊</a>
+        <a href="llms.txt">llms.txt</a>
+      </nav>
+      <div class="header-actions">
+        <button id="lang-toggle" class="icon-btn" type="button" aria-label="切換語言">
+          <span class="lang-label">EN</span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切換色彩主題">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span class="theme-label">深色</span>
+        </button>
+        <a class="icon-btn" href="https://github.com/Lin830326/alang" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+  <div class="doc-shell">
+    <aside id="doc-sidebar" class="sidebar" aria-label="文件導覽">
+      <div class="sidebar-mobile-head">
+        <span class="brand"><span class="brand-mark" aria-hidden="true">Ω</span> A-Lang Ω</span>
+        <button id="sidebar-close" class="icon-btn" type="button" aria-label="關閉導覽選單">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-filter">
+        <svg class="filter-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="sidebar-filter-input" type="search" placeholder="篩選章節" data-placeholder-en="Filter chapters" aria-label="篩選文件章節">
+        <kbd>/</kbd>
+      </div>
+
+      <div class="sidebar-group">
+        <p class="sidebar-group-title" data-en="Get started">快速入門</p>
+        <a class="sidebar-link" href="index.html" data-en="Overview">總覽與核心定位</a>
+        <a class="sidebar-link" href="quickstart.html" aria-current="page" data-en="10-minute quickstart">10 分鐘實作 Quickstart</a>
+        <a class="sidebar-link" href="quickstart.html#setup" data-en="1. Setup">1. 安裝與環境確認</a>
+        <a class="sidebar-link" href="quickstart.html#hello-rule" data-en="2. First rule">2. 第一條精準規則</a>
+        <a class="sidebar-link" href="quickstart.html#catch-contradiction" data-en="3. Catch contradiction">3. 讓 Z3 抓出邏輯矛盾</a>
+        <a class="sidebar-link" href="quickstart.html#transform-pricing" data-en="4. Fixed-point pricing">4. 128-bit 定點計價</a>
+        <a class="sidebar-link" href="quickstart.html#human-flow" data-en="5. Human approval flow">5. 不可自簽人類閘門</a>
+        <a class="sidebar-link" href="quickstart.html#crystallize-build" data-en="6. Crystallize and build">6. 結晶記憶與多語言編譯</a>
+      </div>
+
+      <div class="sidebar-group">
+        <p class="sidebar-group-title" data-en="Language manual">語言手冊</p>
+        <a class="sidebar-link" href="manual.html#types-lattice" data-en="Types, vectors and lattice">型別、有界向量與認知格</a>
+        <a class="sidebar-link" href="manual.html#rules-transforms" data-en="Rules, pricing and WASM">規則、定點計價與 WASM</a>
+        <a class="sidebar-link" href="manual.html#four-brain-memory" data-en="Four-brain cognitive memory">四腦區認知記憶與 CAS</a>
+        <a class="sidebar-link" href="manual.html#flows-protocols" data-en="Approval flows and local bus">簽核流程與免 Server 匯流排</a>
+        <a class="sidebar-link" href="manual.html#cli-mcp" data-en="CLI and 13 MCP tools">CLI 與 13 支 MCP 工具</a>
+      </div>
+    </aside>
+
+    <main class="doc-main">
+      <article class="doc-article">
+        <div class="llm-banner">
+          <span data-en="For the complete AI documentation index see llms.txt. Raw Markdown for this page is at quickstart.md.">完整 AI 文件索引請見 <code>llms.txt</code>；本頁純文字 Markdown 版本位於 <code>quickstart.md</code>。</span>
+          <span class="llm-banner-links">
+            <a href="llms.txt">llms.txt</a>
+            <a href="quickstart.md">quickstart.md</a>
+          </span>
+        </div>
+
+        <nav aria-label="麵包屑">
+          <ol class="breadcrumb">
+            <li><a href="index.html" data-en="Docs">文件</a></li>
+            <li aria-hidden="true">/</li>
+            <li><a href="manual.html" data-en="Manual">手冊</a></li>
+            <li aria-hidden="true">/</li>
+            <li aria-current="page" data-en="Quickstart">快速上手</li>
+          </ol>
+        </nav>
+
+        <h1 class="page-title" data-en="A-Lang Ω quickstart">A-Lang Ω 快速上手</h1>
+        <p class="page-lead" data-en="Build a complete engineering quote and approval specification (quote_guard.alang) from scratch in 10 minutes. You will write bounded types, trigger a Z3 contradiction error on purpose, prove 128-bit pricing postconditions, enforce a human gate, and compile to WebAssembly, TypeScript, Python, and Go.">透過從零打造一份真實的工程報價與簽核規格 <code>quote_guard.alang</code>，在 10 分鐘內走完 A-Lang Ω 的核心體驗：宣告精準邊界、故意寫出矛盾讓 Z3 抓蟲、驗證 128-bit 定點計價、鎖死人類簽核閘門，並結晶記憶與直出多語言程式碼。</p>
+
+        <div class="meta-row">
+          <span class="proof-tag proof-tag--accent" data-en="10–15 min guided tour">10–15 分鐘實作導覽</span>
+          <span class="proof-tag">alang 2.2.0</span>
+          <span class="proof-tag proof-tag--ok">Z3 + WASM + CAS</span>
+        </div>
+
+        <h2 id="setup" data-en="1. Setup">1. 安裝與環境確認</h2>
+        <p data-en="Install the pure-Go alang binary (zero external dependencies), sync both global skills (alang and alang-memory), and wire the 13-tool stdio MCP server in one command.">執行跨平台安裝腳本，一次完成純 Go 單一執行檔編譯、雙技能（<code>alang</code> 與 <code>alang-memory</code>）全域同步，以及 13 支工具的 stdio MCP Server 註冊。</p>
+
+        <div class="tabs" data-tabs>
+          <div class="tab-list" role="tablist" aria-label="安裝平台切換">
+            <button class="tab-btn" role="tab" aria-selected="true" aria-controls="os-win" id="tab-os-win" type="button">Windows (PowerShell)</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="os-unix" id="tab-os-unix" type="button">macOS / Linux</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="os-mcp" id="tab-os-mcp" type="button">MCP JSON</button>
+          </div>
+
+          <div id="os-win" class="tab-panel" role="tabpanel" aria-labelledby="tab-os-win">
+            <div class="code-block">
+              <div class="code-header">
+                <span class="code-filename">PowerShell 5.1+</span>
+                <button class="copy-btn" type="button">Copy</button>
+              </div>
+<pre><code>git clone https://github.com/Lin830326/alang.git
+cd alang
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
+alang version</code></pre>
+            </div>
+          </div>
+
+          <div id="os-unix" class="tab-panel" role="tabpanel" aria-labelledby="tab-os-unix" hidden>
+            <div class="code-block">
+              <div class="code-header">
+                <span class="code-filename">bash / zsh</span>
+                <button class="copy-btn" type="button">Copy</button>
+              </div>
+<pre><code>git clone https://github.com/Lin830326/alang.git
+cd alang
+bash scripts/install.sh
+alang version</code></pre>
+            </div>
+          </div>
+
+          <div id="os-mcp" class="tab-panel" role="tabpanel" aria-labelledby="tab-os-mcp" hidden>
+            <div class="code-block">
+              <div class="code-header">
+                <span class="code-filename">mcp_config.json</span>
+                <button class="copy-btn" type="button">Copy</button>
+              </div>
+<pre><code>{
+  <span class="tok-str">"mcpServers"</span>: {
+    <span class="tok-str">"alang"</span>: {
+      <span class="tok-str">"command"</span>: <span class="tok-str">"alang"</span>,
+      <span class="tok-str">"args"</span>: [<span class="tok-str">"mcp"</span>]
+    }
+  }
+}</code></pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout callout--ok">
+          <p class="callout-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            <span data-en="Takeaways">重點整理</span>
+          </p>
+          <ul>
+            <li data-en="Seeing alang 2.2.0 confirms both the CLI and embedded Z3 discovery are ready.">終端機印出 <code>alang 2.2.0</code> 即代表編譯器、原生 VM 與 Z3 自動探測皆已就緒。</li>
+            <li data-en="Every page in this tour builds onto the same quote_guard.alang file so you can follow along incrementally.">接下來六個步驟都會累加在同一支 <code>quote_guard.alang</code> 檔案上，就像真實專案迭代一樣。</li>
+          </ul>
+        </div>
+
+        <h2 id="hello-rule" data-en="2. Hello A-Lang: bounded types and your first rule">2. 定義精準型別與第一條規則</h2>
+        <p data-en="Create quote_guard.alang. Define a fixed-point Money type with two decimal places and a quote_margin rule ensuring the quoted price never drops below cost.">新建 <code>quote_guard.alang</code>，先宣告小數兩位的定點貨幣型別 <code>Money</code>，以及檢查「報價不得低於成本、折扣不得超過 30%」的規則 <code>quote_margin</code>。</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">quote_guard.alang</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>(<span class="tok-kw">module</span> <span class="tok-str">"quote_guard"</span>)
+
+(<span class="tok-kw">type</span> <span class="tok-type">Money</span> (<span class="tok-type">decimal</span> <span class="tok-num">0.00</span> <span class="tok-num">10000000.00</span> <span class="tok-num">2</span>))
+
+(<span class="tok-kw">rule</span> quote_margin
+  (<span class="tok-kw">inputs</span>
+    (cost <span class="tok-type">Money</span>)
+    (price <span class="tok-type">Money</span>)
+    (discount_pct (<span class="tok-type">int</span> <span class="tok-num">0</span> <span class="tok-num">50</span>)))
+  (<span class="tok-kw">require</span> (&gt;= price cost) <span class="tok-str">"price_below_cost"</span>)
+  (<span class="tok-kw">require</span> (&lt;= discount_pct <span class="tok-num">30</span>) <span class="tok-str">"discount_too_high"</span>))</code></pre>
+        </div>
+
+        <p data-en="Verify it with Z3 in strict mode:">接著用嚴格 Z3 模式驗證這支規格：</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">terminal</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>alang check quote_guard.alang --z3 --strict</code></pre>
+        </div>
+
+        <div class="callout">
+          <p class="callout-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <span data-en="Takeaways">重點整理</span>
+          </p>
+          <ul>
+            <li data-en="Every int, decimal, str, and vec must declare explicit bounds — eliminating NaN, negative prices, and IEEE-754 rounding drift at the type level.">所有 <code>int</code>、<code>decimal</code>、<code>str</code>、<code>vec</code> 都必須明確宣告上下界，從型別層直接根除 <code>NaN</code>、負金額與浮點尾差。</li>
+            <li data-en="Rules are strictly local: quote_margin can only read its declared inputs, with no hidden globals or implicit casts.">規則具備強局部隔離：<code>quote_margin</code> 只能讀取自身 <code>inputs</code>，沒有全域狀態也沒有隱式型別轉換。</li>
+          </ul>
+        </div>
+
+        <h2 id="catch-contradiction" data-en="3. Catch a contradiction with Z3">3. 故意寫出矛盾，看 Z3 怎麼抓蟲</h2>
+        <p data-en="In ordinary code, conflicting business rules silently ship to production until a customer hits the dead branch. Temporarily add a conflicting promotional minimum to quote_margin:">在一般程式碼裡，前後矛盾的業務條件往往一路上線直到客戶卡死才被發現。現在故意在 <code>quote_margin</code> 補上一條與 30% 上限打架的促銷門檻：</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">quote_guard.alang (intentional conflict)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>  (<span class="tok-kw">require</span> (&lt;= discount_pct <span class="tok-num">30</span>) <span class="tok-str">"discount_too_high"</span>)
+  <span class="tok-com">; 故意加入與上限衝突的條件</span>
+  (<span class="tok-kw">require</span> (&gt;= discount_pct <span class="tok-num">35</span>) <span class="tok-str">"promo_floor_35"</span>)</code></pre>
+        </div>
+
+        <p data-en="Run alang check --z3 --strict again. Instead of passing silently, Z3 proves unsatisfiability and returns the minimal unsat_core plus a fix_hint:">重跑 <code>alang check quote_guard.alang --z3 --strict</code>，編譯器會直接拒絕並指出哪兩條規則互相打架：</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">stderr / JSON output</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>{
+  <span class="tok-str">"ok"</span>: <span class="tok-err">false</span>,
+  <span class="tok-str">"diagnostics"</span>: [{
+    <span class="tok-str">"code"</span>: <span class="tok-str">"E_RULE_CONTRADICTION"</span>,
+    <span class="tok-str">"unit"</span>: <span class="tok-str">"quote_margin"</span>,
+    <span class="tok-str">"unsat_core"</span>: [<span class="tok-str">"discount_too_high"</span>, <span class="tok-str">"promo_floor_35"</span>],
+    <span class="tok-str">"fix_hint"</span>: <span class="tok-str">"檢查並調整衝突條件，確保存在至少一組合法輸入"</span>
+  }]
+}</code></pre>
+        </div>
+
+        <p data-en="Remove the conflicting promo_floor_35 line so quote_margin passes again before moving to Step 4.">確認 Z3 成功抓出矛盾後，刪掉 <code>promo_floor_35</code> 這一行讓檢查恢復 <code>ok: true</code>，再往下一步前進。</p>
+
+        <div class="callout callout--warn">
+          <p class="callout-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+            <span data-en="Takeaways">重點整理</span>
+          </p>
+          <ul>
+            <li data-en="AI agents do not guess why a spec failed — they read code, unsat_core, and fix_hint directly from the JSON response and close the loop deterministically.">AI Agent 不必盲猜哪裡錯，直接讀 JSON 回傳的 <code>code</code>、<code>unsat_core</code> 與 <code>fix_hint</code> 就能一輪修到通過。</li>
+            <li data-en="Dead requirements (W_DEAD_REQUIRE) and tautologies (W_TAUTOLOGY) are also flagged under --strict.">加上 <code>--strict</code> 後，連多餘的死條件（<code>W_DEAD_REQUIRE</code>）與永真條件都會一併抓出。</li>
+          </ul>
+        </div>
+
+        <h2 id="transform-pricing" data-en="4. 128-bit fixed-point transform and postconditions">4. 精準定點計價與後置證明</h2>
+        <p data-en="Append a pure transform net_quote that applies a 7.5% contract discount using 128-bit banker's rounding (scale_mul) and proves two (ensures ...) postconditions across all valid inputs.">接著在檔案尾端加上純計價轉換 <code>net_quote</code>，以 128-bit 銀行家捨入（<code>scale_mul</code>）計算 92.5 折後的淨額與應付金額，並要求 Z3 證明兩條後置條件恆成立：</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">quote_guard.alang (append)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>(<span class="tok-kw">transform</span> net_quote
+  (<span class="tok-kw">inputs</span>
+    (gross <span class="tok-type">Money</span>)
+    (service_fee <span class="tok-type">Money</span>))
+  (<span class="tok-kw">outputs</span>
+    (discounted <span class="tok-type">Money</span>)
+    (payable <span class="tok-type">Money</span>))
+  (<span class="tok-kw">require</span> (&gt;= gross <span class="tok-num">100.00</span>) <span class="tok-str">"gross_below_minimum"</span>)
+  (<span class="tok-kw">require</span> (&lt;= (+ gross service_fee) <span class="tok-num">10000000.00</span>) <span class="tok-str">"total_within_cap"</span>)
+  (<span class="tok-kw">emit</span> discounted (scale_mul gross <span class="tok-num">9250</span> <span class="tok-num">10000</span> round_half_even))
+  (<span class="tok-kw">emit</span> payable (+ (scale_mul gross <span class="tok-num">9250</span> <span class="tok-num">10000</span> round_half_even) service_fee))
+  (<span class="tok-kw">ensures</span> (&lt;= discounted gross) <span class="tok-str">"discount_non_increasing"</span>)
+  (<span class="tok-kw">ensures</span> (&gt;= payable discounted) <span class="tok-str">"payable_ge_discounted"</span>))</code></pre>
+        </div>
+
+        <p data-en="Execute it immediately on the zero-LLM flat-register VM without compiling a separate app:">不必另外建專案，直接用零 LLM 的原生暫存器 VM 試跑一次：</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">terminal</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>alang run quote_guard.alang --unit net_quote --input '{"gross":200.00,"service_fee":20.00}'</code></pre>
+        </div>
+
+        <div class="callout">
+          <p class="callout-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <span data-en="Takeaways">重點整理</span>
+          </p>
+          <ul>
+            <li data-en="Postconditions (ensures ...) are mathematically proven for every input in the declared domain — not just three hand-written unit tests."><code>(ensures ...)</code> 是對整個宣告值域做數學全稱證明，而不是只測三筆範例資料。</li>
+            <li data-en="scale_mul compiles to identical 128-bit integer arithmetic across Z3, Native VM, WebAssembly, TypeScript BigInt, Python, and Go."><code>scale_mul</code> 在 Z3、原生 VM、WebAssembly、TypeScript BigInt、Python 與 Go 上保持 100% 位元一致。</li>
+          </ul>
+        </div>
+
+        <h2 id="human-flow" data-en="5. Principal-bound approval flow">5. 不可自簽的人類簽核狀態機</h2>
+        <p data-en="Now bind the side effect issue_contract to a human-only gate manager_sign and the quote_margin rule. The product-automaton verifier mathematically guarantees no transition sequence can trigger issue_contract without passing both.">接著把高風險副作用 <code>issue_contract</code> 綁定到人類專屬閘門 <code>manager_sign</code> 與規則 <code>quote_margin</code>。位元向量乘積自動機會窮舉所有可達路徑，保證絕無任何捷徑能偷渡發單：</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">quote_guard.alang (append)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code>(<span class="tok-kw">flow</span> quote_workflow
+  (<span class="tok-kw">states</span> draft review approved issued rejected)
+  (<span class="tok-kw">start</span> draft)
+  (<span class="tok-kw">ends</span> issued rejected)
+  (<span class="tok-kw">effects</span> issue_contract)
+  (<span class="tok-kw">gates</span> (manager_sign human))
+  (<span class="tok-kw">require_gate</span> issue_contract manager_sign)
+  (<span class="tok-kw">require_rule</span> issue_contract quote_margin)
+
+  (<span class="tok-kw">edge</span> draft    review   (<span class="tok-kw">action</span> <span class="tok-str">"submit"</span>)  (<span class="tok-kw">requires_rule</span> quote_margin))
+  (<span class="tok-kw">edge</span> review   approved (<span class="tok-kw">action</span> <span class="tok-str">"approve"</span>) (<span class="tok-kw">passes</span> manager_sign))
+  (<span class="tok-kw">edge</span> review   draft    (<span class="tok-kw">action</span> <span class="tok-str">"revise"</span>)  (<span class="tok-kw">max_loops</span> <span class="tok-num">3</span>))
+  (<span class="tok-kw">edge</span> review   rejected (<span class="tok-kw">action</span> <span class="tok-str">"reject"</span>))
+  (<span class="tok-kw">edge</span> approved issued   (<span class="tok-kw">action</span> <span class="tok-str">"issue"</span>)   (<span class="tok-kw">effects</span> issue_contract)))</code></pre>
+        </div>
+
+        <div class="callout">
+          <p class="callout-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <span data-en="Takeaways">重點整理</span>
+          </p>
+          <ul>
+            <li data-en="Declaring (manager_sign human) means AI agents cannot self-stamp the approval at runtime — only an Ed25519 Capability Token signed by a human principal passes.">將閘門標記為 <code>human</code> 後，執行期 AI 絕不可自行蓋章，必須由對應主體以 Ed25519 Capability Token ＋ 遞增 Fencing Token 授權。</li>
+            <li data-en="Bounded loops (max_loops 3) prevent infinite revision cycles and are statically checked by the graph verifier."><code>(max_loops 3)</code> 確保退件修改迴圈有界，圖論驗證器會在編譯期拒絕無界迴圈（<code>E_UNBOUNDED_LOOP</code>）。</li>
+          </ul>
+        </div>
+
+        <h2 id="crystallize-build" data-en="6. Crystallize into memory and compile anywhere">6. 結晶進小腦帳本並編譯多語言與 WASM</h2>
+        <p data-en="Commit your verified specification into the RFC-6962 Merkle CAS ledger so future sessions wake up in under 15 ms, issue a zero-Z3-trust Farkas certificate, generate a human acceptance document, and compile to any target runtime:">規格通過驗證後，原子寫入 <code>.alang-cas</code> 透明帳本讓未來所有對話 15 毫秒秒醒，同時簽發零 Z3 信任憑證、產出人類驗收文件，並直出各語言程式碼或 WebAssembly：</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-filename">terminal</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+<pre><code><span class="tok-com"># 1. 嚴格驗證並提交至 RFC-6962 Merkle 結晶記憶帳本</span>
+alang check quote_guard.alang --z3 --strict
+alang cas commit --store .alang-cas --file quote_guard.alang --author engineer
+alang cas status --store .alang-cas
+
+<span class="tok-com"># 2. 編譯為 WebAssembly (.wasm)、TypeScript、Python 3.12 或 Go（全數零依賴）</span>
+alang build quote_guard.alang --out dist/quote.wasm --target wasm --z3 --strict
+alang build quote_guard.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts
+alang build quote_guard.alang --out-dir dist/py --target py --z3 --strict
+alang build quote_guard.alang --out-dir dist/go --target go --z3 --strict
+
+<span class="tok-com"># 3. 簽發零 Z3 信任 Farkas 憑證 ＋ 產出零 LLM 人類驗收單（含 Mermaid 圖）</span>
+alang cert issue quote_guard.alang --out quote.cert.json
+alang cert verify quote_guard.alang --cert quote.cert.json
+alang explain quote_guard.alang --z3 --strict --out quote.explain.md</code></pre>
+        </div>
+
+        <div class="callout callout--ok">
+          <p class="callout-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            <span data-en="What you built">恭喜完成</span>
+          </p>
+          <p data-en="In one 40-line .alang file, you now have Z3-proven business rules, 128-bit fixed-point pricing, an unbypassable human approval state machine, a Merkle-verified memory snapshot, an independently verifiable Farkas certificate, and standalone WASM/TS/Python/Go modules.">不到 40 行的 <code>.alang</code> 規格，一次給你：Z3 數學證明、128-bit 定點計價、不可繞過的人類簽核流程、RFC-6962 結晶記憶、零 Z3 信任證明憑證，以及可直接上線的 WASM / TypeScript / Python / Go 模組。</p>
+        </div>
+
+        <div class="doc-pager">
+          <a class="pager-card" href="index.html">
+            <span class="pager-dir" data-en="Previous">上一頁</span>
+            <span class="pager-title" data-en="Overview and Explorer">總覽與互動檢視器</span>
+          </a>
+          <a class="pager-card pager-card--next" href="manual.html">
+            <span class="pager-dir" data-en="Next">下一頁</span>
+            <span class="pager-title" data-en="Language and Four-Brain Manual">語言規格與四腦區手冊</span>
+          </a>
+        </div>
+
+        <footer class="site-footer">
+          <span>A-Lang Ω v2.2.0 · MIT License</span>
+          <span>
+            <a href="llms.txt">llms.txt</a> ·
+            <a href="quickstart.md">quickstart.md</a> ·
+            <a href="manual.md">manual.md</a>
+          </span>
+        </footer>
+      </article>
+    </main>
+
+    <aside class="toc-aside" aria-label="本頁目錄">
+      <p class="toc-title" data-en="On this page">本頁目錄</p>
+      <ul class="toc-list">
+        <li><a href="#setup" data-en="1. Setup">1. 安裝與環境確認</a></li>
+        <li><a href="#hello-rule" data-en="2. First rule">2. 第一條精準規則</a></li>
+        <li><a href="#catch-contradiction" data-en="3. Catch contradiction">3. 讓 Z3 抓出邏輯矛盾</a></li>
+        <li><a href="#transform-pricing" data-en="4. Fixed-point pricing">4. 128-bit 定點計價</a></li>
+        <li><a href="#human-flow" data-en="5. Human approval flow">5. 不可自簽人類閘門</a></li>
+        <li><a href="#crystallize-build" data-en="6. Crystallize and build">6. 結晶記憶與多語言編譯</a></li>
+      </ul>
+      <div class="toc-meta-box">
+        <a href="quickstart.md" data-en="View raw Markdown (.md)">檢視純文字 Markdown（.md）</a>
+        <a href="llms.txt" data-en="Open llms.txt index">開啟 AI 索引（llms.txt）</a>
+      </div>
+    </aside>
+  </div>
+</body>
+</html>
