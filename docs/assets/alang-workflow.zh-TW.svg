@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 356" width="1080" height="356" role="img" aria-labelledby="wf-title wf-desc">
+  <title id="wf-title">從一份規格，到數學證明與零幻覺執行</title>
+  <desc id="wf-desc">程式碼尚未執行前，先由數學證明把關邊界；硬化後的規則不消耗任何推論 Token。</desc>
+  <defs>
+    <marker id="chev" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1.2 1.2 L 6.2 4 L 1.2 6.8" fill="none" stroke="#3D4F56" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1079" height="355" rx="6" fill="#FAF8F4" stroke="#E4DFD5" stroke-width="1"/>
+
+  <g font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" text-anchor="middle">
+    <text x="540" y="54" font-size="24" font-weight="700" fill="#16181D">從一份規格，到數學證明與零幻覺執行</text>
+
+    <text x="200" y="114" font-size="17" font-weight="700" fill="#16181D">業務規則與定點計價</text>
+    <text x="200" y="138" font-size="13.5" font-weight="400" fill="#4E5D63">明確數值邊界 · 128-bit 銀行家捨入</text>
+    <path d="M 200 150 V 172" fill="none" stroke="#3D4F56" stroke-width="1.5"/>
+    <text x="540" y="114" font-size="17" font-weight="700" fill="#16181D">跨對話結晶記憶</text>
+    <text x="540" y="138" font-size="13.5" font-weight="400" fill="#4E5D63">上鎖歷史紅線 · 防止壓縮後遺忘</text>
+    <path d="M 540 150 V 172" fill="none" stroke="#3D4F56" stroke-width="1.5"/>
+    <text x="880" y="114" font-size="17" font-weight="700" fill="#16181D">簽核流程與代理契約</text>
+    <text x="880" y="138" font-size="13.5" font-weight="400" fill="#4E5D63">人類專屬閘門 · 多代理防死鎖協定</text>
+    <path d="M 880 150 V 172" fill="none" stroke="#3D4F56" stroke-width="1.5"/>
+
+    <!-- 收斂導線 -->
+    <path d="M 200 172 H 880" fill="none" stroke="#3D4F56" stroke-width="1.5"/>
+    <path d="M 540 172 V 206" fill="none" stroke="#3D4F56" stroke-width="1.5" marker-end="url(#chev)"/>
+
+    <!-- 四階段主流程 -->
+    <text x="142" y="244" font-size="18.5" font-weight="700" fill="#16181D">撰寫規格</text>
+    <text x="142" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">單一 .alang 檔案</text>
+    <text x="404" y="244" font-size="18.5" font-weight="700" fill="#0B7285">Z3 編譯期證明</text>
+    <text x="404" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">毫秒內攔截矛盾與繞過</text>
+    <text x="672" y="244" font-size="18.5" font-weight="700" fill="#16181D">寫入記憶帳本</text>
+    <text x="672" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">Merkle 驗真 · 13 ms 喚醒</text>
+    <text x="938" y="244" font-size="18.5" font-weight="700" fill="#16181D">零依賴直出</text>
+    <text x="938" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">WASM · TS · Py · Go · VM</text>
+    <path d="M 226 238 H 304" fill="none" stroke="#3D4F56" stroke-width="1.5" marker-end="url(#chev)"/>
+    <path d="M 496 238 H 574" fill="none" stroke="#3D4F56" stroke-width="1.5" marker-end="url(#chev)"/>
+    <path d="M 764 238 H 842" fill="none" stroke="#3D4F56" stroke-width="1.5" marker-end="url(#chev)"/>
+
+    <!-- 底部細隔線與一句註解 -->
+    <line x1="48" y1="302" x2="1032" y2="302" stroke="#E4DFD5" stroke-width="1"/>
+    <text x="540" y="330" font-size="13.5" font-weight="400" fill="#5B696E">程式碼尚未執行前，先由數學證明把關邊界；硬化後的規則不消耗任何推論 Token。</text>
+  </g>
+</svg>

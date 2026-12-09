@@ -1,31 +1,29 @@
+<p align="center"><img src="docs/assets/alang-wordmark.svg" width="268" alt="A-Lang Ω"></p>
+
+<p align="center"><strong>Formally verified specifications, crystallized memory, and zero-trust contracts for AI agents</strong></p>
+
+<p align="center">
+  <a href="CHANGELOG.md"><img src="docs/assets/badges/version.svg" alt="version: v2.2.1"></a>
+  <a href="https://lin830326.github.io/alang/quickstart.html"><img src="docs/assets/badges/quickstart.svg" alt="guide: 10-min quickstart"></a>
+  <a href="go/"><img src="docs/assets/badges/engine.svg" alt="engine: Go 1.27 · 0 deps"></a>
+  <a href="go/internal/alang/mcp.go"><img src="docs/assets/badges/mcp.svg" alt="MCP: 13 built-in tools"></a>
+  <a href="go/internal/alang/"><img src="docs/assets/badges/targets.svg" alt="targets: WASM · TS · Py · Go"></a>
+  <a href="LICENSE"><img src="docs/assets/badges/license.svg" alt="license: MIT"></a>
+</p>
+
+<p align="center">
+  <a href="#measured-results">Measured results</a> ·
+  <a href="#four-brain-cognitive-architecture">Four-Brain memory</a> ·
+  <a href="#long-term-memory-and-ci-guardrails">Memory & CI</a> ·
+  <a href="#get-started-in-30-seconds">Quickstart</a> ·
+  <a href="#see-it-in-action">Example spec</a> ·
+  <a href="#formal-guarantees-at-a-glance">Guarantees</a> ·
+  <a href="site/llms.txt"><code>llms.txt</code></a>
+</p>
+
 <div align="center">
 
-<p>
-  <img src="docs/assets/alang-banner.svg" alt="A-Lang Omega Logo Banner" width="860"/>
-</p>
-
-<h1>A-Lang Ω (<code>alang</code>)</h1>
-
-<p><b>Mathematical guardrails, crystallized muscle memory, and zero-trust contracts for AI agents — verified by Z3 in milliseconds, compiled to WebAssembly, TypeScript, Python 3.12, and Go.</b></p>
-
-<p>
-  <a href="https://lin830326.github.io/alang/quickstart.html"><b>Quickstart &amp; Manual</b></a>
-  ·
-  <a href="site/llms.txt"><code>llms.txt</code></a>
-  ·
-  <a href="README.md">English</a>
-  ·
-  <a href="docs/translations/README.zh-TW.md">繁體中文</a>
-</p>
-
-<p>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.2.1%20(%CE%A9)-0b7285" alt="Version 2.2.1 (Omega)"/></a>
-  <a href="https://lin830326.github.io/alang/quickstart.html"><img src="https://img.shields.io/badge/Docs-Quickstart%20%26%20Manual-0b7285" alt="Quickstart and Manual"/></a>
-  <a href="go/"><img src="https://img.shields.io/badge/Go-1.27%20(0%20external%20deps)-00ADD8?logo=go&logoColor=white" alt="Go 1.27"/></a>
-  <a href="go/internal/alang/mcp.go"><img src="https://img.shields.io/badge/MCP-13%20Built--in%20Tools-1f2937" alt="MCP 13 Built-in Tools"/></a>
-  <a href="go/internal/alang/"><img src="https://img.shields.io/badge/Targets-WASM%20%C2%B7%20TS%20%C2%B7%20Py%203.12%20%C2%B7%20Go%20%C2%B7%20Skill-118d4f" alt="Targets"/></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"/></a>
-</p>
+**English** · [繁體中文](docs/translations/README.zh-TW.md)
 
 </div>
 
@@ -33,24 +31,49 @@
 
 AI agents are great at writing prose and exploring codebases, yet they still drift after `/compact`, make silent floating-point rounding mistakes, and occasionally skip a mandatory approval check.
 
-**A-Lang Ω** gives humans and agents one concise, bracketed specification language (`.alang`) that **Z3 proves before code runs**. Write your business rules, fixed-point pricing formulas, memory invariants, approval state machines, and multi-agent contracts once — verify them in milliseconds, freeze proven invariants into a Merkle-transparent ledger (`.alang-cas`), and emit zero-dependency code for any runtime.
-
-### Why teams & agents use A-Lang Ω
+**A-Lang Ω (`alang`)** gives humans and agents one concise specification language (`.alang`) that **Z3 proves before code runs**. Write business rules, 128-bit fixed-point pricing formulas, memory invariants, approval state machines, and multi-agent contracts once — verify them in milliseconds, freeze proven invariants into a Merkle-transparent ledger (`.alang-cas`), and emit zero-dependency code, WebAssembly, and HTTP/MCP glue stubs.
 
 - **Stop LLM drift & silent math bugs.** Every `int`, fixed-point `decimal` (`1..6` places with 128-bit banker's rounding `scale_mul`), and bounded `vec` carries explicit bounds. Z3 catches rule contradictions (`unsat_core`), dead checks, output overflows, vector out-of-bounds (`at`), and untrusted AI claims leaking into verified outputs (`E_EPISTEMIC_TAINT_VIOLATION`).
-- **Four-Brain Cognitive Memory (`alang-memory`).** Pairs human-readable Markdown (Neocortex) and code graphs (Hippocampus) with Z3 conflict braking (Prefrontal/ACC) and a Merkle-verified `.alang-cas` + `.wasm`/VM reflex ledger (Cerebellum). After `/compact` or a fresh session, `alang cas status` wakes up active invariants in `< 15 ms` with zero memory rot.
-- **Serverless Zero-Trust Agent Handoffs (`alang bus`).** Coordinate multi-agent negotiations (`protocol`) with Ed25519 role pinning, 128-byte signed `AL2A` envelopes, zero-Z3-trust algebraic Farkas proofs (`alang cert`), and a crash-safe local atomic bus — zero background daemons required.
+- **Four-Brain Cognitive Memory (`alang-memory`).** Pairs human-readable Markdown (Neocortex) and code graphs (Hippocampus) with Z3 conflict braking (Prefrontal/ACC) and a Merkle-verified `.alang-cas` + `.wasm`/VM reflex ledger (Cerebellum). After `/compact` or a fresh session, `alang cas status` wakes up active invariants in `13 ms` with zero memory rot.
+- **Serverless Zero-Trust Agent Handoffs (`alang bus`).** Coordinate multi-agent negotiations (`protocol`) with Ed25519 role pinning, 128-byte signed `AL2A` envelopes, secret-redacted symbolic residual solving (`partial-eval`), zero-Z3-trust Farkas proofs (`alang cert`), and a crash-safe local atomic bus — zero background daemons required.
 
 <p align="center">
-  <img src="docs/assets/alang-pipeline.svg" alt="How A-Lang Omega Works: Write Once, Prove in Z3, Emit and Crystallize" width="880"/>
+  <img src="docs/assets/alang-workflow.svg" width="100%" alt="From one specification to formal proof and zero-drift execution">
 </p>
 
 ---
 
+<a id="measured-results"></a>
+
+## Measured results
+
+We ran a dual-clone blind trial on a real booking backend (`booking-agent-trial`) alongside a 6-month `156 KB` documentation recall stress test and live multi-agent negotiation benchmarks in the same runtime environment:
+
+<p align="center">
+  <img src="docs/assets/alang-benchmark.svg" width="100%" alt="Real-project measurements: plain LLM workflow vs. A-Lang Ω">
+</p>
+
+| Benchmark scenario | Plain LLM / hand-coded baseline | With A-Lang Ω | Measured delta |
+| --- | --- | --- | --- |
+| **Multi-agent price negotiation** (per deal, secret floor) | `37.05 s` · `4,682 tokens` | **`0.57 s`** · **`0` deal tokens** | **`65×` faster**, zero secret leak |
+| **Cold-start memory recall** (156 KB 6-month corpus) | `156.0 KB` read · `36.20 s` | **`6.1 KB`** ledger · **`15.41 s`** (`0.14 ms` compiled) | **`25.6×` smaller context**, `13.2 ms` recall |
+| **Pricing precision & drift prevention** | `3.1%` float rounding drift · `0%` auto-blocked | **`0 / 100`** penny drift · **`100%`** CI blocked | Stops silent threshold loosening & bypasses |
+| **Build + live breakeven** (full lifecycle) | Faster upfront, linear token burn per deal | `+271 s` upfront spec, **breaks even at deal `8`** | Net **`770 s`** & `140k tokens` saved at 30 deals |
+
+**Honest adoption guide:**
+- **Use A-Lang Ω** for recurring multi-agent handoffs, shared pricing math across frontend WASM and backend services, multi-quarter repos surviving `/compact`, or approval rules where silent loosening is unacceptable (`--emit-http-stub` / `--emit-mcp-stub` in v2.2.1 further cuts upfront wiring time).
+- **Stick to plain code** for throwaway prototypes (`< 10` runs), pure UI/CSS work, or simple read-only CRUD.
+
+Full scripts, telemetry JSONs, and all 13 detailed charts live in [ALANG_MASTER_EVALUATION_REPORT.md](docs/benchmarks/ALANG_MASTER_EVALUATION_REPORT.md) and [BENCH_REPORT.md](BENCH_REPORT.md).
+
+---
+
+<a id="four-brain-cognitive-architecture"></a>
+
 ## Four-Brain Cognitive Architecture
 
 | Cognitive layer | Carrier in your repo | Responsibility | Recall / Execution |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **1. Neocortex** | `.md` (`docs/`, `SKILL.md`) | Narrative context, tone, architectural taste | Human & LLM reading |
 | **2. Hippocampus** | CodeGraph / `graphify` | File dependencies, call graphs, spatial topology | Graph query |
 | **3. Prefrontal + ACC** | A-Lang `Z3` / `evolve` / `flow` / `protocol` | Conflict detection (`unsat_core`), non-self-signable human gates | `alang check --z3 --strict` |
@@ -60,9 +83,50 @@ See [docs/COGNITIVE_MEMORY.md](docs/COGNITIVE_MEMORY.md), [specs/alang_cognitive
 
 ---
 
+<a id="long-term-memory-and-ci-guardrails"></a>
+
+## Why it matters for long-term memory & CI
+
+### 1. Long-term AI memory without `/compact` amnesia or silent rot
+
+Relying solely on `CLAUDE.md`, `GEMINI.md`, or sprawling Markdown notes works on day one, but multi-quarter repositories quickly bloat past `150+ KB`. After `/compact` summarization or a fresh session, numeric bounds get diluted and newer instructions quietly contradict older postmortems.
+
+A-Lang Ω separates settled invariants from prose and crystallizes them into verifiable state:
+
+- **`25.6×` smaller context & `13 ms` cold-start recall**: Proven numeric bounds, fixed-point formulas, and approval invariants live in `.alang-cas` (an RFC-6962 Merkle transparency ledger). After `/compact` or a new session, one call to `alang cas status --store .alang-cas` (or MCP `alang_cas{op:"status"}`) wakes up every active invariant in `13 ms` (shrinking a 6-month `156.0 KB` corpus to `6.1 KB` in our benchmark).
+- **Z3 anti-regression evolution (no silent threshold loosening)**: When rules evolve months later, `alang memory evolve` / `alang cas commit` compares old and new feasible regions in Z3. Strict tightening (`STRICT_TIGHTENING`) and equivalent refactors (`EQUIVALENT_NOOP`) pass automatically; any attempt by an agent or human to **loosen a locked historical bound** is rejected unless explicit `--human-authorized` sign-off is supplied.
+- **Zero-token `0.14 ms` muscle reflexes**: Once crystallized into `.wasm` or native emitted code, recurring pricing and boundary checks execute deterministically with `0` LLM tokens and `0` floating-point penny drift.
+
+### 2. Mathematical CI guardrails that catch what unit tests miss
+
+Traditional CI unit tests only probe the handful of sample cases someone remembered to write. When an AI coding agent tries to make tests green under pressure, it can quietly widen a discount cap, hand-edit generated business logic, or add a shortcut state transition that bypasses manager approval—and standard tests often stay green.
+
+Adding `alang` to GitHub Actions gives every Pull Request a **sub-second mathematical gate across the entire input domain**:
+
+- **Full-domain SMT proof (not just sample inputs)**: `alang check specs --z3 --strict` proves absence of rule contradictions (`unsat_core`), fixed-point overflows, vector out-of-bounds reads, and dead clauses across all possible inputs.
+- **Static bypass blocking & ledger integrity audit**: The product automaton rejects any execution path reaching a side effect without clearing `(gates (manager_sign human))` (`E_GATE_BYPASS`), while `alang cas status --store .alang-cas` verifies Merkle ledger integrity (`integrity_ok: true`).
+- **Single-source-of-truth enforcement (`git diff --exit-code`)**: CI regenerates code via `alang build ... --z3 --strict` and fails the PR immediately if anyone or any agent hand-edited generated files outside `.alang` (`100%` block rate in our blind drift & bypass trial).
+
+Drop-in GitHub Actions step (`.github/workflows/alang-guard.yml`):
+
+```yaml
+- name: Formal proof, memory audit & single-source-of-truth check
+  run: |
+    alang cas status --store .alang-cas
+    alang check specs --z3 --strict
+    alang build specs --out-dir src/specs_generated --target ts --z3 --strict
+    git diff --exit-code src/specs_generated
+```
+
+See [docs/INTEGRATION.md](docs/INTEGRATION.md) for cross-project integration patterns.
+
+---
+
+<a id="get-started-in-30-seconds"></a>
+
 ## Get started in 30 seconds
 
-> Prefer a guided walkthrough? Open the interactive **[10-minute A-Lang Quickstart](https://lin830326.github.io/alang/quickstart.html)** (or feed [`site/llms.txt`](site/llms.txt) directly to your AI coding assistant).
+Prefer a guided walkthrough? Open the interactive **[10-minute A-Lang Quickstart](https://lin830326.github.io/alang/quickstart.html)** (or feed [`site/llms.txt`](site/llms.txt) directly to your AI coding assistant).
 
 ### 1. One-command install (CLI + Dual Skills + Global 13-Tool MCP)
 
@@ -81,24 +145,25 @@ The installer builds the zero-dependency Go binary, syncs both `alang` and `alan
 ### 2. Core v2.2.1 workflow
 
 ```bash
-# Wake up crystallized memory ledger (< 15 ms, RFC-6962 verified)
+# Wake up crystallized memory ledger (13 ms, RFC-6962 verified)
 alang cas status --store .alang-cas
 
 # Formally verify a spec with Z3 (modular imports, vec quantifiers, fixed-point, flow, protocol)
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
-# Compile to WebAssembly (.wasm), TypeScript, Python 3.12, Go, or a Dual-Brain Agent Skill
+# Compile to WASM, TypeScript, Python 3.12, Go, or Skill — with optional HTTP & MCP glue stubs
 alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
-alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts
-alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict
-alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict
+alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
+alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts
+alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
 alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill --z3 --strict
 
 # Issue & verify zero-Z3-trust Proof Certificates (Ed25519 + algebraic Farkas dual proofs + VM replay)
 alang cert issue  examples/omega_v2_fleet.alang --out fleet.cert.json
 alang cert verify examples/omega_v2_fleet.alang --cert fleet.cert.json
 
-# Run zero-LLM native register VM or emit a deterministic Markdown acceptance doc + Mermaid diagram
+# Secret-redacted symbolic residual partial-eval (v2.2.1 default) & zero-LLM native VM execution
+alang a2a partial-eval examples/omega_supply_chain.alang --unit seller_quote --known '{"secret_cost":6900}'
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 
@@ -116,6 +181,8 @@ alang serve --addr 127.0.0.1:8080 --store .alang-cas
 ```
 
 ---
+
+<a id="see-it-in-action"></a>
 
 ## See it in action
 
@@ -163,17 +230,19 @@ Explore full flagship specifications in:
 
 ---
 
+<a id="formal-guarantees-at-a-glance"></a>
+
 ## Formal guarantees at a glance
 
 | Pillar | Guarantee enforced by A-Lang Ω v2.2.1 |
-|---|---|
+| --- | --- |
 | **Modular DAG & Bounded Vectors** | Acyclic `(import "path" (sha256 "..."))`, Z3 finite-unrolled `forall_vec` / `exists_vec` / `vec_map_sum`, and static `at` bounds safety (`index_in_bounds`). |
 | **128-bit Fixed-Point & WASM** | Bit-exact `scale_mul` (`round_floor` / `round_ceil` / `round_half_even`), Z3-proven `(ensures ...)` postconditions, and zero-dependency W3C WebAssembly MVP emitter (`--target wasm`). |
 | **Epistemic Security Lattice** | 5-level taint lattice (`axiom < verified < grounded < claim < untrusted`), Jøsang `opinion` simplex checks, anti-echo-chamber `consensus`, and Z3-proven promotion gates. |
-| **Crystallized Memory & CAS Log** | 4-state Z3 evolution (`STRICT_TIGHTENING`, `EQUIVALENT_NOOP`, `CONTROLLED_RELAXATION`, `SELF_UNSAT`), RFC-6962 Merkle transparency log, and `< 15 ms` recall (`alang cas status`). |
+| **Crystallized Memory & CAS Log** | 4-state Z3 evolution (`STRICT_TIGHTENING`, `EQUIVALENT_NOOP`, `CONTROLLED_RELAXATION`, `SELF_UNSAT`), RFC-6962 Merkle transparency log, and `13 ms` recall (`alang cas status`). |
 | **Zero-Z3-Trust Proof Certificates** | Phase-I Simplex Farkas dual multipliers ($\lambda \ge 0, \lambda^T A = 0, \lambda^T b < 0$) + Ed25519 signature + VM witness replay (`alang cert`), verifiable purely with `math/big`. |
-| **Principal-Bound Flow & A2A Bus** | Bit-vector product automaton `flow` (`E_GATE_BYPASS`), MPST causal realizability (`protocol`), Ed25519 role pinning, 128-byte `AL2A` signed envelopes, and serverless local atomic bus (`alang bus`). |
-| **Constrained Decoding, LSP & MCP** | `alang grammar` (GBNF / Lark / JSON Schema), Type-Stack Prefix Automaton (`alang complete`), JSON-RPC 2.0 `alang lsp`, and **13 built-in MCP tools** (`alang mcp`). |
+| **Principal-Bound Flow & A2A Bus** | Bit-vector product automaton `flow` (`E_GATE_BYPASS`), MPST causal realizability (`protocol`), Ed25519 role pinning, default-redacted symbolic residuals, and serverless local atomic bus (`alang bus`). |
+| **Glue Stubs, LSP & MCP** | `--emit-http-stub` / `--emit-mcp-stub` (TS / Python / Go), `alang grammar` (GBNF / Lark / JSON Schema), prefix automaton (`alang complete`), JSON-RPC 2.0 `alang lsp`, and **13 built-in MCP tools**. |
 
 ---
 
@@ -181,16 +250,16 @@ Explore full flagship specifications in:
 
 ```text
 alang/
-├── go/                        Pure Go 1.27 compiler, flat-register VM, Z3 pool, WASM/Farkas/CAS/Bus/LSP & 13-tool MCP
+├── go/                        Pure Go 1.27 compiler, flat-register VM, Z3 pool, WASM/Stub/Farkas/CAS/Bus/LSP & 13-tool MCP
 │   ├── cmd/alang/             CLI (check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
-│   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/WASM/Skill), Farkas, CAS & Bus
+│   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
 ├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.2.1 commands
-├── site/                      Mojo-style Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)
+├── site/                      Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)
 ├── specs/                     Dogfooded Four-Brain cognitive spec (alang_cognitive_architecture.alang)
 ├── .alang-cas/                Live RFC-6962 Merkle-verified crystallized memory ledger (alang_core_memory Epoch 3)
 ├── skills/                    Cross-agent skills: skills/alang/SKILL.md & skills/alang-memory/SKILL.md
 ├── scripts/                   One-command installers + global MCP/Skill sync (install.ps1, install.sh)
-├── docs/                      COGNITIVE_MEMORY.md, A2A_LIVE_TRIAL.md, INTEGRATION.md, translations/README.zh-TW.md
+├── docs/                      COGNITIVE_MEMORY.md, A2A_LIVE_TRIAL.md, INTEGRATION.md, benchmarks/, assets/, translations/
 ├── examples/                  omega_v2_fleet.alang, omega_supply_chain.alang, a2a_live_arena.alang, quote_dual_approval.alang
 ├── tests/                     Node unit, Z3 & TS/Python parity test suite
 ├── AI_GUIDE.md                One-page A-Lang Ω v2.2.1 reference manual for AI coding agents
@@ -211,7 +280,7 @@ alang/
 
 - **Docs & Quickstart**: [A-Lang Quickstart & Manual](https://lin830326.github.io/alang/quickstart.html) · [Language Manual](https://lin830326.github.io/alang/manual.html) · [`llms.txt`](site/llms.txt)
 - **Guides**: [AI_GUIDE.md](AI_GUIDE.md) · [docs/COGNITIVE_MEMORY.md](docs/COGNITIVE_MEMORY.md) · [docs/A2A_LIVE_TRIAL.md](docs/A2A_LIVE_TRIAL.md) · [docs/INTEGRATION.md](docs/INTEGRATION.md)
-- **Changelog & Benchmarks**: [CHANGELOG.md](CHANGELOG.md) · [BENCH_REPORT.md](BENCH_REPORT.md) · [ALANG_MASTER_EVALUATION_REPORT.md](docs/benchmarks/ALANG_MASTER_EVALUATION_REPORT.md)
+- **Changelog & Benchmarks**: [CHANGELOG.md](CHANGELOG.md) · [ALANG_MASTER_EVALUATION_REPORT.md](docs/benchmarks/ALANG_MASTER_EVALUATION_REPORT.md) · [BENCH_REPORT.md](BENCH_REPORT.md)
 - **Languages**: [English](README.md) · [繁體中文](docs/translations/README.zh-TW.md)
 
 ## License

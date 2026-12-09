@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="82" height="20" viewBox="0 0 82 20" role="img" aria-label="授權: MIT">
+  <title>授權: MIT</title>
+  <clipPath id="r"><rect width="82" height="20" rx="3" fill="#fff"/></clipPath>
+  <g clip-path="url(#r)" shape-rendering="crispEdges">
+    <rect width="41" height="20" fill="#4b5158"/>
+    <rect x="41" width="41" height="20" fill="#3b4248"/>
+  </g>
+  <g fill="#ffffff" text-anchor="middle" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="11" font-weight="500">
+    <text x="20.5" y="14">授權</text>
+    <text x="61.5" y="14">MIT</text>
+  </g>
+</svg>
