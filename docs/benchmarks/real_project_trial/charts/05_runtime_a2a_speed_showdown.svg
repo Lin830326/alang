@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（跨運具票務 3 筆聯票議價）">
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="55%" stop-color="#134E4A"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <style>
+      .s { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .m { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdr)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdr)"/>
+  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（跨運具票務 3 筆聯票議價）</text>
+  <text x="32" y="62" class="s" font-size="13" fill="#CCFBF1">100% 真實 LLM 對決：雙 LLM 多輪自然語言對話（35.23s）vs LLM+殘差求解（7.86s）vs 純 A-Lang Bus（0.54s）</text>
+  <rect x="944" y="22" width="224" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
+  <text x="1056" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#99F6E4">AL2A Bus 65x Faster</text>
+  
+    <!-- 左卡 -->
+    <rect x="28" y="102" width="614" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">A. 3 筆跨運具票務連假包車議價真實秒數（實機 LLM 計時）</text>
+    <line x1="48" y1="142" x2="622" y2="142" stroke="#E2E8F0"/>
+
+    <rect x="78" y="150" width="12" height="12" rx="2" fill="#E11D48"/>
+    <text x="95" y="160" class="s" font-size="11" fill="#E11D48">無 A-Lang 雙 LLM 對話</text>
+    <rect x="252" y="150" width="12" height="12" rx="2" fill="#4338CA"/>
+    <text x="269" y="160" class="s" font-size="11" fill="#4338CA">LLM + a2a solve</text>
+    <rect x="404" y="150" width="12" height="12" rx="2" fill="#059669"/>
+    <text x="421" y="160" class="s" font-size="11" font-weight="700" fill="#059669">純 A-Lang Bus (0 Token)</text>
+
+    
+      <line x1="78" y1="468" x2="618" y2="468" stroke="#E2E8F0" stroke-dasharray="none"/>
+      <text x="70" y="472" text-anchor="end" class="m" font-size="11" fill="#64748B">0s</text>
+    
+      <line x1="78" y1="395.5" x2="618" y2="395.5" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="70" y="399.5" text-anchor="end" class="m" font-size="11" fill="#64748B">11s</text>
+    
+      <line x1="78" y1="323" x2="618" y2="323" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="70" y="327" text-anchor="end" class="m" font-size="11" fill="#64748B">22s</text>
+    
+      <line x1="78" y1="250.5" x2="618" y2="250.5" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="70" y="254.5" text-anchor="end" class="m" font-size="11" fill="#64748B">33s</text>
+    
+      <line x1="78" y1="178" x2="618" y2="178" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="70" y="182" text-anchor="end" class="m" font-size="11" fill="#64748B">44s</text>
+    
+    
+      <rect x="108" y="211" width="38" height="257" rx="4" fill="#E11D48"/>
+      <text x="127" y="205" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#E11D48">39.0s</text>
+
+      <rect x="149" y="410" width="38" height="58" rx="4" fill="#4338CA"/>
+      <text x="168" y="404" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#4338CA">8.8s</text>
+
+      <rect x="191" y="462" width="38" height="6" rx="3" fill="#059669"/>
+      <text x="210" y="456" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#059669">0.54s</text>
+
+      <text x="168" y="488" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">D1 跨年太魯閣 4人電動休旅</text>
+      <text x="168" y="504" text-anchor="middle" class="m" font-size="10" fill="#64748B">NL 6回合 vs Bus 5步(0 Token)</text>
+    
+      <rect x="288" y="237" width="38" height="231" rx="4" fill="#E11D48"/>
+      <text x="307" y="231" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#E11D48">35.0s</text>
+
+      <rect x="329" y="422" width="38" height="46" rx="4" fill="#4338CA"/>
+      <text x="348" y="416" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#4338CA">7.0s</text>
+
+      <rect x="371" y="462" width="38" height="6" rx="3" fill="#059669"/>
+      <text x="390" y="456" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#059669">0.54s</text>
+
+      <text x="348" y="488" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">D2 春節七星潭 8人電輔單車</text>
+      <text x="348" y="504" text-anchor="middle" class="m" font-size="10" fill="#64748B">NL 6回合 vs Bus 5步(0 Token)</text>
+    
+      <rect x="468" y="259" width="38" height="209" rx="4" fill="#E11D48"/>
+      <text x="487" y="253" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#E11D48">31.6s</text>
+
+      <rect x="509" y="417" width="38" height="51" rx="4" fill="#4338CA"/>
+      <text x="528" y="411" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#4338CA">7.8s</text>
+
+      <rect x="551" y="462" width="38" height="6" rx="3" fill="#059669"/>
+      <text x="570" y="456" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#059669">0.55s</text>
+
+      <text x="528" y="488" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">D3 縱谷花季 2人早鳥轎車</text>
+      <text x="528" y="504" text-anchor="middle" class="m" font-size="10" fill="#64748B">NL 6回合 vs Bus 5步(0 Token)</text>
+    
+
+    <rect x="48" y="532" width="574" height="88" rx="8" fill="#ECFEFF" stroke="#99F6E4"/>
+    <text x="64" y="556" class="s" font-size="12.5" font-weight="700" fill="#0B7285">實測對決重點：為什麼 A-Lang 溝通快 65 倍？</text>
+    <text x="64" y="577" class="s" font-size="11.5" fill="#0F172A">兩個 LLM 講自然語言互相客套 6 回合，平均每筆花 35.233s、燒 ~4,682 Tokens；</text>
+    <text x="64" y="598" class="s" font-size="11.5" fill="#0F172A">A-Lang 直接傳符號殘差 + Farkas 證明 + a2a solve，0.54s 成交且 0 Token、0 底價外洩。</text>
+
+    <!-- 右卡：三模式總指標儀表板 -->
+    <rect x="660" y="102" width="512" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="682" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">B. 三種跨 Agent 溝通架構全指標實測比較</text>
+    <line x1="682" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
+
+    <rect x="682" y="158" width="468" height="134" rx="8" fill="#FFF1F2" stroke="#FECDD3"/>
+    <text x="698" y="182" class="s" font-size="13.5" font-weight="700" fill="#E11D48">1. 無 A-Lang（雙 LLM 自然語言多輪對話）</text>
+    <text x="698" y="210" class="m" font-size="22" font-weight="700" fill="#0F172A">35.233 s / 筆  (3 筆共 105.7 s)</text>
+    <text x="698" y="236" class="m" font-size="11.5" fill="#475569">• 平均線框：16,855 B · 消耗 ~4,682 LLM Tokens</text>
+    <text x="698" y="258" class="m" font-size="11.5" fill="#475569">• 無 Ed25519 簽章、無 Farkas 證明、無 Merkle 存證</text>
+    <text x="698" y="278" class="s" font-size="11" fill="#E11D48">• 單筆靠 6 輪自然語言互相「客套試探」耗盡 35 秒</text>
+
+    <rect x="682" y="308" width="468" height="122" rx="8" fill="#EEF2FF" stroke="#C7D2FE"/>
+    <text x="698" y="332" class="s" font-size="13.5" font-weight="700" fill="#4338CA">2. Hybrid（單輪 LLM 接收符號殘差 + a2a solve）</text>
+    <text x="698" y="360" class="m" font-size="22" font-weight="700" fill="#0F172A">7.857 s / 筆  (實測快 4.48x)</text>
+    <text x="698" y="386" class="m" font-size="11.5" fill="#475569">• 3 筆共 23.572 s · 3/3 帕雷托最優（0 元溢價）</text>
+    <text x="698" y="408" class="s" font-size="11" fill="#4338CA">• 即使保留 LLM 調度，單步求解仍省去 77.7% 協商時間</text>
+
+    <rect x="682" y="446" width="468" height="174" rx="8" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.5"/>
+    <text x="698" y="472" class="s" font-size="13.5" font-weight="700" fill="#059669">3. 純 A-Lang System-1（免 Server AL2A Bus + Z3 Solve）</text>
+    <text x="698" y="504" class="m" font-size="24" font-weight="700" fill="#0F172A">0.5422 s / 筆  (實測快 65x)</text>
+    <text x="698" y="532" class="m" font-size="11.5" fill="#0F172A">• 3 筆共 1.6266 s · 消耗 0 LLM Tokens（省 100%）</text>
+    <text x="698" y="554" class="m" font-size="11.5" fill="#0F172A">• 平均線框：3,384 B（精簡 5.0x）· 0 底價外洩</text>
+    <text x="698" y="576" class="m" font-size="11.5" fill="#059669">• 3/3 帕雷托最優 + Ed25519 + Farkas + RFC-6962 存證</text>
+    <text x="698" y="600" class="m" font-size="10" fill="#64748B">D1 Root: 02e800486f8068b8a4d3b7867c215b810228dca016...</text>
+  
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">booking-agent-trial Runtime Speed Showdown · 100% Live Measured Timings (Zero Mock)</text>
+  <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/runtime_speed_telemetry.json</text>
+</svg>

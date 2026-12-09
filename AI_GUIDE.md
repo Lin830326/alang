@@ -1,4 +1,4 @@
-# A-Lang Ω 語法手冊（v2.2.0 — 給 AI 讀的）
+# A-Lang Ω 語法手冊（v2.2.1 — 給 AI 讀的）
 
 > 一頁讀完。你寫的是 **可證明規格**，不是自由度過高的程式碼。`alang` 在毫秒內完成靜態型別、DAG 模組匯入、有界向量越界、認知安全格、Z3 SMT、乘積自動機與 MPST 協定證明，通過後可直接由零 LLM 暫存器位元組碼 VM 執行（`alang run`）、編譯為零依賴 TypeScript、Python 3.12、Go、純數值 WebAssembly（`--target wasm`）與 Dual-Brain Agent Skill（`--target skill`），並簽發零 Z3 信任之 Farkas 證明憑證（`alang cert`）與寫入 RFC-6962 透明稽核 CAS 儲存庫（`alang cas`）。
 > 失敗時會回傳 JSON 診斷（錯誤碼 / 位置 / 反例 / `unsat_core` / 修法），**照 `fix_hint` 修改後重跑，直到 `ok: true`**。
@@ -130,11 +130,11 @@
 # 1. 驗證（支援 .alang / .alir / .albc 與跨檔 import）
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
-# 2. 編譯：TS / Python 3.12 / Go / WebAssembly (.wasm) / Dual-Brain Skill / ALIR / ALBC
+# 2. 編譯：TS / Python 3.12 / Go / WebAssembly (.wasm) / Dual-Brain Skill / ALIR / ALBC（可一鍵產出 HTTP 與 MCP 膠水層 Stub）
 alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
-alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts
-alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict
-alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict
+alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts --emit-mcp-stub-dir dist/ts
+alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
+alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
 alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill --z3 --strict
 
 # 3. 零 Z3 信任證明憑證（含 Farkas 引理對偶證明與 Ed25519 簽章）
@@ -162,9 +162,10 @@ alang lsp
 alang ir      examples/omega_v2_fleet.alang --to alir --stats
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang memory  evolve|merge|query|synthesize ...
-alang a2a     partial-eval|solve|keygen|sign-token ...
+alang a2a     partial-eval <file> --known <json> [--redact-known | --keep-known]   # 預設自動淨空 known 私密輸入，防止底價外洩
+alang a2a     solve|keygen|sign-token ...
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 ```
 
-**`alang mcp`（stdio JSON-RPC 2.0，v2.2.0）暴露全部 13 支工具**：
+**`alang mcp`（stdio JSON-RPC 2.0，v2.2.1）暴露全部 13 支工具**：
 `alang_guide`、`alang_check`、`alang_build`、`alang_explain`、`alang_ir`、`alang_run`、`alang_memory`、`alang_a2a`、`alang_grammar`、`alang_complete`、`alang_cert`、`alang_cas`（含 `status` 喚醒摘要）、`alang_bus`（支援免 `server` 本地 `store_dir` 模式）。

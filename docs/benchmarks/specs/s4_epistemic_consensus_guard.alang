@@ -1,0 +1,33 @@
+(module "s4_epistemic_consensus_guard")
+
+(skill "s4-epistemic-consensus-guard"
+  (when "當多模型 AI 估價或視覺瑕疵偵測需要五階認知安全格防污點外洩、Jøsang 主觀邏輯反回音室共識與 Z3 證明晉升閘門時觸發"))
+
+(type Money (decimal 0.00 10000000.00 2))
+
+(transform fuse_independent_opinions
+  (inputs
+    (op_vision opinion)
+    (op_lidar opinion))
+  (outputs
+    (fused opinion))
+  (emit fused (consensus op_vision op_lidar)))
+
+(transform promote_ai_valuation
+  (inputs
+    (ai_raw_quote Money (epistemic claim))
+    (quorum_op opinion)
+    (sensor_checksum_ok bool))
+  (outputs
+    (grounded_quote Money)
+    (verified_cap Money (epistemic verified)))
+  (require (>= ai_raw_quote 50.00) "quote_below_min")
+  (require (<= ai_raw_quote 500000.00) "quote_above_cap")
+  (require (and (>= (belief quorum_op) 850000) (<= (uncertainty quorum_op) 100000)) "quorum_threshold_not_met")
+  (require (= sensor_checksum_ok true) "sensor_checksum_failed")
+  (emit grounded_quote (promote_quorum ai_raw_quote quorum_op 850000 100000))
+  (emit verified_cap
+    (promote_verified
+      (scale_mul (promote_quorum ai_raw_quote quorum_op 850000 100000) 9500 10000 round_half_even)
+      (= sensor_checksum_ok true)))
+  (ensures (<= verified_cap grounded_quote) "verified_cap_le_grounded"))

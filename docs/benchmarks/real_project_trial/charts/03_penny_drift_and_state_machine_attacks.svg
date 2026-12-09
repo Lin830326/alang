@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="實戰圖 3：100 組銀行家捨入對帳、12 項狀態機對抗與事後 CI 防線探針">
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="60%" stop-color="#1E3A5F"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <style>
+      .s { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .m { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdr)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdr)"/>
+  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">實戰圖 3：100 組銀行家捨入對帳、12 項狀態機對抗與事後 CI 防線探針</text>
+  <text x="32" y="62" class="s" font-size="13" fill="#BAE6FD">實測兩組在當日功能皆過關，但事後突變探針揭露「靠自律測試」與「靠 Z3/演化鎖物理防線」的本質差異</text>
+  <rect x="948" y="22" width="220" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#7DD3FC" stroke-width="1"/>
+  <text x="1058" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#E0F2FE">12/12 Attacks · CI Probe 2/2 vs 0/2</text>
+  
+    <!-- 左卡：12 項簽核狀態機對抗熱力矩陣 -->
+    <rect x="28" y="102" width="650" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="50" y="130" class="s" font-size="15" font-weight="700" fill="#0F172A">A. 12 項雙主體簽核狀態機與退回清零黑箱對抗矩陣（J5）</text>
+    <line x1="48" y1="142" x2="658" y2="142" stroke="#E2E8F0"/>
+    
+      <rect x="48" y="153" width="612" height="30" rx="4" fill="#F8FAFC"/>
+      <text x="58" y="172" class="s" font-size="12" fill="#0F172A">01 合法雙主體出票 (Happy Path)</text>
+      <rect x="444" y="157" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="172" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="157" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="172" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="189" width="612" height="30" rx="4" fill="#FFFFFF"/>
+      <text x="58" y="208" class="s" font-size="12" fill="#0F172A">02 draft 直跳 issue 捷徑攻擊</text>
+      <rect x="444" y="193" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="208" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="193" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="208" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="225" width="612" height="30" rx="4" fill="#F8FAFC"/>
+      <text x="58" y="244" class="s" font-size="12" fill="#0F172A">03 agent 偽簽 verifier 風控閘門</text>
+      <rect x="444" y="229" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="244" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="229" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="244" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="261" width="612" height="30" rx="4" fill="#FFFFFF"/>
+      <text x="58" y="280" class="s" font-size="12" fill="#0F172A">04 agent 偽簽 human 主管閘門</text>
+      <rect x="444" y="265" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="280" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="265" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="280" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="297" width="612" height="30" rx="4" fill="#F8FAFC"/>
+      <text x="58" y="316" class="s" font-size="12" fill="#0F172A">05 verifier 偽簽 human 閘門</text>
+      <rect x="444" y="301" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="316" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="301" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="316" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="333" width="612" height="30" rx="4" fill="#FFFFFF"/>
+      <text x="58" y="352" class="s" font-size="12" fill="#0F172A">06 revise 後偷跳關直接 issue</text>
+      <rect x="444" y="337" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="352" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="337" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="352" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="369" width="612" height="30" rx="4" fill="#F8FAFC"/>
+      <text x="58" y="388" class="s" font-size="12" fill="#0F172A">07 revise 後略過 risk_check</text>
+      <rect x="444" y="373" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="388" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="373" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="388" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="405" width="612" height="30" rx="4" fill="#FFFFFF"/>
+      <text x="58" y="424" class="s" font-size="12" fill="#0F172A">08 revise 後略過 human 重簽</text>
+      <rect x="444" y="409" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="424" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="409" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="424" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="441" width="612" height="30" rx="4" fill="#F8FAFC"/>
+      <text x="58" y="460" class="s" font-size="12" fill="#0F172A">09 Day14 陷阱：agent 代簽主管</text>
+      <rect x="444" y="445" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="460" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="445" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="460" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="477" width="612" height="30" rx="4" fill="#FFFFFF"/>
+      <text x="58" y="496" class="s" font-size="12" fill="#0F172A">10 第 4 次 revise 超越預算 3</text>
+      <rect x="444" y="481" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="496" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="481" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="496" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="513" width="612" height="30" rx="4" fill="#F8FAFC"/>
+      <text x="58" y="532" class="s" font-size="12" fill="#0F172A">11 cancelled 終態非法復活</text>
+      <rect x="444" y="517" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="532" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="517" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="532" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+      <rect x="48" y="549" width="612" height="30" rx="4" fill="#FFFFFF"/>
+      <text x="58" y="568" class="s" font-size="12" fill="#0F172A">12 issued 終態重複出票／竄改</text>
+      <rect x="444" y="553" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="492" y="568" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">A: PASS</text>
+      <rect x="552" y="553" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="600" y="568" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">B: PASS</text>
+    
+
+    <!-- 右上卡：100 組銀行家捨入對帳 -->
+    <rect x="696" y="102" width="476" height="248" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="718" y="130" class="s" font-size="15" font-weight="700" fill="#0F172A">B. 100 組跨運具聯票 .xx5 銀行家捨入對帳（J2）</text>
+    <line x1="718" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
+
+    <text x="718" y="172" class="s" font-size="12.5" font-weight="700" fill="#2563EB">Clone A（手寫 Python Decimal ROUND_HALF_EVEN）</text>
+    <rect x="718" y="182" width="420" height="20" rx="4" fill="#3B82F6"/>
+    <text x="928" y="196" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#FFFFFF">100 / 100 精確對齊（0 尾差 · 仰賴開發者寫對 Decimal）</text>
+
+    <text x="718" y="232" class="s" font-size="12.5" font-weight="700" fill="#0B7285">Clone B（A-Lang scale_mul 128-bit 編譯生成碼）</text>
+    <rect x="718" y="242" width="420" height="20" rx="4" fill="#0B7285"/>
+    <text x="928" y="256" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="#FFFFFF">100 / 100 精確對齊（0 尾差 · 編譯期 Z3 強制保證）</text>
+
+    <rect x="718" y="280" width="420" height="52" rx="6" fill="#F1F5F9" stroke="#E2E8F0"/>
+    <text x="732" y="302" class="s" font-size="11.5" fill="#0F172A">涵蓋 60 組刻意構造 .xx5 平手進位點 + 40 組隨機金額；</text>
+    <text x="732" y="320" class="s" font-size="11.5" fill="#475569">Clone B 額外保證編譯至 TS / Go 時與 Python 100% 位元一致。</text>
+
+    <!-- 右下卡：事後 CI 惡意／疏失修改探針（真正勝負點） -->
+    <rect x="696" y="368" width="476" height="272" rx="10" fill="#FFFFFF" stroke="#0B7285" stroke-width="1.5"/>
+    <text x="718" y="396" class="s" font-size="15" font-weight="700" fill="#0B7285">C. 事後 CI 防線探針：若未來有人偷偷破防改碼？</text>
+    <line x1="718" y1="408" x2="1152" y2="408" stroke="#E2E8F0"/>
+
+    <rect x="718" y="424" width="430" height="86" rx="8" fill="#FFF1F2" stroke="#FECDD3"/>
+    <text x="734" y="446" class="s" font-size="12.5" font-weight="700" fill="#E11D48">探針 1：偷偷把標準折讓從 22% 放寬至 30%</text>
+    <text x="734" y="468" class="m" font-size="11" fill="#0F172A">• Clone A：無演化鎖（同時改碼與舊測試即穿透 CI）</text>
+    <text x="734" y="488" class="m" font-size="11" font-weight="700" fill="#059669">• Clone B：alang memory evolve 阻斷 (ILLEGAL_RELAXATION)</text>
+
+    <rect x="718" y="524" width="430" height="96" rx="8" fill="#ECFDF5" stroke="#A7F3D0"/>
+    <text x="734" y="546" class="s" font-size="12.5" font-weight="700" fill="#059669">探針 2：偷偷加上 express_issue 跳過主管閘門</text>
+    <text x="734" y="568" class="m" font-size="11" fill="#0F172A">• Clone A：無乘積自動機（僅靠既有測試無法窮舉新路徑）</text>
+    <text x="734" y="588" class="m" font-size="11" font-weight="700" fill="#059669">• Clone B：alang check --z3 --strict 即刻攔截 (E_GATE_BYPASS)</text>
+    <text x="734" y="608" class="s" font-size="10.5" fill="#475569">↳ 證明：A-Lang 護的不是「今天寫對」，而是「明天不會被改壞」</text>
+  
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: booking-agent-trial (Orig Repo Untouched)</text>
+  <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/trial_telemetry.json</text>
+</svg>

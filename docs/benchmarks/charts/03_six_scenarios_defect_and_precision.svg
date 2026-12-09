@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 740" width="1200" height="740" role="img" aria-label="圖 3：六大應用情境（S1–S6）對抗攔截率與跨五端 128-bit 定點位元一致實測">
+  <defs>
+    <linearGradient id="hdrGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="65%" stop-color="#134E4A"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <linearGradient id="tealBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0B7285"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="coralBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#BE123C"/>
+      <stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <linearGradient id="indigoBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3730A3"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0B7285"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/>
+    </marker>
+    <style>
+      .t-sans { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .t-mono { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="740" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdrGrad)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdrGrad)"/>
+  <text x="32" y="36" class="t-sans" font-size="21" font-weight="700" fill="#FFFFFF">圖 3：六大應用情境（S1–S6）對抗攔截率與跨五端 128-bit 定點位元一致實測</text>
+  <text x="32" y="62" class="t-sans" font-size="13" fill="#CCFBF1">實測覆蓋 A2A 匯流排、認知記憶、工程定點計價、反回音室認知格、主體簽核自動機與有界向量／受約束解碼</text>
+  <rect x="954" y="22" width="214" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
+  <text x="1061" y="45" text-anchor="middle" class="t-mono" font-size="12" font-weight="700" fill="#99F6E4">21/21 Blocked · 0 Penny Drift</text>
+  
+    <!-- 上半卡片 -->
+    <rect x="28" y="102" width="1144" height="322" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="52" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="#0F172A">A. 六大高價值生產情境（S1–S6）共 21 項致命地雷／混沌對抗攔截率矩陣</text>
+    <line x1="48" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
+    
+      <text x="52" y="173" class="t-mono" font-size="12" font-weight="700" fill="#0B7285">S1</text>
+      <text x="84" y="173" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">跨 Agent 零信任協商匯流排</text>
+
+      <rect x="330" y="158" width="460" height="12" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="158" width="460" height="12" rx="3" fill="url(#tealBar)"/>
+      <text x="798" y="168" class="t-mono" font-size="10.5" font-weight="700" fill="#0B7285">100% (Z3 47.42ms)</text>
+
+      <rect x="330" y="173" width="460" height="11" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="173" width="92" height="11" rx="3" fill="url(#coralBar)"/>
+      <text x="430" y="182" class="t-mono" font-size="10.5" fill="#E11D48">Baseline: 20%</text>
+
+      <rect x="980" y="160" width="164" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="1062" y="176" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="#059669">5/5 對抗全攔截</text>
+    
+      <text x="52" y="215" class="t-mono" font-size="12" font-weight="700" fill="#0B7285">S2</text>
+      <text x="84" y="215" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">四腦區抗腐敗結晶記憶帳本</text>
+
+      <rect x="330" y="200" width="460" height="12" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="200" width="460" height="12" rx="3" fill="url(#tealBar)"/>
+      <text x="798" y="210" class="t-mono" font-size="10.5" font-weight="700" fill="#0B7285">100% (Z3 55.44ms)</text>
+
+      <rect x="330" y="215" width="460" height="11" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="215" width="4" height="11" rx="3" fill="url(#coralBar)"/>
+      <text x="342" y="224" class="t-mono" font-size="10.5" fill="#E11D48">Baseline: 0%</text>
+
+      <rect x="980" y="202" width="164" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="1062" y="218" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="#059669">3/3 對抗全攔截</text>
+    
+      <text x="52" y="257" class="t-mono" font-size="12" font-weight="700" fill="#0B7285">S3</text>
+      <text x="84" y="257" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">128-bit 定點計價與五端對齊</text>
+
+      <rect x="330" y="242" width="460" height="12" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="242" width="460" height="12" rx="3" fill="url(#tealBar)"/>
+      <text x="798" y="252" class="t-mono" font-size="10.5" font-weight="700" fill="#0B7285">100% (Z3 25.18ms)</text>
+
+      <rect x="330" y="257" width="460" height="11" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="257" width="446" height="11" rx="3" fill="url(#coralBar)"/>
+      <text x="784" y="266" class="t-mono" font-size="10.5" fill="#E11D48">Baseline: 96.9%</text>
+
+      <rect x="980" y="244" width="164" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="1062" y="260" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="#059669">3/3 對抗全攔截</text>
+    
+      <text x="52" y="299" class="t-mono" font-size="12" font-weight="700" fill="#0B7285">S4</text>
+      <text x="84" y="299" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">多模型認知安全格與防回音室</text>
+
+      <rect x="330" y="284" width="460" height="12" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="284" width="460" height="12" rx="3" fill="url(#tealBar)"/>
+      <text x="798" y="294" class="t-mono" font-size="10.5" font-weight="700" fill="#0B7285">100% (Z3 35.73ms)</text>
+
+      <rect x="330" y="299" width="460" height="11" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="299" width="4" height="11" rx="3" fill="url(#coralBar)"/>
+      <text x="342" y="308" class="t-mono" font-size="10.5" fill="#E11D48">Baseline: 0%</text>
+
+      <rect x="980" y="286" width="164" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="1062" y="302" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="#059669">3/3 對抗全攔截</text>
+    
+      <text x="52" y="341" class="t-mono" font-size="12" font-weight="700" fill="#0B7285">S5</text>
+      <text x="84" y="341" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">主體綁定乘積自動機簽核閘門</text>
+
+      <rect x="330" y="326" width="460" height="12" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="326" width="460" height="12" rx="3" fill="url(#tealBar)"/>
+      <text x="798" y="336" class="t-mono" font-size="10.5" font-weight="700" fill="#0B7285">100% (Z3 21.73ms)</text>
+
+      <rect x="330" y="341" width="460" height="11" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="341" width="4" height="11" rx="3" fill="url(#coralBar)"/>
+      <text x="342" y="350" class="t-mono" font-size="10.5" fill="#E11D48">Baseline: 0%</text>
+
+      <rect x="980" y="328" width="164" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="1062" y="344" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="#059669">4/4 對抗全攔截</text>
+    
+      <text x="52" y="383" class="t-mono" font-size="12" font-weight="700" fill="#0B7285">S6</text>
+      <text x="84" y="383" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">有界向量越界證明與受約束解碼</text>
+
+      <rect x="330" y="368" width="460" height="12" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="368" width="460" height="12" rx="3" fill="url(#tealBar)"/>
+      <text x="798" y="378" class="t-mono" font-size="10.5" font-weight="700" fill="#0B7285">100% (Z3 23.6ms)</text>
+
+      <rect x="330" y="383" width="460" height="11" rx="3" fill="#F1F5F9"/>
+      <rect x="330" y="383" width="4" height="11" rx="3" fill="url(#coralBar)"/>
+      <text x="342" y="392" class="t-mono" font-size="10.5" fill="#E11D48">Baseline: 0%</text>
+
+      <rect x="980" y="370" width="164" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="1062" y="386" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="#059669">3/3 對抗全攔截</text>
+    
+
+    <!-- 下半卡片 -->
+    <rect x="28" y="440" width="1144" height="270" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="52" y="468" class="t-sans" font-size="15.5" font-weight="700" fill="#0F172A">B. S3 工程估驗計價 1,000 組邊界向量：A-Lang 五大執行環境位元一致 vs IEEE-754 浮點尾差</text>
+    <line x1="48" y1="480" x2="1152" y2="480" stroke="#E2E8F0"/>
+    
+      <text x="52" y="506" class="t-sans" font-size="12" font-weight="600" fill="#0F172A">W3C WASM (.wasm 1.3KB)</text>
+      <rect x="268" y="494" width="420" height="16" rx="3" fill="#0B7285"/>
+      
+      <text x="702" y="506" class="t-mono" font-size="11" font-weight="500" fill="#0B7285">9,392,846 ops/s (0.1065 µs)</text>
+    
+      <text x="52" y="540" class="t-sans" font-size="12" font-weight="600" fill="#0F172A">TypeScript (Node v24)</text>
+      <rect x="268" y="528" width="420" height="16" rx="3" fill="#0B7285"/>
+      
+      <text x="702" y="540" class="t-mono" font-size="11" font-weight="500" fill="#0B7285">128-bit scale_mul 銀行家捨入</text>
+    
+      <text x="52" y="574" class="t-sans" font-size="12" font-weight="600" fill="#0F172A">Python 3.12 (stdlib)</text>
+      <rect x="268" y="562" width="420" height="16" rx="3" fill="#0B7285"/>
+      
+      <text x="702" y="574" class="t-mono" font-size="11" font-weight="500" fill="#0B7285">0 外部依賴精確整數縮放</text>
+    
+      <text x="52" y="608" class="t-sans" font-size="12" font-weight="600" fill="#0F172A">Go 1.27 (native)</text>
+      <rect x="268" y="596" width="420" height="16" rx="3" fill="#0B7285"/>
+      
+      <text x="702" y="608" class="t-mono" font-size="11" font-weight="500" fill="#0B7285">int64/128-bit 歐幾里得除法</text>
+    
+      <text x="52" y="642" class="t-sans" font-size="12" font-weight="600" fill="#0F172A">Native Go VM (alang run)</text>
+      <rect x="268" y="630" width="420" height="16" rx="3" fill="#0B7285"/>
+      
+      <text x="702" y="642" class="t-mono" font-size="11" font-weight="500" fill="#0B7285">抽樣 25/25 100% 一致</text>
+    
+      <text x="52" y="676" class="t-sans" font-size="12" font-weight="700" fill="#E11D48">對照組：IEEE-754 float64</text>
+      <rect x="268" y="664" width="407" height="16" rx="3" fill="#94A3B8"/>
+      <rect x="675" y="664" width="13" height="16" rx="3" fill="#E11D48"/>
+      <text x="702" y="676" class="t-mono" font-size="11" font-weight="700" fill="#E11D48">31 筆尾差 (3.1%) · 累積偏差 -15 cents</text>
+    
+  
+  <text x="32" y="726" class="t-mono" font-size="11" fill="#64748B">A-Lang Omega v2.2.0 Architectural Benchmark · Empirical Telemetry · Zero-Mock Verified</text>
+  <text x="1168" y="726" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">Generated deterministically from docs/benchmarks/telemetry.json</text>
+</svg>

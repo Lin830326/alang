@@ -1,7 +1,7 @@
 /**
  * alang CLI（支援單檔與整個資料夾批次檢查／編譯，輸出一律為結構化 JSON）：
  *   Legacy 純 TS 子集：check / build (--target ts|py) / explain / smt / mermaid / version
- *   v2.2.0 自動委派純 Go 核心引擎（dist/alang.exe | dist/alang | PATH alang）：
+ *   v2.2.1 自動委派純 Go 核心引擎（dist/alang.exe | dist/alang | PATH alang）：
  *     ir / run / memory / a2a / bus / grammar / complete / cert / cas / serve / lsp / mcp、
  *     --target wasm|skill|alir|albc|go、.alir/.albc 檔案或含 v1/v2 原語的 .alang 規格
  */
@@ -16,7 +16,7 @@ import { compile } from './pipeline.ts';
 import type { TargetLang } from './pipeline.ts';
 import { generateSmtLib2 } from './verifier_rule.ts';
 
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 
 const DELEGATE_SUBCMDS = new Set([
   'ir',
@@ -58,7 +58,7 @@ function usage(): never {
   console.error(
     '用法：\n' +
       '  alang check    <file_or_dir> [--z3] [--strict]\n' +
-      '  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>]\n' +
+      '  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>] [--emit-http-stub <file> | --emit-http-stub-dir <dir>] [--emit-mcp-stub <file> | --emit-mcp-stub-dir <dir>]\n' +
       '  alang explain  <file> [--z3] [--strict] [--out <file.md>]\n' +
       '  alang smt      <file>\n' +
       '  alang mermaid  <file>\n' +
@@ -206,8 +206,21 @@ const targetPath = args[1];
 if (!targetPath) usage();
 
 const targetArg = argVal(args, '--target') ?? 'ts';
-// 2. 若目標為 wasm / skill / alir / albc / go，或檔案含 .alir/.albc/v1/v2 語法，自動委派純 Go 引擎
-if (DELEGATE_TARGETS.has(targetArg) || pathNeedsGoEngine(targetPath)) {
+const needsGoFlags = args.some(
+  (a) =>
+    a === '--emit-http-stub' ||
+    a.startsWith('--emit-http-stub=') ||
+    a === '--emit-http-stub-dir' ||
+    a.startsWith('--emit-http-stub-dir=') ||
+    a === '--emit-mcp-stub' ||
+    a.startsWith('--emit-mcp-stub=') ||
+    a === '--emit-mcp-stub-dir' ||
+    a.startsWith('--emit-mcp-stub-dir=') ||
+    a === '--go-pkg' ||
+    a.startsWith('--go-pkg='),
+);
+// 2. 若目標為 wasm / skill / alir / albc / go，含 stub/go-pkg 旗標，或檔案含 .alir/.albc/v1/v2 語法，自動委派純 Go 引擎
+if (DELEGATE_TARGETS.has(targetArg) || needsGoFlags || pathNeedsGoEngine(targetPath)) {
   delegateToGoBinary(args);
 }
 

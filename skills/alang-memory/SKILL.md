@@ -1,6 +1,6 @@
 ---
 name: alang-memory
-description: 四腦區認知記憶與免 Server 蜂群協作 SOP（A-Lang Ω v2.2.0）：依真實神經科學分工「新皮質 .md（語意敘事與品味）」、「海馬迴 graphify/CodeGraph（空間拓撲與關聯索引）」、「前額葉＋前扣帶迴 Z3/Flow/MPST（衝突偵測與規則煞車）」與「小腦＋基底核 .alang-cas/.albc/.wasm（結晶化 System-1 肌肉反射）」。當進入含 .alang-cas/ 或 specs/*.alang 的專案、對話中剛拍板新的數字邊界／計價公式／簽核流程／踩坑教訓，或在 /swarm 中需要跨 Worker 簽章契約交接時使用。
+description: 四腦區認知記憶與免 Server 蜂群協作 SOP（A-Lang Ω v2.2.1）：依真實神經科學分工「新皮質 .md（語意敘事與品味）」、「海馬迴 graphify/CodeGraph（空間拓撲與關聯索引）」、「前額葉＋前扣帶迴 Z3/Flow/MPST（衝突偵測與規則煞車）」與「小腦＋基底核 .alang-cas/.albc/.wasm（結晶化 System-1 肌肉反射）」。當進入含 .alang-cas/ 或 specs/*.alang 的專案、對話中剛拍板新的數字邊界／計價公式／簽核流程／踩坑教訓，或在 /swarm 中需要跨 Worker 簽章契約交接時使用。
 ---
 
 # 四腦區認知記憶與無伺服器蜂群協作手冊（`alang-memory`）

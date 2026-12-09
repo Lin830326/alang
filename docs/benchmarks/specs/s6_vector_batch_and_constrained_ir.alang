@@ -1,0 +1,25 @@
+(module "s6_vector_batch_and_constrained_ir")
+
+(skill "s6-vector-batch-and-constrained-ir"
+  (when "當大規模工程 BOM 物料清單需要有界向量量詞證明、Z3 靜態索引不越界保證與受約束解碼前綴遮罩時觸發"))
+
+(type Money (decimal 0.00 10000000.00 2))
+
+(type BomItem
+  (record
+    (qty (int 1 500))
+    (unit_price Money)
+    (defect_ppm (int 0 100000))))
+
+(rule bom_batch_guard
+  (inputs
+    (items (vec BomItem 1 8))
+    (anchor_idx (int 0 7))
+    (floor_price Money)
+    (total_cap Money))
+  (require (< anchor_idx (len items)) "anchor_idx_in_bounds")
+  (require (forall_vec x items (>= (get x unit_price) floor_price)) "item_below_floor_price")
+  (require (forall_vec x items (<= (get x defect_ppm) 5000)) "item_defect_rate_too_high")
+  (require (exists_vec x items (>= (get x qty) 20)) "bulk_anchor_item_required")
+  (require (<= (vec_map_sum items unit_price) total_cap) "bom_exceeds_total_cap")
+  (require (>= (get (at items anchor_idx) qty) 5) "anchor_item_min_qty"))

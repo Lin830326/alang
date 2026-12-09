@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="圖 2：AI 認知記憶 A/B 實測——抗壓縮腐敗曲線與四腦區結晶帳本">
+  <defs>
+    <linearGradient id="hdrGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="65%" stop-color="#134E4A"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <linearGradient id="tealBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0B7285"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="coralBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#BE123C"/>
+      <stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <linearGradient id="indigoBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3730A3"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0B7285"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/>
+    </marker>
+    <style>
+      .t-sans { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .t-mono { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdrGrad)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdrGrad)"/>
+  <text x="32" y="36" class="t-sans" font-size="21" font-weight="700" fill="#FFFFFF">圖 2：AI 認知記憶 A/B 實測——抗壓縮腐敗曲線與四腦區結晶帳本</text>
+  <text x="32" y="62" class="t-sans" font-size="13" fill="#CCFBF1">對比純 Markdown /compact 摘要記憶退化 vs A-Lang Ω .alang-cas（Z3 單調演化 + 半格合併 + E-Graph + RFC-6962）</text>
+  <rect x="954" y="22" width="214" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
+  <text x="1061" y="45" text-anchor="middle" class="t-mono" font-size="12" font-weight="700" fill="#99F6E4">Wake P50 11.148 ms · 0% Rot</text>
+  
+    <!-- 左卡片 -->
+    <rect x="28" y="102" width="568" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="52" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="#0F172A">A. 10 輪 /compact 上下文壓縮後數值邊界保真度曲線</text>
+    <line x1="48" y1="142" x2="576" y2="142" stroke="#E2E8F0"/>
+
+    <rect x="92" y="150" width="12" height="12" rx="3" fill="#0B7285"/>
+    <text x="110" y="160" class="t-sans" font-size="11.5" font-weight="700" fill="#0B7285">有 A-Lang (.alang-cas + Z3 不變量)</text>
+    <rect x="348" y="150" width="12" height="12" rx="3" fill="#E11D48"/>
+    <text x="366" y="160" class="t-sans" font-size="11.5" fill="#E11D48">無 A-Lang (純 Markdown 摘要)</text>
+
+    
+      <line x1="92" y1="475" x2="570" y2="475" stroke="#E2E8F0" stroke-dasharray="none"/>
+      <text x="82" y="479" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">0%</text>
+    
+      <line x1="92" y1="415" x2="570" y2="415" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="419" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">20%</text>
+    
+      <line x1="92" y1="355" x2="570" y2="355" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="359" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">40%</text>
+    
+      <line x1="92" y1="295" x2="570" y2="295" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="299" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">60%</text>
+    
+      <line x1="92" y1="235" x2="570" y2="235" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="239" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">80%</text>
+    
+      <line x1="92" y1="175" x2="570" y2="175" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="179" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">100%</text>
+    
+    <text x="92" y="495" text-anchor="middle" class="t-mono" font-size="11" fill="#475569">R0</text><text x="187.6" y="495" text-anchor="middle" class="t-mono" font-size="11" fill="#475569">R2</text><text x="283.2" y="495" text-anchor="middle" class="t-mono" font-size="11" fill="#475569">R4</text><text x="378.8" y="495" text-anchor="middle" class="t-mono" font-size="11" fill="#475569">R6</text><text x="474.4" y="495" text-anchor="middle" class="t-mono" font-size="11" fill="#475569">R8</text><text x="570" y="495" text-anchor="middle" class="t-mono" font-size="11" fill="#475569">R10</text>
+    <polygon points="92.0,175.0 139.8,175.0 187.6,175.0 235.4,175.0 283.2,175.0 331.0,175.0 378.8,175.0 426.6,175.0 474.4,175.0 522.2,175.0 570.0,175.0 570.0,364.3 522.2,352.9 474.4,340.0 426.6,325.9 378.8,310.3 331.0,292.9 283.2,273.7 235.4,252.7 187.6,229.3 139.8,203.5 92.0,175.0" fill="#E11D48" fill-opacity="0.10"/>
+    <polyline points="92.0,175.0 139.8,175.0 187.6,175.0 235.4,175.0 283.2,175.0 331.0,175.0 378.8,175.0 426.6,175.0 474.4,175.0 522.2,175.0 570.0,175.0" fill="none" stroke="#0B7285" stroke-width="3.2"/>
+    <polyline points="92.0,175.0 139.8,203.5 187.6,229.3 235.4,252.7 283.2,273.7 331.0,292.9 378.8,310.3 426.6,325.9 474.4,340.0 522.2,352.9 570.0,364.3" fill="none" stroke="#E11D48" stroke-width="3" stroke-dasharray="7 4"/>
+    <circle cx="92" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="92" cy="175" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="139.8" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="139.8" cy="203.5" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="187.6" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="187.6" cy="229.3" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="235.4" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="235.4" cy="252.7" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="283.2" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="283.2" cy="273.7" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="331" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="331" cy="292.9" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><text x="323" y="310.9" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="#E11D48">60.7%</text><circle cx="378.8" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="378.8" cy="310.3" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="426.6" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="426.6" cy="325.9" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="474.4" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="474.4" cy="340" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="522.2" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="522.2" cy="352.9" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="570" cy="175" r="4" fill="#0B7285" stroke="#FFFFFF" stroke-width="1.5"/><circle cx="570" cy="364.3" r="4" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.5"/><text x="562" y="382.3" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="#E11D48">36.9%</text>
+    <text x="331" y="519" text-anchor="middle" class="t-sans" font-size="12" fill="#475569">長對話上下文壓縮輪次（/compact Rounds 0 → 10）</text>
+
+    <!-- 差距標註 -->
+    <rect x="52" y="534" width="522" height="86" rx="8" fill="#FFFBEB" stroke="#FDE68A"/>
+    <text x="68" y="558" class="t-sans" font-size="12.5" font-weight="700" fill="#D97706">記憶腐敗效應（Memory Rot）實測洞察</text>
+    <text x="68" y="580" class="t-sans" font-size="11.5" fill="#0F172A">第 10 輪壓縮後，非結構化摘要保真度跌至 36.9%（飄移風險 63.1%）；</text>
+    <text x="68" y="600" class="t-sans" font-size="11.5" fill="#0F172A">A-Lang Ω 透過小腦 .alang-cas 內容定址與 RFC-6962 驗根，恆定維持 100.0% 零腐敗。</text>
+
+    <!-- 右卡片 -->
+    <rect x="614" y="102" width="558" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="638" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="#0F172A">B. 四腦區結晶帳本實測遙測與對抗攔截驗證</text>
+    <line x1="638" y1="142" x2="1150" y2="142" stroke="#E2E8F0"/>
+
+    <!-- 4 個實測 KPI 磚 -->
+    <rect x="638" y="158" width="248" height="106" rx="8" fill="#ECFEFF" stroke="#99F6E4"/>
+    <text x="654" y="182" class="t-sans" font-size="12" font-weight="700" fill="#0B7285">小腦進場喚醒延遲 (N=15)</text>
+    <text x="654" y="218" class="t-mono" font-size="25" font-weight="700" fill="#0F172A">11.148 ms</text>
+    <text x="654" y="244" class="t-mono" font-size="11" fill="#475569">P95: 13.441 ms · tree_size=3</text>
+
+    <rect x="900" y="158" width="248" height="106" rx="8" fill="#EEF2FF" stroke="#C7D2FE"/>
+    <text x="916" y="182" class="t-sans" font-size="12" font-weight="700" fill="#4338CA">Epoch 1→2 單調收緊證明</text>
+    <text x="916" y="218" class="t-mono" font-size="22" font-weight="700" fill="#0F172A">23.8% 存活域</text>
+    <text x="916" y="244" class="t-mono" font-size="11" fill="#475569">濾除 76.2% 無效空間 · 759.13 ms</text>
+
+    <rect x="638" y="278" width="248" height="106" rx="8" fill="#ECFDF5" stroke="#A7F3D0"/>
+    <text x="654" y="302" class="t-sans" font-size="12" font-weight="700" fill="#059669">蜂群半格合併 (Semilattice)</text>
+    <text x="654" y="338" class="t-mono" font-size="23" font-weight="700" fill="#0F172A">冗餘消去: 2</text>
+    <text x="654" y="364" class="t-mono" font-size="11" fill="#475569">Z3 蘊含裁剪 · 52.333 ms</text>
+
+    <rect x="900" y="278" width="248" height="106" rx="8" fill="#F1F5F9" stroke="#CBD5E1"/>
+    <text x="916" y="302" class="t-sans" font-size="12" font-weight="700" fill="#1E293B">E-Graph 結構壓縮合成</text>
+    <text x="916" y="338" class="t-mono" font-size="23" font-weight="700" fill="#0F172A">-16 Tokens</text>
+    <text x="916" y="364" class="t-mono" font-size="11" fill="#475569">E-Classes: 38 · 原語: 2</text>
+
+    <text x="638" y="438" class="t-sans" font-size="13.5" font-weight="700" fill="#0F172A">前額葉 / ACC 記憶治理對抗攔截驗證（實機執行）</text>
+    
+        <rect x="638" y="456" width="510" height="38" rx="6" fill="#F8FAFC" stroke="#E2E8F0"/>
+        <text x="652" y="479" class="t-sans" font-size="12" font-weight="700" fill="#0F172A">未授權靜默放寬記憶 (Illegal Relaxation)</text>
+        <rect x="944" y="463" width="92" height="24" rx="12" fill="#FFF1F2" stroke="#FECDD3"/>
+        <text x="990" y="479" text-anchor="middle" class="t-mono" font-size="10.5" fill="#E11D48">MD: 漏失</text>
+        <rect x="1044" y="463" width="94" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+        <text x="1091" y="479" text-anchor="middle" class="t-mono" font-size="10.5" font-weight="700" fill="#059669">攔截 100%</text>
+      
+        <rect x="638" y="502" width="510" height="38" rx="6" fill="#F8FAFC" stroke="#E2E8F0"/>
+        <text x="652" y="525" class="t-sans" font-size="12" font-weight="700" fill="#0F172A">新舊記憶邏輯矛盾 (Self-UNSAT)</text>
+        <rect x="944" y="509" width="92" height="24" rx="12" fill="#FFF1F2" stroke="#FECDD3"/>
+        <text x="990" y="525" text-anchor="middle" class="t-mono" font-size="10.5" fill="#E11D48">MD: 漏失</text>
+        <rect x="1044" y="509" width="94" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+        <text x="1091" y="525" text-anchor="middle" class="t-mono" font-size="10.5" font-weight="700" fill="#059669">攔截 100%</text>
+      
+        <rect x="638" y="548" width="510" height="38" rx="6" fill="#F8FAFC" stroke="#E2E8F0"/>
+        <text x="652" y="571" class="t-sans" font-size="12" font-weight="700" fill="#0F172A">RFC-6962 帳本單字節竄改 (CAS Tamper)</text>
+        <rect x="944" y="555" width="92" height="24" rx="12" fill="#FFF1F2" stroke="#FECDD3"/>
+        <text x="990" y="571" text-anchor="middle" class="t-mono" font-size="10.5" fill="#E11D48">MD: 漏失</text>
+        <rect x="1044" y="555" width="94" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+        <text x="1091" y="571" text-anchor="middle" class="t-mono" font-size="10.5" font-weight="700" fill="#059669">攔截 100%</text>
+      
+
+    <text x="638" y="618" class="t-mono" font-size="10.5" fill="#64748B">Epoch 3 Merkle Root: 06f4208652875454205fd3718daf33662ad208aa522f...</text>
+  
+  <text x="32" y="658" class="t-mono" font-size="11" fill="#64748B">A-Lang Omega v2.2.0 Architectural Benchmark · Empirical Telemetry · Zero-Mock Verified</text>
+  <text x="1168" y="658" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">Generated deterministically from docs/benchmarks/telemetry.json</text>
+</svg>

@@ -1,7 +1,7 @@
 > For the complete A-Lang Ω documentation index, see [llms.txt](llms.txt).
 > Interactive HTML version: [manual.html](manual.html)
 
-# A-Lang Ω v2.2.0 Language Manual
+# A-Lang Ω v2.2.1 Language Manual
 
 ## 1. Types, Bounded Vectors & 5-Level Epistemic Lattice
 

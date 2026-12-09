@@ -25,12 +25,12 @@ import (
 	"alang/internal/alang"
 )
 
-const version = "2.2.0"
+const version = "2.2.1"
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `用法：
   alang check    <file_or_dir> [--z3] [--strict]
-  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>] [--go-pkg <pkg>]
+  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>] [--emit-http-stub <file> | --emit-http-stub-dir <dir>] [--emit-mcp-stub <file> | --emit-mcp-stub-dir <dir>] [--go-pkg <pkg>]
   alang explain  <file> [--z3] [--strict] [--out <file.md>]
   alang smt      <file>
   alang mermaid  <file>
@@ -785,12 +785,13 @@ func runA2ACmd(args []string) {
 			filePath = pos[0]
 		}
 		if filePath == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_file", "message": "用法：alang a2a partial-eval <file> [--unit <name>] --known <json> [--out <file>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_file", "message": "用法：alang a2a partial-eval <file> [--unit <name>] --known <json> [--redact-known | --keep-known] [--out <file>]"})
 			os.Exit(2)
 		}
 		unit := argVal(rest, "--unit")
 		knownRaw := argVal(rest, "--known")
 		outFile := argVal(rest, "--out")
+		keepKnown := hasFlag(rest, "--keep-known") && !hasFlag(rest, "--redact-known")
 
 		src, _, err := readSpecSource(filePath)
 		if err != nil {
@@ -809,7 +810,7 @@ func runA2ACmd(args []string) {
 				os.Exit(2)
 			}
 		}
-		pkt, err := alang.PartialEvalResidual(src, unit, known)
+		pkt, err := alang.PartialEvalResidualWithOptions(src, unit, known, alang.PartialEvalOptions{KeepKnown: keepKnown})
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "partial_eval_failed", "message": err.Error()})
 			os.Exit(1)
@@ -1205,6 +1206,10 @@ func runBusCmd(args []string) {
 		farkasVal, hasFarkas := parseOptAny("farkas", farkasRaw)
 		ruleInputsVal, hasRuleInputs := parseOptAny("rule_inputs", ruleInputsRaw)
 		objectiveVal, hasObjective := parseOptAny("objective", objectiveRaw)
+		keepKnown := hasFlag(rest, "--keep-known") && !hasFlag(rest, "--redact-known")
+		if hasResidual && !keepKnown {
+			residualVal = alang.SanitizeResidualKnownAny(residualVal)
+		}
 
 		if privHex == "" && keyFile != "" {
 			_, k, err := readBusKeyFile(keyFile)
@@ -2057,14 +2062,42 @@ func main() {
 		outDir := argVal(args, "--out-dir")
 		emitTestsFile := argVal(args, "--emit-tests")
 		emitTestsDir := argVal(args, "--emit-tests-dir")
+		emitHTTPStubFile := argVal(args, "--emit-http-stub")
+		emitHTTPStubDir := argVal(args, "--emit-http-stub-dir")
+		emitMCPStubFile := argVal(args, "--emit-mcp-stub")
+		emitMCPStubDir := argVal(args, "--emit-mcp-stub-dir")
 		goPkg := argVal(args, "--go-pkg")
 		if (emitTestsFile != "" || emitTestsDir != "") && target != alang.TargetTS {
 			printJSON(map[string]any{"ok": false, "error": "emit_tests_ts_only", "message": "--emit-tests 目前只支援 --target ts"})
 			os.Exit(2)
 		}
+		wantStub := emitHTTPStubFile != "" || emitHTTPStubDir != "" || emitMCPStubFile != "" || emitMCPStubDir != ""
+		if wantStub && target != alang.TargetTS && target != alang.TargetPy && target != alang.TargetGo {
+			printJSON(map[string]any{"ok": false, "error": "emit_stub_unsupported_target", "message": "--emit-http-stub / --emit-mcp-stub 目前支援 --target ts|py|go"})
+			os.Exit(2)
+		}
+		defaultStubName := func(baseNoExt string, kind string) string {
+			switch target {
+			case alang.TargetPy:
+				if kind == "http" {
+					return baseNoExt + "_http_stub.py"
+				}
+				return baseNoExt + "_mcp_stub.py"
+			case alang.TargetGo:
+				if kind == "http" {
+					return baseNoExt + "_http_stub.go"
+				}
+				return baseNoExt + "_mcp_stub.go"
+			default:
+				if kind == "http" {
+					return baseNoExt + ".http.ts"
+				}
+				return baseNoExt + ".mcp.ts"
+			}
+		}
 		ext := targetExt(target)
 
-		writeBuildOutput := func(f, dest, destTest string, res alang.CompileResult) (map[string]any, bool) {
+		writeBuildOutput := func(f, dest, destTest, destHTTPStub, destMCPStub string, res alang.CompileResult) (map[string]any, bool) {
 			if !res.Ok {
 				return singleReport(f, res, z3, map[string]any{"target": target, "out": nil}), false
 			}
@@ -2140,6 +2173,16 @@ func main() {
 					_ = os.WriteFile(destTest, []byte(res.TestsTs), 0o644)
 					extra["out_tests"] = filepath.ToSlash(destTest)
 				}
+				if destHTTPStub != "" && res.HTTPStubCode != "" {
+					_ = os.MkdirAll(filepath.Dir(destHTTPStub), 0o755)
+					_ = os.WriteFile(destHTTPStub, []byte(res.HTTPStubCode), 0o644)
+					extra["out_http_stub"] = filepath.ToSlash(destHTTPStub)
+				}
+				if destMCPStub != "" && res.MCPStubCode != "" {
+					_ = os.MkdirAll(filepath.Dir(destMCPStub), 0o755)
+					_ = os.WriteFile(destMCPStub, []byte(res.MCPStubCode), 0o644)
+					extra["out_mcp_stub"] = filepath.ToSlash(destMCPStub)
+				}
 				return singleReport(f, res, z3, extra), true
 			}
 		}
@@ -2163,6 +2206,14 @@ func main() {
 			if destTest == "" && emitTestsDir != "" {
 				destTest = filepath.Join(emitTestsDir, trimSpecExt(filepath.Base(f))+".test.ts")
 			}
+			destHTTPStub := emitHTTPStubFile
+			if destHTTPStub == "" && emitHTTPStubDir != "" {
+				destHTTPStub = filepath.Join(emitHTTPStubDir, defaultStubName(trimSpecExt(filepath.Base(f)), "http"))
+			}
+			destMCPStub := emitMCPStubFile
+			if destMCPStub == "" && emitMCPStubDir != "" {
+				destMCPStub = filepath.Join(emitMCPStubDir, defaultStubName(trimSpecExt(filepath.Base(f)), "mcp"))
+			}
 			src, isAlbc, err := readSpecSource(f)
 			if err != nil {
 				code, exitCode := "cannot_read_file", 2
@@ -2176,11 +2227,22 @@ func main() {
 			if destTest != "" {
 				imp = relImport(destTest, dest)
 			}
+			httpImp := ""
+			if destHTTPStub != "" {
+				httpImp = relImport(destHTTPStub, dest)
+			}
+			mcpImp := ""
+			if destMCPStub != "" {
+				mcpImp = relImport(destMCPStub, dest)
+			}
 			res := alang.Compile(src, alang.CompileOptions{
 				Z3: z3, Strict: strict, Emit: true, Target: target,
-				EmitTests: destTest != "", TestImportPath: imp, SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f),
+				EmitTests: destTest != "", TestImportPath: imp,
+				EmitHTTPStub: destHTTPStub != "", HTTPStubImportPath: httpImp,
+				EmitMCPStub: destMCPStub != "", MCPStubImportPath: mcpImp,
+				SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f),
 			})
-			report, ok := writeBuildOutput(f, dest, destTest, res)
+			report, ok := writeBuildOutput(f, dest, destTest, destHTTPStub, destMCPStub, res)
 			printJSON(report)
 			if !ok {
 				os.Exit(1)
@@ -2204,6 +2266,22 @@ func main() {
 			if emitTestsDir != "" {
 				destTest = filepath.Join(emitTestsDir, trimSpecExt(relPath)+".test.ts")
 			}
+			httpDir := emitHTTPStubDir
+			if httpDir == "" && emitHTTPStubFile != "" {
+				httpDir = emitHTTPStubFile
+			}
+			destHTTPStub := ""
+			if httpDir != "" {
+				destHTTPStub = filepath.Join(httpDir, defaultStubName(trimSpecExt(relPath), "http"))
+			}
+			mcpDir := emitMCPStubDir
+			if mcpDir == "" && emitMCPStubFile != "" {
+				mcpDir = emitMCPStubFile
+			}
+			destMCPStub := ""
+			if mcpDir != "" {
+				destMCPStub = filepath.Join(mcpDir, defaultStubName(trimSpecExt(relPath), "mcp"))
+			}
 			src, isAlbc, err := readSpecSource(f)
 			if err != nil {
 				code, exitCode := "cannot_read_file", 2
@@ -2217,12 +2295,23 @@ func main() {
 			if destTest != "" {
 				imp = relImport(destTest, dest)
 			}
+			httpImp := ""
+			if destHTTPStub != "" {
+				httpImp = relImport(destHTTPStub, dest)
+			}
+			mcpImp := ""
+			if destMCPStub != "" {
+				mcpImp = relImport(destMCPStub, dest)
+			}
 			res := alang.Compile(src, alang.CompileOptions{
 				Z3: z3, Strict: strict, Emit: true, Target: target,
-				EmitTests: destTest != "", TestImportPath: imp, SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f),
+				EmitTests: destTest != "", TestImportPath: imp,
+				EmitHTTPStub: destHTTPStub != "", HTTPStubImportPath: httpImp,
+				EmitMCPStub: destMCPStub != "", MCPStubImportPath: mcpImp,
+				SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f),
 			})
 			totalMs += res.ElapsedMs
-			report, ok := writeBuildOutput(f, dest, destTest, res)
+			report, ok := writeBuildOutput(f, dest, destTest, destHTTPStub, destMCPStub, res)
 			if !ok {
 				allOk = false
 			}

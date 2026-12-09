@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="營運實戰圖 7：「開模期 vs. 量產期」全生命週期速度黃金交叉曲線">
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="55%" stop-color="#134E4A"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <style>
+      .s { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .m { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdr)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdr)"/>
+  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">營運實戰圖 7：「開模期 vs. 量產期」全生命週期速度黃金交叉曲線</text>
+  <text x="32" y="62" class="s" font-size="13" fill="#CCFBF1">結合前期開發實測（+271.14s）與營運期雙賽道實測：第 8 筆跨 Agent 交易或第 38 筆審單即 100% 黃金交叉反超</text>
+  <rect x="944" y="22" width="224" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
+  <text x="1056" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#99F6E4">Breakeven: N* = 7.8 Deals</text>
+  
+    <!-- 左側折線圖 -->
+    <rect x="28" y="102" width="738" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">累積總耗時（Build 開模期 ＋ Run 營運期 N 筆跨 Agent 交易）</text>
+    <line x1="48" y1="142" x2="746" y2="142" stroke="#E2E8F0"/>
+
+    <rect x="96" y="150" width="12" height="12" rx="2" fill="#E11D48"/>
+    <text x="114" y="160" class="s" font-size="11" fill="#E11D48">Clone A（開模 553.83s + 35.233s/筆）</text>
+    <rect x="342" y="150" width="12" height="12" rx="2" fill="#4338CA"/>
+    <text x="360" y="160" class="s" font-size="11" fill="#4338CA">Clone B Hybrid (+7.857s/筆)</text>
+    <rect x="524" y="150" width="12" height="12" rx="2" fill="#059669"/>
+    <text x="542" y="160" class="s" font-size="11" font-weight="700" fill="#059669">Clone B Bus (+0.54s/筆)</text>
+
+    
+      <line x1="96" y1="502" x2="736" y2="502" stroke="#E2E8F0" stroke-dasharray="none"/>
+      <text x="86" y="506" text-anchor="end" class="m" font-size="11" fill="#64748B">0s</text>
+    
+      <line x1="96" y1="424.3529411764706" x2="736" y2="424.3529411764706" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="86" y="428.3529411764706" text-anchor="end" class="m" font-size="11" fill="#64748B">400s</text>
+    
+      <line x1="96" y1="346.7058823529412" x2="736" y2="346.7058823529412" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="86" y="350.7058823529412" text-anchor="end" class="m" font-size="11" fill="#64748B">800s</text>
+    
+      <line x1="96" y1="269.0588235294117" x2="736" y2="269.0588235294117" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="86" y="273.0588235294117" text-anchor="end" class="m" font-size="11" fill="#64748B">1200s</text>
+    
+      <line x1="96" y1="191.41176470588238" x2="736" y2="191.41176470588238" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="86" y="195.41176470588238" text-anchor="end" class="m" font-size="11" fill="#64748B">1600s</text>
+    
+      <line x1="96" y1="172" x2="96" y2="502" stroke="#E2E8F0" stroke-dasharray="3 4"/>
+      <text x="96" y="522" text-anchor="middle" class="m" font-size="11" fill="#475569">N=0</text>
+    
+      <line x1="202.66666666666666" y1="172" x2="202.66666666666666" y2="502" stroke="#E2E8F0" stroke-dasharray="3 4"/>
+      <text x="202.66666666666666" y="522" text-anchor="middle" class="m" font-size="11" fill="#475569">N=5</text>
+    
+      <line x1="309.3333333333333" y1="172" x2="309.3333333333333" y2="502" stroke="#E2E8F0" stroke-dasharray="3 4"/>
+      <text x="309.3333333333333" y="522" text-anchor="middle" class="m" font-size="11" fill="#475569">N=10</text>
+    
+      <line x1="416" y1="172" x2="416" y2="502" stroke="#E2E8F0" stroke-dasharray="3 4"/>
+      <text x="416" y="522" text-anchor="middle" class="m" font-size="11" fill="#475569">N=15</text>
+    
+      <line x1="522.6666666666666" y1="172" x2="522.6666666666666" y2="502" stroke="#E2E8F0" stroke-dasharray="3 4"/>
+      <text x="522.6666666666666" y="522" text-anchor="middle" class="m" font-size="11" fill="#475569">N=20</text>
+    
+      <line x1="629.3333333333334" y1="172" x2="629.3333333333334" y2="502" stroke="#E2E8F0" stroke-dasharray="3 4"/>
+      <text x="629.3333333333334" y="522" text-anchor="middle" class="m" font-size="11" fill="#475569">N=25</text>
+    
+      <line x1="736" y1="172" x2="736" y2="502" stroke="#E2E8F0" stroke-dasharray="3 4"/>
+      <text x="736" y="522" text-anchor="middle" class="m" font-size="11" fill="#475569">N=30</text>
+    
+    <polyline points="96.0,394.5 117.3,387.7 138.7,380.8 160.0,374.0 181.3,367.1 202.7,360.3 224.0,353.5 245.3,346.6 266.7,339.8 288.0,332.9 309.3,326.1 330.7,319.3 352.0,312.4 373.3,305.6 394.7,298.7 416.0,291.9 437.3,285.1 458.7,278.2 480.0,271.4 501.3,264.5 522.7,257.7 544.0,250.9 565.3,244.0 586.7,237.2 608.0,230.3 629.3,223.5 650.7,216.7 672.0,209.8 693.3,203.0 714.7,196.2 736.0,189.3" fill="none" stroke="#E11D48" stroke-width="3.2"/>
+    <polyline points="96.0,341.9 117.3,340.3 138.7,338.8 160.0,337.3 181.3,335.8 202.7,334.2 224.0,332.7 245.3,331.2 266.7,329.7 288.0,328.1 309.3,326.6 330.7,325.1 352.0,323.6 373.3,322.0 394.7,320.5 416.0,319.0 437.3,317.5 458.7,315.9 480.0,314.4 501.3,312.9 522.7,311.4 544.0,309.8 565.3,308.3 586.7,306.8 608.0,305.3 629.3,303.7 650.7,302.2 672.0,300.7 693.3,299.2 714.7,297.6 736.0,296.1" fill="none" stroke="#4338CA" stroke-width="2.4" stroke-dasharray="6 4"/>
+    <polyline points="96.0,341.9 117.3,341.8 138.7,341.6 160.0,341.5 181.3,341.4 202.7,341.3 224.0,341.2 245.3,341.1 266.7,341.0 288.0,340.9 309.3,340.8 330.7,340.7 352.0,340.6 373.3,340.5 394.7,340.4 416.0,340.3 437.3,340.2 458.7,340.1 480.0,340.0 501.3,339.9 522.7,339.8 544.0,339.6 565.3,339.5 586.7,339.4 608.0,339.3 629.3,339.2 650.7,339.1 672.0,339.0 693.3,338.9 714.7,338.8 736.0,338.7" fill="none" stroke="#059669" stroke-width="3.5"/>
+
+    <!-- 黃金交叉標記 -->
+    <line x1="262.4" y1="172" x2="262.4" y2="502" stroke="#D97706" stroke-width="1.8" stroke-dasharray="5 3"/>
+    <circle cx="262.4" cy="341.03781011764704" r="7" fill="#D97706" stroke="#FFFFFF" stroke-width="2"/>
+    <rect x="274.4" y="303.03781011764704" width="212" height="44" rx="6" fill="#FFFBEB" stroke="#D97706"/>
+    <text x="284.4" y="322.03781011764704" class="s" font-size="12" font-weight="700" fill="#D97706">黃金交叉點：N* = 7.8 筆</text>
+    <text x="284.4" y="338.03781011764704" class="m" font-size="10.5" fill="#0F172A">第 8 筆起總時間正式反超！</text>
+
+    <text x="416" y="546" text-anchor="middle" class="s" font-size="12" fill="#475569">上線後累積執行之跨 Agent 協商交易數（N = 0 → 30 筆）</text>
+
+    <rect x="50" y="560" width="694" height="62" rx="8" fill="#F1F5F9" stroke="#E2E8F0"/>
+    <text x="66" y="584" class="s" font-size="12" font-weight="700" fill="#0F172A">為什麼上次報告看起來慢了 271.14s？因為上次停在 N = 0（只開完模還沒量產）！</text>
+    <text x="66" y="606" class="s" font-size="11.5" fill="#475569">上線跑到第 8 筆交易就全額回本；跑到第 30 筆時，Clone B 總耗時反而比 Clone A 少 770 秒！</text>
+
+    <!-- 右側回本算盤卡片 -->
+    <rect x="784" y="102" width="388" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="806" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">全生命週期速度回本總帳</text>
+    <line x1="806" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
+
+    <rect x="806" y="158" width="344" height="104" rx="8" fill="#FFFBEB" stroke="#FDE68A"/>
+    <text x="822" y="182" class="s" font-size="12.5" font-weight="700" fill="#D97706">一次性前期開模成本（實測）</text>
+    <text x="822" y="216" class="m" font-size="25" font-weight="700" fill="#0F172A">+271.14 秒</text>
+    <text x="822" y="244" class="m" font-size="11" fill="#475569">Clone B 824.97s - Clone A 553.83s</text>
+
+    <rect x="806" y="278" width="344" height="106" rx="8" fill="#ECFDF5" stroke="#6EE7B7"/>
+    <text x="822" y="302" class="s" font-size="12.5" font-weight="700" fill="#059669">賽道二：跨 Agent 溝通回本點</text>
+    <text x="822" y="336" class="m" font-size="25" font-weight="700" fill="#0F172A">第 8 筆交易回本</text>
+    <text x="822" y="364" class="m" font-size="11" fill="#475569">精確 7.8 筆 · 每筆省 34.691 秒</text>
+
+    <rect x="806" y="400" width="344" height="106" rx="8" fill="#ECFEFF" stroke="#99F6E4"/>
+    <text x="822" y="424" class="s" font-size="12.5" font-weight="700" fill="#0B7285">賽道一：記憶審單回本點</text>
+    <text x="822" y="458" class="m" font-size="25" font-weight="700" fill="#0F172A">第 38 筆審單回本</text>
+    <text x="822" y="486" class="m" font-size="11" fill="#475569">精確 37.6 筆 · 每單省 7.215 秒</text>
+
+    <rect x="806" y="522" width="344" height="100" rx="8" fill="#0F172A"/>
+    <text x="822" y="548" class="s" font-size="12.5" font-weight="700" fill="#5EEAD4">上線跑滿 30 筆交易淨收益</text>
+    <text x="822" y="580" class="m" font-size="20" font-weight="700" fill="#FFFFFF">淨省 770 秒 (+140,460 Tok)</text>
+    <text x="822" y="604" class="m" font-size="10.5" fill="#94A3B8">Clone A: 1611s vs Clone B: 841s</text>
+  
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">booking-agent-trial Runtime Speed Showdown · 100% Live Measured Timings (Zero Mock)</text>
+  <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/runtime_speed_telemetry.json</text>
+</svg>

@@ -1,5 +1,9 @@
 <div align="center">
 
+<p>
+  <img src="../../docs/assets/alang-banner.svg" alt="A-Lang Omega Logo Banner" width="860"/>
+</p>
+
 <h1>A-Lang Ω（<code>alang</code>）</h1>
 
 <p><b>給 AI Agent 數學級的安全護欄、不會退化的結晶記憶與零信任協商契約——毫秒內完成 Z3 形式化證明，直出 WebAssembly、TypeScript、Python 3.12 與 Go。</b></p>
@@ -15,7 +19,7 @@
 </p>
 
 <p>
-  <a href="../../CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.2.0%20(%CE%A9)-0b7285" alt="Version 2.2.0 (Omega)"/></a>
+  <a href="../../CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.2.1%20(%CE%A9)-0b7285" alt="Version 2.2.1 (Omega)"/></a>
   <a href="https://lin830326.github.io/alang/quickstart.html"><img src="https://img.shields.io/badge/Docs-Quickstart%20%26%20Manual-0b7285" alt="Quickstart and Manual"/></a>
   <a href="../../go/"><img src="https://img.shields.io/badge/Go-1.27%20(0%20external%20deps)-00ADD8?logo=go&logoColor=white" alt="Go 1.27"/></a>
   <a href="../../go/internal/alang/mcp.go"><img src="https://img.shields.io/badge/MCP-13%20Built--in%20Tools-1f2937" alt="MCP 13 Built-in Tools"/></a>
@@ -37,6 +41,10 @@ AI 很擅長讀檔案、寫文案與探索架構，但在長對話壓縮（`/com
 - **四腦區認知記憶架構（`alang-memory`）。** 將 `.md` 敘事脈絡（新皮質）、知識圖譜（海馬迴）、Z3 衝突煞車與不可自簽閘門（前額葉／前扣帶迴），與 `.alang-cas` Merkle 帳本及 `< 25 ms` 原生 VM／`.wasm` 肌肉反射（小腦／基底核）分工整合；新開對話或 `/compact` 後，一行 `alang cas status` 就能在 15 毫秒內完整喚醒所有已上鎖的規則紅線。
 - **免 Server 零信任多 Agent 交接（`alang bus`）。** 支援防死鎖多方協定（`protocol`）、Ed25519 角色公鑰釘選、128-byte `AL2A` 簽章信封、零 Z3 信任 Farkas 代數證明憑證（`alang cert`），以及使用本地原子鎖的 Serverless 匯流排——`/swarm` 多代理協作不必額外開背景常駐 Server。
 
+<p align="center">
+  <img src="../../docs/assets/alang-pipeline.zh-TW.svg" alt="A-Lang Omega 核心運作管線圖" width="880"/>
+</p>
+
 ---
 
 ## 四腦區認知記憶分工
@@ -47,6 +55,10 @@ AI 很擅長讀檔案、寫文案與探索架構，但在長對話壓縮（`/com
 | **2. 海馬迴** | CodeGraph / `graphify` | 檔案相依、函式呼叫鏈與系統空間拓撲 | 知識圖譜查詢 |
 | **3. 前額葉＋前扣帶迴** | A-Lang `Z3` / `evolve` / `flow` / `protocol` | 抓新舊記憶矛盾（`unsat_core`）、強制人類簽核煞車 | `alang check --z3 --strict` |
 | **4. 小腦＋基底核** | `.alang-cas/` + `.albc` / `.wasm` / 原生 VM | 已硬化之數值紅線與零幻覺肌肉反射（`< 25 ms`） | `alang cas status` / `alang run` |
+
+<p align="center">
+  <img src="../benchmarks/charts/05_end_state_four_brain_architecture.svg" alt="四腦區認知記憶與零信任多 Agent 架構藍圖" width="880"/>
+</p>
 
 本倉庫本身已完整實機 Dogfooding：詳見 [docs/COGNITIVE_MEMORY.md](../COGNITIVE_MEMORY.md)、[specs/alang_cognitive_architecture.alang](../../specs/alang_cognitive_architecture.alang) 與 [skills/alang-memory/SKILL.md](../../skills/alang-memory/SKILL.md)。
 
@@ -157,7 +169,7 @@ alang serve --addr 127.0.0.1:8080 --store .alang-cas
 
 ## 核心形式化保證一覽
 
-| 能力支柱 | A-Lang Ω v2.2.0 如何落實保證 |
+| 能力支柱 | A-Lang Ω v2.2.1 如何落實保證 |
 |---|---|
 | **模組化 DAG 與有界向量** | 無環 `(import "path" (sha256 "..."))`、Z3 有限展開 `forall_vec` / `exists_vec` / `vec_map_sum` 與靜態 `at` 越界證明（`index_in_bounds`）。 |
 | **128-bit 定點與純數值 WASM** | 位元一致 `scale_mul`（`round_floor` / `round_ceil` / `round_half_even`）、Z3 後置條件證明 `(ensures ...)` 與零依賴 W3C WebAssembly MVP 編譯器（`--target wasm`）。 |
@@ -176,7 +188,7 @@ alang/
 ├── go/                        純 Go 1.27 編譯器、平面暫存器 VM、Z3 求解器池、WASM/Farkas/CAS/Bus/LSP 與 13 支 MCP 工具
 │   ├── cmd/alang/             CLI（check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp）
 │   └── internal/alang/        Parser、DAG imports、Checker、Z3 驗證器、轉譯器（TS/Py/Go/WASM/Skill）、Farkas、CAS 與 Bus
-├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.2.0 自動委派純 Go 核心引擎
+├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.2.1 自動委派純 Go 核心引擎
 ├── site/                      仿 Mojo 風格 Quickstart 與手冊靜態網站（0 依賴、雙語切換、llms.txt 與 .md 純文字鏡像）
 ├── specs/                     本倉 Dogfooding 四腦區認知規格（alang_cognitive_architecture.alang）
 ├── .alang-cas/                實機 RFC-6962 Merkle 結晶記憶帳本（alang_core_memory Epoch 3）
@@ -185,8 +197,8 @@ alang/
 ├── docs/                      COGNITIVE_MEMORY.md、A2A_LIVE_TRIAL.md、INTEGRATION.md、translations/README.zh-TW.md
 ├── examples/                  omega_v2_fleet.alang、omega_supply_chain.alang、a2a_live_arena.alang、quote_dual_approval.alang
 ├── tests/                     Node 單元測試、Z3 與 TS/Python 跨語言等價測試
-├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.2.0 語法與工具手冊
-└── CHANGELOG.md               v0.1.0 至 v2.2.0 完整更新紀錄
+├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.2.1 語法與工具手冊
+└── CHANGELOG.md               v0.1.0 至 v2.2.1 完整更新紀錄
 ```
 
 ---
@@ -203,7 +215,7 @@ alang/
 
 - **教學網站**：[A-Lang 10 分鐘 Quickstart](https://lin830326.github.io/alang/quickstart.html) · [完整語言手冊](https://lin830326.github.io/alang/manual.html) · [`llms.txt`](../../site/llms.txt)
 - **核心文件**：[AI_GUIDE.md](../../AI_GUIDE.md) · [COGNITIVE_MEMORY.md](../COGNITIVE_MEMORY.md) · [A2A_LIVE_TRIAL.md](../A2A_LIVE_TRIAL.md) · [INTEGRATION.md](../INTEGRATION.md)
-- **版本與實測**：[CHANGELOG.md](../../CHANGELOG.md) · [BENCH_REPORT.md](../../BENCH_REPORT.md)
+- **版本與實測**：[CHANGELOG.md](../../CHANGELOG.md) · [BENCH_REPORT.md](../../BENCH_REPORT.md) · [三部曲總報告](../../docs/benchmarks/ALANG_MASTER_EVALUATION_REPORT.md)
 - **語言切換**：[English](../../README.md) · [繁體中文](README.zh-TW.md)
 
 ## 授權

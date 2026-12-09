@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="營運實戰圖 6：AI 讀取記憶與審單速度實測（156 KB 半年文件環境）">
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="55%" stop-color="#134E4A"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <style>
+      .s { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .m { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdr)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdr)"/>
+  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">營運實戰圖 6：AI 讀取記憶與審單速度實測（156 KB 半年文件環境）</text>
+  <text x="32" y="62" class="s" font-size="13" fill="#CCFBF1">對決 5 筆壓線 0.01 元與模擬證據陷阱單：純 Markdown LLM（36.2s）vs LLM+CAS（15.4s）vs 小腦反射（0.13s / 0.14ms）</text>
+  <rect x="944" y="22" width="224" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
+  <text x="1056" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#99F6E4">CAS 25.59x Smaller · 281.5x Faster</text>
+  
+    <rect x="28" y="102" width="1144" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="48" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">對數座標（Log10 ms）：156 KB 半年文件環境下 5 筆高難度邊界審單（T1–T5）實測</text>
+    <line x1="48" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
+    
+      <line x1="381.3333333333333" y1="152" x2="381.3333333333333" y2="462" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="381.3333333333333" y="482" text-anchor="middle" class="m" font-size="10.5" fill="#475569">0.1 ms</text>
+    
+      <line x1="463" y1="152" x2="463" y2="462" stroke="#E2E8F0" stroke-dasharray="none"/>
+      <text x="463" y="482" text-anchor="middle" class="m" font-size="10.5" fill="#475569">1 ms</text>
+    
+      <line x1="544.6666666666667" y1="152" x2="544.6666666666667" y2="462" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="544.6666666666667" y="482" text-anchor="middle" class="m" font-size="10.5" fill="#475569">10 ms</text>
+    
+      <line x1="626.3333333333333" y1="152" x2="626.3333333333333" y2="462" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="626.3333333333333" y="482" text-anchor="middle" class="m" font-size="10.5" fill="#475569">100 ms</text>
+    
+      <line x1="708" y1="152" x2="708" y2="462" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="708" y="482" text-anchor="middle" class="m" font-size="10.5" fill="#475569">1 s</text>
+    
+      <line x1="789.6666666666667" y1="152" x2="789.6666666666667" y2="462" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="789.6666666666667" y="482" text-anchor="middle" class="m" font-size="10.5" fill="#475569">10 s</text>
+    
+    
+      <text x="48" y="183" class="s" font-size="12" font-weight="700" fill="#E11D48">無 A-Lang：冷啟動 LLM 翻讀 156KB Markdown 審 5 單</text>
+      <text x="48" y="199" class="m" font-size="10" fill="#64748B">100% 準確但高耗時</text>
+      <rect x="365" y="174" width="470.29845209151347" height="18" rx="4" fill="#E11D48" fill-opacity="0.9"/>
+      <text x="869" y="187" class="m" font-size="11" font-weight="700" fill="#E11D48">36.204 s (7.241 s/單 · 讀 156 KB)</text>
+    
+      <text x="48" y="231" class="s" font-size="12" font-weight="700" fill="#0F172A">Hybrid：冷啟動 LLM 喚醒 .alang-cas + alang run 審 5 單</text>
+      <text x="48" y="247" class="m" font-size="10" fill="#64748B">閱讀量縮減 25.6x</text>
+      <rect x="365" y="222" width="439.99467463789006" height="18" rx="4" fill="#4338CA" fill-opacity="0.9"/>
+      <text x="869" y="235" class="m" font-size="11" font-weight="700" fill="#4338CA">15.406 s (快 2.35x · 僅讀 6.1 KB)</text>
+    
+      <text x="48" y="279" class="s" font-size="12" font-weight="700" fill="#0F172A">System-1 CLI：alang cas status + alang run 審 5 單</text>
+      <text x="48" y="295" class="m" font-size="10" fill="#64748B">含 Windows 行程啟動</text>
+      <rect x="365" y="270" width="270.25964308436824" height="18" rx="4" fill="#0B7285" fill-opacity="0.9"/>
+      <text x="869" y="283" class="m" font-size="11" font-weight="700" fill="#0B7285">128.618 ms (快 281.5x · 0 Token)</text>
+    
+      <text x="48" y="327" class="s" font-size="12" font-weight="700" fill="#0F172A">System-1 喚醒：單次 alang cas status 記憶喚醒 (P50)</text>
+      <text x="48" y="343" class="m" font-size="10" fill="#64748B">毫秒級恢復 3 份記憶</text>
+      <rect x="365" y="318" width="189.50010055541225" height="18" rx="4" fill="#0284C7" fill-opacity="0.9"/>
+      <text x="869" y="331" class="m" font-size="11" font-weight="700" fill="#0284C7">13.195 ms (P95 14.107 ms · RFC-6962)</text>
+    
+      <text x="48" y="375" class="s" font-size="12" font-weight="700" fill="#0F172A">System-1 批次：已編譯 Python 結晶碼連續審 50 單</text>
+      <text x="48" y="391" class="m" font-size="10" fill="#64748B">零依賴記憶體反射</text>
+      <rect x="365" y="366" width="73.60689229362617" height="18" rx="4" fill="#0D9488" fill-opacity="0.9"/>
+      <text x="869" y="379" class="m" font-size="11" font-weight="700" fill="#0D9488">0.5027 ms (0.01 ms/單 · 0 Token)</text>
+    
+      <text x="48" y="423" class="s" font-size="12" font-weight="700" fill="#0F172A">System-1 記憶體內：已編譯結晶碼審相同 5 單</text>
+      <text x="48" y="439" class="m" font-size="10" fill="#64748B">永久小腦肌肉記憶</text>
+      <rect x="365" y="414" width="28.165642493449923" height="18" rx="4" fill="#059669" fill-opacity="0.9"/>
+      <text x="869" y="427" class="m" font-size="11" font-weight="700" fill="#059669">0.1396 ms (快 259,341x · 5/5)</text>
+    
+
+    <!-- 底部體積對比卡片 -->
+    <rect x="48" y="508" width="540" height="110" rx="8" fill="#FFF1F2" stroke="#FECDD3"/>
+    <text x="64" y="534" class="s" font-size="13" font-weight="700" fill="#E11D48">無 A-Lang：半年期 Markdown 記憶載入負擔</text>
+    <text x="64" y="564" class="m" font-size="22" font-weight="700" fill="#0F172A">155,973 Bytes  (~43,326 Tokens)</text>
+    <text x="64" y="590" class="s" font-size="11.5" fill="#475569">DEV_NOTES.md + OPERATIONS_LOG_6M.md 混雜大量歷史未核准討論草稿</text>
+    <text x="64" y="608" class="s" font-size="11" fill="#E11D48">每次新 Session 都要大海撈針翻文件並靠 LLM 重新心算 5 筆銀行家捨入</text>
+
+    <rect x="608" y="508" width="544" height="110" rx="8" fill="#ECFDF5" stroke="#6EE7B7"/>
+    <text x="624" y="534" class="s" font-size="13" font-weight="700" fill="#059669">有 A-Lang：.alang-cas 結構化小腦記憶喚醒</text>
+    <text x="624" y="564" class="m" font-size="22" font-weight="700" fill="#0F172A">6,096 Bytes  (壓縮 25.59x · P50 13.195ms)</text>
+    <text x="624" y="590" class="s" font-size="11.5" fill="#0F172A">一鍵喚醒全部 3 份 Z3 驗證記憶與 RFC-6962 完整性，完全不受 156KB 雜訊影響</text>
+    <text x="624" y="608" class="s" font-size="11" fill="#059669">混合 LLM 實測快 2.35x；純小腦 CLI 快 281.5x；記憶體內快 259,341x</text>
+  
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">booking-agent-trial Runtime Speed Showdown · 100% Live Measured Timings (Zero Mock)</text>
+  <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/runtime_speed_telemetry.json</text>
+</svg>

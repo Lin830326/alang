@@ -57,7 +57,7 @@ type mcpToolDef struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.2.0）
+const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.2.1）
 
 ## 觸發邊界
 - **優先使用**：業務檢核規則（rule）、結晶記憶不變量（memory）、128-bit 定點計價與認知晉升（transform）、主體綁定高風險副作用狀態機（flow）、多方會話協定（protocol）、模組化匯入（import）、有界向量量詞（vec / forall_vec / exists_vec / vec_map_sum）、純數值 WebAssembly（--target wasm）、Farkas 零信任證明憑證、CAS Merkle-DAG 透明稽核與 Dual-Brain Agent Skill 封裝。
@@ -71,14 +71,14 @@ const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.2.0）
 5. **形式化閉環與零信任證明**：一律先呼叫 alang_check（預設 z3=true, strict=true），依 diagnostics[].counterexample / unsat_core / fix_hint 修正至 ok=true；並可簽發含 Farkas 引理代數 UNSAT 對偶證明的 Proof Certificate（alang_cert）與提交至 RFC-6962 透明稽核 CAS 儲存庫（alang_cas）。
 
 ## 13 支 MCP 工具閉環
-1. **alang_guide**：取得本 v2.1.0 語法與操作鐵則速查。
+1. **alang_guide**：取得本 v2.2.1 語法與操作鐵則速查。
 2. **alang_check**：驗證 .alang / .alir / .albc 規格（語法、import DAG、型別、有界向量、認知格、Z3、乘積自動機與 MPST）。
-3. **alang_build**：編譯為零依賴 ts / py / go、純數值 WebAssembly（wasm）、Dual-Brain skill、.alir 或 .albc。
+3. **alang_build**：編譯為零依賴 ts / py / go（可選 emit_http_stub / emit_mcp_stub）、純數值 WebAssembly（wasm）、Dual-Brain skill、.alir 或 .albc。
 4. **alang_explain**：產出人類與審計可讀 Markdown 驗收單（含 Z3 見證表與 Mermaid 圖）。
 5. **alang_ir**：執行 .alang ↔ .alir ↔ .albc 轉換並量測詞元精簡率與括號深度。
 6. **alang_run**：以零 LLM 原生 Go VM（支援暫存器位元組碼加速）直接執行 rule / memory / transform / flow 單步（支援 Capability Token）。
 7. **alang_memory**：結晶記憶演化（evolve）、半格合併（merge）、區間索引查詢（query）與 E-Graph 原語合成（synthesize）。
-8. **alang_a2a**：跨 Agent 符號殘差部分求值（partial_eval）、Z3 零 Token 最優解求解（solve）、Ed25519 金鑰產生（keygen）與能力憑證簽發（sign_token）。
+8. **alang_a2a**：跨 Agent 符號殘差部分求值（partial_eval，預設自動淨空 known 私密欄位）、Z3 零 Token 最優解求解（solve）、Ed25519 金鑰產生（keygen）與能力憑證簽發（sign_token）。
 9. **alang_grammar**：匯出 .alir 受約束解碼文法（gbnf / lark / json_schema），可依規格特化符號集。
 10. **alang_complete**：以有狀態型別堆疊前綴自動機驗證 .alir 前綴並回傳嚴格型別過濾之合法下一個詞元（AllowedTokens）。
 11. **alang_cert**：簽發（issue）與零 Z3 重驗（verify）含 Ed25519 簽章與 Farkas 對偶證明的 Proof Certificate。
@@ -299,7 +299,7 @@ func mcpToolDefs() []mcpToolDef {
 	return []mcpToolDef{
 		{
 			Name:        "alang_guide",
-			Description: "取得 A-Lang Ω（alang v2.1.0）語法速查、五階認知安全格、觸發邊界與 13 支工具閉環說明，不需參數。",
+			Description: "取得 A-Lang Ω（alang v2.2.1）語法速查、五階認知安全格、觸發邊界與 13 支工具閉環說明，不需參數。",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -329,10 +329,14 @@ func mcpToolDefs() []mcpToolDef {
 					"target":     map[string]any{"type": "string", "enum": []string{"ts", "py", "go", "wasm", "skill", "alir", "albc"}, "description": "目標產物格式（預設 ts）"},
 					"z3":         map[string]any{"type": "boolean", "description": "是否啟用 Z3 驗證（預設 true）"},
 					"strict":     map[string]any{"type": "boolean", "description": "是否啟用嚴格模式（預設 true）"},
-					"emit_tests": map[string]any{"type": "boolean", "description": "是否一併生成自動化測試（目前僅支援 target=ts，預設 false）"},
-					"out_path":   map[string]any{"type": "string", "description": "選填：將產出檔案寫入指定路徑（target=skill 時可作為根輸出目錄）"},
-					"out_dir":    map[string]any{"type": "string", "description": "選填：target=skill 時將技能包寫入 <out_dir>/<skill_name>/"},
-					"go_package": map[string]any{"type": "string", "description": "選填：target=go 時的 Go package 名稱"},
+					"emit_tests":     map[string]any{"type": "boolean", "description": "是否一併生成自動化測試（目前僅支援 target=ts，預設 false）"},
+					"emit_http_stub": map[string]any{"type": "boolean", "description": "是否一併生成零依賴 HTTP Router／Handler 膠水層樣板（支援 target=ts|py|go，預設 false）"},
+					"out_http_stub":  map[string]any{"type": "string", "description": "選填：將產出的 HTTP Stub 寫入指定檔案路徑"},
+					"emit_mcp_stub":  map[string]any{"type": "boolean", "description": "是否一併生成零依賴 MCP Tool Schema 與 JSON-RPC 2.0 Stdio Server 樣板（支援 target=ts|py|go，預設 false）"},
+					"out_mcp_stub":   map[string]any{"type": "string", "description": "選填：將產出的 MCP Stub 寫入指定檔案路徑"},
+					"out_path":       map[string]any{"type": "string", "description": "選填：將產出檔案寫入指定路徑（target=skill 時可作為根輸出目錄）"},
+					"out_dir":        map[string]any{"type": "string", "description": "選填：target=skill 時將技能包寫入 <out_dir>/<skill_name>/；若搭配 emit_http_stub/emit_mcp_stub 亦會自動寫入該目錄"},
+					"go_package":     map[string]any{"type": "string", "description": "選填：target=go 時的 Go package 名稱"},
 				},
 			},
 		},
@@ -417,9 +421,11 @@ func mcpToolDefs() []mcpToolDef {
 					"path":        map[string]any{"type": "string", "description": "partial_eval（或 solve 備用）：規格檔案路徑"},
 					"peer_source": map[string]any{"type": "string", "description": "solve：對等 Agent 規格原始碼"},
 					"peer_path":   map[string]any{"type": "string", "description": "solve：對等 Agent 規格檔案路徑"},
-					"unit":        map[string]any{"type": "string", "description": "partial_eval / solve：選填規則或記憶名稱"},
-					"known":       map[string]any{"description": "partial_eval：已知輸入欄位 JSON 物件"},
-					"residual":    map[string]any{"description": "solve：ResidualPacket JSON 物件、JSON 字串或檔案路徑"},
+					"unit":         map[string]any{"type": "string", "description": "partial_eval / solve：選填規則或記憶名稱"},
+					"known":        map[string]any{"description": "partial_eval：已知輸入欄位 JSON 物件"},
+					"redact_known": map[string]any{"type": "boolean", "description": "partial_eval：是否自動淨空回傳封包中的 known 私密欄位（預設 true）"},
+					"keep_known":   map[string]any{"type": "boolean", "description": "partial_eval：除錯或公開參數轉發時顯式保留 known（預設 false）"},
+					"residual":     map[string]any{"description": "solve：ResidualPacket JSON 物件、JSON 字串或檔案路徑"},
 					"objective":   map[string]any{"description": "solve：選填最佳化目標 map（例如 {\"price\":\"minimize\"}）"},
 					"priv":        map[string]any{"type": "string", "description": "sign_token：Ed25519 私鑰十六進位字串"},
 					"principal":   map[string]any{"type": "string", "enum": []string{"human", "verifier", "agent"}, "description": "sign_token：主體類型"},
@@ -512,7 +518,9 @@ func mcpToolDefs() []mcpToolDef {
 					"branch":              map[string]any{"type": "string", "description": "send：choice 節點欲選擇的分支名稱"},
 					"performative":        map[string]any{"type": "string", "enum": []string{"PROPOSE", "ASK_RESIDUAL", "REFUTE_FARKAS", "ACCEPT_WITNESS", "COMMIT_RECEIPT"}, "description": "send：選填協商語用原語"},
 					"payload":             map[string]any{"description": "send：選填型別化負載 JSON"},
-					"residual":            map[string]any{"description": "send：選填 ResidualPacket JSON"},
+					"residual":            map[string]any{"description": "send：選填 ResidualPacket JSON（預設自動淨空 known 以防私密外洩）"},
+					"redact_known":        map[string]any{"type": "boolean", "description": "send：是否自動淨空外送 residual 中的 known（預設 true）"},
+					"keep_known":          map[string]any{"type": "boolean", "description": "send：是否顯式保留外送 residual 中的 known（預設 false）"},
 					"farkas_proof":        map[string]any{"description": "send：選填 FarkasProof JSON"},
 					"rule_inputs":         map[string]any{"description": "send：選填步驟所需規則／記憶輸入對照表（{ruleName: {...}}）"},
 					"fencing_token":       map[string]any{"type": "integer", "description": "send：單調遞增 Fencing Token（預設 1）"},
@@ -639,10 +647,14 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		Target    string `json:"target"`
 		Z3        *bool  `json:"z3"`
 		Strict    *bool  `json:"strict"`
-		EmitTests bool   `json:"emit_tests"`
-		OutPath   string `json:"out_path"`
-		OutDir    string `json:"out_dir"`
-		GoPackage string `json:"go_package"`
+		EmitTests    bool   `json:"emit_tests"`
+		EmitHTTPStub bool   `json:"emit_http_stub"`
+		OutHTTPStub  string `json:"out_http_stub"`
+		EmitMCPStub  bool   `json:"emit_mcp_stub"`
+		OutMCPStub   string `json:"out_mcp_stub"`
+		OutPath      string `json:"out_path"`
+		OutDir       string `json:"out_dir"`
+		GoPackage    string `json:"go_package"`
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
@@ -665,6 +677,11 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 	if in.EmitTests && target != TargetTS {
 		return mcpErrResult("emit_tests 目前僅支援 target=ts")
 	}
+	wantHTTPStub := in.EmitHTTPStub || strings.TrimSpace(in.OutHTTPStub) != ""
+	wantMCPStub := in.EmitMCPStub || strings.TrimSpace(in.OutMCPStub) != ""
+	if (wantHTTPStub || wantMCPStub) && target != TargetTS && target != TargetPy && target != TargetGo {
+		return mcpErrResult("emit_http_stub / emit_mcp_stub 目前支援 target=ts|py|go")
+	}
 	z3 := mcpBoolDefault(in.Z3, true)
 	strict := mcpBoolDefault(in.Strict, true)
 	baseDir := ""
@@ -672,16 +689,69 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		baseDir = filepath.Dir(in.Path)
 	}
 
+	mcpRelImport := func(fromFile, toFile string) string {
+		if fromFile == "" || toFile == "" {
+			return ""
+		}
+		absFrom, err1 := filepath.Abs(filepath.Dir(fromFile))
+		absTo, err2 := filepath.Abs(toFile)
+		if err1 != nil || err2 != nil {
+			return ""
+		}
+		rel, err := filepath.Rel(absFrom, absTo)
+		if err != nil {
+			return ""
+		}
+		rel = filepath.ToSlash(rel)
+		if !strings.HasPrefix(rel, ".") {
+			rel = "./" + rel
+		}
+		return rel
+	}
+
+	baseNoExt := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(sourceName), ".alang"), ".al"), ".alir"), ".albc")
+	if baseNoExt == "" {
+		baseNoExt = "out"
+	}
+	httpOutPath := strings.TrimSpace(in.OutHTTPStub)
+	mcpOutPath := strings.TrimSpace(in.OutMCPStub)
+	if in.OutDir != "" && target != TargetSkill {
+		if wantHTTPStub && httpOutPath == "" {
+			switch target {
+			case TargetPy:
+				httpOutPath = filepath.Join(in.OutDir, baseNoExt+"_http_stub.py")
+			case TargetGo:
+				httpOutPath = filepath.Join(in.OutDir, baseNoExt+"_http_stub.go")
+			default:
+				httpOutPath = filepath.Join(in.OutDir, baseNoExt+".http.ts")
+			}
+		}
+		if wantMCPStub && mcpOutPath == "" {
+			switch target {
+			case TargetPy:
+				mcpOutPath = filepath.Join(in.OutDir, baseNoExt+"_mcp_stub.py")
+			case TargetGo:
+				mcpOutPath = filepath.Join(in.OutDir, baseNoExt+"_mcp_stub.go")
+			default:
+				mcpOutPath = filepath.Join(in.OutDir, baseNoExt+".mcp.ts")
+			}
+		}
+	}
+
 	res := Compile(src, CompileOptions{
-		Z3:             z3,
-		Strict:         strict,
-		Emit:           true,
-		Target:         target,
-		EmitTests:      in.EmitTests,
-		TestImportPath: "./" + sourceName,
-		SourceName:     sourceName,
-		GoPackage:      in.GoPackage,
-		BaseDir:        baseDir,
+		Z3:                 z3,
+		Strict:             strict,
+		Emit:               true,
+		Target:             target,
+		EmitTests:          in.EmitTests,
+		TestImportPath:     "./" + sourceName,
+		EmitHTTPStub:       wantHTTPStub,
+		HTTPStubImportPath: mcpRelImport(httpOutPath, in.OutPath),
+		EmitMCPStub:        wantMCPStub,
+		MCPStubImportPath:  mcpRelImport(mcpOutPath, in.OutPath),
+		SourceName:         sourceName,
+		GoPackage:          in.GoPackage,
+		BaseDir:            baseDir,
 	})
 	if !res.Ok {
 		failReport := mcpCheckReport(sourceName, res, z3)
@@ -759,6 +829,12 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		if res.TestsTs != "" {
 			out["tests_ts"] = res.TestsTs
 		}
+		if res.HTTPStubCode != "" {
+			out["http_stub_code"] = res.HTTPStubCode
+		}
+		if res.MCPStubCode != "" {
+			out["mcp_stub_code"] = res.MCPStubCode
+		}
 		if in.OutPath != "" {
 			if err := os.MkdirAll(filepath.Dir(in.OutPath), 0o755); err != nil {
 				return mcpErrResult("建立輸出目錄失敗：" + err.Error())
@@ -767,6 +843,24 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 				return mcpErrResult("寫入檔案失敗：" + err.Error())
 			}
 			out["out"] = filepath.ToSlash(in.OutPath)
+		}
+		if httpOutPath != "" && res.HTTPStubCode != "" {
+			if err := os.MkdirAll(filepath.Dir(httpOutPath), 0o755); err != nil {
+				return mcpErrResult("建立 HTTP Stub 輸出目錄失敗：" + err.Error())
+			}
+			if err := os.WriteFile(httpOutPath, []byte(res.HTTPStubCode), 0o644); err != nil {
+				return mcpErrResult("寫入 HTTP Stub 失敗：" + err.Error())
+			}
+			out["out_http_stub"] = filepath.ToSlash(httpOutPath)
+		}
+		if mcpOutPath != "" && res.MCPStubCode != "" {
+			if err := os.MkdirAll(filepath.Dir(mcpOutPath), 0o755); err != nil {
+				return mcpErrResult("建立 MCP Stub 輸出目錄失敗：" + err.Error())
+			}
+			if err := os.WriteFile(mcpOutPath, []byte(res.MCPStubCode), 0o644); err != nil {
+				return mcpErrResult("寫入 MCP Stub 失敗：" + err.Error())
+			}
+			out["out_mcp_stub"] = filepath.ToSlash(mcpOutPath)
 		}
 	}
 	return mcpJSONResult(out)
@@ -1193,6 +1287,8 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		Unit          string          `json:"unit"`
 		PeerUnit      string          `json:"peer_unit"`
 		Known         json.RawMessage `json:"known"`
+		RedactKnown   *bool           `json:"redact_known"`
+		KeepKnown     *bool           `json:"keep_known"`
 		Residual      json.RawMessage `json:"residual"`
 		Objective     json.RawMessage `json:"objective"`
 		Priv          string          `json:"priv"`
@@ -1222,7 +1318,14 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult("known 解析失敗：" + err.Error())
 		}
-		pkt, err := PartialEvalResidual(src, in.Unit, known)
+		keepKnown := false
+		if in.KeepKnown != nil && *in.KeepKnown {
+			keepKnown = true
+		}
+		if in.RedactKnown != nil {
+			keepKnown = !*in.RedactKnown
+		}
+		pkt, err := PartialEvalResidualWithOptions(src, in.Unit, known, PartialEvalOptions{KeepKnown: keepKnown})
 		if err != nil {
 			return mcpErrResult("部分求值失敗：" + err.Error())
 		}
@@ -1747,6 +1850,8 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		Performative      string          `json:"performative"`
 		Payload           json.RawMessage `json:"payload"`
 		Residual          json.RawMessage `json:"residual"`
+		RedactKnown       *bool           `json:"redact_known"`
+		KeepKnown         *bool           `json:"keep_known"`
 		FarkasProof       json.RawMessage `json:"farkas_proof"`
 		RuleInputs        json.RawMessage `json:"rule_inputs"`
 		FencingToken      uint64          `json:"fencing_token"`
@@ -1835,6 +1940,16 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		residualVal, hasResidual, err := mcpDecodeAny(in.Residual)
 		if err != nil {
 			return mcpErrResult("residual 解析失敗：" + err.Error())
+		}
+		keepKnown := false
+		if in.KeepKnown != nil && *in.KeepKnown {
+			keepKnown = true
+		}
+		if in.RedactKnown != nil {
+			keepKnown = !*in.RedactKnown
+		}
+		if hasResidual && !keepKnown {
+			residualVal = SanitizeResidualKnownAny(residualVal)
 		}
 		farkasVal, hasFarkas, err := mcpDecodeAny(in.FarkasProof)
 		if err != nil {
@@ -1981,7 +2096,7 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 // ServeMCP 在 stdin/stdout 執行零外部依賴的標準 MCP stdio JSON-RPC 2.0 Server。
 func ServeMCP(in io.Reader, out io.Writer, version string) error {
 	if version == "" {
-		version = "2.2.0"
+		version = "2.2.1"
 	}
 	reader := bufio.NewReader(in)
 	for {

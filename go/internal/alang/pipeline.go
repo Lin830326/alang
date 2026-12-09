@@ -21,15 +21,19 @@ const (
 )
 
 type CompileOptions struct {
-	Z3             bool
-	Strict         bool
-	Emit           bool
-	Target         TargetLang
-	EmitTests      bool
-	TestImportPath string
-	SourceName     string
-	GoPackage      string
-	BaseDir        string
+	Z3                 bool
+	Strict             bool
+	Emit               bool
+	Target             TargetLang
+	EmitTests          bool
+	TestImportPath     string
+	EmitHTTPStub       bool
+	HTTPStubImportPath string
+	EmitMCPStub        bool
+	MCPStubImportPath  string
+	SourceName         string
+	GoPackage          string
+	BaseDir            string
 }
 
 type CompileSummary struct {
@@ -50,9 +54,11 @@ type CompileResult struct {
 	Diagnostics []Diagnostic   `json:"diagnostics"`
 	Proofs      []RuleProof    `json:"proofs,omitempty"`
 	Ast         ProgramAst     `json:"-"`
-	Code        string         `json:"-"`
-	TestsTs     string         `json:"-"`
-	SkillBundle *SkillBundle   `json:"-"`
+	Code         string       `json:"-"`
+	TestsTs      string       `json:"-"`
+	HTTPStubCode string       `json:"-"`
+	MCPStubCode  string       `json:"-"`
+	SkillBundle  *SkillBundle `json:"-"`
 	AlbcBytes   []byte         `json:"-"`
 	AlbcHashHex string         `json:"-"`
 	WasmBytes   []byte         `json:"-"`
@@ -114,7 +120,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 	if sourceName == "" {
 		sourceName = "input.alang"
 	}
-	var code, testsTs string
+	var code, testsTs, httpStubCode, mcpStubCode string
 	var albcBytes []byte
 	var albcHashHex string
 	var wasmBytes []byte
@@ -171,6 +177,14 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		}
 		testsTs = EmitTests(ast, proofs, imp)
 	}
+	if ok && (target == TargetTS || target == TargetPy || target == TargetGo) {
+		if opts.EmitHTTPStub {
+			httpStubCode = EmitHTTPStub(ast, target, sourceName, opts.HTTPStubImportPath, opts.GoPackage)
+		}
+		if opts.EmitMCPStub {
+			mcpStubCode = EmitMCPStub(ast, target, sourceName, opts.MCPStubImportPath, opts.GoPackage)
+		}
+	}
 
 	ms := math.Round(float64(time.Since(t0).Microseconds())/10.0) / 100.0
 	res := CompileResult{
@@ -188,10 +202,12 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		},
 		Diagnostics: diags,
 		Proofs:      proofs,
-		Ast:         ast,
-		Code:        code,
-		TestsTs:     testsTs,
-		AlbcBytes:   albcBytes,
+		Ast:          ast,
+		Code:         code,
+		TestsTs:      testsTs,
+		HTTPStubCode: httpStubCode,
+		MCPStubCode:  mcpStubCode,
+		AlbcBytes:    albcBytes,
 		AlbcHashHex: albcHashHex,
 		WasmBytes:   wasmBytes,
 		WasmExports: wasmExports,
