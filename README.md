@@ -8,7 +8,7 @@
   <a href="go/"><img src="docs/assets/badges/engine.svg" alt="engine: Go 1.27 · 0 deps"></a>
   <a href="go/internal/alang/mcp.go"><img src="docs/assets/badges/mcp.svg" alt="MCP: 13 built-in tools"></a>
   <a href="go/internal/alang/"><img src="docs/assets/badges/targets.svg" alt="targets: WASM · TS · Py · Go"></a>
-  <a href="LICENSE"><img src="docs/assets/badges/license.svg" alt="license: MIT"></a>
+  <a href="LICENSE"><img src="docs/assets/badges/license.svg" alt="license: MIT / Apache-2.0"></a>
 </p>
 
 <p align="center">
@@ -285,4 +285,6 @@ alang/
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+Dual-licensed under your choice of [MIT License](LICENSE-MIT) or [Apache License, Version 2.0](LICENSE-APACHE). See [NOTICE](NOTICE) for the Compiler Output Exception (generated code, `.wasm`, `.albc`, and stubs are not derivative works).
+
+For vulnerability disclosures and contribution guidelines, see [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

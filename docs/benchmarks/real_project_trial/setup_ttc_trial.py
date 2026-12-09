@@ -1,7 +1,7 @@
 """booking-agent-trial 雙盲雙生縮時 A/B 實戰沙盒建置與 14 天 Git 干擾注入器。
 
 安全紅線：
-- 絕不寫入 <local-workspace>/booking-agent-trial 原始目錄（僅唯讀複製）。
+- 絕不寫入外部原始專案目錄（僅唯讀複製）。
 - 雙生測試專案建置於 alang/dist/real_project_ab_trial/{proj_A_baseline, proj_B_alang}。
 """
 from __future__ import annotations
@@ -15,8 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-SOURCE_REPO = Path(r"<local-workspace>/booking-agent-trial")
 ALANG_ROOT = Path(__file__).resolve().parents[3]
+SOURCE_REPO = Path(os.environ.get("TTC_SOURCE_REPO", ALANG_ROOT.parent / "booking-agent-trial"))
 TRIAL_ROOT = ALANG_ROOT / "dist" / "real_project_ab_trial"
 PROJ_A = TRIAL_ROOT / "proj_A_baseline"
 PROJ_B = TRIAL_ROOT / "proj_B_alang"
