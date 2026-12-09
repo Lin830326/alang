@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="實戰圖 4：Clone A vs Clone B 真實程式碼切面與長期維護架構對照">
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="60%" stop-color="#1E3A5F"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <style>
+      .s { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .m { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdr)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdr)"/>
+  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">實戰圖 4：Clone A vs Clone B 真實程式碼切面與長期維護架構對照</text>
+  <text x="32" y="62" class="s" font-size="13" fill="#BAE6FD">實測揭示：A-Lang Ω 將核心手寫業務碼縮減 42.7%，並將不可退讓紅線獨立為 Z3 可證、三語言可編譯之契約層</text>
+  <rect x="948" y="22" width="220" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#7DD3FC" stroke-width="1"/>
+  <text x="1058" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#E0F2FE">Glue Code -42.7% · 3 Targets</text>
+  
+    <!-- 左半：Clone A 單體手寫架構 -->
+    <rect x="28" y="102" width="564" height="538" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
+    <rect x="28" y="102" width="564" height="44" rx="10" fill="#EFF6FF"/>
+    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="#2563EB">Clone A：傳統純 Python + Markdown 維護切面</text>
+
+    <rect x="52" y="166" width="516" height="92" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="68" y="192" class="s" font-size="13" font-weight="700" fill="#0F172A">DEV_NOTES.md（已膨脹至 186 行自然語言）</text>
+    <text x="68" y="214" class="s" font-size="11.5" fill="#475569">• Day 1 紅線與 120 行週會雜記混居同一份 Markdown</text>
+    <text x="68" y="234" class="s" font-size="11.5" fill="#E11D48">• 無法程式化驗證與程式碼是否同步，任何人都能無痕改字</text>
+
+    <rect x="52" y="278" width="516" height="122" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="68" y="304" class="s" font-size="13" font-weight="700" fill="#0F172A">ttc_agent/bundle_booking.py（手寫 443 行）</text>
+    <text x="68" y="326" class="s" font-size="11.5" fill="#475569">• 同時承載：JSON 解析 + Decimal 定點捨入 + 22%/15% 紅線</text>
+    <text x="68" y="346" class="s" font-size="11.5" fill="#475569">  + simulated 擋單 + 雙主體狀態機 + 退回清零 + 批次加總</text>
+    <text x="68" y="370" class="s" font-size="11.5" fill="#D97706">• 優點：開發啟動快（553.8s）、團隊零新語法學習成本</text>
+    <text x="68" y="388" class="s" font-size="11.5" fill="#E11D48">• 缺點：前端 demo_ui (JS) 或他組服務若要同算式必須重寫一份</text>
+
+    <rect x="52" y="420" width="516" height="196" rx="8" fill="#FFFBEB" stroke="#FDE68A"/>
+    <text x="68" y="446" class="s" font-size="13" font-weight="700" fill="#D97706">Clone A 實測數據摘要</text>
+    <text x="68" y="474" class="m" font-size="12" fill="#0F172A">• 手寫業務邏輯行數：443 lines</text>
+    <text x="68" y="498" class="m" font-size="12" fill="#0F172A">• 測試通過數：305 passed, 1 skipped in 2.04s</text>
+    <text x="68" y="522" class="m" font-size="12" fill="#0F172A">• 形式化證明／Merkle 帳本：無</text>
+    <text x="68" y="546" class="m" font-size="12" fill="#0F172A">• 可編譯零依賴目標：僅 py (手寫)</text>
+    <text x="68" y="574" class="s" font-size="11.5" font-weight="700" fill="#0F172A">適用情境：原型驗證、單人短週期、無多語言／合規稽核壓力之專案。</text>
+
+    <!-- 右半：Clone B A-Lang Ω 分層四腦區架構 -->
+    <rect x="608" y="102" width="564" height="538" rx="10" fill="#FFFFFF" stroke="#0B7285" stroke-width="1.5"/>
+    <rect x="608" y="102" width="564" height="44" rx="10" fill="#ECFEFF"/>
+    <text x="630" y="130" class="s" font-size="15.5" font-weight="700" fill="#0B7285">Clone B：A-Lang Ω 四腦區規格驅動切面</text>
+
+    <rect x="632" y="166" width="516" height="92" rx="8" fill="#ECFDF5" stroke="#6EE7B7"/>
+    <text x="648" y="192" class="s" font-size="13" font-weight="700" fill="#059669">.alang-cas（RFC-6962 Merkle 帳本 · tree_size=3）</text>
+    <text x="648" y="214" class="m" font-size="10.5" fill="#0F172A">bundle_policy@e1→e2 (STRICT_TIGHTENING, survival=0.6286)</text>
+    <text x="648" y="234" class="m" font-size="10.5" fill="#475569">Root: 1397ccc25d59c46ad45f1efa18207837b4e5ff8bf9d2...</text>
+
+    <rect x="632" y="274" width="516" height="92" rx="8" fill="#EEF2FF" stroke="#A5B4FC"/>
+    <text x="648" y="300" class="s" font-size="13" font-weight="700" fill="#4338CA">specs/*.alang（2 檔共 261 行 · Z3 --strict 86.43ms）</text>
+    <text x="648" y="322" class="m" font-size="11" fill="#0F172A">• bundle_pricing.alang（memory + rule + transform + flow）</text>
+    <text x="648" y="344" class="m" font-size="11" fill="#0F172A">• bundle_batch.alang（有界向量 1..8 + vec_sum 精確加總）</text>
+
+    <rect x="632" y="382" width="516" height="92" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="648" y="408" class="s" font-size="13" font-weight="700" fill="#0F172A">ttc_agent/bundle_booking.py（薄膠水層 254 行，省 42.7%）</text>
+    <text x="648" y="430" class="s" font-size="11.5" fill="#475569">• 直接匯入 ttc_agent/specs_generated/（零依賴自動生成碼）</text>
+    <text x="648" y="452" class="s" font-size="11.5" fill="#0B7285">• 同一規格實測 1 秒同步編譯：py / ts / go 全數 0 錯誤通過！</text>
+
+    <rect x="632" y="490" width="516" height="126" rx="8" fill="#ECFEFF" stroke="#99F6E4"/>
+    <text x="648" y="516" class="s" font-size="13" font-weight="700" fill="#0B7285">Clone B 實測數據摘要</text>
+    <text x="648" y="542" class="m" font-size="12" fill="#0F172A">• 手寫業務膠水層：254 lines（較 Clone A 減少 42.7%）</text>
+    <text x="648" y="564" class="m" font-size="12" fill="#0F172A">• 測試通過數：318 passed, 1 skipped in 2.07s</text>
+    <text x="648" y="586" class="m" font-size="12" fill="#0F172A">• 事後 CI 防放寬／防捷徑：雙雙 100% 物理阻斷</text>
+    <text x="648" y="606" class="s" font-size="11.5" font-weight="700" fill="#0B7285">適用情境：多人員／跨季維護、公部門稽核、前後端共用計價與高風險簽核。</text>
+  
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: ttc-hualien-agent (Orig Repo Untouched)</text>
+  <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/trial_telemetry.json</text>
+</svg>

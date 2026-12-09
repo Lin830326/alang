@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="圖 1：AI 跨 Agent 溝通 A/B 實測對照與三態同構壓縮效益">
+  <defs>
+    <linearGradient id="hdrGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="65%" stop-color="#134E4A"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <linearGradient id="tealBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0B7285"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="coralBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#BE123C"/>
+      <stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <linearGradient id="indigoBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3730A3"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0B7285"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/>
+    </marker>
+    <style>
+      .t-sans { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .t-mono { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdrGrad)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdrGrad)"/>
+  <text x="32" y="36" class="t-sans" font-size="21" font-weight="700" fill="#FFFFFF">圖 1：AI 跨 Agent 溝通 A/B 實測對照與三態同構壓縮效益</text>
+  <text x="32" y="62" class="t-sans" font-size="13" fill="#CCFBF1">實境三方免 Server AL2A 簽章匯流排（Ed25519 + Farkas UNSAT + 符號殘差求解）對決傳統自然語言/JSON A2A</text>
+  <rect x="954" y="22" width="214" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
+  <text x="1061" y="45" text-anchor="middle" class="t-mono" font-size="12" font-weight="700" fill="#99F6E4">AL2A Wire 7.4x Smaller</text>
+  
+    <!-- 左側卡片 -->
+    <rect x="28" y="102" width="568" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="52" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="#0F172A">A. 跨 Agent 採購協商 A/B 實測（免 Server AL2A vs NL/JSON）</text>
+    <line x1="48" y1="142" x2="576" y2="142" stroke="#E2E8F0"/>
+    
+      <text x="52" y="160" class="t-sans" font-size="13.5" font-weight="700" fill="#0F172A">總傳輸線框位元組 (Wire Bytes)</text>
+      <text x="52" y="182" class="t-sans" font-size="11.5" fill="#E11D48">無 A-Lang</text>
+      <rect x="128" y="170" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="170" width="240" height="15" rx="4" fill="url(#coralBar)"/>
+      <text x="376" y="182" class="t-mono" font-size="11" fill="#E11D48">25,835 B</text>
+
+      <text x="52" y="204" class="t-sans" font-size="11.5" font-weight="700" fill="#0B7285">有 A-Lang</text>
+      <rect x="128" y="192" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="192" width="32" height="15" rx="4" fill="url(#tealBar)"/>
+      <text x="168" y="204" class="t-mono" font-size="11" font-weight="700" fill="#0B7285">3,494 B (7.4x 精簡)</text>
+
+      <text x="128" y="222" class="t-sans" font-size="10.5" fill="#64748B">↳ System-1 結晶直通: 0 B (免網路協商)</text>
+    
+      <text x="52" y="254" class="t-sans" font-size="13.5" font-weight="700" fill="#0F172A">協商期 LLM Token 消耗 (Tokens)</text>
+      <text x="52" y="276" class="t-sans" font-size="11.5" fill="#E11D48">無 A-Lang</text>
+      <rect x="128" y="264" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="264" width="240" height="15" rx="4" fill="url(#coralBar)"/>
+      <text x="376" y="276" class="t-mono" font-size="11" fill="#E11D48">~7,177 tok</text>
+
+      <text x="52" y="298" class="t-sans" font-size="11.5" font-weight="700" fill="#0B7285">有 A-Lang</text>
+      <rect x="128" y="286" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="286" width="4" height="15" rx="4" fill="url(#tealBar)"/>
+      <text x="140" y="298" class="t-mono" font-size="11" font-weight="700" fill="#0B7285">0 tok (符號殘差 + Z3 solve)</text>
+
+      <text x="128" y="316" class="t-sans" font-size="10.5" fill="#64748B">↳ 100% 消除 LLM 推論開銷</text>
+    
+      <text x="52" y="348" class="t-sans" font-size="13.5" font-weight="700" fill="#0F172A">收斂至帕雷托最優回合數 (Turns)</text>
+      <text x="52" y="370" class="t-sans" font-size="11.5" fill="#E11D48">無 A-Lang</text>
+      <rect x="128" y="358" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="358" width="192" height="15" rx="4" fill="url(#coralBar)"/>
+      <text x="328" y="370" class="t-mono" font-size="11" fill="#E11D48">8 輪 (次優 $84.50)</text>
+
+      <text x="52" y="392" class="t-sans" font-size="11.5" font-weight="700" fill="#0B7285">有 A-Lang</text>
+      <rect x="128" y="380" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="380" width="120" height="15" rx="4" fill="url(#tealBar)"/>
+      <text x="256" y="392" class="t-mono" font-size="11" font-weight="700" fill="#0B7285">5 輪 (最優 $84.00)</text>
+
+      <text x="128" y="410" class="t-sans" font-size="10.5" fill="#64748B">↳ System-1 後續下單: 0 回合</text>
+    
+      <text x="52" y="442" class="t-sans" font-size="13.5" font-weight="700" fill="#0F172A">私有底價機密外洩率 (Leakage %)</text>
+      <text x="52" y="464" class="t-sans" font-size="11.5" fill="#E11D48">無 A-Lang</text>
+      <rect x="128" y="452" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="452" width="240" height="15" rx="4" fill="url(#coralBar)"/>
+      <text x="376" y="464" class="t-mono" font-size="11" fill="#E11D48">100% (NL 理由洩露 $69)</text>
+
+      <text x="52" y="486" class="t-sans" font-size="11.5" font-weight="700" fill="#0B7285">有 A-Lang</text>
+      <rect x="128" y="474" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="474" width="4" height="15" rx="4" fill="url(#tealBar)"/>
+      <text x="140" y="486" class="t-mono" font-size="11" font-weight="700" fill="#0B7285">0.0% (6900 出現 0 次)</text>
+
+      <text x="128" y="504" class="t-sans" font-size="10.5" fill="#64748B">↳ 符號投影折疊 (+ 6900 1500) -&gt; 8400</text>
+    
+      <text x="52" y="536" class="t-sans" font-size="13.5" font-weight="700" fill="#0F172A">5 類混沌對抗攻擊攔截率 (Defense %)</text>
+      <text x="52" y="558" class="t-sans" font-size="11.5" fill="#E11D48">無 A-Lang</text>
+      <rect x="128" y="546" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="546" width="48" height="15" rx="4" fill="url(#coralBar)"/>
+      <text x="184" y="558" class="t-mono" font-size="11" fill="#E11D48">20% (僅攔 1/5)</text>
+
+      <text x="52" y="580" class="t-sans" font-size="11.5" font-weight="700" fill="#0B7285">有 A-Lang</text>
+      <rect x="128" y="568" width="240" height="15" rx="4" fill="#F1F5F9"/>
+      <rect x="128" y="568" width="240" height="15" rx="4" fill="url(#tealBar)"/>
+      <text x="376" y="580" class="t-mono" font-size="11" font-weight="700" fill="#0B7285">100% (全攔 5/5)</text>
+
+      <text x="128" y="598" class="t-sans" font-size="10.5" fill="#64748B">↳ Ed25519 + Fencing + Farkas + RFC-6962</text>
+    
+
+    <!-- 右側卡片 -->
+    <rect x="614" y="102" width="558" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="636" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="#0F172A">B. S1–S6 三態同構體積壓縮（JSON Schema vs .alang/.alir/.albc）</text>
+    <line x1="636" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
+
+    <!-- 圖例 -->
+    <rect x="642" y="152" width="11" height="11" rx="2" fill="#FDA4AF"/>
+    <text x="658" y="162" class="t-sans" font-size="11" fill="#475569">JSON+Prompt</text>
+    <rect x="752" y="152" width="11" height="11" rx="2" fill="#6366F1"/>
+    <text x="768" y="162" class="t-sans" font-size="11" fill="#475569">.alang (S-Expr)</text>
+    <rect x="874" y="152" width="11" height="11" rx="2" fill="#0D9488"/>
+    <text x="890" y="162" class="t-sans" font-size="11" fill="#475569">.alir (Depth=0)</text>
+    <rect x="996" y="152" width="11" height="11" rx="2" fill="#0F172A"/>
+    <text x="1012" y="162" class="t-sans" font-size="11" fill="#475569">.albc (SHA-256)</text>
+
+    
+      <line x1="670" y1="465" x2="1150" y2="465" stroke="#E2E8F0" stroke-dasharray="none"/>
+      <text x="662" y="469" text-anchor="end" class="t-mono" font-size="10.5" fill="#64748B">0.0KB</text>
+    
+      <line x1="670" y1="392.5" x2="1150" y2="392.5" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="662" y="396.5" text-anchor="end" class="t-mono" font-size="10.5" fill="#64748B">2.3KB</text>
+    
+      <line x1="670" y1="320" x2="1150" y2="320" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="662" y="324" text-anchor="end" class="t-mono" font-size="10.5" fill="#64748B">4.5KB</text>
+    
+      <line x1="670" y1="247.5" x2="1150" y2="247.5" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="662" y="251.5" text-anchor="end" class="t-mono" font-size="10.5" fill="#64748B">6.8KB</text>
+    
+      <line x1="670" y1="175" x2="1150" y2="175" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="662" y="179" text-anchor="end" class="t-mono" font-size="10.5" fill="#64748B">9.0KB</text>
+    
+    
+      <rect x="680" y="175" width="13" height="290" rx="2" fill="#FDA4AF"/>
+      <rect x="695" y="363" width="13" height="102" rx="2" fill="#6366F1"/>
+      <rect x="710" y="368" width="13" height="97" rx="2" fill="#0D9488"/>
+      <rect x="725" y="427" width="13" height="38" rx="2" fill="#0F172A"/>
+      <text x="709" y="483" text-anchor="middle" class="t-mono" font-size="11.5" font-weight="700" fill="#0F172A">S1</text>
+      <text x="709" y="498" text-anchor="middle" class="t-mono" font-size="10" fill="#0B7285">-86.99%</text>
+    
+      <rect x="760" y="258" width="13" height="207" rx="2" fill="#FDA4AF"/>
+      <rect x="775" y="392" width="13" height="73" rx="2" fill="#6366F1"/>
+      <rect x="790" y="390" width="13" height="75" rx="2" fill="#0D9488"/>
+      <rect x="805" y="431" width="13" height="34" rx="2" fill="#0F172A"/>
+      <text x="789" y="483" text-anchor="middle" class="t-mono" font-size="11.5" font-weight="700" fill="#0F172A">S2</text>
+      <text x="789" y="498" text-anchor="middle" class="t-mono" font-size="10" fill="#0B7285">-83.35%</text>
+    
+      <rect x="840" y="308" width="13" height="157" rx="2" fill="#FDA4AF"/>
+      <rect x="855" y="410" width="13" height="55" rx="2" fill="#6366F1"/>
+      <rect x="870" y="417" width="13" height="48" rx="2" fill="#0D9488"/>
+      <rect x="885" y="442" width="13" height="23" rx="2" fill="#0F172A"/>
+      <text x="869" y="483" text-anchor="middle" class="t-mono" font-size="11.5" font-weight="700" fill="#0F172A">S3</text>
+      <text x="869" y="498" text-anchor="middle" class="t-mono" font-size="10" fill="#0B7285">-85.22%</text>
+    
+      <rect x="920" y="345" width="13" height="120" rx="2" fill="#FDA4AF"/>
+      <rect x="935" y="423" width="13" height="42" rx="2" fill="#6366F1"/>
+      <rect x="950" y="420" width="13" height="45" rx="2" fill="#0D9488"/>
+      <rect x="965" y="442" width="13" height="23" rx="2" fill="#0F172A"/>
+      <text x="949" y="483" text-anchor="middle" class="t-mono" font-size="11.5" font-weight="700" fill="#0F172A">S4</text>
+      <text x="949" y="498" text-anchor="middle" class="t-mono" font-size="10" fill="#0B7285">-81.26%</text>
+    
+      <rect x="1000" y="206" width="13" height="259" rx="2" fill="#FDA4AF"/>
+      <rect x="1015" y="374" width="13" height="91" rx="2" fill="#6366F1"/>
+      <rect x="1030" y="384" width="13" height="81" rx="2" fill="#0D9488"/>
+      <rect x="1045" y="436" width="13" height="29" rx="2" fill="#0F172A"/>
+      <text x="1029" y="483" text-anchor="middle" class="t-mono" font-size="11.5" font-weight="700" fill="#0F172A">S5</text>
+      <text x="1029" y="498" text-anchor="middle" class="t-mono" font-size="10" fill="#0B7285">-88.88%</text>
+    
+      <rect x="1080" y="373" width="13" height="92" rx="2" fill="#FDA4AF"/>
+      <rect x="1095" y="433" width="13" height="32" rx="2" fill="#6366F1"/>
+      <rect x="1110" y="428" width="13" height="37" rx="2" fill="#0D9488"/>
+      <rect x="1125" y="445" width="13" height="20" rx="2" fill="#0F172A"/>
+      <text x="1109" y="483" text-anchor="middle" class="t-mono" font-size="11.5" font-weight="700" fill="#0F172A">S6</text>
+      <text x="1109" y="498" text-anchor="middle" class="t-mono" font-size="10" fill="#0B7285">-78.28%</text>
+    
+
+    <!-- 右下 KPI 卡 -->
+    <rect x="636" y="518" width="248" height="102" rx="8" fill="#ECFEFF" stroke="#99F6E4"/>
+    <text x="652" y="542" class="t-sans" font-size="12" font-weight="700" fill="#0B7285">.alir 相較 .alang 詞元精簡</text>
+    <text x="652" y="576" class="t-mono" font-size="26" font-weight="700" fill="#0F172A">-25.8%</text>
+    <text x="652" y="602" class="t-sans" font-size="11" fill="#475569">括號巢狀深度全數降為 0（零配對幻覺）</text>
+
+    <rect x="898" y="518" width="254" height="102" rx="8" fill="#EEF2FF" stroke="#C7D2FE"/>
+    <text x="914" y="542" class="t-sans" font-size="12" font-weight="700" fill="#4338CA">.albc 相較 JSON 體積精簡</text>
+    <text x="914" y="576" class="t-mono" font-size="26" font-weight="700" fill="#0F172A">-84.0%</text>
+    <text x="914" y="602" class="t-mono" font-size="10.5" fill="#475569">Farkas RHS: -800 (0 Z3 Verify)</text>
+  
+  <text x="32" y="658" class="t-mono" font-size="11" fill="#64748B">A-Lang Omega v2.2.0 Architectural Benchmark · Empirical Telemetry · Zero-Mock Verified</text>
+  <text x="1168" y="658" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">Generated deterministically from docs/benchmarks/telemetry.json</text>
+</svg>

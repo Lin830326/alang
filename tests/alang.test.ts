@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
@@ -769,4 +771,91 @@ test('v0.6.0：decimal 定點數（靜態檢查 / Z3 / OOB / 自動產測 / TS v
   ], { encoding: 'utf8' });
   assert.equal(pyRun.status, 0, pyRun.stderr);
   assert.deepEqual(JSON.parse(pyRun.stdout), { checks: tsChecks, tr: trOk });
+});
+
+// ---------- 11. v2.2.0 強化：a2a partial-eval 預設淨空與 build HTTP/MCP Stub ----------
+
+test('v2.2.0 強化：CLI partial-eval 預設淨空 known 與 build --emit-http-stub / --emit-mcp-stub 委派', () => {
+  const work = mkdtempSync(join(tmpdir(), 'alang-v22-enh-'));
+  try {
+    const specFile = join(work, 'simple_quote.alang');
+    const spec = `(module "simple_quote")
+(rule price_floor
+  (inputs (secret_cost (int 100 5000)) (offer (int 100 8000)))
+  (require (>= offer (+ secret_cost 200)) "below_floor"))
+(transform calc_net
+  (inputs (amount (int 10 10000)) (fee (int 0 500)))
+  (outputs (net (int 10 10500)))
+  (emit net (+ amount fee)))`;
+    writeFileSync(specFile, spec, 'utf8');
+
+    // 1) a2a partial-eval 預設淨空 known，--keep-known 顯式保留
+    const peDefault = spawnSync(
+      process.execPath,
+      ['src/cli.ts', 'a2a', 'partial-eval', specFile, '--unit', 'price_floor', '--known', '{"secret_cost":1500}'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.equal(peDefault.status, 0, peDefault.stdout + peDefault.stderr);
+    const pktDefault = JSON.parse(peDefault.stdout);
+    assert.deepEqual(pktDefault.known, {});
+    assert.equal(peDefault.stdout.includes('secret_cost'), false);
+    assert.equal(peDefault.stdout.includes('1500'), false);
+    assert.ok(String(pktDefault.residual_alang).includes('1700'));
+
+    const peKept = spawnSync(
+      process.execPath,
+      ['src/cli.ts', 'a2a', 'partial-eval', specFile, '--unit', 'price_floor', '--known', '{"secret_cost":1500}', '--keep-known'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.equal(peKept.status, 0, peKept.stdout + peKept.stderr);
+    const pktKept = JSON.parse(peKept.stdout);
+    assert.deepEqual(pktKept.known, { secret_cost: 1500 });
+    assert.notEqual(pktDefault.world_hash, pktKept.world_hash);
+
+    // 2) 不含 v1/v2 marker 的簡單規格搭配 --emit-http-stub / --emit-mcp-stub 必須自動委派 Go 引擎
+    const pyOut = join(work, 'simple_quote.py');
+    const pyHttp = join(work, 'simple_quote_http_stub.py');
+    const pyMcp = join(work, 'simple_quote_mcp_stub.py');
+    const bPy = spawnSync(
+      process.execPath,
+      ['src/cli.ts', 'build', specFile, '--out', pyOut, '--target', 'py', '--z3', '--strict', '--emit-http-stub', pyHttp, '--emit-mcp-stub', pyMcp],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.equal(bPy.status, 0, bPy.stdout + bPy.stderr);
+    const pyReport = JSON.parse(bPy.stdout);
+    assert.equal(pyReport.ok, true);
+    assert.ok(pyReport.out_http_stub);
+    assert.ok(pyReport.out_mcp_stub);
+
+    const pyVerify = spawnSync(
+      'python',
+      [
+        '-c',
+        'import json, sys; sys.path.insert(0, sys.argv[1]); import simple_quote_http_stub as h, simple_quote_mcp_stub as m; st, b = h.dispatch_alang_http("POST", "/transform/calc_net", {"amount": 300, "fee": 50}); r = m.call_mcp_tool("transform_calc_net", {"amount": 300, "fee": 50}); print(json.dumps({"st": st, "b": b, "r": r}))',
+        work,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(pyVerify.status, 0, pyVerify.stderr + pyVerify.stdout);
+    const pyV = JSON.parse(pyVerify.stdout);
+    assert.equal(pyV.st, 200);
+    assert.deepEqual(pyV.b, { ok: true, value: { net: 350 } });
+    assert.deepEqual(pyV.r, { ok: true, value: { net: 350 } });
+
+    const tsOut = join(work, 'simple_quote.ts');
+    const tsHttp = join(work, 'simple_quote.http.ts');
+    const tsMcp = join(work, 'simple_quote.mcp.ts');
+    const bTs = spawnSync(
+      process.execPath,
+      ['src/cli.ts', 'build', specFile, '--out', tsOut, '--target', 'ts', '--z3', '--strict', '--emit-http-stub', tsHttp, '--emit-mcp-stub', tsMcp],
+      { cwd: root, encoding: 'utf8' },
+    );
+    assert.equal(bTs.status, 0, bTs.stdout + bTs.stderr);
+    const tsReport = JSON.parse(bTs.stdout);
+    assert.equal(tsReport.ok, true);
+    assert.ok(tsReport.out_http_stub);
+    assert.ok(tsReport.out_mcp_stub);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });

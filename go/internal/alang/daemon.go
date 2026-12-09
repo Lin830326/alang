@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const omegaDaemonVersion = "2.2.0"
+const omegaDaemonVersion = "2.2.1"
 
 // A2AMailboxMessage 表示 A2A 會話匯流排中每一步經過驗證並入箱的不可變稽核訊息。
 type A2AMailboxMessage struct {

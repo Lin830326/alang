@@ -1,0 +1,55 @@
+(module "s5_principal_bound_change_control")
+
+(skill "s5-principal-bound-change-control"
+  (when "當高風險工地結構變更或生產環境發佈需要不可自簽主體閘門、乘積自動機零繞過證明與 Ed25519 Capability Token 稽核時觸發"))
+
+(type Money (decimal 0.00 10000000.00 2))
+
+(rule structural_safety_rule
+  (inputs
+    (load_kn (int 0 5000))
+    (safety_factor_bps (int 5000 50000))
+    (cost_delta Money))
+  (require (<= load_kn 3500) "load_exceeds_structural_cap")
+  (require (>= safety_factor_bps 15000) "safety_factor_below_1_5x")
+  (require (<= cost_delta 500000.00) "change_cost_exceeds_cap"))
+
+(memory structural_limit_memory
+  (epoch 1)
+  (parent_hash "genesis")
+  (evolution tighten)
+  (inputs
+    (load_kn (int 0 5000))
+    (safety_factor_bps (int 5000 50000))
+    (cost_delta Money))
+  (invariant (<= load_kn 3500) "mem_load_cap_3500kn"
+    (note "結構設計載重上限 3500 kN")
+    (author "principal:human:chief_engineer"))
+  (invariant (>= safety_factor_bps 15000) "mem_safety_factor_min"
+    (note "安全係數最低 1.50x (15000 bps)")
+    (author "principal:human:chief_engineer"))
+  (invariant (<= cost_delta 500000.00) "mem_cost_delta_cap"
+    (note "單次變更金額上限 500,000.00")
+    (author "principal:human:chief_engineer")))
+
+(flow structural_change_flow
+  (states draft rule_checked verifier_passed chief_approved executed aborted)
+  (start draft)
+  (ends executed aborted)
+  (effects execute_structural_change)
+  (gates (bim_verifier verifier) (chief_engineer human))
+  (budget rework_budget 3)
+  (require_gate execute_structural_change bim_verifier)
+  (require_gate execute_structural_change chief_engineer)
+  (require_rule execute_structural_change structural_safety_rule)
+  (require_memory execute_structural_change structural_limit_memory)
+
+  (edge draft           rule_checked    (action "submit_change")    (requires_rule structural_safety_rule) (requires_memory structural_limit_memory))
+  (edge rule_checked    verifier_passed (action "bim_verify")       (passes bim_verifier))
+  (edge rule_checked    draft           (action "revise_draft")     (clears_rules structural_safety_rule) (clears_memories structural_limit_memory) (uses_budget rework_budget))
+  (edge rule_checked    aborted         (action "cancel_draft"))
+  (edge verifier_passed chief_approved  (action "chief_sign")       (passes chief_engineer))
+  (edge verifier_passed draft           (action "chief_reject")     (clears_gates bim_verifier) (clears_rules structural_safety_rule) (clears_memories structural_limit_memory) (uses_budget rework_budget))
+  (edge verifier_passed aborted         (action "chief_abort"))
+  (edge chief_approved  executed        (action "release_change")   (effects execute_structural_change))
+  (edge chief_approved  aborted         (action "void_release")))

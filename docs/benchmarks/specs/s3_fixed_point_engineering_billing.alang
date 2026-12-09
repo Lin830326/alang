@@ -1,0 +1,38 @@
+(module "s3_fixed_point_engineering_billing")
+
+(skill "s3-fixed-point-engineering-billing"
+  (when "當營建工程估驗單、變更設計計價、保留款扣留與多級費率分攤需要 128-bit 定點銀行家捨入與跨執行環境零尾差保證時觸發"))
+
+(type Money (decimal 0.00 10000000.00 2))
+
+(transform settle_progress_payment
+  (inputs
+    (gross_valuation Money)
+    (change_order_delta Money)
+    (supervision_fee Money))
+  (outputs
+    (discounted_work Money)
+    (retention_held Money)
+    (net_payable Money))
+  (require (>= gross_valuation 100.00) "gross_below_min")
+  (require (<= change_order_delta gross_valuation) "change_order_exceeds_gross")
+  (require (<= supervision_fee 50000.00) "supervision_fee_exceeds_cap")
+  (require (<= (+ (+ gross_valuation change_order_delta) supervision_fee) 5000000.00) "total_project_cap")
+  (emit discounted_work
+    (scale_mul (+ gross_valuation change_order_delta) 9250 10000 round_half_even))
+  (emit retention_held
+    (scale_mul
+      (scale_mul (+ gross_valuation change_order_delta) 9250 10000 round_half_even)
+      500 10000 round_half_even))
+  (emit net_payable
+    (+
+      (-
+        (scale_mul (+ gross_valuation change_order_delta) 9250 10000 round_half_even)
+        (scale_mul
+          (scale_mul (+ gross_valuation change_order_delta) 9250 10000 round_half_even)
+          500 10000 round_half_even))
+      supervision_fee))
+  (ensures (>= discounted_work 92.50) "discounted_ge_floor")
+  (ensures (<= retention_held discounted_work) "retention_le_discounted")
+  (ensures (>= (+ net_payable retention_held) discounted_work) "conservation_net_plus_retention_ge_discounted")
+  (ensures (>= net_payable 87.87) "net_payable_ge_floor"))

@@ -1,0 +1,59 @@
+(module "s2_cognitive_memory_ledger")
+
+(skill "s2-cognitive-memory-ledger"
+  (when "當需要在長對話壓縮或跨 Session 喚醒間維持四腦區結晶記憶、防堵未授權政策放寬並以 E-Graph 壓縮重複約束時觸發"))
+
+(type BrainZone
+  (enum "cerebellum_cas_vm" "pfc_acc_verifier" "hippocampus_graph" "neocortex_md"))
+
+(memory engineering_redline_memory
+  (epoch 1)
+  (parent_hash "genesis")
+  (evolution tighten)
+  (inputs
+    (margin_bps (int 0 5000))
+    (discount_bps (int 0 5000))
+    (retry_limit (int 1 20))
+    (payload_kb (int 1 1024)))
+  (invariant (>= margin_bps 1800) "min_margin_18pct"
+    (note "工程專案毛利底線鎖定 18.00%，禁止長對話壓縮後退化")
+    (author "principal:human:chief_architect"))
+  (invariant (<= discount_bps 2500) "max_discount_25pct"
+    (note "報價折讓上限鎖定 25.00%，超限須人類授權演化")
+    (author "principal:human:chief_architect"))
+  (invariant (<= retry_limit 5) "max_retry_5"
+    (note "外部 API 重試上限 5 次，防止冪等性風暴")
+    (author "principal:human:chief_architect"))
+  (invariant (<= payload_kb 256) "max_payload_256kb"
+    (note "單次跨 Agent 封包上限 256 KB")
+    (author "principal:human:chief_architect")))
+
+(transform cognitive_router
+  (inputs
+    (is_crystallized_reflex bool)
+    (needs_formal_proof bool)
+    (needs_callgraph_path bool))
+  (outputs
+    (target_zone BrainZone))
+  (emit target_zone
+    (if is_crystallized_reflex
+      "cerebellum_cas_vm"
+      (if needs_formal_proof
+        "pfc_acc_verifier"
+        (if needs_callgraph_path
+          "hippocampus_graph"
+          "neocortex_md")))))
+
+(transform repeated_pricing_expr
+  (inputs
+    (base_amt (int 0 1000000))
+    (extra_amt (int 0 500000)))
+  (outputs
+    (discounted_a (int 0 1000000))
+    (discounted_b (int 0 1500000)))
+  (require (>= base_amt 1000) "base_min_1000")
+  (require (<= (+ base_amt extra_amt) 1200000) "sum_cap")
+  (emit discounted_a (scale_mul base_amt 9250 10000 round_half_even))
+  (emit discounted_b (+ (scale_mul base_amt 9250 10000 round_half_even) (scale_mul extra_amt 9250 10000 round_half_even)))
+  (ensures (<= discounted_a base_amt) "discounted_a_le_base")
+  (ensures (>= discounted_b discounted_a) "discounted_b_ge_a"))

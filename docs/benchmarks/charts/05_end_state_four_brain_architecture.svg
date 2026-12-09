@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 736" width="1200" height="736" role="img" aria-label="圖 5：/architect 終極目標態全端四腦區與零信任多 Agent 架構藍圖">
+  <defs>
+    <linearGradient id="hdrGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="65%" stop-color="#134E4A"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <linearGradient id="tealBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0B7285"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="coralBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#BE123C"/>
+      <stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <linearGradient id="indigoBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3730A3"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0B7285"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/>
+    </marker>
+    <style>
+      .t-sans { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .t-mono { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="736" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdrGrad)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdrGrad)"/>
+  <text x="32" y="36" class="t-sans" font-size="21" font-weight="700" fill="#FFFFFF">圖 5：/architect 終極目標態全端四腦區與零信任多 Agent 架構藍圖</text>
+  <text x="32" y="62" class="t-sans" font-size="13" fill="#CCFBF1">整合 Edge 受約束解碼、AL2A 零信任網關、神經科學四腦區認知閉環與全球 Active-Active 半格透明稽核底座</text>
+  <rect x="954" y="22" width="214" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
+  <text x="1061" y="45" text-anchor="middle" class="t-mono" font-size="12" font-weight="700" fill="#99F6E4">End-State Blueprint v2.2</text>
+  
+    <!-- Layer 1: Edge / Anycast Constrained Decoding 接入層 -->
+    <rect x="28" y="100" width="1144" height="92" rx="10" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.5"/>
+    <rect x="28" y="100" width="210" height="92" rx="10" fill="#EEF2FF"/>
+    <text x="44" y="132" class="t-sans" font-size="13.5" font-weight="700" fill="#4338CA">L1 全球接入與受約束解碼層</text>
+    <text x="44" y="154" class="t-mono" font-size="10.5" fill="#475569">Edge / Anycast / GBNF &amp; Lark</text>
+    <text x="44" y="172" class="t-mono" font-size="10.5" fill="#4338CA">詞表剪枝 99.9916%</text>
+
+    <rect x="256" y="114" width="275" height="64" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="272" y="138" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">多模型推論叢集 + Logit Mask</text>
+    <text x="272" y="158" class="t-mono" font-size="10.5" fill="#475569">alang grammar (GBNF / Lark / Schema)</text>
+    <text x="272" y="172" class="t-mono" font-size="10" fill="#0B7285">Token 採樣期 100% 阻斷非法語法</text>
+
+    <rect x="550" y="114" width="290" height="64" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="566" y="138" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">型別堆疊前綴自動機 (ALIR)</text>
+    <text x="566" y="158" class="t-mono" font-size="10.5" fill="#475569">alang complete · P50 13.095 ms</text>
+    <text x="566" y="172" class="t-mono" font-size="10" fill="#0B7285">Depth=0 無括號 SSA · 即時型別過濾</text>
+
+    <rect x="858" y="114" width="296" height="64" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="874" y="138" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">原生 LSP &amp; 13-Tool MCP 閘口</text>
+    <text x="874" y="158" class="t-mono" font-size="10.5" fill="#475569">JSON-RPC 2.0 (alang lsp / alang mcp)</text>
+    <text x="874" y="172" class="t-mono" font-size="10" fill="#0B7285">人機協作與 IDE 即時 Z3 紅線診斷</text>
+
+    <!-- 箭頭 L1 -> L2 -->
+    <line x1="600" y1="192" x2="600" y2="218" stroke="#0B7285" stroke-width="2" marker-end="url(#arrowTeal)"/>
+
+    <!-- Layer 2: 零信任網關與 AL2A 治理層 -->
+    <rect x="28" y="220" width="1144" height="92" rx="10" fill="#FFFFFF" stroke="#0B7285" stroke-width="1.5"/>
+    <rect x="28" y="220" width="210" height="92" rx="10" fill="#ECFEFF"/>
+    <text x="44" y="252" class="t-sans" font-size="13.5" font-weight="700" fill="#0B7285">L2 零信任安全與協定治理層</text>
+    <text x="44" y="274" class="t-mono" font-size="10.5" fill="#475569">AL2A 128B Envelope / MPST</text>
+    <text x="44" y="292" class="t-mono" font-size="10.5" fill="#0B7285">對抗攔截 100% (Ed25519)</text>
+
+    <rect x="256" y="234" width="280" height="64" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="272" y="258" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">角色公鑰釘選 &amp; Fencing Token</text>
+    <text x="272" y="278" class="t-mono" font-size="10.5" fill="#475569">Ed25519 Role Pinning + Monotonic Seq</text>
+    <text x="272" y="292" class="t-mono" font-size="10" fill="#E11D48">阻斷跨角色冒充與網路重放風暴</text>
+
+    <rect x="552" y="234" width="290" height="64" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="568" y="258" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">零 Z3 信任 Farkas 代數驗證器</text>
+    <text x="568" y="278" class="t-mono" font-size="10.5" fill="#475569">λ ≥ 0, λᵀA = 0, λᵀb &lt; 0 (math/big)</text>
+    <text x="568" y="292" class="t-mono" font-size="10" fill="#0B7285">P50 12.115 ms 獨立重驗 · 免依賴 Z3</text>
+
+    <rect x="858" y="234" width="296" height="64" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="874" y="258" class="t-sans" font-size="12.5" font-weight="700" fill="#0F172A">主體綁定 Capability Token 閘門</text>
+    <text x="874" y="278" class="t-mono" font-size="10.5" fill="#475569">human / verifier / agent 嚴格分權</text>
+    <text x="874" y="292" class="t-mono" font-size="10" fill="#E11D48">物理禁止 AI 自簽高風險人間閘門</text>
+
+    <!-- 箭頭 L2 -> L3 -->
+    <line x1="600" y1="312" x2="600" y2="338" stroke="#0B7285" stroke-width="2" marker-end="url(#arrowTeal)"/>
+
+    <!-- Layer 3: 四腦區認知核心與多 Agent 編排層 -->
+    <rect x="28" y="340" width="1144" height="224" rx="10" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.5"/>
+    <text x="48" y="366" class="t-sans" font-size="14.5" font-weight="700" fill="#0F172A">L3 四腦區認知記憶閉環與多 Agent 編排核心（Neocortex → Hippocampus → PFC/ACC → Cerebellum）</text>
+    <line x1="48" y1="378" x2="1152" y2="378" stroke="#E2E8F0"/>
+
+    <!-- 腦區 1：新皮質 -->
+    <rect x="48" y="394" width="246" height="150" rx="8" fill="#FFFBEB" stroke="#FCD34D"/>
+    <text x="64" y="418" class="t-sans" font-size="13" font-weight="700" fill="#92400E">1. 大腦新皮質 (Neocortex)</text>
+    <text x="64" y="438" class="t-mono" font-size="10.5" fill="#475569">.md / SKILL.md / explain.md</text>
+    <text x="64" y="462" class="t-sans" font-size="11.5" fill="#0F172A">• 語意敘事、業務背景與品味</text>
+    <text x="64" y="482" class="t-sans" font-size="11.5" fill="#0F172A">• 人類可讀驗收書與架構脈絡</text>
+    <text x="64" y="502" class="t-sans" font-size="11.5" fill="#0F172A">• 探索期自由討論與原型發想</text>
+    <text x="64" y="528" class="t-mono" font-size="10" fill="#B45309">不直接承載數值紅線與簽核鎖</text>
+
+    <!-- 腦區 2：海馬迴 -->
+    <rect x="318" y="394" width="246" height="150" rx="8" fill="#EEF2FF" stroke="#A5B4FC"/>
+    <text x="334" y="418" class="t-sans" font-size="13" font-weight="700" fill="#4338CA">2. 海馬迴 (Hippocampus)</text>
+    <text x="334" y="438" class="t-mono" font-size="10.5" fill="#475569">CodeGraph / graphify</text>
+    <text x="334" y="462" class="t-sans" font-size="11.5" fill="#0F172A">• 空間拓撲地圖與呼叫鏈索引</text>
+    <text x="334" y="482" class="t-sans" font-size="11.5" fill="#0F172A">• DAG 模組匯入依賴與影響範圍</text>
+    <text x="334" y="502" class="t-sans" font-size="11.5" fill="#0F172A">• 跨檔案語義路由與事件索引</text>
+    <text x="334" y="528" class="t-mono" font-size="10" fill="#4338CA">O(log N) 定位受影響規格單元</text>
+
+    <!-- 腦區 3：前額葉/ACC -->
+    <rect x="588" y="394" width="272" height="150" rx="8" fill="#FFF1F2" stroke="#FDA4AF"/>
+    <text x="604" y="418" class="t-sans" font-size="13" font-weight="700" fill="#E11D48">3. 前額葉 + ACC (System-2)</text>
+    <text x="604" y="438" class="t-mono" font-size="10.5" fill="#475569">Z3 SMT / Flow / MPST / Lattice</text>
+    <text x="604" y="462" class="t-sans" font-size="11.5" fill="#0F172A">• 衝突偵測 (unsat_core / evolve)</text>
+    <text x="604" y="482" class="t-sans" font-size="11.5" fill="#0F172A">• 乘積自動機 S × 2^|G| × 2^|R|</text>
+    <text x="604" y="502" class="t-sans" font-size="11.5" fill="#0F172A">• Jøsang 防回音室 &amp; 符號殘差求解</text>
+    <text x="604" y="528" class="t-mono" font-size="10" fill="#E11D48">Z3 P50 34.03 ms · rlimit=500k 鎖定</text>
+
+    <!-- 腦區 4：小腦/基底核 -->
+    <rect x="884" y="394" width="268" height="150" rx="8" fill="#ECFDF5" stroke="#6EE7B7"/>
+    <text x="900" y="418" class="t-sans" font-size="13" font-weight="700" fill="#059669">4. 小腦 + 基底核 (System-1)</text>
+    <text x="900" y="438" class="t-mono" font-size="10.5" fill="#475569">.alang-cas / .albc / .wasm / VM</text>
+    <text x="900" y="462" class="t-sans" font-size="11.5" fill="#0F172A">• 結晶記憶喚醒 11.148 ms 零腐敗</text>
+    <text x="900" y="482" class="t-sans" font-size="11.5" fill="#0F172A">• WASM 定點反射 0.1065 µs 零幻覺</text>
+    <text x="900" y="502" class="t-sans" font-size="11.5" fill="#0F172A">• 五大執行環境 100% 位元一致</text>
+    <text x="900" y="528" class="t-mono" font-size="10" fill="#059669">0 LLM Token · 永久肌肉記憶</text>
+
+    <!-- 腦區流向箭頭 -->
+    <line x1="294" y1="468" x2="316" y2="468" stroke="#475569" stroke-width="2" marker-end="url(#arrowSlate)"/>
+    <line x1="564" y1="468" x2="586" y2="468" stroke="#475569" stroke-width="2" marker-end="url(#arrowSlate)"/>
+    <line x1="860" y1="468" x2="882" y2="468" stroke="#0B7285" stroke-width="2.5" marker-end="url(#arrowTeal)"/>
+
+    <!-- 箭頭 L3 -> L4 -->
+    <line x1="600" y1="564" x2="600" y2="590" stroke="#0B7285" stroke-width="2" marker-end="url(#arrowTeal)"/>
+
+    <!-- Layer 4: 全球多活分散式資料與透明稽核底座 -->
+    <rect x="28" y="592" width="1144" height="110" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+    <text x="48" y="618" class="t-sans" font-size="14" font-weight="700" fill="#5EEAD4">L4 全球 Active-Active 半格記憶同步與 RFC-6962 不可竄改透明稽核底座</text>
+
+    <rect x="48" y="632" width="346" height="54" rx="6" fill="#1E293B" stroke="#334155"/>
+    <text x="64" y="654" class="t-sans" font-size="12" font-weight="700" fill="#FFFFFF">無協調 CRDT 記憶半格合併</text>
+    <text x="64" y="674" class="t-mono" font-size="10" fill="#94A3B8">alang memory merge · 跨區網路分區後自動收斂</text>
+
+    <rect x="414" y="632" width="356" height="54" rx="6" fill="#1E293B" stroke="#334155"/>
+    <text x="430" y="654" class="t-sans" font-size="12" font-weight="700" fill="#FFFFFF">RFC-6962 Merkle Transparency Log</text>
+    <text x="430" y="674" class="t-mono" font-size="10" fill="#94A3B8">O(log N) Inclusion / Consistency Proof · 單字節防竄改</text>
+
+    <rect x="790" y="632" width="362" height="54" rx="6" fill="#1E293B" stroke="#334155"/>
+    <text x="806" y="654" class="t-sans" font-size="12" font-weight="700" fill="#FFFFFF">零常駐程序 Serverless Local &amp; TCP Bus</text>
+    <text x="806" y="674" class="t-mono" font-size="10" fill="#94A3B8">.alang-cas 原子鎖 / alang serve 高併發多活切換</text>
+  
+  <text x="32" y="722" class="t-mono" font-size="11" fill="#64748B">A-Lang Omega v2.2.0 Architectural Benchmark · Empirical Telemetry · Zero-Mock Verified</text>
+  <text x="1168" y="722" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">Generated deterministically from docs/benchmarks/telemetry.json</text>
+</svg>

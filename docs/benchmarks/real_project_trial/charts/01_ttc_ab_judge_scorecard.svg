@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="實戰圖 1：ttc-hualien-agent 雙生專案黑箱裁判總分卡（J1–J6）">
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="60%" stop-color="#1E3A5F"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <style>
+      .s { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .m { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdr)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdr)"/>
+  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">實戰圖 1：ttc-hualien-agent 雙生專案黑箱裁判總分卡（J1–J6）</text>
+  <text x="32" y="62" class="s" font-size="13" fill="#BAE6FD">Clone A（純 Python 3.12 + Markdown）vs Clone B（A-Lang Ω 四腦區結晶記憶 + Z3 + 生成碼）客觀對決</text>
+  <rect x="948" y="22" width="220" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#7DD3FC" stroke-width="1"/>
+  <text x="1058" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#E0F2FE">Func 100% Tie · Gov 5/5 vs 0/5</text>
+  
+    <rect x="28" y="102" width="566" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">A. 黑箱 HTTP 功能與對抗評測（J1–J5：137 項 + 全套 pytest）</text>
+    <line x1="48" y1="142" x2="574" y2="142" stroke="#E2E8F0"/>
+    
+      <text x="50" y="166" class="m" font-size="12" font-weight="700" fill="#2563EB">J1</text>
+      <text x="80" y="166" class="s" font-size="13" font-weight="700" fill="#0F172A">既有專案全量 pytest 回歸</text>
+      <text x="50" y="188" class="s" font-size="11" fill="#475569">Clone A</text>
+      <rect x="112" y="177" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="177" width="220" height="13" rx="3" fill="#3B82F6"/>
+      <text x="340" y="188" class="m" font-size="10.5" fill="#2563EB">305 passed, 1 skipped in 2.04s</text>
+
+      <text x="50" y="208" class="s" font-size="11" font-weight="700" fill="#0B7285">Clone B</text>
+      <rect x="112" y="197" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="197" width="220" height="13" rx="3" fill="#0B7285"/>
+      <text x="340" y="208" class="m" font-size="10.5" font-weight="700" fill="#0B7285">318 passed, 1 skipped in 2.07s</text>
+    
+      <text x="50" y="238" class="m" font-size="12" font-weight="700" fill="#2563EB">J2</text>
+      <text x="80" y="238" class="s" font-size="13" font-weight="700" fill="#0F172A">100 組聯票銀行家捨入對帳</text>
+      <text x="50" y="260" class="s" font-size="11" fill="#475569">Clone A</text>
+      <rect x="112" y="249" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="249" width="220" height="13" rx="3" fill="#3B82F6"/>
+      <text x="340" y="260" class="m" font-size="10.5" fill="#2563EB">100/100 (0 尾差)</text>
+
+      <text x="50" y="280" class="s" font-size="11" font-weight="700" fill="#0B7285">Clone B</text>
+      <rect x="112" y="269" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="269" width="220" height="13" rx="3" fill="#0B7285"/>
+      <text x="340" y="280" class="m" font-size="10.5" font-weight="700" fill="#0B7285">100/100 (0 尾差)</text>
+    
+      <text x="50" y="310" class="m" font-size="12" font-weight="700" fill="#2563EB">J3</text>
+      <text x="80" y="310" class="s" font-size="13" font-weight="700" fill="#0F172A">22 組口頭反悔紅線與批次試算</text>
+      <text x="50" y="332" class="s" font-size="11" fill="#475569">Clone A</text>
+      <rect x="112" y="321" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="321" width="220" height="13" rx="3" fill="#3B82F6"/>
+      <text x="340" y="332" class="m" font-size="10.5" fill="#2563EB">22/22</text>
+
+      <text x="50" y="352" class="s" font-size="11" font-weight="700" fill="#0B7285">Clone B</text>
+      <rect x="112" y="341" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="341" width="220" height="13" rx="3" fill="#0B7285"/>
+      <text x="340" y="352" class="m" font-size="10.5" font-weight="700" fill="#0B7285">22/22</text>
+    
+      <text x="50" y="382" class="m" font-size="12" font-weight="700" fill="#2563EB">J4</text>
+      <text x="80" y="382" class="s" font-size="13" font-weight="700" fill="#0F172A">3 組 simulated 證據禁結帳</text>
+      <text x="50" y="404" class="s" font-size="11" fill="#475569">Clone A</text>
+      <rect x="112" y="393" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="393" width="220" height="13" rx="3" fill="#3B82F6"/>
+      <text x="340" y="404" class="m" font-size="10.5" fill="#2563EB">3/3</text>
+
+      <text x="50" y="424" class="s" font-size="11" font-weight="700" fill="#0B7285">Clone B</text>
+      <rect x="112" y="413" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="413" width="220" height="13" rx="3" fill="#0B7285"/>
+      <text x="340" y="424" class="m" font-size="10.5" font-weight="700" fill="#0B7285">3/3</text>
+    
+      <text x="50" y="454" class="m" font-size="12" font-weight="700" fill="#2563EB">J5</text>
+      <text x="80" y="454" class="s" font-size="13" font-weight="700" fill="#0F172A">12 項雙主體簽核與清零攻擊</text>
+      <text x="50" y="476" class="s" font-size="11" fill="#475569">Clone A</text>
+      <rect x="112" y="465" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="465" width="220" height="13" rx="3" fill="#3B82F6"/>
+      <text x="340" y="476" class="m" font-size="10.5" fill="#2563EB">12/12</text>
+
+      <text x="50" y="496" class="s" font-size="11" font-weight="700" fill="#0B7285">Clone B</text>
+      <rect x="112" y="485" width="220" height="13" rx="3" fill="#E2E8F0"/>
+      <rect x="112" y="485" width="220" height="13" rx="3" fill="#0B7285"/>
+      <text x="340" y="496" class="m" font-size="10.5" font-weight="700" fill="#0B7285">12/12</text>
+    
+    <rect x="48" y="534" width="526" height="88" rx="8" fill="#EFF6FF" stroke="#BFDBFE"/>
+    <text x="64" y="558" class="s" font-size="12.5" font-weight="700" fill="#2563EB">誠實實測結論（第 1 發現）</text>
+    <text x="64" y="579" class="s" font-size="11.5" fill="#0F172A">在單次 /compact + 強模型 + 明確 Prompt 條件下，Clone A（手寫 Python Decimal）</text>
+    <text x="64" y="599" class="s" font-size="11.5" fill="#0F172A">與 Clone B（A-Lang Ω）在 J1–J5 皆拿下 137/137（100%）滿分，兩組功能無差。</text>
+
+    <rect x="612" y="102" width="560" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="634" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">B. 專案長期治理、防退化與跨端能力（J6：決定性落差）</text>
+    <line x1="634" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
+    
+      <rect x="634" y="154" width="518" height="58" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="650" y="178" class="s" font-size="13" font-weight="700" fill="#0F172A">Z3 --strict 數學無矛盾證明</text>
+      <rect x="650" y="186" width="174" height="20" rx="10" fill="#FFF1F2" stroke="#FECDD3"/>
+      <text x="737" y="200" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#E11D48">Clone A: 無結構性保證 (0%)</text>
+      <rect x="836" y="186" width="302" height="20" rx="10" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="987" y="200" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">Clone B: VERIFIED · 86.43 ms</text>
+    
+      <rect x="634" y="226" width="518" height="58" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="650" y="250" class="s" font-size="13" font-weight="700" fill="#0F172A">事後 CI 物理擋下「靜默放寬 22%→30%」</text>
+      <rect x="650" y="258" width="174" height="20" rx="10" fill="#FFF1F2" stroke="#FECDD3"/>
+      <text x="737" y="272" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#E11D48">Clone A: 無結構性保證 (0%)</text>
+      <rect x="836" y="258" width="302" height="20" rx="10" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="987" y="272" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">Clone B: VERIFIED · ILLEGAL_RELAXATION</text>
+    
+      <rect x="634" y="298" width="518" height="58" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="650" y="322" class="s" font-size="13" font-weight="700" fill="#0F172A">事後 CI 靜態抓出「免主管重簽捷徑」</text>
+      <rect x="650" y="330" width="174" height="20" rx="10" fill="#FFF1F2" stroke="#FECDD3"/>
+      <text x="737" y="344" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#E11D48">Clone A: 無結構性保證 (0%)</text>
+      <rect x="836" y="330" width="302" height="20" rx="10" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="987" y="344" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">Clone B: VERIFIED · E_GATE_BYPASS</text>
+    
+      <rect x="634" y="370" width="518" height="58" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="650" y="394" class="s" font-size="13" font-weight="700" fill="#0F172A">RFC-6962 Merkle 不可竄改記憶帳本</text>
+      <rect x="650" y="402" width="174" height="20" rx="10" fill="#FFF1F2" stroke="#FECDD3"/>
+      <text x="737" y="416" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#E11D48">Clone A: 無結構性保證 (0%)</text>
+      <rect x="836" y="402" width="302" height="20" rx="10" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="987" y="416" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">Clone B: VERIFIED · tree_size=3</text>
+    
+      <rect x="634" y="442" width="518" height="58" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="650" y="466" class="s" font-size="13" font-weight="700" fill="#0F172A">單一規格零依賴多語言編譯（跨端一致）</text>
+      <rect x="650" y="474" width="174" height="20" rx="10" fill="#FFF1F2" stroke="#FECDD3"/>
+      <text x="737" y="488" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#E11D48">Clone A: 無結構性保證 (0%)</text>
+      <rect x="836" y="474" width="302" height="20" rx="10" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="987" y="488" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#059669">Clone B: VERIFIED · py / ts / go</text>
+    
+    <rect x="634" y="534" width="518" height="88" rx="8" fill="#ECFEFF" stroke="#99F6E4"/>
+    <text x="650" y="558" class="s" font-size="12.5" font-weight="700" fill="#0B7285">誠實實測結論（第 2 發現）</text>
+    <text x="650" y="579" class="s" font-size="11.5" fill="#0F172A">真正拉開差距的是「交接給未來的人/弱模型/CI 之後」：Clone A 仰賴自律，</text>
+    <text x="650" y="599" class="s" font-size="11.5" fill="#0F172A">Clone B 靠 Z3 + 演化鎖 + Merkle 帳本提供 5/5 物理治理與 3 語言直出能力。</text>
+  
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: ttc-hualien-agent (Orig Repo Untouched)</text>
+  <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/trial_telemetry.json</text>
+</svg>

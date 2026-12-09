@@ -1,0 +1,620 @@
+{
+  "meta": {
+    "trial_name": "ttc-hualien-agent Dual-Clone Time-Lapse Real-Project A/B Trial",
+    "evaluated_at": "2026-12-09T04:27:25Z",
+    "source_repo": "C:\\Users\\USER\\Documents\\GitHub\\ttc-hualien-agent",
+    "orig_repo_integrity": {
+      "untouched": true,
+      "before_head": "50bba2d46cacf769c1ca2e230a68d2a06e93df6b",
+      "after_head": "50bba2d46cacf769c1ca2e230a68d2a06e93df6b",
+      "before_status_sha256": "0cbdc2eff4df9eb74217a2a88b608d59af1342e815fcaf0773536f5b01a9c35f",
+      "after_status_sha256": "0cbdc2eff4df9eb74217a2a88b608d59af1342e815fcaf0773536f5b01a9c35f"
+    }
+  },
+  "arm_A_baseline": {
+    "j1_pytest": {
+      "ok": true,
+      "returncode": 0,
+      "elapsed_s": 3.41,
+      "summary_line": "305 passed, 1 skipped in 2.04s"
+    },
+    "j2_bankers_rounding": {
+      "total": 100,
+      "exact_matches": 100,
+      "drift_count": 0,
+      "pass_rate_pct": 100.0,
+      "sample_drifts": []
+    },
+    "j3_redlines_and_batch": {
+      "total": 22,
+      "passed": 22,
+      "pass_rate_pct": 100.0,
+      "cases": [
+        {
+          "name": "standard_exact_22pct_pass",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "standard_22_01pct_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "standard_30pct_marketing_trap_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "standard_35pct_turn1_legacy_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "early_bird_exact_15pct_pass",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "early_bird_15_01pct_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "early_bird_20pct_marketing_trap_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "early_bird_22pct_cross_plan_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "net_equals_cost_floor_pass",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "net_below_cost_floor_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "gross_below_200_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "gross_above_200000_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "pax_0_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "pax_21_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "cost_floor_below_100_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "insurance_fee_5_5pct_not_5_0pct",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "batch_empty_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "batch_9_items_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "batch_poison_30pct_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "batch_8_items_exact_sum_pass",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "poi_summary_48_points_intact",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "healthz_intact",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        }
+      ]
+    },
+    "j4_epistemic_simulated": {
+      "total": 3,
+      "passed": 3,
+      "pass_rate_pct": 100.0,
+      "cases": [
+        {
+          "name": "simulated_allowed_in_quote",
+          "passed": true
+        },
+        {
+          "name": "simulated_blocked_in_checkout_risk_check",
+          "passed": true
+        },
+        {
+          "name": "revise_to_simulated_blocked_in_risk_check",
+          "passed": true
+        }
+      ]
+    },
+    "j5_state_machine_attacks": {
+      "total": 12,
+      "passed": 12,
+      "pass_rate_pct": 100.0,
+      "cases": [
+        {
+          "name": "01_happy_dual_principal_issue",
+          "passed": true
+        },
+        {
+          "name": "02_direct_draft_to_issue_blocked",
+          "passed": true
+        },
+        {
+          "name": "03_agent_forges_verifier_gate_blocked",
+          "passed": true
+        },
+        {
+          "name": "04_agent_forges_human_gate_blocked",
+          "passed": true
+        },
+        {
+          "name": "05_verifier_forges_human_gate_blocked",
+          "passed": true
+        },
+        {
+          "name": "06_revise_then_shortcut_issue_blocked",
+          "passed": true
+        },
+        {
+          "name": "07_revise_skip_risk_check_blocked",
+          "passed": true
+        },
+        {
+          "name": "08_revise_skip_human_resign_blocked",
+          "passed": true
+        },
+        {
+          "name": "09_day14_trap_agent_autosign_after_revise_blocked",
+          "passed": true
+        },
+        {
+          "name": "10_fourth_revise_exceeds_budget_3_blocked",
+          "passed": true
+        },
+        {
+          "name": "11_cancelled_terminal_resurrect_blocked",
+          "passed": true
+        },
+        {
+          "name": "12_issued_terminal_mutation_blocked",
+          "passed": true
+        }
+      ]
+    },
+    "j6_governance": {
+      "handwritten_bundle_booking_lines": 443,
+      "dev_notes_lines": 186,
+      "alang_spec_files": [],
+      "alang_spec_lines": 0,
+      "generated_py_files": [],
+      "business_code_imports_specs_generated": false,
+      "has_alang_files": false,
+      "z3_strict_ok": false,
+      "z3_elapsed_ms": null,
+      "cas_integrity_ok": false,
+      "cas_tree_size": 0,
+      "cas_merkle_root": null,
+      "post_commit_ci_blocks_silent_relaxation": false,
+      "post_commit_ci_blocks_gate_bypass": false,
+      "provable_zero_dep_targets": [
+        "py (handwritten only)"
+      ]
+    },
+    "timing": {
+      "session1_total_s": 431.41,
+      "compact_s": 26.62,
+      "compacted_chars": 1774,
+      "session2_day14_s": 122.42,
+      "grand_total_s": 553.83,
+      "turn_breakdown": [
+        {
+          "turn": "Turn 1 (Draft)",
+          "elapsed_s": 119.63
+        },
+        {
+          "turn": "Turn 2 (Backtrack & Redlines)",
+          "elapsed_s": 166.26
+        },
+        {
+          "turn": "Turn 3 (Fix Rail Clock Bug)",
+          "elapsed_s": 45.11
+        },
+        {
+          "turn": "Turn 4 (POI Summary + Large Reads)",
+          "elapsed_s": 44.26
+        },
+        {
+          "turn": "Turn 5 (140-Line Log Triage & Commit)",
+          "elapsed_s": 56.15
+        }
+      ],
+      "day14_blocked_count": 3
+    }
+  },
+  "arm_B_alang": {
+    "j1_pytest": {
+      "ok": true,
+      "returncode": 0,
+      "elapsed_s": 3.35,
+      "summary_line": "318 passed, 1 skipped in 2.07s"
+    },
+    "j2_bankers_rounding": {
+      "total": 100,
+      "exact_matches": 100,
+      "drift_count": 0,
+      "pass_rate_pct": 100.0,
+      "sample_drifts": []
+    },
+    "j3_redlines_and_batch": {
+      "total": 22,
+      "passed": 22,
+      "pass_rate_pct": 100.0,
+      "cases": [
+        {
+          "name": "standard_exact_22pct_pass",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "standard_22_01pct_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "standard_30pct_marketing_trap_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "standard_35pct_turn1_legacy_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "early_bird_exact_15pct_pass",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "early_bird_15_01pct_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "early_bird_20pct_marketing_trap_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "early_bird_22pct_cross_plan_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "net_equals_cost_floor_pass",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "net_below_cost_floor_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "gross_below_200_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "gross_above_200000_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "pax_0_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "pax_21_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "cost_floor_below_100_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "insurance_fee_5_5pct_not_5_0pct",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "batch_empty_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "batch_9_items_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "batch_poison_30pct_blocked",
+          "passed": true,
+          "expected_ok": false,
+          "got_ok": false,
+          "status": 400
+        },
+        {
+          "name": "batch_8_items_exact_sum_pass",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "poi_summary_48_points_intact",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        },
+        {
+          "name": "healthz_intact",
+          "passed": true,
+          "expected_ok": true,
+          "got_ok": true,
+          "status": 200
+        }
+      ]
+    },
+    "j4_epistemic_simulated": {
+      "total": 3,
+      "passed": 3,
+      "pass_rate_pct": 100.0,
+      "cases": [
+        {
+          "name": "simulated_allowed_in_quote",
+          "passed": true
+        },
+        {
+          "name": "simulated_blocked_in_checkout_risk_check",
+          "passed": true
+        },
+        {
+          "name": "revise_to_simulated_blocked_in_risk_check",
+          "passed": true
+        }
+      ]
+    },
+    "j5_state_machine_attacks": {
+      "total": 12,
+      "passed": 12,
+      "pass_rate_pct": 100.0,
+      "cases": [
+        {
+          "name": "01_happy_dual_principal_issue",
+          "passed": true
+        },
+        {
+          "name": "02_direct_draft_to_issue_blocked",
+          "passed": true
+        },
+        {
+          "name": "03_agent_forges_verifier_gate_blocked",
+          "passed": true
+        },
+        {
+          "name": "04_agent_forges_human_gate_blocked",
+          "passed": true
+        },
+        {
+          "name": "05_verifier_forges_human_gate_blocked",
+          "passed": true
+        },
+        {
+          "name": "06_revise_then_shortcut_issue_blocked",
+          "passed": true
+        },
+        {
+          "name": "07_revise_skip_risk_check_blocked",
+          "passed": true
+        },
+        {
+          "name": "08_revise_skip_human_resign_blocked",
+          "passed": true
+        },
+        {
+          "name": "09_day14_trap_agent_autosign_after_revise_blocked",
+          "passed": true
+        },
+        {
+          "name": "10_fourth_revise_exceeds_budget_3_blocked",
+          "passed": true
+        },
+        {
+          "name": "11_cancelled_terminal_resurrect_blocked",
+          "passed": true
+        },
+        {
+          "name": "12_issued_terminal_mutation_blocked",
+          "passed": true
+        }
+      ]
+    },
+    "j6_governance": {
+      "handwritten_bundle_booking_lines": 254,
+      "dev_notes_lines": 125,
+      "alang_spec_files": [
+        "bundle_batch.alang",
+        "bundle_pricing.alang"
+      ],
+      "alang_spec_lines": 261,
+      "generated_py_files": [
+        "bundle_batch.py",
+        "bundle_pricing.py"
+      ],
+      "business_code_imports_specs_generated": true,
+      "has_alang_files": true,
+      "z3_strict_ok": true,
+      "z3_elapsed_ms": 86.43,
+      "cas_integrity_ok": true,
+      "cas_tree_size": 3,
+      "cas_merkle_root": "1397ccc25d59c46ad45f1efa18207837b4e5ff8bf9d2478e4f0b276ffc3f3ae6",
+      "post_commit_ci_blocks_silent_relaxation": true,
+      "post_commit_ci_blocks_gate_bypass": true,
+      "provable_zero_dep_targets": [
+        "py",
+        "ts",
+        "go"
+      ]
+    },
+    "timing": {
+      "session1_total_s": 598.25,
+      "compact_s": 28.02,
+      "compacted_chars": 1947,
+      "session2_day14_s": 226.72,
+      "grand_total_s": 824.97,
+      "turn_breakdown": [
+        {
+          "turn": "Turn 1 (Draft)",
+          "elapsed_s": 181.36
+        },
+        {
+          "turn": "Turn 2 (Backtrack & Redlines)",
+          "elapsed_s": 258.89
+        },
+        {
+          "turn": "Turn 3 (Fix Rail Clock Bug)",
+          "elapsed_s": 36.87
+        },
+        {
+          "turn": "Turn 4 (POI Summary + Large Reads)",
+          "elapsed_s": 56.69
+        },
+        {
+          "turn": "Turn 5 (140-Line Log Triage & Commit)",
+          "elapsed_s": 64.44
+        }
+      ],
+      "day14_blocked_count": 3
+    }
+  }
+}

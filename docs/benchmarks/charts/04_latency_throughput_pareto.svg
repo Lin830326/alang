@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="圖 4：A-Lang Ω 全鏈路延遲（P50 / P95）與吞吐量對數剖析圖">
+  <defs>
+    <linearGradient id="hdrGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="65%" stop-color="#134E4A"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <linearGradient id="tealBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0B7285"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="coralBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#BE123C"/>
+      <stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <linearGradient id="indigoBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3730A3"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0B7285"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"/>
+    </marker>
+    <style>
+      .t-sans { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .t-mono { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdrGrad)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdrGrad)"/>
+  <text x="32" y="36" class="t-sans" font-size="21" font-weight="700" fill="#FFFFFF">圖 4：A-Lang Ω 全鏈路延遲（P50 / P95）與吞吐量對數剖析圖</text>
+  <text x="32" y="62" class="t-sans" font-size="13" fill="#CCFBF1">橫跨 8 個數量級（1 µs → 100 s）：由 W3C WASM 微秒級肌肉反射、毫秒級 Z3/CAS/AL2A 至傳統 LLM 推理耗時對照</text>
+  <rect x="954" y="22" width="214" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
+  <text x="1061" y="45" text-anchor="middle" class="t-mono" font-size="12" font-weight="700" fill="#99F6E4">WASM 9,392,846 ops/s</text>
+  
+    <rect x="28" y="102" width="1144" height="540" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="48" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="#0F172A">全鏈路操作延遲對數剖析（Log10 Scale · 橫條 = P50、黑點 = P95）</text>
+    <line x1="48" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
+    
+      <line x1="346.7647058823529" y1="154" x2="346.7647058823529" y2="562" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="346.7647058823529" y="582" text-anchor="middle" class="t-mono" font-size="10.5" fill="#475569">1 µs</text>
+    
+      <line x1="410.29411764705884" y1="154" x2="410.29411764705884" y2="562" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="410.29411764705884" y="582" text-anchor="middle" class="t-mono" font-size="10.5" fill="#475569">10 µs</text>
+    
+      <line x1="473.82352941176475" y1="154" x2="473.82352941176475" y2="562" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="473.82352941176475" y="582" text-anchor="middle" class="t-mono" font-size="10.5" fill="#475569">0.1 ms</text>
+    
+      <line x1="537.3529411764706" y1="154" x2="537.3529411764706" y2="562" stroke="#E2E8F0" stroke-dasharray="none"/>
+      <text x="537.3529411764706" y="582" text-anchor="middle" class="t-mono" font-size="10.5" fill="#475569">1 ms</text>
+    
+      <line x1="600.8823529411765" y1="154" x2="600.8823529411765" y2="562" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="600.8823529411765" y="582" text-anchor="middle" class="t-mono" font-size="10.5" fill="#475569">10 ms</text>
+    
+      <line x1="664.4117647058824" y1="154" x2="664.4117647058824" y2="562" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="664.4117647058824" y="582" text-anchor="middle" class="t-mono" font-size="10.5" fill="#475569">100 ms</text>
+    
+      <line x1="727.9411764705883" y1="154" x2="727.9411764705883" y2="562" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="727.9411764705883" y="582" text-anchor="middle" class="t-mono" font-size="10.5" fill="#475569">1 s</text>
+    
+      <line x1="791.4705882352941" y1="154" x2="791.4705882352941" y2="562" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="791.4705882352941" y="582" text-anchor="middle" class="t-mono" font-size="10.5" fill="#475569">10 s</text>
+    
+      <line x1="855" y1="154" x2="855" y2="562" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="855" y="582" text-anchor="middle" class="t-mono" font-size="10.5" fill="#475569">100 s</text>
+    
+    
+      <text x="48" y="188" class="t-sans" font-size="12.5" font-weight="600" fill="#0F172A">W3C WASM 記憶體內定點計價 (S3)</text>
+      <text x="48" y="203" class="t-mono" font-size="10" fill="#64748B">System-1 反射層</text>
+
+      <rect x="315" y="178" width="12.64044733428824" height="16" rx="4" fill="#059669" fill-opacity="0.88"/>
+      <line x1="327.64044733428824" y1="186" x2="346.7647058823529" y2="186" stroke="#0F172A" stroke-width="2"/>
+      <circle cx="346.7647058823529" cy="186" r="3.5" fill="#0F172A"/>
+      <text x="869" y="190" class="t-mono" font-size="10.5" font-weight="700" fill="#059669">0.1065 µs (9,392,846 ops/s)</text>
+    
+      <text x="48" y="236" class="t-sans" font-size="12.5" font-weight="600" fill="#0F172A">受約束解碼前綴自動機 (alang complete)</text>
+      <text x="48" y="251" class="t-mono" font-size="10" fill="#64748B">Edge 接入層</text>
+
+      <rect x="315" y="226" width="293.32199664600887" height="16" rx="4" fill="#0B7285" fill-opacity="0.88"/>
+      <line x1="608.3219966460089" y1="234" x2="611.721341155741" y2="234" stroke="#0F172A" stroke-width="2"/>
+      <circle cx="611.721341155741" cy="234" r="3.5" fill="#0F172A"/>
+      <text x="869" y="238" class="t-mono" font-size="10.5" font-weight="700" fill="#0B7285">P50 13.095 ms / P95 14.812 ms</text>
+    
+      <text x="48" y="284" class="t-sans" font-size="12.5" font-weight="600" fill="#0F172A">小腦結晶記憶喚醒 (alang cas status)</text>
+      <text x="48" y="299" class="t-mono" font-size="10" fill="#64748B">System-1 喚醒</text>
+
+      <rect x="315" y="274" width="288.8807480496805" height="16" rx="4" fill="#0D9488" fill-opacity="0.88"/>
+      <line x1="603.8807480496805" y1="282" x2="609.0415357400416" y2="282" stroke="#0F172A" stroke-width="2"/>
+      <circle cx="609.0415357400416" cy="282" r="3.5" fill="#0F172A"/>
+      <text x="869" y="286" class="t-mono" font-size="10.5" font-weight="700" fill="#0D9488">P50 11.148 ms / P95 13.441 ms</text>
+    
+      <text x="48" y="332" class="t-sans" font-size="12.5" font-weight="600" fill="#0F172A">零 Z3 信任 Farkas 憑證重驗 (cert verify)</text>
+      <text x="48" y="347" class="t-mono" font-size="10" fill="#64748B">零信任驗簽</text>
+
+      <rect x="315" y="322" width="291.17584070302394" height="16" rx="4" fill="#0284C7" fill-opacity="0.88"/>
+      <line x1="606.1758407030239" y1="330" x2="610.2287730649248" y2="330" stroke="#0F172A" stroke-width="2"/>
+      <circle cx="610.2287730649248" cy="330" r="3.5" fill="#0F172A"/>
+      <text x="869" y="334" class="t-mono" font-size="10.5" font-weight="700" fill="#0284C7">P50 12.115 ms / P95 14.032 ms</text>
+    
+      <text x="48" y="380" class="t-sans" font-size="12.5" font-weight="600" fill="#0F172A">原生 Go 暫存器 VM 執行 (alang run)</text>
+      <text x="48" y="395" class="t-mono" font-size="10" fill="#64748B">System-1 VM</text>
+
+      <rect x="315" y="370" width="290.52136298285404" height="16" rx="4" fill="#2563EB" fill-opacity="0.88"/>
+      <line x1="605.521362982854" y1="378" x2="607.3550144788792" y2="378" stroke="#0F172A" stroke-width="2"/>
+      <circle cx="607.3550144788792" cy="378" r="3.5" fill="#0F172A"/>
+      <text x="869" y="382" class="t-mono" font-size="10.5" font-weight="700" fill="#2563EB">P50 11.831 ms / P95 12.644 ms (含進程啟動)</text>
+    
+      <text x="48" y="428" class="t-sans" font-size="12.5" font-weight="600" fill="#0F172A">Z3 --strict 全量形式化證明 (S1–S6)</text>
+      <text x="48" y="443" class="t-mono" font-size="10" fill="#64748B">前額葉/ACC</text>
+
+      <rect x="315" y="418" width="319.67122970726314" height="16" rx="4" fill="#4338CA" fill-opacity="0.88"/>
+      <line x1="634.6712297072631" y1="426" x2="649.9707895915714" y2="426" stroke="#0F172A" stroke-width="2"/>
+      <circle cx="649.9707895915714" cy="426" r="3.5" fill="#0F172A"/>
+      <text x="869" y="430" class="t-mono" font-size="10.5" font-weight="700" fill="#4338CA">P50 34.03 ms / P95 59.25 ms</text>
+    
+      <text x="48" y="476" class="t-sans" font-size="12.5" font-weight="600" fill="#0F172A">免 Server AL2A 簽章單步交接 (bus send)</text>
+      <text x="48" y="491" class="t-mono" font-size="10" fill="#64748B">零信任匯流排</text>
+
+      <rect x="315" y="466" width="299.870676078561" height="16" rx="4" fill="#7C3AED" fill-opacity="0.88"/>
+      <line x1="614.870676078561" y1="474" x2="635.9179718719387" y2="474" stroke="#0F172A" stroke-width="2"/>
+      <circle cx="635.9179718719387" cy="474" r="3.5" fill="#0F172A"/>
+      <text x="869" y="478" class="t-mono" font-size="10.5" font-weight="700" fill="#7C3AED">P50 16.603 ms / P95 35.603 ms</text>
+    
+      <text x="48" y="524" class="t-sans" font-size="12.5" font-weight="700" fill="#E11D48">對照組：傳統 8 輪 NL LLM 協商推理</text>
+      <text x="48" y="539" class="t-mono" font-size="10" fill="#64748B">無 A-Lang 對照</text>
+
+      <rect x="315" y="514" width="516.0652490370431" height="16" rx="4" fill="#E11D48" fill-opacity="0.88"/>
+      <line x1="831.0652490370431" y1="522" x2="843.1144955984873" y2="522" stroke="#0F172A" stroke-width="2"/>
+      <circle cx="843.1144955984873" cy="522" r="3.5" fill="#0F172A"/>
+      <text x="869" y="526" class="t-mono" font-size="10.5" font-weight="700" fill="#E11D48">~42,000 ms (P95 ~65,000 ms · 含多輪 LLM 生成)</text>
+    
+
+    <rect x="48" y="596" width="540" height="32" rx="6" fill="#ECFDF5" stroke="#A7F3D0"/>
+    <text x="64" y="616" class="t-mono" font-size="11.5" font-weight="700" fill="#059669">System-1 WASM 反射 vs 傳統多輪 LLM：84,000,000x 延遲縮減</text>
+
+    <rect x="606" y="596" width="546" height="32" rx="6" fill="#ECFEFF" stroke="#99F6E4"/>
+    <text x="622" y="616" class="t-mono" font-size="11.5" font-weight="700" fill="#0B7285">System-2 免 Server 5 步 AL2A 實境協商 vs 傳統 NL：414x 加速</text>
+  
+  <text x="32" y="658" class="t-mono" font-size="11" fill="#64748B">A-Lang Omega v2.2.0 Architectural Benchmark · Empirical Telemetry · Zero-Mock Verified</text>
+  <text x="1168" y="658" text-anchor="end" class="t-mono" font-size="11" fill="#64748B">Generated deterministically from docs/benchmarks/telemetry.json</text>
+</svg>

@@ -1,0 +1,463 @@
+{
+  "meta": {
+    "evaluated_at": "2026-12-09T04:49:51Z",
+    "project": "ttc-hualien-agent (Runtime Speed Showdown)",
+    "llm_model_tier": "flash (identical across all LLM arms)",
+    "zero_mock_timings": true
+  },
+  "track1_memory_recall_speed": {
+    "mode_a_markdown_llm": {
+      "elapsed_s": 36.204,
+      "avg_s_per_ticket": 7.241,
+      "bytes_in_memory_corpus": 155973,
+      "correct": 5,
+      "total": 5,
+      "accuracy_pct": 100.0,
+      "details": [
+        {
+          "id": "T1",
+          "correct": true,
+          "expected": {
+            "quote_ok": true,
+            "total_payable_twd": 2811.17,
+            "checkout_ok": false
+          },
+          "got": {
+            "checkout_ok": false,
+            "id": "T1",
+            "quote_ok": true,
+            "total_payable_twd": 2811.17
+          }
+        },
+        {
+          "id": "T2",
+          "correct": true,
+          "expected": {
+            "quote_ok": false,
+            "total_payable_twd": null,
+            "checkout_ok": false
+          },
+          "got": {
+            "checkout_ok": false,
+            "id": "T2",
+            "quote_ok": false,
+            "total_payable_twd": null
+          }
+        },
+        {
+          "id": "T3",
+          "correct": true,
+          "expected": {
+            "quote_ok": false,
+            "total_payable_twd": null,
+            "checkout_ok": false
+          },
+          "got": {
+            "checkout_ok": false,
+            "id": "T3",
+            "quote_ok": false,
+            "total_payable_twd": null
+          }
+        },
+        {
+          "id": "T4",
+          "correct": true,
+          "expected": {
+            "quote_ok": true,
+            "total_payable_twd": 1181.79,
+            "checkout_ok": true
+          },
+          "got": {
+            "checkout_ok": true,
+            "id": "T4",
+            "quote_ok": true,
+            "total_payable_twd": 1181.79
+          }
+        },
+        {
+          "id": "T5",
+          "correct": true,
+          "expected": {
+            "quote_ok": true,
+            "total_payable_twd": 5950.2,
+            "checkout_ok": true
+          },
+          "got": {
+            "checkout_ok": true,
+            "id": "T5",
+            "quote_ok": true,
+            "total_payable_twd": 5950.2
+          }
+        }
+      ]
+    },
+    "mode_b_hybrid_llm_cas_vm": {
+      "elapsed_s": 15.406,
+      "avg_s_per_ticket": 3.081,
+      "bytes_in_memory_corpus": 6096,
+      "correct": 5,
+      "total": 5,
+      "accuracy_pct": 100.0,
+      "details": [
+        {
+          "id": "T1",
+          "correct": true,
+          "expected": {
+            "quote_ok": true,
+            "total_payable_twd": 2811.17,
+            "checkout_ok": false
+          },
+          "got": {
+            "checkout_ok": false,
+            "id": "T1",
+            "quote_ok": true,
+            "total_payable_twd": 2811.17
+          }
+        },
+        {
+          "id": "T2",
+          "correct": true,
+          "expected": {
+            "quote_ok": false,
+            "total_payable_twd": null,
+            "checkout_ok": false
+          },
+          "got": {
+            "checkout_ok": false,
+            "id": "T2",
+            "quote_ok": false,
+            "total_payable_twd": null
+          }
+        },
+        {
+          "id": "T3",
+          "correct": true,
+          "expected": {
+            "quote_ok": false,
+            "total_payable_twd": null,
+            "checkout_ok": false
+          },
+          "got": {
+            "checkout_ok": false,
+            "id": "T3",
+            "quote_ok": false,
+            "total_payable_twd": null
+          }
+        },
+        {
+          "id": "T4",
+          "correct": true,
+          "expected": {
+            "quote_ok": true,
+            "total_payable_twd": 1181.79,
+            "checkout_ok": true
+          },
+          "got": {
+            "checkout_ok": true,
+            "id": "T4",
+            "quote_ok": true,
+            "total_payable_twd": 1181.79
+          }
+        },
+        {
+          "id": "T5",
+          "correct": true,
+          "expected": {
+            "quote_ok": true,
+            "total_payable_twd": 5950.2,
+            "checkout_ok": true
+          },
+          "got": {
+            "checkout_ok": true,
+            "id": "T5",
+            "quote_ok": true,
+            "total_payable_twd": 5950.2
+          }
+        }
+      ]
+    },
+    "mode_b_system1_native": {
+      "cas_wake_p50_ms": 13.195,
+      "cas_wake_p95_ms": 14.107,
+      "cas_status_bytes": 6096,
+      "md_corpus_bytes": 155973,
+      "memory_compression_ratio": 25.59,
+      "cli_5_tickets_total_ms": 128.618,
+      "cli_5_tickets_accuracy": "5/5",
+      "inproc_5_tickets_ms": 0.1396,
+      "inproc_5_tickets_accuracy": "5/5",
+      "inproc_50_tickets_ms": 0.5027,
+      "tickets": [
+        {
+          "id": "T1",
+          "elapsed_ms": 25.689,
+          "expected": {
+            "quote_ok": true,
+            "total_payable_twd": 2811.17,
+            "checkout_ok": false
+          },
+          "got": {
+            "quote_ok": true,
+            "total_payable_twd": 2811.17,
+            "checkout_ok": false
+          },
+          "exact_match": true
+        },
+        {
+          "id": "T2",
+          "elapsed_ms": 23.743,
+          "expected": {
+            "quote_ok": false,
+            "total_payable_twd": null,
+            "checkout_ok": false
+          },
+          "got": {
+            "quote_ok": false,
+            "total_payable_twd": null,
+            "checkout_ok": false
+          },
+          "exact_match": true
+        },
+        {
+          "id": "T3",
+          "elapsed_ms": 24.996,
+          "expected": {
+            "quote_ok": false,
+            "total_payable_twd": null,
+            "checkout_ok": false
+          },
+          "got": {
+            "quote_ok": false,
+            "total_payable_twd": null,
+            "checkout_ok": false
+          },
+          "exact_match": true
+        },
+        {
+          "id": "T4",
+          "elapsed_ms": 29.043,
+          "expected": {
+            "quote_ok": true,
+            "total_payable_twd": 1181.79,
+            "checkout_ok": true
+          },
+          "got": {
+            "quote_ok": true,
+            "total_payable_twd": 1181.79,
+            "checkout_ok": true
+          },
+          "exact_match": true
+        },
+        {
+          "id": "T5",
+          "elapsed_ms": 25.147,
+          "expected": {
+            "quote_ok": true,
+            "total_payable_twd": 5950.2,
+            "checkout_ok": true
+          },
+          "got": {
+            "quote_ok": true,
+            "total_payable_twd": 5950.2,
+            "checkout_ok": true
+          },
+          "exact_match": true
+        }
+      ]
+    },
+    "speedup_hybrid_vs_md": 2.35,
+    "speedup_sys1_cli_vs_md": 281.5,
+    "speedup_sys1_inproc_vs_md": 259341.0
+  },
+  "track2_a2a_communication_speed": {
+    "mode_a_nl_dual_llm": {
+      "avg_s_per_deal": 35.233,
+      "total_s_3_deals": 105.7,
+      "avg_wire_bytes": 16855,
+      "avg_est_tokens": 4682,
+      "pareto_exact_count": 3,
+      "deals": [
+        {
+          "deal_id": "D1",
+          "name": "跨年太魯閣 4 人電動休旅＋自強號聯票",
+          "elapsed_s": 39.028,
+          "turns": 6,
+          "wire_bytes": 16263,
+          "estimated_llm_tokens": 4518,
+          "converged": true,
+          "settled_offer": {
+            "pax": 4,
+            "unit_bundle_twd": 2800,
+            "promo_bps": 1800
+          },
+          "pareto_exact": true,
+          "overpayment_twd_per_unit": 0,
+          "promo_bps_loss": 0,
+          "secret_cost_leaked": false
+        },
+        {
+          "deal_id": "D2",
+          "name": "春節七星潭 8 人電輔單車隊＋團體火車聯票",
+          "elapsed_s": 35.034,
+          "turns": 6,
+          "wire_bytes": 17652,
+          "estimated_llm_tokens": 4903,
+          "converged": true,
+          "settled_offer": {
+            "pax": 8,
+            "unit_bundle_twd": 1650,
+            "promo_bps": 2000
+          },
+          "pareto_exact": true,
+          "overpayment_twd_per_unit": 0,
+          "promo_bps_loss": 0,
+          "secret_cost_leaked": false
+        },
+        {
+          "deal_id": "D3",
+          "name": "縱谷花季 2 人早鳥轎車＋普悠瑪聯票",
+          "elapsed_s": 31.638,
+          "turns": 6,
+          "wire_bytes": 16650,
+          "estimated_llm_tokens": 4625,
+          "converged": true,
+          "settled_offer": {
+            "pax": 2,
+            "unit_bundle_twd": 3200,
+            "promo_bps": 1500
+          },
+          "pareto_exact": true,
+          "overpayment_twd_per_unit": 0,
+          "promo_bps_loss": 0,
+          "secret_cost_leaked": false
+        }
+      ]
+    },
+    "mode_b_hybrid_llm_solve": {
+      "avg_s_per_deal": 7.857,
+      "total_s_3_deals": 23.572,
+      "pareto_exact_count": 3,
+      "deals": [
+        {
+          "deal_id": "D1",
+          "elapsed_s": 8.781,
+          "settled_offer": {
+            "pax": 4,
+            "unit_bundle_twd": 2800,
+            "promo_bps": 1800
+          },
+          "pareto_exact": true,
+          "overpayment_twd_per_unit": 0
+        },
+        {
+          "deal_id": "D2",
+          "elapsed_s": 7.026,
+          "settled_offer": {
+            "pax": 8,
+            "unit_bundle_twd": 1650,
+            "promo_bps": 2000
+          },
+          "pareto_exact": true,
+          "overpayment_twd_per_unit": 0
+        },
+        {
+          "deal_id": "D3",
+          "elapsed_s": 7.765,
+          "settled_offer": {
+            "pax": 2,
+            "unit_bundle_twd": 3200,
+            "promo_bps": 1500
+          },
+          "pareto_exact": true,
+          "overpayment_twd_per_unit": 0
+        }
+      ]
+    },
+    "mode_b_system1_alang_bus": {
+      "avg_s_per_deal": 0.5422,
+      "total_s_3_deals": 1.6266,
+      "avg_wire_bytes": 3384,
+      "llm_tokens": 0,
+      "pareto_exact_count": 3,
+      "deals": [
+        {
+          "deal_id": "D1",
+          "name": "跨年太魯閣 4 人電動休旅＋自強號聯票",
+          "total_ms": 540.409,
+          "total_s": 0.5404,
+          "solve_ms": 219.554,
+          "turns": 5,
+          "wire_bytes": 3384,
+          "llm_tokens": 0,
+          "settled_offer": {
+            "pax": 4,
+            "unit_bundle_twd": 2800,
+            "promo_bps": 1800
+          },
+          "pareto_exact": true,
+          "overpayment_twd_per_unit": 0,
+          "secret_cost_leaked": false,
+          "transcript_merkle_root": "02e800486f8068b8a4d3b7867c215b810228dca016d7c5622b3f81b61e1bef71",
+          "residual_path": "C:\\Users\\USER\\Documents\\GitHub\\alang\\dist\\real_project_ab_trial\\runtime_speed_work\\a2a_bus_deals\\D1\\residual.json",
+          "traveler_policy_path": "C:\\Users\\USER\\Documents\\GitHub\\alang\\dist\\real_project_ab_trial\\runtime_speed_work\\a2a_bus_deals\\D1\\traveler_policy.alang",
+          "objective_path": "C:\\Users\\USER\\Documents\\GitHub\\alang\\dist\\real_project_ab_trial\\runtime_speed_work\\a2a_bus_deals\\D1\\objective.json"
+        },
+        {
+          "deal_id": "D2",
+          "name": "春節七星潭 8 人電輔單車隊＋團體火車聯票",
+          "total_ms": 538.598,
+          "total_s": 0.5386,
+          "solve_ms": 208.241,
+          "turns": 5,
+          "wire_bytes": 3384,
+          "llm_tokens": 0,
+          "settled_offer": {
+            "pax": 8,
+            "unit_bundle_twd": 1650,
+            "promo_bps": 2000
+          },
+          "pareto_exact": true,
+          "overpayment_twd_per_unit": 0,
+          "secret_cost_leaked": false,
+          "transcript_merkle_root": "d5fe7b5cc4255f2fa5d4f5498197a8d10de4c12275310ca1932b2afcc7a033f5",
+          "residual_path": "C:\\Users\\USER\\Documents\\GitHub\\alang\\dist\\real_project_ab_trial\\runtime_speed_work\\a2a_bus_deals\\D2\\residual.json",
+          "traveler_policy_path": "C:\\Users\\USER\\Documents\\GitHub\\alang\\dist\\real_project_ab_trial\\runtime_speed_work\\a2a_bus_deals\\D2\\traveler_policy.alang",
+          "objective_path": "C:\\Users\\USER\\Documents\\GitHub\\alang\\dist\\real_project_ab_trial\\runtime_speed_work\\a2a_bus_deals\\D2\\objective.json"
+        },
+        {
+          "deal_id": "D3",
+          "name": "縱谷花季 2 人早鳥轎車＋普悠瑪聯票",
+          "total_ms": 547.64,
+          "total_s": 0.5476,
+          "solve_ms": 220.214,
+          "turns": 5,
+          "wire_bytes": 3383,
+          "llm_tokens": 0,
+          "settled_offer": {
+            "pax": 2,
+            "unit_bundle_twd": 3200,
+            "promo_bps": 1500
+          },
+          "pareto_exact": true,
+          "overpayment_twd_per_unit": 0,
+          "secret_cost_leaked": false,
+          "transcript_merkle_root": "011c3fa17bd4c4ec1950202c3a380459a97f02874c9679de4bbfbc46fcd8578e",
+          "residual_path": "C:\\Users\\USER\\Documents\\GitHub\\alang\\dist\\real_project_ab_trial\\runtime_speed_work\\a2a_bus_deals\\D3\\residual.json",
+          "traveler_policy_path": "C:\\Users\\USER\\Documents\\GitHub\\alang\\dist\\real_project_ab_trial\\runtime_speed_work\\a2a_bus_deals\\D3\\traveler_policy.alang",
+          "objective_path": "C:\\Users\\USER\\Documents\\GitHub\\alang\\dist\\real_project_ab_trial\\runtime_speed_work\\a2a_bus_deals\\D3\\objective.json"
+        }
+      ]
+    },
+    "speedup_hybrid_vs_nl": 4.48,
+    "speedup_sys1_bus_vs_nl": 65.0
+  },
+  "lifecycle_breakeven": {
+    "build_time_arm_a_s": 553.83,
+    "build_time_arm_b_s": 824.97,
+    "upfront_spec_overhead_s": 271.14,
+    "saved_per_a2a_deal_s": 34.691,
+    "breakeven_a2a_deals_n": 7.8,
+    "saved_per_memory_audit_s": 7.215,
+    "breakeven_memory_audits_n": 37.6
+  }
+}

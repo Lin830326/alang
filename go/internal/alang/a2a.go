@@ -687,11 +687,68 @@ func a2aCanonicalWorldHash(residualAlir string, known map[string]any) string {
 	return hex.EncodeToString(h[:])
 }
 
+// PartialEvalOptions 控制部分求值殘差封包的輸出行為。
+type PartialEvalOptions struct {
+	KeepKnown bool
+}
+
+// SanitizeResidualKnownAny 清除殘差封包外殼中的 known 私密欄位（縱深防禦），
+// 若存在 residual_alir 亦同步重算 world_hash 以維持封包一致性。
+func SanitizeResidualKnownAny(raw any) any {
+	switch v := raw.(type) {
+	case ResidualPacket:
+		cp := v
+		cp.Known = map[string]any{}
+		if strings.TrimSpace(cp.ResidualAlir) != "" {
+			cp.WorldHash = a2aCanonicalWorldHash(cp.ResidualAlir, cp.Known)
+		}
+		return cp
+	case *ResidualPacket:
+		if v == nil {
+			return nil
+		}
+		cp := *v
+		cp.Known = map[string]any{}
+		if strings.TrimSpace(cp.ResidualAlir) != "" {
+			cp.WorldHash = a2aCanonicalWorldHash(cp.ResidualAlir, cp.Known)
+		}
+		return &cp
+	case map[string]any:
+		cp := make(map[string]any, len(v))
+		for k, val := range v {
+			cp[k] = val
+		}
+		hadKnown := false
+		if km, ok := cp["known"].(map[string]any); ok && len(km) > 0 {
+			hadKnown = true
+		} else if cp["known"] != nil {
+			if _, isMap := cp["known"].(map[string]any); !isMap {
+				hadKnown = true
+			}
+		}
+		cp["known"] = map[string]any{}
+		if hadKnown {
+			if resAlir, ok := cp["residual_alir"].(string); ok && strings.TrimSpace(resAlir) != "" {
+				cp["world_hash"] = a2aCanonicalWorldHash(resAlir, map[string]any{})
+			}
+		}
+		return cp
+	default:
+		return raw
+	}
+}
+
 // PartialEvalResidual 將已知輸入值代換進規則／記憶的所有條件並常數摺疊：
 // - 恆真子句直接消除
 // - 任一子句摺疊為 false 或已知值超出型別值域時，立即短路回報 UnsatImmediately=true 與 ViolatedCode
-// - 其餘未知輸入與殘差條件編譯為精簡的 ResidualAlang、ResidualAlir 與 SHA-256 WorldHash。
+// - 其餘未知輸入與殘差條件編譯為精簡的 ResidualAlang、ResidualAlir 與 SHA-256 WorldHash
+// - 預設自動淨空輸出封包中的 Known（避免私密成本等 known 欄位外洩）；若需保留請呼叫 PartialEvalResidualWithOptions。
 func PartialEvalResidual(src, unitName string, known map[string]any) (ResidualPacket, error) {
+	return PartialEvalResidualWithOptions(src, unitName, known, PartialEvalOptions{KeepKnown: false})
+}
+
+// PartialEvalResidualWithOptions 執行部分求值並依選項決定是否保留 Known 欄位。
+func PartialEvalResidualWithOptions(src, unitName string, known map[string]any, opts PartialEvalOptions) (ResidualPacket, error) {
 	ast, err := meParseAndCheck(src)
 	if err != nil {
 		return ResidualPacket{}, err
@@ -849,11 +906,15 @@ func PartialEvalResidual(src, unitName string, known map[string]any) (ResidualPa
 	}
 	resAlang := ProjectToAlang(alirProg)
 	resAlir := FormatALIR(alirProg)
-	worldHash := a2aCanonicalWorldHash(resAlir, knownCopy)
+	outKnown := map[string]any{}
+	if opts.KeepKnown {
+		outKnown = knownCopy
+	}
+	worldHash := a2aCanonicalWorldHash(resAlir, outKnown)
 
 	return ResidualPacket{
 		Unit:             unit.name,
-		Known:            knownCopy,
+		Known:            outKnown,
 		UnknownFields:    unknownFields,
 		UnsatImmediately: unsatNow,
 		ViolatedCode:     violatedCode,

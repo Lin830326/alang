@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.1 (Default A2A Secret Redaction, HTTP/MCP Glue-Code Stub Emitters & Trilogy Evaluation)
+- **安全強化：`partial-eval` 與 `bus send` 預設淨空私密 `known` 並阻斷 `world_hash` 離線反推（`a2a.go`、`main.go`、`mcp.go`）**：
+  - `PartialEvalResidual` 預設清空輸出封包外殼中的 `known`（`{}`），並以淨空後的 `outKnown` 計算 `world_hash`，從源頭杜絕私密底價（如 `secret_cost_cents`）隨殘差封包外洩或被小範圍雜湊字典反推。
+  - 新增 `PartialEvalOptions` / `PartialEvalResidualWithOptions`、`--redact-known` / `--keep-known` CLI 旗標，以及 MCP `alang_a2a` / `alang_bus` 的 `redact_known` / `keep_known` 參數（採 fail-closed：`redact_known: true` 優先）。
+  - 新增 `SanitizeResidualKnownAny` 作為 `alang bus send` 與 MCP `alang_bus(op:"send")` 的縱深防禦，封裝與簽署 `_al2a_bundle` 前自動清除殘差封包內未淨空的 `known`。
+- **速度強化：`alang build` 一鍵產出零依賴 HTTP 與 MCP 膠水層 Stub（`emitter_stubs.go`、`emitter_go.go`、`pipeline.go`、`main.go`、`cli.ts`、`mcp.go`）**：
+  - 新增 `--emit-http-stub` / `--emit-http-stub-dir` 與 `--emit-mcp-stub` / `--emit-mcp-stub-dir`（及 MCP `alang_build` 對應參數），支援 `--target ts`、`--target py` 與 `--target go`。
+  - **HTTP Stub**：自動串接所有 `rule`、`memory`、`transform`、`flow` 與 `GET /manifest`，內建 `flow` 工作階段狀態與 `GatePrincipals` 主體閘門防偽把關（未授權回 `403 principal_forbidden`），並附 Starlette 路由、FastAPI Router、Web Fetch Handler、Node `node:http` Listener 與 Go `net/http` `ServeMux` 轉接器；`emitter_go.go` 同步補齊 `snake_case` JSON struct tags，且 Go Stub 所有符號加上模組前綴以支援多檔同套件零衝突編譯。
+  - **MCP Stub**：自動將 `.alang` 精確型別範圍投影為標準 JSON Schema `inputSchema`，產出零外部依賴的 `call_mcp_tool` 派發器與 JSON-RPC 2.0 Stdio Server。
+  - `src/cli.ts` 針對含 `--emit-http-stub*` / `--emit-mcp-stub*` / `--go-pkg` 旗標的建置自動委派純 Go 核心引擎。
+- **三部曲實證評測套件與品牌視覺資產（`docs/benchmarks/`、`docs/assets/`、`site/favicon.svg`）**：
+  - 收錄完整 3 部曲評測總報告 [docs/benchmarks/ALANG_MASTER_EVALUATION_REPORT.md](docs/benchmarks/ALANG_MASTER_EVALUATION_REPORT.md)、6 情境形式化極限測試、真實專案建置期與營運期雙賽道實測腳本、遙測數據與 13 張 SVG 圖表，並更新雙語 README 管線圖與站點圖示。
+
 ## 2.2.0 (Three-Brain Memory Recall, Serverless Local Bus & Global MCP Wiring)
 - **免 Server 本地零信任匯流排（Serverless Local Bus）與崩潰復原會話持久化（`daemon.go`、`capability.go`、`main.go`、`mcp.go`）**：
   - 所有 MPST 會話與 FencingToken 狀態於 `open` / `join` / `step` 時原子落盤至 `<store>/bus/sessions/<session_id>.json`；`NewOmegaDaemon` 啟動時自動依不可變收件匣重放重建狀態機堆疊，使 `alang serve` 支援崩潰復原。

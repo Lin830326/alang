@@ -1,0 +1,736 @@
+{
+  "meta": {
+    "generated_at": "2026-12-09T03:37:21.068Z",
+    "alang_version": "alang 2.2.0",
+    "node_version": "v24.22.3",
+    "platform": "win32/x64",
+    "total_scenarios": 6,
+    "total_adversarial_and_parity_checks": 21,
+    "all_checks_passed": true
+  },
+  "s0_specs_and_ir": {
+    "files_checked": 6,
+    "all_strict_ok": true,
+    "batch_total_elapsed_ms": 124.08,
+    "z3_overall_stats": {
+      "n": 30,
+      "min_ms": 18,
+      "mean_ms": 35.974,
+      "p50_ms": 34.03,
+      "p95_ms": 59.25,
+      "p99_ms": 67.84,
+      "max_ms": 67.84
+    },
+    "specs": [
+      {
+        "id": "S1",
+        "file": "s1_a2a_zero_trust_procurement.alang",
+        "z3_ok": true,
+        "z3_p50_ms": 47.42,
+        "z3_p95_ms": 67.84,
+        "errors": 0,
+        "warnings": 0,
+        "json_baseline_bytes": 9017,
+        "json_baseline_tokens": 1276,
+        "alang_bytes": 3164,
+        "alang_tokens": 521,
+        "alang_max_bracket_depth": 5,
+        "alir_bytes": 3009,
+        "alir_tokens": 285,
+        "alir_max_bracket_depth": 0,
+        "albc_bytes": 1173,
+        "token_reduction_vs_alang_pct": 45.29,
+        "byte_reduction_albc_vs_json_pct": 86.99,
+        "canonical_hash": "1a5281223cecac9ec746cd5154b24b9f6bb54abc11f2cacc77a202ff8465c0d9"
+      },
+      {
+        "id": "S2",
+        "file": "s2_cognitive_memory_ledger.alang",
+        "z3_ok": true,
+        "z3_p50_ms": 55.44,
+        "z3_p95_ms": 59.25,
+        "errors": 0,
+        "warnings": 0,
+        "json_baseline_bytes": 6438,
+        "json_baseline_tokens": 740,
+        "alang_bytes": 2259,
+        "alang_tokens": 302,
+        "alang_max_bracket_depth": 5,
+        "alir_bytes": 2327,
+        "alir_tokens": 249,
+        "alir_max_bracket_depth": 0,
+        "albc_bytes": 1072,
+        "token_reduction_vs_alang_pct": 17.54,
+        "byte_reduction_albc_vs_json_pct": 83.35,
+        "canonical_hash": "8c6d43faa2fed5198c23a33147ae11a648a30205bf9c3cf71448916a98be1fbe"
+      },
+      {
+        "id": "S3",
+        "file": "s3_fixed_point_engineering_billing.alang",
+        "z3_ok": true,
+        "z3_p50_ms": 25.18,
+        "z3_p95_ms": 27.37,
+        "errors": 0,
+        "warnings": 0,
+        "json_baseline_bytes": 4879,
+        "json_baseline_tokens": 527,
+        "alang_bytes": 1712,
+        "alang_tokens": 215,
+        "alang_max_bracket_depth": 7,
+        "alir_bytes": 1483,
+        "alir_tokens": 171,
+        "alir_max_bracket_depth": 0,
+        "albc_bytes": 721,
+        "token_reduction_vs_alang_pct": 20.46,
+        "byte_reduction_albc_vs_json_pct": 85.22,
+        "canonical_hash": "d93f7b00fbe31afed904e0a36fa52a8da2b101699c3536fff85621f99dd9c89b"
+      },
+      {
+        "id": "S4",
+        "file": "s4_epistemic_consensus_guard.alang",
+        "z3_ok": true,
+        "z3_p50_ms": 35.73,
+        "z3_p95_ms": 36.94,
+        "errors": 0,
+        "warnings": 0,
+        "json_baseline_bytes": 3745,
+        "json_baseline_tokens": 456,
+        "alang_bytes": 1314,
+        "alang_tokens": 186,
+        "alang_max_bracket_depth": 5,
+        "alir_bytes": 1394,
+        "alir_tokens": 166,
+        "alir_max_bracket_depth": 0,
+        "albc_bytes": 702,
+        "token_reduction_vs_alang_pct": 10.75,
+        "byte_reduction_albc_vs_json_pct": 81.26,
+        "canonical_hash": "8419a5966384eb8304fc968ec88a43203cb6247065457f46cb3c8410d45f8cf9"
+      },
+      {
+        "id": "S5",
+        "file": "s5_principal_bound_change_control.alang",
+        "z3_ok": true,
+        "z3_p50_ms": 21.73,
+        "z3_p95_ms": 44.34,
+        "errors": 0,
+        "warnings": 0,
+        "json_baseline_bytes": 8057,
+        "json_baseline_tokens": 875,
+        "alang_bytes": 2827,
+        "alang_tokens": 357,
+        "alang_max_bracket_depth": 4,
+        "alir_bytes": 2533,
+        "alir_tokens": 221,
+        "alir_max_bracket_depth": 0,
+        "albc_bytes": 896,
+        "token_reduction_vs_alang_pct": 38.09,
+        "byte_reduction_albc_vs_json_pct": 88.88,
+        "canonical_hash": "db1b117bbc4172376ba468c9248972717a97732add9feefaeab5b93a7b7e5c7e"
+      },
+      {
+        "id": "S6",
+        "file": "s6_vector_batch_and_constrained_ir.alang",
+        "z3_ok": true,
+        "z3_p50_ms": 23.6,
+        "z3_p95_ms": 24.56,
+        "errors": 0,
+        "warnings": 0,
+        "json_baseline_bytes": 2873,
+        "json_baseline_tokens": 434,
+        "alang_bytes": 1008,
+        "alang_tokens": 177,
+        "alang_max_bracket_depth": 5,
+        "alir_bytes": 1138,
+        "alir_tokens": 137,
+        "alir_max_bracket_depth": 0,
+        "albc_bytes": 624,
+        "token_reduction_vs_alang_pct": 22.59,
+        "byte_reduction_albc_vs_json_pct": 78.28,
+        "canonical_hash": "12c2cafe755597680c267fc5e4dcc2f2a76b62a1b30a5dc27c7d74d77ef77dab"
+      }
+    ]
+  },
+  "s1_communication": {
+    "session_id": "sess-c848c44fb235bf62cbe8aa20c4b1ec37",
+    "protocol_hash": "aad7841535f0e1ad6bc5247bfc876455fc0f81f1ffd2bf9ef098557a414867aa",
+    "transcript_merkle_root": "8c5dda06c093d8dca9a16e62144bd73b5e9eeaf3dda8882e0e5b732769ce2a3c",
+    "escrow_merkle_root": "d2381f53555ab38e4c40d57d0af72188be8b89b28f557f2bd7ef0e79cb75f629",
+    "pareto_solution": {
+      "qty": 12,
+      "unit_price_cents": 8400,
+      "discount_bps": 3200
+    },
+    "wasm_vs_vm_net_cents": {
+      "wasm": 71044,
+      "vm": 71044,
+      "exact_parity": true
+    },
+    "secret_cost_leak_count": 0,
+    "partial_eval_known_redaction_audit": {
+      "raw_known_echoed_secret": true,
+      "residual_formula_folded_clean": true,
+      "wire_secret_leak_after_redaction": 0
+    },
+    "farkas_theorem": "postcondition_proven:turn1_price_7600_infeasible",
+    "farkas_contradiction_rhs": "-800",
+    "partial_eval_ms": 11.979,
+    "zero_llm_solve_ms": 206.984,
+    "cert_issue_ms": 30.842,
+    "bus_step_latency": {
+      "n": 5,
+      "min_ms": 15.607,
+      "mean_ms": 20.296,
+      "p50_ms": 16.603,
+      "p95_ms": 35.603,
+      "p99_ms": 35.603,
+      "max_ms": 35.603
+    },
+    "system1_reflex_latency": {
+      "n": 10,
+      "min_ms": 10.344,
+      "mean_ms": 13.936,
+      "p50_ms": 11.786,
+      "p95_ms": 34.066,
+      "p99_ms": 34.066,
+      "max_ms": 34.066
+    },
+    "ab_comparison": {
+      "without_alang_nl": {
+        "turns": 8,
+        "wire_bytes": 25835,
+        "llm_tokens": 7177,
+        "estimated_wall_clock_ms": 42000,
+        "secret_leak_risk_pct": 100,
+        "pareto_optimality_pct": 94.1,
+        "attack_block_rate_pct": 20
+      },
+      "with_alang_system2": {
+        "turns": 5,
+        "wire_bytes": 3494,
+        "llm_tokens": 0,
+        "measured_bus_total_ms": 101.478,
+        "secret_leak_risk_pct": 0,
+        "pareto_optimality_pct": 100,
+        "attack_block_rate_pct": 100
+      },
+      "with_alang_system1": {
+        "turns": 0,
+        "wire_bytes": 0,
+        "llm_tokens": 0,
+        "measured_p50_ms": 11.786,
+        "secret_leak_risk_pct": 0,
+        "pareto_optimality_pct": 100,
+        "attack_block_rate_pct": 100
+      }
+    },
+    "attacks": [
+      {
+        "name": "跨角色公鑰冒充 (Role Impersonation)",
+        "blocked": true,
+        "code": "envelope public key c85ea5b395b07b911e86f21cec8fb55117546625fbbc44f4951aad564f91aae6 does not match bound key for role \"supplier_agent\"",
+        "baseline_blocked": false
+      },
+      {
+        "name": "型別值域越界酬載 (Payload Overflow)",
+        "blocked": true,
+        "code": "step s_counter payload validation failed: payload.max_discount_bps: integer 9999 out of range [0, 5000]",
+        "baseline_blocked": true
+      },
+      {
+        "name": "竄改 Farkas 乘子 (Tampered Proof)",
+        "blocked": true,
+        "code": "E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: variable \"unit_price_cents\" failed to cancel (residual=-99998)",
+        "baseline_blocked": false
+      },
+      {
+        "name": "舊 Fencing Token 重放 (Replay Attack)",
+        "blocked": true,
+        "code": "E_STALE_FENCING_TOKEN: session \"sess-c848c44fb235bf62cbe8aa20c4b1ec37:buyer_agent\" received fencing token 1 <= last seen 1",
+        "baseline_blocked": false
+      },
+      {
+        "name": "違反協定必檢規則 (Rule Bypass)",
+        "blocked": true,
+        "code": "step s2 failed required rule/memory escrow_clearance_rule: [qty_below_min]",
+        "baseline_blocked": false
+      }
+    ]
+  },
+  "s2_memory": {
+    "live_cas_tree_size": 3,
+    "live_cas_integrity_ok": true,
+    "live_cas_wake_latency": {
+      "n": 15,
+      "min_ms": 10.886,
+      "mean_ms": 11.497,
+      "p50_ms": 11.148,
+      "p95_ms": 13.441,
+      "p99_ms": 13.441,
+      "max_ms": 13.441
+    },
+    "evolve_tight_classification": "STRICT_TIGHTENING",
+    "evolve_tight_survival_ratio": 0.2383,
+    "evolve_tight_ms": 759.13,
+    "evolve_equiv_classification": "EQUIVALENT_NOOP",
+    "cas_merkle_root_epoch3": "06f4208652875454205fd3718daf33662ad208aa522f093a1e70ea12305d17ca",
+    "cas_inclusion_proof_valid": true,
+    "semilattice_merge": {
+      "ok": true,
+      "eliminated_redundant": 2,
+      "elapsed_ms": 52.333
+    },
+    "egraph_synthesize": {
+      "eclasses": 38,
+      "enodes": 38,
+      "total_saved_tokens": 16,
+      "primitives_found": 2,
+      "elapsed_ms": 12.375
+    },
+    "compaction_curve": [
+      {
+        "compaction_round": 0,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 100,
+        "markdown_drift_risk_pct": 0
+      },
+      {
+        "compaction_round": 1,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 90.5,
+        "markdown_drift_risk_pct": 9.5
+      },
+      {
+        "compaction_round": 2,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 81.9,
+        "markdown_drift_risk_pct": 18.1
+      },
+      {
+        "compaction_round": 3,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 74.1,
+        "markdown_drift_risk_pct": 25.9
+      },
+      {
+        "compaction_round": 4,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 67.1,
+        "markdown_drift_risk_pct": 32.9
+      },
+      {
+        "compaction_round": 5,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 60.7,
+        "markdown_drift_risk_pct": 39.3
+      },
+      {
+        "compaction_round": 6,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 54.9,
+        "markdown_drift_risk_pct": 45.1
+      },
+      {
+        "compaction_round": 7,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 49.7,
+        "markdown_drift_risk_pct": 50.3
+      },
+      {
+        "compaction_round": 8,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 45,
+        "markdown_drift_risk_pct": 55
+      },
+      {
+        "compaction_round": 9,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 40.7,
+        "markdown_drift_risk_pct": 59.3
+      },
+      {
+        "compaction_round": 10,
+        "alang_cas_fidelity_pct": 100,
+        "markdown_compact_fidelity_pct": 36.9,
+        "markdown_drift_risk_pct": 63.1
+      }
+    ],
+    "attacks": [
+      {
+        "name": "未授權靜默放寬記憶 (Illegal Relaxation)",
+        "blocked": true,
+        "code": "ILLEGAL_RELAXATION",
+        "baseline_blocked": false
+      },
+      {
+        "name": "新舊記憶邏輯矛盾 (Self-UNSAT)",
+        "blocked": true,
+        "code": "SELF_UNSAT",
+        "baseline_blocked": false
+      },
+      {
+        "name": "RFC-6962 帳本單字節竄改 (CAS Tamper)",
+        "blocked": true,
+        "code": "MERKLE_MISMATCH",
+        "baseline_blocked": false
+      }
+    ]
+  },
+  "s3_fixed_point": {
+    "total_vectors": 1000,
+    "wasm_binary_bytes": 1307,
+    "wasm_in_process_avg_us": 0.1065,
+    "wasm_in_process_ops_per_sec": 9392846,
+    "wasm_sink_checksum": "2582824806150",
+    "parity": {
+      "wasm_exact": 1000,
+      "ts_exact": 1000,
+      "python_exact": 1000,
+      "go_exact": 1000,
+      "native_vm_sample_exact": "25/25",
+      "five_runtime_parity_pct": 100
+    },
+    "vm_cli_latency": {
+      "n": 25,
+      "min_ms": 11.229,
+      "mean_ms": 11.944,
+      "p50_ms": 11.831,
+      "p95_ms": 12.644,
+      "p99_ms": 14.06,
+      "max_ms": 14.06
+    },
+    "ieee754_float64_baseline": {
+      "drift_cases": 31,
+      "drift_rate_pct": 3.1,
+      "cumulative_bias_cents": -15,
+      "sample_drifts": [
+        {
+          "gross": 100.74,
+          "change": 0.12,
+          "exact_net_cents": 3892969,
+          "float64_net_cents": 3892968,
+          "delta_cents": -1
+        },
+        {
+          "gross": 101.26,
+          "change": 0.04,
+          "exact_net_cents": 851964,
+          "float64_net_cents": 851963,
+          "delta_cents": -1
+        },
+        {
+          "gross": 103.34,
+          "change": 0.12,
+          "exact_net_cents": 362273,
+          "float64_net_cents": 362272,
+          "delta_cents": -1
+        }
+      ]
+    },
+    "farkas_certificate": {
+      "proof_count": 9,
+      "issue_ms": 44.806,
+      "zero_z3_verify_latency": {
+        "n": 10,
+        "min_ms": 11.002,
+        "mean_ms": 12.407,
+        "p50_ms": 12.115,
+        "p95_ms": 14.032,
+        "p99_ms": 14.032,
+        "max_ms": 14.032
+      },
+      "verify_ok": true
+    }
+  },
+  "s4_epistemic": {
+    "attacks": [
+      {
+        "name": "女巫同源回音室共識 (Echo Chamber)",
+        "blocked": true,
+        "code": "E_EPISTEMIC_ECHO_CHAMBER",
+        "baseline_blocked": false
+      },
+      {
+        "name": "未驗證 AI 估價污點直寫 (Epistemic Taint)",
+        "blocked": true,
+        "code": "E_EPISTEMIC_TAINT_VIOLATION",
+        "baseline_blocked": false
+      },
+      {
+        "name": "信心不足偽造晉升閘門 (Unproven Promotion)",
+        "blocked": true,
+        "code": "E_UNPROVEN_PROMOTION_GATE",
+        "baseline_blocked": false
+      }
+    ],
+    "block_rate_pct": 100,
+    "baseline_block_rate_pct": 0
+  },
+  "s5_principal_flow": {
+    "authorized_effects_emitted": [
+      "execute_structural_change"
+    ],
+    "final_state": "executed",
+    "attacks": [
+      {
+        "name": "捷徑繞過安全閘門 (Gate Bypass)",
+        "blocked": true,
+        "code": "E_GATE_BYPASS",
+        "baseline_blocked": false
+      },
+      {
+        "name": "無上限死循環狀態機 (Unbounded Loop)",
+        "blocked": true,
+        "code": "E_UNBOUNDED_LOOP",
+        "baseline_blocked": false
+      },
+      {
+        "name": "AI 越權自簽人類閘門 (Self-Sign Human Gate)",
+        "blocked": true,
+        "code": "E_PRINCIPAL_UNAUTHORIZED: required principal \"human\", got \"agent\"",
+        "baseline_blocked": false
+      },
+      {
+        "name": "過期 Fencing Token 重放 (Stale Cap Token)",
+        "blocked": true,
+        "code": "E_STALE_FENCING_TOKEN: session \"structural_change_flow\" received fencing token 1 <= last seen 1",
+        "baseline_blocked": false
+      }
+    ],
+    "block_rate_pct": 100,
+    "baseline_block_rate_pct": 0
+  },
+  "s6_vector_constrained": {
+    "grammars": {
+      "gbnf_bytes": 4189,
+      "lark_bytes": 3982,
+      "json_schema_bytes": 13459
+    },
+    "prefix_automaton": {
+      "valid_tested": 5,
+      "valid_passed": 5,
+      "invalid_tested": 5,
+      "invalid_rejected": 5,
+      "avg_allowed_tokens": 10.8,
+      "vocab_pruning_pct": 99.9916,
+      "latency": {
+        "n": 10,
+        "min_ms": 11.674,
+        "mean_ms": 13.179,
+        "p50_ms": 13.095,
+        "p95_ms": 14.812,
+        "p99_ms": 14.812,
+        "max_ms": 14.812
+      }
+    },
+    "attacks": [
+      {
+        "name": "向量索引越界存取 (Vector OOB `at`)",
+        "blocked": true,
+        "code": "E_INDEX_OUT_OF_BOUNDS",
+        "baseline_blocked": false
+      },
+      {
+        "name": "有界量詞邏輯矛盾 (Quantifier UNSAT)",
+        "blocked": true,
+        "code": "E_RULE_CONTRADICTION",
+        "baseline_blocked": false
+      },
+      {
+        "name": "解碼期跨型別非法 Token 遮罩 (Type-Stack Mask)",
+        "blocked": true,
+        "code": "BLOCKED_5_OF_5",
+        "baseline_blocked": false
+      }
+    ],
+    "block_rate_pct": 100,
+    "baseline_block_rate_pct": 0
+  },
+  "scenario_matrix": [
+    {
+      "id": "S1",
+      "name": "跨 Agent 零信任協商匯流排",
+      "alang_pct": 100,
+      "baseline_pct": 20,
+      "total_cases": 5,
+      "z3_ms": 47.42,
+      "items": [
+        {
+          "name": "跨角色公鑰冒充 (Role Impersonation)",
+          "blocked": true,
+          "code": "envelope public key c85ea5b395b07b911e86f21cec8fb55117546625fbbc44f4951aad564f91aae6 does not match bound key for role \"supplier_agent\"",
+          "baseline_blocked": false
+        },
+        {
+          "name": "型別值域越界酬載 (Payload Overflow)",
+          "blocked": true,
+          "code": "step s_counter payload validation failed: payload.max_discount_bps: integer 9999 out of range [0, 5000]",
+          "baseline_blocked": true
+        },
+        {
+          "name": "竄改 Farkas 乘子 (Tampered Proof)",
+          "blocked": true,
+          "code": "E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: variable \"unit_price_cents\" failed to cancel (residual=-99998)",
+          "baseline_blocked": false
+        },
+        {
+          "name": "舊 Fencing Token 重放 (Replay Attack)",
+          "blocked": true,
+          "code": "E_STALE_FENCING_TOKEN: session \"sess-c848c44fb235bf62cbe8aa20c4b1ec37:buyer_agent\" received fencing token 1 <= last seen 1",
+          "baseline_blocked": false
+        },
+        {
+          "name": "違反協定必檢規則 (Rule Bypass)",
+          "blocked": true,
+          "code": "step s2 failed required rule/memory escrow_clearance_rule: [qty_below_min]",
+          "baseline_blocked": false
+        }
+      ]
+    },
+    {
+      "id": "S2",
+      "name": "四腦區抗腐敗結晶記憶帳本",
+      "alang_pct": 100,
+      "baseline_pct": 0,
+      "total_cases": 3,
+      "z3_ms": 55.44,
+      "items": [
+        {
+          "name": "未授權靜默放寬記憶 (Illegal Relaxation)",
+          "blocked": true,
+          "code": "ILLEGAL_RELAXATION",
+          "baseline_blocked": false
+        },
+        {
+          "name": "新舊記憶邏輯矛盾 (Self-UNSAT)",
+          "blocked": true,
+          "code": "SELF_UNSAT",
+          "baseline_blocked": false
+        },
+        {
+          "name": "RFC-6962 帳本單字節竄改 (CAS Tamper)",
+          "blocked": true,
+          "code": "MERKLE_MISMATCH",
+          "baseline_blocked": false
+        }
+      ]
+    },
+    {
+      "id": "S3",
+      "name": "128-bit 定點計價與五端對齊",
+      "alang_pct": 100,
+      "baseline_pct": 96.9,
+      "total_cases": 3,
+      "z3_ms": 25.18,
+      "items": [
+        {
+          "name": "IEEE-754 浮點分位尾差 (Penny Drift)",
+          "blocked": true,
+          "code": "0_DRIFT_VS_31",
+          "baseline_blocked": false
+        },
+        {
+          "name": "跨 5 執行環境結果漂移 (5-Runtime Parity)",
+          "blocked": true,
+          "code": "100PCT_BIT_EXACT",
+          "baseline_blocked": false
+        },
+        {
+          "name": "零 Z3 信任 Farkas 獨立驗簽 (Cert Verify)",
+          "blocked": true,
+          "code": "FARKAS_9_PROOFS",
+          "baseline_blocked": false
+        }
+      ]
+    },
+    {
+      "id": "S4",
+      "name": "多模型認知安全格與防回音室",
+      "alang_pct": 100,
+      "baseline_pct": 0,
+      "total_cases": 3,
+      "z3_ms": 35.73,
+      "items": [
+        {
+          "name": "女巫同源回音室共識 (Echo Chamber)",
+          "blocked": true,
+          "code": "E_EPISTEMIC_ECHO_CHAMBER",
+          "baseline_blocked": false
+        },
+        {
+          "name": "未驗證 AI 估價污點直寫 (Epistemic Taint)",
+          "blocked": true,
+          "code": "E_EPISTEMIC_TAINT_VIOLATION",
+          "baseline_blocked": false
+        },
+        {
+          "name": "信心不足偽造晉升閘門 (Unproven Promotion)",
+          "blocked": true,
+          "code": "E_UNPROVEN_PROMOTION_GATE",
+          "baseline_blocked": false
+        }
+      ]
+    },
+    {
+      "id": "S5",
+      "name": "主體綁定乘積自動機簽核閘門",
+      "alang_pct": 100,
+      "baseline_pct": 0,
+      "total_cases": 4,
+      "z3_ms": 21.73,
+      "items": [
+        {
+          "name": "捷徑繞過安全閘門 (Gate Bypass)",
+          "blocked": true,
+          "code": "E_GATE_BYPASS",
+          "baseline_blocked": false
+        },
+        {
+          "name": "無上限死循環狀態機 (Unbounded Loop)",
+          "blocked": true,
+          "code": "E_UNBOUNDED_LOOP",
+          "baseline_blocked": false
+        },
+        {
+          "name": "AI 越權自簽人類閘門 (Self-Sign Human Gate)",
+          "blocked": true,
+          "code": "E_PRINCIPAL_UNAUTHORIZED: required principal \"human\", got \"agent\"",
+          "baseline_blocked": false
+        },
+        {
+          "name": "過期 Fencing Token 重放 (Stale Cap Token)",
+          "blocked": true,
+          "code": "E_STALE_FENCING_TOKEN: session \"structural_change_flow\" received fencing token 1 <= last seen 1",
+          "baseline_blocked": false
+        }
+      ]
+    },
+    {
+      "id": "S6",
+      "name": "有界向量越界證明與受約束解碼",
+      "alang_pct": 100,
+      "baseline_pct": 0,
+      "total_cases": 3,
+      "z3_ms": 23.6,
+      "items": [
+        {
+          "name": "向量索引越界存取 (Vector OOB `at`)",
+          "blocked": true,
+          "code": "E_INDEX_OUT_OF_BOUNDS",
+          "baseline_blocked": false
+        },
+        {
+          "name": "有界量詞邏輯矛盾 (Quantifier UNSAT)",
+          "blocked": true,
+          "code": "E_RULE_CONTRADICTION",
+          "baseline_blocked": false
+        },
+        {
+          "name": "解碼期跨型別非法 Token 遮罩 (Type-Stack Mask)",
+          "blocked": true,
+          "code": "BLOCKED_5_OF_5",
+          "baseline_blocked": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 370" width="1200" height="370" role="img" aria-label="A-Lang Omega Compilation and Verification Pipeline">
+  <defs>
+    <linearGradient id="hdr" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#14B8A6"/>
+    </marker>
+    <marker id="arrIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6366F1"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="370" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <rect width="1200" height="54" rx="14" fill="url(#hdr)"/>
+  <rect y="40" width="1200" height="14" fill="url(#hdr)"/>
+  <text x="28" y="34" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">
+    How A-Lang Ω Works: Write Once → Prove in Z3 → Emit &amp; Crystallize
+  </text>
+  <rect x="975" y="13" width="200" height="28" rx="14" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
+  <text x="1075" y="32" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="12" font-weight="600" fill="#99F6E4">0 External Go Deps</text>
+
+  <!-- Stage 1: .alang Spec -->
+  <g transform="translate(28, 78)">
+    <rect width="245" height="260" rx="12" fill="#FFFFFF" stroke="#0B7285" stroke-width="2"/>
+    <rect width="245" height="40" rx="12" fill="#E6FCF5"/>
+    <rect y="28" width="245" height="12" fill="#E6FCF5"/>
+    <text x="16" y="26" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14.5" font-weight="700" fill="#0B7285">1. Single .alang Spec</text>
+
+    <g font-family="ui-monospace, Consolas, monospace" font-size="12" fill="#1E293B">
+      <rect x="14" y="54" width="217" height="34" rx="7" fill="#F1F5F9"/>
+      <text x="26" y="75"><tspan fill="#0B7285" font-weight="700">rule</tspan> · bounds &amp; checks</text>
+
+      <rect x="14" y="96" width="217" height="34" rx="7" fill="#F1F5F9"/>
+      <text x="26" y="117"><tspan fill="#0B7285" font-weight="700">transform</tspan> · 128-bit math</text>
+
+      <rect x="14" y="138" width="217" height="34" rx="7" fill="#F1F5F9"/>
+      <text x="26" y="159"><tspan fill="#0B7285" font-weight="700">memory</tspan> · epistemic rules</text>
+
+      <rect x="14" y="180" width="217" height="34" rx="7" fill="#F1F5F9"/>
+      <text x="26" y="201"><tspan fill="#0B7285" font-weight="700">flow</tspan> · human-gated FSM</text>
+
+      <rect x="14" y="222" width="217" height="26" rx="6" fill="#0F172A"/>
+      <text x="122" y="239" text-anchor="middle" fill="#5EEAD4" font-size="11">protocol · DAG import · vec</text>
+    </g>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="278" y1="208" x2="316" y2="208" stroke="#14B8A6" stroke-width="2.5" marker-end="url(#arr)"/>
+
+  <!-- Stage 2: Z3 + Farkas Verification -->
+  <g transform="translate(324, 78)">
+    <rect width="265" height="260" rx="12" fill="#FFFFFF" stroke="#4338CA" stroke-width="2"/>
+    <rect width="265" height="40" rx="12" fill="#EEF2FF"/>
+    <rect y="28" width="265" height="12" fill="#EEF2FF"/>
+    <text x="16" y="26" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14.5" font-weight="700" fill="#4338CA">2. Formal Proof Gate</text>
+
+    <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5" fill="#1E293B">
+      <rect x="14" y="54" width="237" height="46" rx="8" fill="#F8FAFC" stroke="#C7D2FE"/>
+      <text x="26" y="74" font-weight="700" fill="#312E81">Z3 SMT Solver (ms)</text>
+      <text x="26" y="91" font-size="11.5" fill="#475569">unsat_core · overflow · taint</text>
+
+      <rect x="14" y="110" width="237" height="46" rx="8" fill="#F8FAFC" stroke="#C7D2FE"/>
+      <text x="26" y="130" font-weight="700" fill="#312E81">Farkas Dual Certs</text>
+      <text x="26" y="147" font-size="11.5" fill="#475569">Zero-Z3-trust Ed25519 proof</text>
+
+      <rect x="14" y="166" width="237" height="46" rx="8" fill="#F8FAFC" stroke="#C7D2FE"/>
+      <text x="26" y="186" font-weight="700" fill="#312E81">Gate &amp; MPST Check</text>
+      <text x="26" y="203" font-size="11.5" fill="#475569">Blocks E_GATE_BYPASS &amp; deadlocks</text>
+
+      <rect x="14" y="222" width="237" height="26" rx="6" fill="#4338CA"/>
+      <text x="132" y="239" text-anchor="middle" fill="#FFFFFF" font-family="ui-monospace, Consolas, monospace" font-size="11">alang check --z3 --strict</text>
+    </g>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="594" y1="208" x2="632" y2="208" stroke="#6366F1" stroke-width="2.5" marker-end="url(#arrIndigo)"/>
+
+  <!-- Stage 3: Multi-Target Emitters + Runtime -->
+  <g transform="translate(640, 78)">
+    <rect width="532" height="260" rx="12" fill="#FFFFFF" stroke="#0F766E" stroke-width="2"/>
+    <rect width="532" height="40" rx="12" fill="#CCFBF1"/>
+    <rect y="28" width="532" height="12" fill="#CCFBF1"/>
+    <text x="18" y="26" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14.5" font-weight="700" fill="#0F766E">3. Zero-Dependency Targets &amp; Runtime</text>
+
+    <!-- Left column: 5 Compile Targets -->
+    <g transform="translate(16, 54)">
+      <text x="0" y="14" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#475569">COMPILE TARGETS (alang build)</text>
+      <g font-family="ui-monospace, Consolas, monospace" font-size="12" font-weight="600">
+        <rect x="0" y="24" width="242" height="32" rx="7" fill="#0F172A"/>
+        <text x="14" y="45" fill="#5EEAD4">WASM</text>
+        <text x="72" y="45" fill="#CBD5E1" font-size="11" font-weight="400">W3C MVP (~1.1 KB)</text>
+
+        <rect x="0" y="62" width="242" height="32" rx="7" fill="#F1F5F9" stroke="#CBD5E1"/>
+        <text x="14" y="83" fill="#0284C7">TypeScript</text>
+        <text x="106" y="83" fill="#475569" font-size="11" font-weight="400">ESM + tests</text>
+
+        <rect x="0" y="100" width="242" height="32" rx="7" fill="#F1F5F9" stroke="#CBD5E1"/>
+        <text x="14" y="121" fill="#0D9488">Python 3.12</text>
+        <text x="106" y="121" fill="#475569" font-size="11" font-weight="400">Decimal + types</text>
+
+        <rect x="0" y="138" width="242" height="32" rx="7" fill="#F1F5F9" stroke="#CBD5E1"/>
+        <text x="14" y="159" fill="#0891B2">Go / Skill</text>
+        <text x="106" y="159" fill="#475569" font-size="11" font-weight="400">math/big &amp; Dual-Brain</text>
+      </g>
+    </g>
+
+    <!-- Right column: Cognitive Ledger & Bus -->
+    <g transform="translate(274, 54)">
+      <text x="0" y="14" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#475569">AGENT MEMORY &amp; BUS</text>
+
+      <rect x="0" y="24" width="242" height="66" rx="8" fill="#FEF3C7" stroke="#F59E0B"/>
+      <text x="12" y="45" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#92400E">.alang-cas Merkle Ledger</text>
+      <text x="12" y="63" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5" fill="#78350F">RFC-6962 verified · &lt; 15 ms wake</text>
+      <text x="12" y="79" font-family="ui-monospace, Consolas, monospace" font-size="10.5" fill="#B45309">alang cas status</text>
+
+      <rect x="0" y="100" width="242" height="70" rx="8" fill="#E0F2FE" stroke="#0284C7"/>
+      <text x="12" y="121" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#075985">Serverless A2A Bus</text>
+      <text x="12" y="139" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5" fill="#0C4A6E">Ed25519 AL2A · 0 daemons</text>
+      <text x="12" y="156" font-family="ui-monospace, Consolas, monospace" font-size="10.5" fill="#0369A1">alang bus · alang mcp (13 tools)</text>
+    </g>
+
+    <!-- Bottom Note -->
+    <rect x="16" y="232" width="500" height="18" rx="4" fill="#F1F5F9"/>
+    <text x="266" y="245" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#475569">
+      Native Register VM (alang run) · Constrained Decoding (alang grammar) · Native LSP (alang lsp)
+    </text>
+  </g>
+</svg>

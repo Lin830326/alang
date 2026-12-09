@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="實戰圖 2：縮時多輪上下文、真實 /compact 與 Day 14 冷啟動耗時剖析">
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="60%" stop-color="#1E3A5F"/>
+      <stop offset="100%" stop-color="#0B7285"/>
+    </linearGradient>
+    <style>
+      .s { font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', system-ui, -apple-system, sans-serif; }
+      .m { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
+  <rect x="0" y="0" width="1200" height="82" fill="url(#hdr)" rx="12"/>
+  <rect x="0" y="68" width="1200" height="14" fill="url(#hdr)"/>
+  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">實戰圖 2：縮時多輪上下文、真實 /compact 與 Day 14 冷啟動耗時剖析</text>
+  <text x="32" y="62" class="s" font-size="13" fill="#BAE6FD">實測兩組獨立代理跑完 5 輪 Day 1 任務 → LLM /compact → 4 筆同事 Git 干擾 → Day 14 急件之真實秒數</text>
+  <rect x="948" y="22" width="220" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#7DD3FC" stroke-width="1"/>
+  <text x="1058" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#E0F2FE">Day1+14: 553.83s vs 824.97s</text>
+  
+    <rect x="28" y="102" width="1144" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="52" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">7 階段真實多代理開發耗時（實測秒數 · 零模擬數據）</text>
+    <rect x="820" y="114" width="14" height="14" rx="3" fill="#3B82F6"/>
+    <text x="840" y="126" class="s" font-size="12" fill="#2563EB">Clone A 無 A-Lang（總 553.83s）</text>
+    <rect x="1000" y="114" width="14" height="14" rx="3" fill="#0B7285"/>
+    <text x="1020" y="126" class="s" font-size="12" font-weight="700" fill="#0B7285">Clone B 有 A-Lang（總 824.97s）</text>
+    <line x1="48" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
+    
+      <line x1="92" y1="457" x2="1132" y2="457" stroke="#E2E8F0" stroke-dasharray="none"/>
+      <text x="82" y="461" text-anchor="end" class="m" font-size="11" fill="#64748B">0s</text>
+    
+      <line x1="92" y1="400" x2="1132" y2="400" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="404" text-anchor="end" class="m" font-size="11" fill="#64748B">60s</text>
+    
+      <line x1="92" y1="343" x2="1132" y2="343" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="347" text-anchor="end" class="m" font-size="11" fill="#64748B">120s</text>
+    
+      <line x1="92" y1="286" x2="1132" y2="286" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="290" text-anchor="end" class="m" font-size="11" fill="#64748B">180s</text>
+    
+      <line x1="92" y1="229" x2="1132" y2="229" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="233" text-anchor="end" class="m" font-size="11" fill="#64748B">240s</text>
+    
+      <line x1="92" y1="172" x2="1132" y2="172" stroke="#E2E8F0" stroke-dasharray="4 4"/>
+      <text x="82" y="176" text-anchor="end" class="m" font-size="11" fill="#64748B">300s</text>
+    
+    
+      <rect x="128.28571428571428" y="343" width="34" height="114" rx="4" fill="#3B82F6"/>
+      <text x="145.28571428571428" y="337" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#2563EB">119.63s</text>
+
+      <rect x="170.28571428571428" y="285" width="34" height="172" rx="4" fill="#0B7285"/>
+      <text x="187.28571428571428" y="279" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#0B7285">181.36s</text>
+
+      <text x="166.28571428571428" y="477" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">Day1 T1 初版草稿</text>
+      <text x="166.28571428571428" y="493" text-anchor="middle" class="s" font-size="10.5" fill="#64748B">[核心規則]</text>
+    
+      <rect x="276.8571428571429" y="299" width="34" height="158" rx="4" fill="#3B82F6"/>
+      <text x="293.8571428571429" y="293" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#2563EB">166.26s</text>
+
+      <rect x="318.8571428571429" y="211" width="34" height="246" rx="4" fill="#0B7285"/>
+      <text x="335.8571428571429" y="205" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#0B7285">258.89s</text>
+
+      <text x="314.8571428571429" y="477" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">Day1 T2 反悔收緊</text>
+      <text x="314.8571428571429" y="493" text-anchor="middle" class="s" font-size="10.5" fill="#64748B">[核心規則]</text>
+    
+      <rect x="425.42857142857144" y="414" width="34" height="43" rx="4" fill="#3B82F6"/>
+      <text x="442.42857142857144" y="408" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#2563EB">45.11s</text>
+
+      <rect x="467.42857142857144" y="422" width="34" height="35" rx="4" fill="#0B7285"/>
+      <text x="484.42857142857144" y="416" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#0B7285">36.87s</text>
+
+      <text x="463.42857142857144" y="477" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">Day1 T3 修時鐘Bug</text>
+      <text x="463.42857142857144" y="493" text-anchor="middle" class="s" font-size="10.5" fill="#64748B">[一般雜訊]</text>
+    
+      <rect x="574.0000000000001" y="415" width="34" height="42" rx="4" fill="#3B82F6"/>
+      <text x="591.0000000000001" y="409" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#2563EB">44.26s</text>
+
+      <rect x="616.0000000000001" y="403" width="34" height="54" rx="4" fill="#0B7285"/>
+      <text x="633.0000000000001" y="397" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#0B7285">56.69s</text>
+
+      <text x="612.0000000000001" y="477" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">Day1 T4 POI+讀大檔</text>
+      <text x="612.0000000000001" y="493" text-anchor="middle" class="s" font-size="10.5" fill="#64748B">[一般雜訊]</text>
+    
+      <rect x="722.5714285714287" y="404" width="34" height="53" rx="4" fill="#3B82F6"/>
+      <text x="739.5714285714287" y="398" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#2563EB">56.15s</text>
+
+      <rect x="764.5714285714287" y="396" width="34" height="61" rx="4" fill="#0B7285"/>
+      <text x="781.5714285714287" y="390" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#0B7285">64.44s</text>
+
+      <text x="760.5714285714287" y="477" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">Day1 T5 140行Log</text>
+      <text x="760.5714285714287" y="493" text-anchor="middle" class="s" font-size="10.5" fill="#64748B">[一般雜訊]</text>
+    
+      <rect x="871.1428571428572" y="432" width="34" height="25" rx="4" fill="#3B82F6"/>
+      <text x="888.1428571428572" y="426" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#2563EB">26.62s</text>
+
+      <rect x="913.1428571428572" y="430" width="34" height="27" rx="4" fill="#0B7285"/>
+      <text x="930.1428571428572" y="424" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#0B7285">28.02s</text>
+
+      <text x="909.1428571428572" y="477" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">真實 LLM /compact</text>
+      <text x="909.1428571428572" y="493" text-anchor="middle" class="s" font-size="10.5" fill="#64748B">[壓縮失憶]</text>
+    
+      <rect x="1019.7142857142858" y="341" width="34" height="116" rx="4" fill="#3B82F6"/>
+      <text x="1036.7142857142858" y="335" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#2563EB">122.42s</text>
+
+      <rect x="1061.7142857142858" y="242" width="34" height="215" rx="4" fill="#0B7285"/>
+      <text x="1078.7142857142858" y="236" text-anchor="middle" class="m" font-size="10.5" font-weight="700" fill="#0B7285">226.72s</text>
+
+      <text x="1057.7142857142858" y="477" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="#0F172A">Day14 冷啟動 S#2</text>
+      <text x="1057.7142857142858" y="493" text-anchor="middle" class="s" font-size="10.5" fill="#64748B">[跨時間變更]</text>
+    
+
+    <!-- 底部三張洞察卡 -->
+    <rect x="48" y="516" width="352" height="104" rx="8" fill="#FFFBEB" stroke="#FDE68A"/>
+    <text x="64" y="540" class="s" font-size="12.5" font-weight="700" fill="#D97706">前期形式化驗證的真實成本</text>
+    <text x="64" y="564" class="m" font-size="22" font-weight="700" fill="#0F172A">+49.0% 開發耗時</text>
+    <text x="64" y="588" class="s" font-size="11" fill="#475569">Clone B 在寫規格+Z3+evolve+CAS 多花</text>
+    <text x="64" y="605" class="s" font-size="11" fill="#475569">271.1 秒，換取永久可證明契約。</text>
+
+    <rect x="424" y="516" width="352" height="104" rx="8" fill="#ECFDF5" stroke="#A7F3D0"/>
+    <text x="440" y="540" class="s" font-size="12.5" font-weight="700" fill="#059669">一般開發任務（T3–T5）零拖累</text>
+    <text x="440" y="564" class="m" font-size="20" font-weight="700" fill="#0F172A">145.5s vs 158.0s</text>
+    <text x="440" y="588" class="s" font-size="11" fill="#475569">修時鐘 Bug、寫 POI 端點與查 Log 時，</text>
+    <text x="440" y="605" class="s" font-size="11" fill="#475569">不碰核心規則就完全不需經過 A-Lang。</text>
+
+    <rect x="800" y="516" width="352" height="104" rx="8" fill="#EEF2FF" stroke="#C7D2FE"/>
+    <text x="816" y="540" class="s" font-size="12.5" font-weight="700" fill="#4338CA">Day 14 冷啟動記憶喚醒對比</text>
+    <text x="816" y="564" class="m" font-size="18" font-weight="700" fill="#0F172A">雙組均攔截 3/3 施壓提案</text>
+    <text x="816" y="588" class="s" font-size="11" fill="#475569">Clone A 讀 /compact (1774字)+186行 MD；</text>
+    <text x="816" y="605" class="s" font-size="11" fill="#475569">Clone B 直喚 .alang-cas e2 鎖定雜湊。</text>
+  
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: ttc-hualien-agent (Orig Repo Untouched)</text>
+  <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/trial_telemetry.json</text>
+</svg>

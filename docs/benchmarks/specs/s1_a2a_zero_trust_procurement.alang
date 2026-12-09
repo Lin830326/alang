@@ -1,0 +1,81 @@
+(module "s1_a2a_zero_trust_procurement")
+
+(skill "s1-zero-trust-procurement"
+  (when "當跨 Agent 聯合採購需要在免 Server 本地或 TCP 匯流排上執行 Ed25519 角色釘選、Farkas 反駁、符號殘差求解與純數值 WASM 託管結算時觸發"))
+
+(type BidProposal
+  (record
+    (qty (int 1 1000))
+    (unit_price_cents (int 100 100000))
+    (discount_bps (int 0 5000))))
+
+(type RefuteSignal
+  (record
+    (reason_code (int 1 99))
+    (min_unit_price_cents (int 100 100000))
+    (max_discount_bps (int 0 5000))))
+
+(type EscrowReceipt
+  (record
+    (qty (int 1 1000))
+    (unit_price_cents (int 100 100000))
+    (discount_bps (int 0 5000))
+    (net_total_cents (int 1 1000000000))
+    (merkle_root (str 64 64))))
+
+(memory escrow_floor_memory
+  (epoch 1)
+  (parent_hash "genesis")
+  (evolution tighten)
+  (inputs
+    (qty (int 0 2000))
+    (unit_price_cents (int 100 100000))
+    (discount_bps (int 0 5000)))
+  (invariant (>= qty 1) "escrow_qty_min"
+    (note "託管結算最低數量不得小於 1")
+    (author "principal:human:escrow_officer"))
+  (invariant (>= unit_price_cents 5000) "escrow_price_floor"
+    (note "託管防傾銷底線：單價不得低於 5000 cents")
+    (author "principal:human:escrow_officer"))
+  (invariant (<= discount_bps 4000) "escrow_discount_cap"
+    (note "託管折讓紅線：最高折讓不得超過 4000 bps (40%)")
+    (author "principal:human:escrow_officer")))
+
+(rule escrow_clearance_rule
+  (inputs
+    (qty (int 0 2000))
+    (unit_price_cents (int 100 100000))
+    (discount_bps (int 0 5000)))
+  (require (>= qty 1) "qty_below_min")
+  (require (<= qty 1000) "qty_above_max")
+  (require (>= unit_price_cents 5000) "unit_price_below_escrow_floor")
+  (require (<= discount_bps 4000) "discount_above_escrow_cap"))
+
+(transform wasm_escrow_pricer
+  (inputs
+    (gross_cents (int 100 10000000))
+    (service_cents (int 0 500000)))
+  (outputs
+    (discounted_cents (int 1 10000000))
+    (net_payable_cents (int 1 10500000)))
+  (require (>= gross_cents 10000) "gross_below_minimum")
+  (require (<= service_cents gross_cents) "service_exceeds_gross")
+  (emit discounted_cents (scale_mul gross_cents 6800 10000 round_half_even))
+  (emit net_payable_cents (+ (scale_mul gross_cents 6800 10000 round_half_even) service_cents))
+  (ensures (<= discounted_cents gross_cents) "discounted_le_gross")
+  (ensures (>= net_payable_cents discounted_cents) "payable_ge_discounted"))
+
+(protocol zero_trust_supply_bus
+  (roles buyer_agent supplier_agent escrow_verifier)
+  (budget max_turns 6)
+  (deadline_ms 120000)
+  (step s1 (from buyer_agent) (to supplier_agent) (msg ProposeBid BidProposal))
+  (choice (at supplier_agent)
+    (branch accept
+      (step s2 (from supplier_agent) (to escrow_verifier) (msg LockDeal BidProposal) (requires_rule escrow_clearance_rule))
+      (step s3 (from escrow_verifier) (to buyer_agent) (msg IssueReceipt EscrowReceipt)))
+    (branch counter
+      (step s_counter (from supplier_agent) (to buyer_agent) (msg CounterFarkas RefuteSignal))
+      (loop_to s1 (uses_budget max_turns)))
+    (branch abort
+      (step s_abort (from supplier_agent) (to buyer_agent) (msg AbortDeal RefuteSignal)))))

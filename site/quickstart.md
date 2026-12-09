@@ -1,7 +1,7 @@
 > For the complete A-Lang Ω documentation index, see [llms.txt](llms.txt).
 > Interactive HTML version: [quickstart.html](quickstart.html)
 
-# A-Lang Ω Quickstart (v2.2.0)
+# A-Lang Ω Quickstart (v2.2.1)
 
 Build a complete engineering quote and approval specification (`quote_guard.alang`) from scratch in 10 minutes: bounded fixed-point types, Z3 contradiction catching, 128-bit pricing postconditions, a human-only approval gate, `.alang-cas` memory crystallization, and zero-dependency compilation to WebAssembly, TypeScript, Python 3.12, and Go.
 
@@ -23,7 +23,7 @@ bash scripts/install.sh
 alang version
 ```
 
-Expect `alang 2.2.0`. The installer also syncs `alang` + `alang-memory` skills and wires the 13-tool `alang mcp` stdio server.
+Expect `alang 2.2.1`. The installer also syncs `alang` + `alang-memory` skills and wires the 13-tool `alang mcp` stdio server.
 
 ## 2. Hello A-Lang: Bounded Types & First Rule
 

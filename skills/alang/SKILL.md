@@ -1,9 +1,9 @@
 ---
 name: alang
-description: 使用 A-Lang Ω (v2.2.0) 撰寫並以 Z3 形式化驗證「業務檢核規則（rule）」、「資料轉換／128-bit 定點計價／認知晉升（transform）」、「結晶記憶帳本（memory）」、「主體綁定乘積自動機（flow）」、「多方會話協定（protocol）」、「DAG 模組匯入（import）」與「有界向量量詞（vec / forall_vec / exists_vec / vec_map_sum / at）」，通過後可直接以零 LLM 暫存器位元組碼 VM 執行（alang run），或編譯成零依賴 TypeScript、Python 3.12、Go、純數值 WebAssembly（--target wasm）、.alir/.albc 與 Dual-Brain Agent Skill（--target skill），並支援零 Z3 信任 Farkas 證明憑證（alang cert）、受約束解碼文法（alang grammar/complete）、持久化 CAS Merkle-DAG 與左腦記憶摘要喚醒（alang cas status/commit/audit）、免 Server 本地或 TCP 零信任多 Agent 協商匯流排（alang bus / alang serve）與原生 LSP（alang lsp）。遇到金額／折扣／日期計算、向量批次驗證、AI 估價共識晉升、長期記憶不變量演化、權限把關、狀態流程、副作用閘門或跨 Agent 協商時優先觸發（可透過 `alang` CLI 或 `alang mcp` 13 支工具呼叫）。
+description: 使用 A-Lang Ω (v2.2.1) 撰寫並以 Z3 形式化驗證「業務檢核規則（rule）」、「資料轉換／128-bit 定點計價／認知晉升（transform）」、「結晶記憶帳本（memory）」、「主體綁定乘積自動機（flow）」、「多方會話協定（protocol）」、「DAG 模組匯入（import）」與「有界向量量詞（vec / forall_vec / exists_vec / vec_map_sum / at）」，通過後可直接以零 LLM 暫存器位元組碼 VM 執行（alang run），或編譯成零依賴 TypeScript、Python 3.12、Go（含一鍵 HTTP / MCP Stub 樣板）、純數值 WebAssembly（--target wasm）、.alir/.albc 與 Dual-Brain Agent Skill（--target skill），並支援零 Z3 信任 Farkas 證明憑證（alang cert）、受約束解碼文法（alang grammar/complete）、持久化 CAS Merkle-DAG 與左腦記憶摘要喚醒（alang cas status/commit/audit）、免 Server 本地或 TCP 零信任多 Agent 協商匯流排（alang bus / alang serve）與原生 LSP（alang lsp）。遇到金額／折扣／日期計算、向量批次驗證、AI 估價共識晉升、長期記憶不變量演化、權限把關、狀態流程、副作用閘門或跨 Agent 協商時優先觸發（可透過 `alang` CLI 或 `alang mcp` 13 支工具呼叫）。
 ---
 
-# A-Lang Ω（alang v2.2.0）AI 操作手冊
+# A-Lang Ω（alang v2.2.1）AI 操作手冊
 
 當專案要新增或修改「業務檢核規則、有界向量批次驗證、精準定點計價、AI 推論可信度把關、長期結晶記憶不變量、人工／驗證器簽核狀態機、跨 Agent 協商協定或需零信任證明憑證與不可竄改稽核」時，**不要直接手寫自由度過高的判斷程式碼**；請撰寫 `.alang`（或 `.alir`）規格，經 `alang` 在毫秒內做 Z3 SMT、認知安全格、乘積自動機與 MPST 證明後，再編譯成 TS / Python / Go / WebAssembly / Dual-Brain Skill，或直接由原生 Go VM 執行。
 
@@ -28,7 +28,7 @@ description: 使用 A-Lang Ω (v2.2.0) 撰寫並以 Z3 形式化驗證「業務�
 4. **強局部隔離與主體不可自簽**：`rule`/`transform`/`memory` 只讀自身 `inputs`；`flow` 內宣告為 `human` 或 `verifier` 的閘門**絕不可由 AI 自行蓋章**，執行期須由對應主體以 Ed25519 Capability Token ＋ 遞增 Fencing Token 授權。
 5. **形式化閉環與零信任驗收**：任何修改一律先過 `alang check --z3 --strict`，讀取 `code` / `counterexample` / `unsat_core` / `fix_hint` 修正至 `ok: true`；高風險交付可簽發含 Farkas 引理代數 UNSAT 對偶證明的 Proof Certificate（`alang cert`）並提交至 CAS 儲存庫（`alang cas`）。
 
-## 2. 語法速查（v2.2.0）
+## 2. 語法速查（v2.2.1）
 
 - **頂層形式**：`(module "名")`、`(import "路徑" (sha256 "...")?)`、`(skill "名" (when "觸發條件"))`、`(type 名 型別)`、`(rule ...)`、`(transform ...)`、`(memory ...)`、`(flow ...)`、`(protocol ...)`。
 - **型別**：`(int min max)`、`(decimal min max scale)`、`(str min max)`、`bool`、`date`、`opinion`、`(enum "a" "b")`、`(record (f1 T1) ...)`、`(vec ElemT min max)`；欄位可標 `(epistemic axiom|verified|grounded|claim|untrusted)` 或 `(claim T)`。
@@ -45,11 +45,11 @@ description: 使用 A-Lang Ω (v2.2.0) 撰寫並以 Z3 形式化驗證「業務�
 # 1. 驗證單檔或資料夾（支援 .alang / .alir / .albc 與跨檔 import；CI 建議加 --z3 --strict）
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
-# 2. 編譯為零依賴 TS / Python 3.12 / Go / WebAssembly (.wasm) / Dual-Brain Skill / ALIR / ALBC
+# 2. 編譯為零依賴 TS / Python 3.12 / Go / WebAssembly (.wasm) / Dual-Brain Skill / ALIR / ALBC（選配 --emit-http-stub[-dir] / --emit-mcp-stub[-dir]）
 alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
-alang build specs/ --out-dir src/generated --target ts --z3 --strict --emit-tests-dir src/generated
-alang build specs/ --out-dir app/generated --target py --z3 --strict
-alang build specs/ --out-dir internal/generated --target go --z3 --strict
+alang build specs/ --out-dir src/generated --target ts --z3 --strict --emit-tests-dir src/generated --emit-http-stub-dir src/generated --emit-mcp-stub-dir src/generated
+alang build specs/ --out-dir app/generated --target py --z3 --strict --emit-http-stub-dir app/generated --emit-mcp-stub-dir app/generated
+alang build specs/ --out-dir internal/generated --target go --z3 --strict --emit-http-stub-dir internal/generated --emit-mcp-stub-dir internal/generated
 alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill --z3 --strict
 
 # 3. 零 Z3 信任證明憑證（含 Farkas 對偶證明與 Ed25519 簽章）
@@ -80,7 +80,7 @@ alang lsp
 alang ir      examples/omega_v2_fleet.alang --to alir --stats
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang memory  evolve|merge|query|synthesize ...
-alang a2a     partial-eval|solve|keygen|sign-token ...
+alang a2a     partial-eval|solve|keygen|sign-token ...   # partial-eval 與 bus send 預設淨空 known（可用 --keep-known 顯式保留）
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 ```
 
@@ -90,14 +90,14 @@ alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 
 | 工具名稱 | 功能說明 |
 | --- | --- |
-| `alang_guide` | 取得 A-Lang Ω v2.2.0 精簡語法、認知安全格與 13 支工具閉環說明 |
+| `alang_guide` | 取得 A-Lang Ω v2.2.1 精簡語法、認知安全格與 13 支工具閉環說明 |
 | `alang_check` | 傳入 `source` 或 `path`（檔或資料夾）執行語法／import DAG／型別／向量／認知格／Z3／乘積自動機／MPST 驗證 |
-| `alang_build` | 驗證並轉譯為 `ts` / `py` / `go` / `wasm` / `skill` / `alir` / `albc`（選配 `emit_tests` 與寫檔路徑） |
+| `alang_build` | 驗證並轉譯為 `ts` / `py` / `go` / `wasm` / `skill` / `alir` / `albc`（選配 `emit_tests`、`emit_http_stub`、`emit_mcp_stub` 與寫檔路徑） |
 | `alang_explain` | 產出含記憶溯源、主體閘門、Z3 見證表與 Mermaid 狀態／時序圖的 Markdown 驗收說明書 |
 | `alang_ir` | 執行 `.alang` ↔ `.alir` ↔ `.albc` 三態同構轉換，並回傳詞元精簡率、括號深度與 SHA-256 雜湊 |
 | `alang_run` | 呼叫原生 Go VM 直接零 LLM 執行 `rule` / `memory` / `transform` 或 `flow` 單步轉移（支援 Capability Token 與 Fencing Token） |
 | `alang_memory` | 執行結晶記憶操作：`evolve`（4 態 Z3 演化）、`merge`（半格合併與冗餘消去）、`query`（區間過濾）、`synthesize`（E-Graph 壓縮合成） |
-| `alang_a2a` | 執行跨 Agent 協議操作：`partial_eval`（符號殘差部分求值）、`solve`（Z3 零 Token 最優解求解）、`keygen`（Ed25519 金鑰對）、`sign_token`（簽發主體 Capability Token） |
+| `alang_a2a` | 執行跨 Agent 協議操作：`partial_eval`（符號殘差部分求值，預設淨空 `known` 私密欄位，可傳 `keep_known` 覆寫）、`solve`（Z3 零 Token 最優解求解）、`keygen`（Ed25519 金鑰對）、`sign_token`（簽發主體 Capability Token） |
 | `alang_grammar` | 匯出 `.alir` 受約束解碼文法（`gbnf` / `lark` / `json_schema`），可傳入 `source`/`path` 特化已宣告變數與型別 |
 | `alang_complete` | 執行 `.alir` 型別堆疊前綴自動機，回傳部分前綴之合法性與嚴格型別過濾之 `allowed_tokens` |
 | `alang_cert` | 簽發（`issue`）與零 Z3 獨立重驗（`verify`）含 Ed25519 簽章、VM 見證回放與 Farkas 引理代數 UNSAT 對偶證明的 Proof Certificate |

@@ -816,8 +816,8 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	if len(ast.Rules) > 0 || len(ast.Memories) > 0 {
 		out = append(out,
 			"type RuleResult struct {",
-			"\tOk     bool",
-			"\tErrors []string",
+			"\tOk     bool     `json:\"ok\"`",
+			"\tErrors []string `json:\"errors,omitempty\"`",
 			"}",
 		)
 	}
@@ -827,7 +827,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		hasCons := unitUsesConsensus(clauses, nil)
 		out = append(out, "", "// ---------- "+kind+" "+name+" ----------", "type "+P+"Input struct {")
 		for _, f := range resolved {
-			out = append(out, "\t"+pascal(f.Name)+" "+goType(f.Ty))
+			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", pascal(f.Name), goType(f.Ty), f.Name))
 		}
 		retSig := "RuleResult"
 		if hasCons {
@@ -879,18 +879,18 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		hasCons := unitUsesConsensus(tr.Requires, tr.Emits)
 		out = append(out, "", "// ---------- transform "+tr.Name+" ----------", "type "+P+"Input struct {")
 		for _, f := range tr.ResolvedInputs {
-			out = append(out, "\t"+pascal(f.Name)+" "+goType(f.Ty))
+			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", pascal(f.Name), goType(f.Ty), f.Name))
 		}
 		out = append(out, "}", "", "type "+P+"Output struct {")
 		for _, f := range tr.ResolvedOutputs {
-			out = append(out, "\t"+pascal(f.Name)+" "+goType(f.Ty))
+			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", pascal(f.Name), goType(f.Ty), f.Name))
 		}
 		retSig := P + "Result"
 		if hasCons {
 			retSig = "(res " + P + "Result)"
 		}
 		out = append(out, "}", "",
-			"type "+P+"Result struct {", "\tOk     bool", "\tValue  "+P+"Output", "\tErrors []string", "}", "",
+			"type "+P+"Result struct {", "\tOk     bool     `json:\"ok\"`", "\tValue  "+P+"Output `json:\"value,omitempty\"`", "\tErrors []string `json:\"errors,omitempty\"`", "}", "",
 			"func Transform"+P+"(in "+P+"Input) "+retSig+" {")
 		if hasCons {
 			out = append(out,
@@ -979,20 +979,20 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		}
 
 		out = append(out, "", "// ---------- flow "+flow.Name+" ----------",
-			"type "+P+"HistoryItem struct {", "\tFrom    string", "\tTo      string", "\tAction  string", "\tEffects []string", "}", "",
+			"type "+P+"HistoryItem struct {", "\tFrom    string   `json:\"from\"`", "\tTo      string   `json:\"to\"`", "\tAction  string   `json:\"action\"`", "\tEffects []string `json:\"effects\"`", "}", "",
 			"type "+P+"Context struct {",
-			"\tState       string",
-			"\tPassedGates []string",
-			"\tPassedRules []string",
-			"\tLoopCounts  map[string]int",
-			"\tHistory     []"+P+"HistoryItem",
+			"\tState       string            `json:\"state\"`",
+			"\tPassedGates []string          `json:\"passed_gates\"`",
+			"\tPassedRules []string          `json:\"passed_rules\"`",
+			"\tLoopCounts  map[string]int    `json:\"loop_counts\"`",
+			"\tHistory     []"+P+"HistoryItem `json:\"history\"`",
 			"}", "",
 			"type "+P+"StepResult struct {",
-			"\tOk         bool",
-			"\tCtx        "+P+"Context",
-			"\tEffects    []string",
-			"\tError      string",
-			"\tRuleErrors []string",
+			"\tOk         bool       `json:\"ok\"`",
+			"\tCtx        "+P+"Context `json:\"ctx,omitempty\"`",
+			"\tEffects    []string   `json:\"effects,omitempty\"`",
+			"\tError      string     `json:\"error,omitempty\"`",
+			"\tRuleErrors []string   `json:\"rule_errors,omitempty\"`",
 			"}", "",
 			"type "+P+"Edge struct {",
 			"\tFrom          string",
