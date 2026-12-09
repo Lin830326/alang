@@ -1,12 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
   <rect width="32" height="32" rx="7" fill="#0F172A"/>
-  <polygon points="16,3 6.5,9.5 11,12.5 16,9" fill="#5EEAD4"/>
-  <polygon points="16,3 16,9 21,12.5 25.5,9.5" fill="#2DD4BF"/>
-  <polygon points="6.5,9.5 6.5,22.5 11,19.5 11,12.5" fill="#14B8A6"/>
-  <polygon points="25.5,9.5 21,12.5 21,19.5 25.5,22.5" fill="#0D9488"/>
-  <polygon points="6.5,22.5 16,29 16,23 11,19.5" fill="#0F766E"/>
-  <polygon points="25.5,22.5 21,19.5 16,23 16,29" fill="#115E59"/>
-  <polygon points="16,9 11,12.5 11,19.5 16,23" fill="#ECFEFF"/>
-  <polygon points="16,9 16,23 21,19.5 21,12.5" fill="#CCFBF1"/>
-  <circle cx="16" cy="16" r="2.2" fill="#0B3B49"/>
+  <g transform="translate(3, 3.5) scale(0.132)">
+    <polygon points="98,14 26,64 46,138 72,138 72,158 22,158 14,138 14,60 98,4" fill="#14B8A6"/>
+    <polygon points="98,14 170,64 150,138 124,138 124,158 174,158 182,138 182,60 98,4" fill="#2DD4BF"/>
+    <polygon points="98,14 26,64 62,84 98,52" fill="#99F6E4"/>
+    <polygon points="98,14 98,52 134,84 170,64" fill="#5EEAD4"/>
+    <polygon points="22,158 78,158 78,134 58,134 46,138" fill="#14B8A6"/>
+    <polygon points="174,158 118,158 118,134 138,134 150,138" fill="#2DD4BF"/>
+  </g>
 </svg>
