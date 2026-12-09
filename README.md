@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/alang-wordmark.svg" width="268" alt="A-Lang Ω"></p>
 
-<p align="center"><strong>Formally verified specifications, crystallized memory, and zero-trust contracts for AI agents</strong></p>
+<p align="center"><strong>An AI-native verified language, crystallized memory, and zero-trust contract engine for AI agents</strong></p>
 
 <p align="center">
   <a href="CHANGELOG.md"><img src="docs/assets/badges/version.svg" alt="version: v2.2.1"></a>
@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="#measured-results">Measured results</a> ·
-  <a href="#four-brain-cognitive-architecture">Four-Brain memory</a> ·
+  <a href="#crystallized-memory-architecture">Crystallized memory</a> ·
   <a href="#long-term-memory-and-ci-guardrails">Memory & CI</a> ·
   <a href="#get-started-in-30-seconds">Quickstart</a> ·
   <a href="#see-it-in-action">Example spec</a> ·
@@ -31,10 +31,10 @@
 
 AI agents are great at writing prose and exploring codebases, yet they still drift after `/compact`, make silent floating-point rounding mistakes, and occasionally skip a mandatory approval check.
 
-**A-Lang Ω (`alang`)** gives humans and agents one concise specification language (`.alang`) that **Z3 proves before code runs**. Write business rules, 128-bit fixed-point pricing formulas, memory invariants, approval state machines, and multi-agent contracts once — verify them in milliseconds, freeze proven invariants into a Merkle-transparent ledger (`.alang-cas`), and emit zero-dependency code, WebAssembly, and HTTP/MCP glue stubs.
+**A-Lang Ω (`alang`)** is an **AI-native specification language (`.alang`)** designed for AI agents themselves — whether an agent is reading its own long-term memory, negotiating Agent-to-Agent (`A2A`), or running verified logic inside production software — where **Z3 proves every invariant before code runs**. Write business rules, 128-bit fixed-point pricing formulas, memory invariants, state machines, and multi-agent contracts once — verify them in milliseconds, crystallize proven invariants into a Merkle-transparent ledger (`.alang-cas`), and emit zero-dependency code, WebAssembly, and HTTP/MCP glue stubs.
 
 - **Stop LLM drift & silent math bugs.** Every `int`, fixed-point `decimal` (`1..6` places with 128-bit banker's rounding `scale_mul`), and bounded `vec` carries explicit bounds. Z3 catches rule contradictions (`unsat_core`), dead checks, output overflows, vector out-of-bounds (`at`), and untrusted AI claims leaking into verified outputs (`E_EPISTEMIC_TAINT_VIOLATION`).
-- **Four-Brain Cognitive Memory (`alang-memory`).** Pairs human-readable Markdown (Neocortex) and code graphs (Hippocampus) with Z3 conflict braking (Prefrontal/ACC) and a Merkle-verified `.alang-cas` + `.wasm`/VM reflex ledger (Cerebellum). After `/compact` or a fresh session, `alang cas status` wakes up active invariants in `13 ms` with zero memory rot.
+- **Three-Layer Crystallized Memory (`alang-memory`).** Separates fluid Markdown prose (`.md`) from Z3 mathematical verification (`alang check` / `evolve`) and crystallized `.alang-cas` + `.wasm`/VM reflexes. After `/compact` or a fresh session, `alang cas status` wakes up active invariants in `13 ms` with zero memory rot.
 - **Serverless Zero-Trust Agent Handoffs (`alang bus`).** Coordinate multi-agent negotiations (`protocol`) with Ed25519 role pinning, 128-byte signed `AL2A` envelopes, secret-redacted symbolic residual solving (`partial-eval`), zero-Z3-trust Farkas proofs (`alang cert`), and a crash-safe local atomic bus — zero background daemons required.
 
 <p align="center">
@@ -68,16 +68,15 @@ Full scripts, telemetry JSONs, and all 13 detailed charts live in [ALANG_MASTER_
 
 ---
 
-<a id="four-brain-cognitive-architecture"></a>
+<a id="crystallized-memory-architecture"></a>
 
-## Four-Brain Cognitive Architecture
+## Three-Layer Crystallized Memory (`.md` · `Z3` · `.alang`)
 
-| Cognitive layer | Carrier in your repo | Responsibility | Recall / Execution |
+| Memory layer | Carrier in your repo | Responsibility | Recall / Execution |
 | --- | --- | --- | --- |
-| **1. Neocortex** | `.md` (`docs/`, `SKILL.md`) | Narrative context, tone, architectural taste | Human & LLM reading |
-| **2. Hippocampus** | CodeGraph / `graphify` | File dependencies, call graphs, spatial topology | Graph query |
-| **3. Prefrontal + ACC** | A-Lang `Z3` / `evolve` / `flow` / `protocol` | Conflict detection (`unsat_core`), non-self-signable human gates | `alang check --z3 --strict` |
-| **4. Cerebellum + Basal Ganglia** | `.alang-cas/` + `.albc` / `.wasm` / Native VM | Crystallized invariants & exact pricing reflexes (`< 25 ms`) | `alang cas status` / `alang run` |
+| **1. Liquid Notes** | `.md` (`docs/`, `SKILL.md`) | Narrative context, rationale, and fluid project notes | Agent & human reading |
+| **2. Mathematical Gate** | `Z3` (`alang check` / `evolve` / `flow` / `protocol`) | Conflict detection (`unsat_core`), anti-regression locks, and non-bypassable gates | `alang check --z3 --strict` |
+| **3. Crystallized Core** | `.alang` + `.alang-cas/` + `.albc` / `.wasm` / Native VM | Hardened numeric invariants, A2A contracts & zero-drift reflexes (`< 25 ms`) | `alang cas status` / `alang run` |
 
 See [docs/COGNITIVE_MEMORY.md](docs/COGNITIVE_MEMORY.md), [specs/alang_cognitive_architecture.alang](specs/alang_cognitive_architecture.alang), and [skills/alang-memory/SKILL.md](skills/alang-memory/SKILL.md) for the live dogfooded setup in this repository.
 
@@ -225,7 +224,7 @@ One concise `.alang` file defines exact fixed-point pricing with a Z3-proven pos
 
 Explore full flagship specifications in:
 - [`examples/omega_v2_fleet.alang`](examples/omega_v2_fleet.alang) & [`examples/omega_shared_types.alang`](examples/omega_shared_types.alang) — modular DAG imports, bounded vector quantifiers (`forall_vec`, `exists_vec`, `at`), and 1.1 KB `.wasm` pricing.
-- [`specs/alang_cognitive_architecture.alang`](specs/alang_cognitive_architecture.alang) — Four-Brain Cognitive Memory (`alang_core_memory` Epoch 3) & serverless swarm handoff protocol.
+- [`specs/alang_cognitive_architecture.alang`](specs/alang_cognitive_architecture.alang) — Crystallized memory spec (`alang_core_memory` Epoch 3) & serverless swarm handoff protocol.
 - [`examples/a2a_live_arena.alang`](examples/a2a_live_arena.alang) — 3-agent zero-trust procurement negotiation (`docs/A2A_LIVE_TRIAL.md`).
 
 ---
@@ -255,7 +254,7 @@ alang/
 │   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
 ├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.2.1 commands
 ├── site/                      Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)
-├── specs/                     Dogfooded Four-Brain cognitive spec (alang_cognitive_architecture.alang)
+├── specs/                     Dogfooded crystallized memory spec (alang_cognitive_architecture.alang)
 ├── .alang-cas/                Live RFC-6962 Merkle-verified crystallized memory ledger (alang_core_memory Epoch 3)
 ├── skills/                    Cross-agent skills: skills/alang/SKILL.md & skills/alang-memory/SKILL.md
 ├── scripts/                   One-command installers + global MCP/Skill sync (install.ps1, install.sh)

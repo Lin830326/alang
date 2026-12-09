@@ -1,6 +1,6 @@
 <p align="center"><img src="../../docs/assets/alang-wordmark.svg" width="268" alt="A-Lang Ω"></p>
 
-<p align="center"><strong>給 AI Agent 的形式化規格語言、四腦區結晶記憶與零信任協商契約</strong></p>
+<p align="center"><strong>專為 AI 設計的形式化語言、三層結晶記憶與零信任協商契約引擎</strong></p>
 
 <p align="center">
   <a href="../../CHANGELOG.md"><img src="../../docs/assets/badges/version.zh-TW.svg" alt="版本：v2.2.1"></a>
@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="#實測數據">實測數據</a> ·
-  <a href="#四腦區認知記憶分工">四腦區記憶</a> ·
+  <a href="#三層結晶記憶架構">結晶記憶</a> ·
   <a href="#長期記憶與-ci-防線">長期記憶與 CI</a> ·
   <a href="#30-秒快速上手">30 秒上手</a> ·
   <a href="#規格範例">規格範例</a> ·
@@ -31,10 +31,10 @@
 
 AI 很擅長讀檔案、寫文案與探索架構，但在長對話壓縮（`/compact`）之後還是會遺忘紅線、偶爾把浮點金額算差一分，甚至在寫流程時不小心繞過主管簽核。
 
-**A-Lang Ω（`alang`）** 是一套專為人機協作設計的極簡規格語言（`.alang`），讓 **Z3 在程式碼執行前先完成數學證明**。把業務規則、128-bit 定點計價、長期記憶不變量、簽核狀態機與跨 Agent 協商契約寫進同一份規格——毫秒內攔截矛盾與繞過漏洞、下沉結晶進 Merkle 透明帳本（`.alang-cas`），再直出零外部依賴的原生程式碼、WebAssembly 與 HTTP／MCP 膠水層。
+**A-Lang Ω（`alang`）** 是一套**專為 AI 設計的極簡形式化語言（`.alang`）**——無論是 AI 跨對話自我閱讀、Agent-to-Agent 零信任協商，或是讓 Agent 直接在軟體系統中執行規則，皆由 **Z3 在程式碼執行前先完成數學證明**。把業務規則、128-bit 定點計價、長期記憶不變量、狀態機與跨 Agent 協商契約寫進同一份規格——毫秒內攔截矛盾與繞過漏洞、下沉結晶進 Merkle 透明帳本（`.alang-cas`），再直出零外部依賴的原生程式碼、WebAssembly 與 HTTP／MCP 膠水層。
 
 - **終結 AI 記憶漂移與靜默算數 Bug。** 所有 `int`、定點小數 `decimal`（`1..6` 位小數、128-bit 銀行家捨入 `scale_mul`）與有界陣列 `vec` 都強制宣告邊界；Z3 在編譯期直接攔截規則矛盾（`unsat_core`）、輸出溢位、越界存取（`at`）與未驗證推測外流（`E_EPISTEMIC_TAINT_VIOLATION`）。
-- **四腦區認知記憶架構（`alang-memory`）。** 讓 `.md` 負責敘事脈絡（新皮質）、圖譜負責檔案關聯（海馬迴）、Z3 負責衝突煞車（前額葉／前扣帶迴），`.alang-cas` 與原生 VM 負責硬化後的毫秒級反射（小腦／基底核）；壓縮或重開對話後，一行 `alang cas status` 即可在 `13 ms` 內喚醒全部作用中的紅線。
+- **三層結晶記憶架構（`alang-memory`）。** 將容易漂移的 `.md` 流動筆記、負責衝突煞車的 `Z3` 數學檢核層，以及硬化後的 `.alang` / `.alang-cas` 結晶層清楚分離；壓縮或重開對話後，一行 `alang cas status` 即可在 `13 ms` 內喚醒全部作用中的紅線。
 - **免 Server 零信任多 Agent 交接（`alang bus`）。** 支援防死鎖多方協定（`protocol`）、Ed25519 角色公鑰釘選、128-byte `AL2A` 簽章信封、預設淨空私密底價的符號殘差求解（`partial-eval`），以及使用本地原子鎖的 Serverless 匯流排——多代理協作不必額外起常駐 Server。
 
 <p align="center">
@@ -68,16 +68,15 @@ AI 很擅長讀檔案、寫文案與探索架構，但在長對話壓縮（`/com
 
 ---
 
-<a id="四腦區認知記憶分工"></a>
+<a id="三層結晶記憶架構"></a>
 
-## 四腦區認知記憶分工
+## 三層結晶記憶架構（`.md` · `Z3` · `.alang`）
 
-| 大腦認知分層 | 專案對應載體 | 負責任務 | 喚醒與執行方式 |
+| 記憶分層 | 專案對應載體 | 負責任務 | 喚醒與執行方式 |
 | --- | --- | --- | --- |
-| **1. 大腦新皮質** | `.md`（`docs/`、`SKILL.md`） | 語言敘事、背景脈絡、語氣溫度與設計品味 | 人類與 LLM 閱讀 |
-| **2. 海馬迴** | CodeGraph / `graphify` | 檔案相依、函式呼叫鏈與系統空間拓撲 | 知識圖譜查詢 |
-| **3. 前額葉＋前扣帶迴** | A-Lang `Z3` / `evolve` / `flow` / `protocol` | 抓新舊記憶矛盾（`unsat_core`）、強制人類簽核煞車 | `alang check --z3 --strict` |
-| **4. 小腦＋基底核** | `.alang-cas/` + `.albc` / `.wasm` / 原生 VM | 已硬化之數值紅線與零幻覺肌肉反射（`< 25 ms`） | `alang cas status` / `alang run` |
+| **1. 流動筆記層** | `.md`（`docs/`、`SKILL.md`） | 專案背景脈絡、設計討論與彈性敘事（易隨壓縮稀釋） | AI 與人類閱讀 |
+| **2. 數學檢核層** | `Z3`（`alang check` / `evolve` / `flow` / `protocol`） | 偵測新舊規則矛盾（`unsat_core`）、防退化演化鎖與不可繞過閘門 | `alang check --z3 --strict` |
+| **3. 結晶硬化層** | `.alang` + `.alang-cas/` + `.albc` / `.wasm` / 原生 VM | 已證明的數值紅線、A2A 契約與零幻覺毫秒反射（`< 25 ms`） | `alang cas status` / `alang run` |
 
 本倉庫本身已完整實機 Dogfooding：詳見 [COGNITIVE_MEMORY.md](../COGNITIVE_MEMORY.md)、[alang_cognitive_architecture.alang](../../specs/alang_cognitive_architecture.alang) 與 [skills/alang-memory/SKILL.md](../../skills/alang-memory/SKILL.md)。
 
@@ -145,7 +144,7 @@ bash scripts/install.sh
 ### 2. v2.2.1 核心工作流
 
 ```bash
-# 毫秒級喚醒小腦結晶記憶並驗證 RFC-6962 Merkle 完整性
+# 毫秒級喚醒結晶記憶並驗證 RFC-6962 Merkle 完整性
 alang cas status --store .alang-cas
 
 # 以 Z3 嚴格驗證規格（跨檔 DAG import、向量量詞、定點計價、狀態機與協定）
@@ -225,7 +224,7 @@ alang serve --addr 127.0.0.1:8080 --store .alang-cas
 
 完整實戰範例：
 - [`examples/omega_v2_fleet.alang`](../../examples/omega_v2_fleet.alang) 與 [`examples/omega_shared_types.alang`](../../examples/omega_shared_types.alang) — 模組化 DAG 匯入、有界向量量詞（`forall_vec`、`exists_vec`、`at`）與 1.1 KB `.wasm` 計價模組。
-- [`specs/alang_cognitive_architecture.alang`](../../specs/alang_cognitive_architecture.alang) — 四腦區認知記憶（`alang_core_memory` Epoch 3）與免 Server 蜂群交接協定。
+- [`specs/alang_cognitive_architecture.alang`](../../specs/alang_cognitive_architecture.alang) — 三層結晶記憶（`alang_core_memory` Epoch 3）與免 Server 蜂群交接協定。
 - [`examples/a2a_live_arena.alang`](../../examples/a2a_live_arena.alang) — 三方零信任採購協商試煉（見 [A2A_LIVE_TRIAL.md](../A2A_LIVE_TRIAL.md)）。
 
 ---
@@ -255,7 +254,7 @@ alang/
 │   └── internal/alang/        Parser、DAG imports、Checker、Z3 驗證器、轉譯器（TS/Py/Go/WASM/Skill/HTTP+MCP Stub）、Farkas、CAS 與 Bus
 ├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.2.1 自動委派純 Go 核心引擎
 ├── site/                      Quickstart 與手冊靜態網站（0 依賴、雙語切換、llms.txt 與 .md 純文字鏡像）
-├── specs/                     本倉 Dogfooding 四腦區認知規格（alang_cognitive_architecture.alang）
+├── specs/                     本倉 Dogfooding 結晶記憶規格（alang_cognitive_architecture.alang）
 ├── .alang-cas/                實機 RFC-6962 Merkle 結晶記憶帳本（alang_core_memory Epoch 3）
 ├── skills/                    跨工具技能：skills/alang/SKILL.md 與 skills/alang-memory/SKILL.md
 ├── scripts/                   一鍵安裝與全域 MCP / Skill 同步腳本（install.ps1、install.sh）
