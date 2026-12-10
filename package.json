@@ -32,7 +32,7 @@
     "README.md",
     "AI_GUIDE.md"
   ],
-  "description": "A-Lang Ω (alang): AI-native formally verified language, crystallized memory (.md / Z3 / .alang-cas), and zero-trust multi-agent protocol engine compiling to WebAssembly, TypeScript, Python 3.12, Go, and Agent Skills.",
+  "description": "A-Lang Ω (alang): AI-native formally verified language (.alang) with Z3 mathematical gates, semantic world/lens relay memory (.alang-cas), and zero-trust multi-agent protocols compiling to WebAssembly, TypeScript, Python 3.12, Go, and Agent Skills.",
   "type": "module",
   "engines": {
     "node": ">=24"

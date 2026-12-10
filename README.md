@@ -34,7 +34,8 @@ AI agents are great at writing prose and exploring codebases, yet they still dri
 **A-Lang Ω (`alang`)** is an **AI-native specification language (`.alang`)** designed for AI agents themselves — whether an agent is reading its own long-term memory, negotiating Agent-to-Agent (`A2A`), or running verified logic inside production software — where **Z3 proves every invariant before code runs**. Write business rules, 128-bit fixed-point pricing formulas, memory invariants, state machines, and multi-agent contracts once — verify them in milliseconds, crystallize proven invariants into a Merkle-transparent ledger (`.alang-cas`), and emit zero-dependency code, WebAssembly, and HTTP/MCP glue stubs.
 
 - **Stop LLM drift & silent math bugs.** Every `int`, fixed-point `decimal` (`1..6` places with 128-bit banker's rounding `scale_mul`), and bounded `vec` carries explicit bounds. Z3 catches rule contradictions (`unsat_core`), dead checks, output overflows, vector out-of-bounds (`at`), and untrusted AI claims leaking into verified outputs (`E_EPISTEMIC_TAINT_VIOLATION`).
-- **Three-Layer Crystallized Memory (`alang-memory`).** Separates fluid Markdown prose (`.md`) from Z3 mathematical verification (`alang check` / `evolve`) and crystallized `.alang-cas` + `.wasm`/VM reflexes. After `/compact` or a fresh session, `alang cas status` wakes up active invariants in `13 ms` with zero memory rot.
+- **Three-Layer Crystallized Memory (`alang-memory`).** Separates fluid Markdown prose (`.md`) from Z3 mathematical verification (`alang check` / `evolve`) and crystallized `.alang-cas` + `.wasm`/VM reflexes. After `/compact` or a fresh session, `alang cas status --compact` wakes up active invariants in `13 ms` with smaller payload than Markdown tables, while `alang cas history --compact` audits cross-epoch diffs and rejected relaxation attempts (`audit/rejected.jsonl`).
+- **Non-Numeric Semantic Worlds & Multi-Agent Relays (`world` / `alang lens`).** Complements Markdown prose with formal entity/fact graphs, character epistemic boundaries (`knows` / `blind_to`), thread resolution deadlines, `< 250`-token wakeup cards (`alang lens --compact`), and deterministic `.md` leak auditing (`--audit-doc`) so relay agents pick up multi-chapter or multi-shift work without drifting.
 - **Serverless Zero-Trust Agent Handoffs (`alang bus`).** Coordinate multi-agent negotiations (`protocol`) with Ed25519 role pinning, 128-byte signed `AL2A` envelopes, secret-redacted symbolic residual solving (`partial-eval`), zero-Z3-trust Farkas proofs (`alang cert`), and a crash-safe local atomic bus — zero background daemons required.
 
 <p align="center">
@@ -75,8 +76,8 @@ Full scripts, telemetry JSONs, and all 13 detailed charts live in [ALANG_MASTER_
 | Memory layer | Carrier in your repo | Responsibility | Recall / Execution |
 | --- | --- | --- | --- |
 | **1. Liquid Notes** | `.md` (`docs/`, `SKILL.md`) | Narrative context, rationale, and fluid project notes | Agent & human reading |
-| **2. Mathematical Gate** | `Z3` (`alang check` / `evolve` / `flow` / `protocol`) | Conflict detection (`unsat_core`), anti-regression locks, and non-bypassable gates | `alang check --z3 --strict` |
-| **3. Crystallized Core** | `.alang` + `.alang-cas/` + `.albc` / `.wasm` / Native VM | Hardened numeric invariants, A2A contracts & zero-drift reflexes (`< 25 ms`) | `alang cas status` / `alang run` |
+| **2. Mathematical & Continuity Gate** | `Z3` + `world` (`alang check` / `evolve` / `lens --evolve-from`) | Conflict detection (`unsat_core`), anti-regression locks, epistemic leak guards, and non-bypassable gates | `alang check --z3 --strict` |
+| **3. Crystallized Core** | `.alang` + `.alang-cas/` + `.albc` / `.wasm` / Native VM | Hardened numeric invariants, semantic worlds (`world`/`lens`), A2A contracts & zero-drift reflexes (`< 25 ms`) | `alang cas status --compact` / `alang lens --compact` / `alang run` |
 
 See [docs/COGNITIVE_MEMORY.md](docs/COGNITIVE_MEMORY.md), [specs/alang_cognitive_architecture.alang](specs/alang_cognitive_architecture.alang), and [skills/alang-memory/SKILL.md](skills/alang-memory/SKILL.md) for the live dogfooded setup in this repository.
 
