@@ -352,4 +352,5 @@ type ProgramAst struct {
 	Memories   []MemoryDecl
 	Flows      []FlowDecl
 	Protocols  []ProtocolDecl
+	Worlds     []WorldDecl
 }

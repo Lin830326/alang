@@ -122,7 +122,7 @@ func mcpJSONResult(v any) mcpCallResult {
 
 func mcpHasSpecExt(name string) bool {
 	low := strings.ToLower(name)
-	return strings.HasSuffix(low, ".alang") || strings.HasSuffix(low, ".al") || strings.HasSuffix(low, ".alir") || strings.HasSuffix(low, ".albc")
+	return strings.HasSuffix(low, ".alang") || strings.HasSuffix(low, ".alir") || strings.HasSuffix(low, ".albc")
 }
 
 func mcpIsALBCBytes(data []byte) bool {
@@ -299,10 +299,12 @@ func mcpToolDefs() []mcpToolDef {
 	return []mcpToolDef{
 		{
 			Name:        "alang_guide",
-			Description: "取得 A-Lang Ω（alang v2.2.1）語法速查、五階認知安全格、觸發邊界與 13 支工具閉環說明，不需參數。",
+			Description: "取得 A-Lang Ω 語法速查與最小可通過範例；可選填 topic（all|rule|memory|transform|flow|protocol|world|a2a|cas）。",
 			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
+				"type": "object",
+				"properties": map[string]any{
+					"topic": map[string]any{"type": "string", "description": "選填主題：all|rule|memory|transform|flow|protocol|world|a2a|cas"},
+				},
 			},
 		},
 		{
@@ -388,23 +390,27 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_memory",
-			Description: "結晶記憶帳本引擎：支援 evolve（4 態 Z3 語意演化檢核）、merge（雙分支半格合併與冗餘剪枝）、query（輸入領域區間過濾查詢）與 synthesize（有界 E-Graph 飽和與 MDL 原語合成）。",
+			Description: "結晶記憶與非數值世界狀態引擎：支援 evolve / merge / query / synthesize（數值記憶），以及 world_lens（輸出極簡交接導航卡）、world_evolve（跨代防吃書與視角穿幫檢查）與 world_audit_doc（稽核 .md 草稿是否觸犯交接禁令）。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"op":               map[string]any{"type": "string", "enum": []string{"evolve", "merge", "query", "synthesize"}, "description": "記憶引擎操作類型"},
-					"old_source":       map[string]any{"type": "string", "description": "evolve：舊版規格原始碼"},
-					"old_path":         map[string]any{"type": "string", "description": "evolve：舊版規格檔案路徑"},
-					"new_source":       map[string]any{"type": "string", "description": "evolve：新版規格原始碼"},
-					"new_path":         map[string]any{"type": "string", "description": "evolve：新版規格檔案路徑"},
-					"human_authorized": map[string]any{"type": "boolean", "description": "evolve：是否具備人類放寬授權（預設 false）"},
+					"op":               map[string]any{"type": "string", "enum": []string{"evolve", "merge", "query", "synthesize", "world_lens", "world_evolve", "world_audit_doc"}, "description": "記憶／世界引擎操作類型"},
+					"old_source":       map[string]any{"type": "string", "description": "evolve / world_evolve：舊版規格原始碼"},
+					"old_path":         map[string]any{"type": "string", "description": "evolve / world_evolve：舊版規格檔案路徑"},
+					"new_source":       map[string]any{"type": "string", "description": "evolve / world_evolve：新版規格原始碼"},
+					"new_path":         map[string]any{"type": "string", "description": "evolve / world_evolve：新版規格檔案路徑"},
+					"human_authorized": map[string]any{"type": "boolean", "description": "evolve / world_evolve：是否具備人類放寬授權（預設 false）"},
 					"a_source":         map[string]any{"type": "string", "description": "merge：分支 A 規格原始碼"},
 					"a_path":           map[string]any{"type": "string", "description": "merge：分支 A 規格檔案路徑"},
 					"b_source":         map[string]any{"type": "string", "description": "merge：分支 B 規格原始碼"},
 					"b_path":           map[string]any{"type": "string", "description": "merge：分支 B 規格檔案路徑"},
-					"source":           map[string]any{"type": "string", "description": "query / synthesize：規格原始碼"},
-					"path":             map[string]any{"type": "string", "description": "query / synthesize：規格檔案路徑"},
-					"unit":             map[string]any{"type": "string", "description": "evolve / merge：選填指定 memory 或 rule 名稱"},
+					"source":           map[string]any{"type": "string", "description": "query / synthesize / world_lens / world_audit_doc：規格原始碼"},
+					"path":             map[string]any{"type": "string", "description": "query / synthesize / world_lens / world_audit_doc：規格檔案路徑"},
+					"unit":             map[string]any{"type": "string", "description": "選填指定 memory / rule / world 名稱"},
+					"actor":            map[string]any{"type": "string", "description": "world_lens：選填過濾特定實體視角"},
+					"compact":          map[string]any{"type": "boolean", "description": "world_lens：是否使用極簡導航卡格式（預設 true）"},
+					"doc_content":      map[string]any{"type": "string", "description": "world_audit_doc：欲稽核的 Markdown 文稿內容"},
+					"doc_path":         map[string]any{"type": "string", "description": "world_audit_doc：欲稽核的 Markdown 文稿檔案路徑"},
 					"obs":              map[string]any{"description": "query：觀察欄位值 JSON 物件（例如 {\"discount_bps\": 1500}）"},
 				},
 				"required": []string{"op"},
@@ -422,11 +428,12 @@ func mcpToolDefs() []mcpToolDef {
 					"peer_source": map[string]any{"type": "string", "description": "solve：對等 Agent 規格原始碼"},
 					"peer_path":   map[string]any{"type": "string", "description": "solve：對等 Agent 規格檔案路徑"},
 					"unit":         map[string]any{"type": "string", "description": "partial_eval / solve：選填規則或記憶名稱"},
-					"known":        map[string]any{"description": "partial_eval：已知輸入欄位 JSON 物件"},
-					"redact_known": map[string]any{"type": "boolean", "description": "partial_eval：是否自動淨空回傳封包中的 known 私密欄位（預設 true）"},
+					"known":        map[string]any{"description": "partial_eval / solve：已知輸入欄位 JSON 物件（solve 可藉此直接代入本方私密預算／上限）"},
+					"redact_known": map[string]any{"type": "boolean", "description": "partial_eval：是否自動淨空回傳封包中的 known 私密欄位（預設 true；注意殘差仍會揭露摺疊後的門檻）"},
 					"keep_known":   map[string]any{"type": "boolean", "description": "partial_eval：除錯或公開參數轉發時顯式保留 known（預設 false）"},
 					"residual":     map[string]any{"description": "solve：ResidualPacket JSON 物件、JSON 字串或檔案路徑"},
-					"objective":   map[string]any{"description": "solve：選填最佳化目標 map（例如 {\"price\":\"minimize\"}）"},
+					"objective":    map[string]any{"description": "solve：選填最佳化目標 map（例如 {\"price\":\"minimize\"}，亦相容 {\"minimize\":\"price\"}）"},
+					"priority":     map[string]any{"description": "solve：選填多目標字典序優先變數清單（陣列或逗號分隔字串，例如 \"price,lead_days\"）"},
 					"priv":        map[string]any{"type": "string", "description": "sign_token：Ed25519 私鑰十六進位字串"},
 					"principal":   map[string]any{"type": "string", "enum": []string{"human", "verifier", "agent"}, "description": "sign_token：主體類型"},
 					"id":          map[string]any{"type": "string", "description": "sign_token：主體識別碼（如 cfo）"},
@@ -440,7 +447,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_grammar",
-			Description: "匯出 .alir 零括號線性 SSA 的受約束解碼文法（llama.cpp GBNF、vLLM/Outlines Lark CFG 或 JSON Schema），選填傳入 source/path 以針對該規格之變數與型別特化文法。",
+			Description: "[注意] 本工具匯出的是零括號 .alir 線性 SSA 文法，非 S-Expression .alang 文法（寫 .alang 範例請用 alang_guide）。支援 llama.cpp GBNF、vLLM/Outlines Lark CFG 或 JSON Schema，選填傳入 source/path 特化變數與型別。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -478,15 +485,20 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_cas",
-			Description: "操作持久化內容定址 Merkle-DAG 儲存庫（CASStore）與 RFC-6962 透明稽核日誌：支援 status（毫秒級喚醒左腦結晶記憶與最新模組摘要）、commit（嚴格 Z3 編譯、結晶記憶演化檢核與原子提交）、audit（查詢稽核日誌或產生包含證明）與 verify_proof（獨立驗證 Merkle 包含證明）。",
+			Description: "操作持久化內容定址 Merkle-DAG 儲存庫（CASStore）與 RFC-6962 透明稽核日誌：支援 status（可加 compact=true 極簡輸出）、commit（支援 cap_token 驗簽與被拒記錄）、history（跨 Epoch 變更差異與被拒嘗試）、audit（含 diff 模式與 Merkle 包含證明）、init_trust 與 verify_proof。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"op":               map[string]any{"type": "string", "enum": []string{"status", "commit", "audit", "verify_proof"}, "description": "CAS 儲存庫操作類型"},
+					"op":               map[string]any{"type": "string", "enum": []string{"status", "commit", "history", "audit", "verify_proof", "init_trust"}, "description": "CAS 儲存庫操作類型"},
 					"store_dir":        map[string]any{"type": "string", "description": "CAS 儲存庫目錄路徑（預設 .alang-cas）"},
+					"compact":          map[string]any{"type": "boolean", "description": "status / history：輸出極簡單行純文字摘要（比 Markdown 表更省 Token）"},
+					"unit":             map[string]any{"type": "string", "description": "history / audit：選填過濾單一記憶單元名稱"},
+					"diff":             map[string]any{"type": "boolean", "description": "audit：回傳跨 Epoch 差異與被拒嘗試"},
 					"source":           map[string]any{"type": "string", "description": "commit：規格原始碼（與 path 擇一）"},
 					"path":             map[string]any{"type": "string", "description": "commit：規格檔案路徑（與 source 擇一）"},
-					"human_authorized": map[string]any{"type": "boolean", "description": "commit：結晶記憶放寬演化是否經人工授權（預設 false）"},
+					"human_authorized": map[string]any{"type": "boolean", "description": "commit：結晶記憶放寬演化是否經人工授權（若已釘選 human.pub 則必須改傳 cap_token）"},
+					"cap_token":        map[string]any{"description": "commit：Ed25519 簽章之人類 CapabilityToken JSON（釘選 human.pub 時必填）"},
+					"pub_hex":          map[string]any{"type": "string", "description": "init_trust：人類授權者之 64-hex Ed25519 公鑰"},
 					"author":           map[string]any{"type": "string", "description": "commit：提交者識別名稱"},
 					"priv_hex":         map[string]any{"type": "string", "description": "commit：選填 Ed25519 私鑰 hex，用於簽發儲存庫憑證"},
 					"index":            map[string]any{"type": "integer", "description": "audit：選填葉節點索引；指定時回傳該筆之 RFC-6962 MerkleInclusionProof"},
@@ -595,7 +607,7 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(mcpCheckReport(files[0], res, z3))
 	}
 	if len(files) == 0 {
-		return mcpErrResult("資料夾內找不到任何 .alang / .al / .alir / .albc 檔案：" + in.Path)
+		return mcpErrResult("資料夾內找不到任何 .alang / .alir / .albc 檔案：" + in.Path)
 	}
 
 	var results []map[string]any
@@ -1167,6 +1179,10 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		Source          string          `json:"source"`
 		Path            string          `json:"path"`
 		Unit            string          `json:"unit"`
+		Actor           string          `json:"actor"`
+		Compact         *bool           `json:"compact"`
+		DocContent      string          `json:"doc_content"`
+		DocPath         string          `json:"doc_path"`
 		Obs             json.RawMessage `json:"obs"`
 	}
 	if len(rawArgs) > 0 {
@@ -1272,8 +1288,61 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 			"primitives":         rep.Primitives,
 		})
 
+	case "world_lens":
+		src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+		if err != nil {
+			return mcpErrResult(err.Error())
+		}
+		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName})
+		if !res.Ok {
+			return mcpJSONResult(mcpCheckReport(sourceName, res, false))
+		}
+		w, ok := findWorldInAst(res.Ast, in.Unit)
+		if !ok {
+			return mcpErrResult("規格中找不到 (world ...) 單元")
+		}
+		return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: FormatWorldLens(w, strings.TrimSpace(in.Actor), mcpBoolDefault(in.Compact, true))}}}
+
+	case "world_evolve":
+		oldSrc, _, err := mcpReadSingleSource(in.OldSource, in.OldPath)
+		if err != nil {
+			return mcpErrResult("舊版 world 來源錯誤：" + err.Error())
+		}
+		newSrc, _, err := mcpReadSingleSource(in.NewSource, in.NewPath)
+		if err != nil {
+			return mcpErrResult("新版 world 來源錯誤：" + err.Error())
+		}
+		rep, err := EvolveWorld(oldSrc, newSrc, in.Unit, in.HumanAuthorized)
+		if err != nil {
+			return mcpErrResult("world 跨代演化檢查失敗：" + err.Error())
+		}
+		return mcpJSONResult(rep)
+
+	case "world_audit_doc":
+		src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+		if err != nil {
+			return mcpErrResult(err.Error())
+		}
+		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName})
+		if !res.Ok {
+			return mcpJSONResult(mcpCheckReport(sourceName, res, false))
+		}
+		w, ok := findWorldInAst(res.Ast, in.Unit)
+		if !ok {
+			return mcpErrResult("規格中找不到 (world ...) 單元")
+		}
+		doc := in.DocContent
+		if doc == "" && strings.TrimSpace(in.DocPath) != "" {
+			b, rErr := os.ReadFile(strings.TrimSpace(in.DocPath))
+			if rErr != nil {
+				return mcpErrResult("讀取文稿失敗：" + rErr.Error())
+			}
+			doc = string(b)
+		}
+		return mcpJSONResult(AuditDocAgainstWorld(w, doc))
+
 	default:
-		return mcpErrResult("不支援的 alang_memory op：" + in.Op + "（僅支援 evolve | merge | query | synthesize）")
+		return mcpErrResult("不支援的 alang_memory op：" + in.Op + "（僅支援 evolve | merge | query | synthesize | world_lens | world_evolve | world_audit_doc）")
 	}
 }
 
@@ -1291,6 +1360,7 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		KeepKnown     *bool           `json:"keep_known"`
 		Residual      json.RawMessage `json:"residual"`
 		Objective     json.RawMessage `json:"objective"`
+		Priority      json.RawMessage `json:"priority"`
 		Priv          string          `json:"priv"`
 		PrivKey       string          `json:"priv_key"`
 		Principal     string          `json:"principal"`
@@ -1365,11 +1435,19 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult("objective 解析失敗：" + err.Error())
 		}
+		peerKnown, err := mcpDecodeMap(in.Known)
+		if err != nil {
+			return mcpErrResult("known 解析失敗：" + err.Error())
+		}
+		prio, err := mcpDecodeGates(in.Priority)
+		if err != nil {
+			return mcpErrResult("priority 解析失敗：" + err.Error())
+		}
 		unit := in.Unit
 		if unit == "" {
 			unit = in.PeerUnit
 		}
-		sol, err := SolveResidualA2A(peerSrc, unit, pkt, obj)
+		sol, err := SolveResidualA2AWithKnown(peerSrc, unit, peerKnown, pkt, obj, prio)
 		if err != nil {
 			return mcpErrResult("A2A 求解失敗：" + err.Error())
 		}
@@ -1628,9 +1706,14 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Op              string          `json:"op"`
 		StoreDir        string          `json:"store_dir"`
+		Compact         bool            `json:"compact"`
+		Unit            string          `json:"unit"`
+		Diff            bool            `json:"diff"`
 		Source          string          `json:"source"`
 		Path            string          `json:"path"`
 		HumanAuthorized bool            `json:"human_authorized"`
+		CapToken        json.RawMessage `json:"cap_token"`
+		PubHex          string          `json:"pub_hex"`
 		Author          string          `json:"author"`
 		PrivHex         string          `json:"priv_hex"`
 		Index           *int            `json:"index"`
@@ -1655,11 +1738,45 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
 		}
+		if in.Compact {
+			txt, err := store.CompactStatus()
+			if err != nil {
+				return mcpErrResult("讀取 CAS 極簡狀態失敗：" + err.Error())
+			}
+			return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: txt}}}
+		}
 		st, err := store.Status()
 		if err != nil {
 			return mcpErrResult("讀取 CAS 狀態失敗：" + err.Error())
 		}
 		return mcpJSONResult(st)
+
+	case "init_trust":
+		if strings.TrimSpace(in.PubHex) == "" {
+			return mcpErrResult("cas init_trust 需要 pub_hex（64-hex Ed25519 公鑰）")
+		}
+		store, err := OpenCASStore(storeDir)
+		if err != nil {
+			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
+		}
+		if err := store.InitHumanTrust(in.PubHex); err != nil {
+			return mcpErrResult("釘選人類公鑰失敗：" + err.Error())
+		}
+		return mcpJSONResult(map[string]any{"ok": true, "store_dir": filepath.ToSlash(storeDir), "pinned_human_pub": strings.ToLower(strings.TrimSpace(in.PubHex))})
+
+	case "history":
+		store, err := OpenCASStore(storeDir)
+		if err != nil {
+			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
+		}
+		rep, err := store.HistoryDiff(strings.TrimSpace(in.Unit))
+		if err != nil {
+			return mcpErrResult("讀取 CAS 變更歷程失敗：" + err.Error())
+		}
+		if in.Compact {
+			return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: FormatHistoryCompact(rep)}}}
+		}
+		return mcpJSONResult(rep)
 
 	case "commit":
 		src, _, err := mcpReadSingleSource(in.Source, in.Path)
@@ -1670,11 +1787,23 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
 		}
+		var capTok *CapabilityToken
+		if len(bytes.TrimSpace(in.CapToken)) > 0 && !bytes.Equal(bytes.TrimSpace(in.CapToken), []byte("null")) {
+			tb, err := mcpUnwrapJSONString(in.CapToken)
+			if err != nil {
+				return mcpErrResult("cap_token 解析失敗：" + err.Error())
+			}
+			var parsed CapabilityToken
+			if err := json.Unmarshal(tb, &parsed); err != nil {
+				return mcpErrResult("cap_token JSON 格式錯誤：" + err.Error())
+			}
+			capTok = &parsed
+		}
 		baseDir := ""
 		if in.Path != "" {
 			baseDir = filepath.Dir(in.Path)
 		}
-		receipt, err := store.CommitModuleWithBaseDir(src, baseDir, in.HumanAuthorized, in.Author, in.PrivHex)
+		receipt, err := store.CommitModuleWithAuth(src, baseDir, in.HumanAuthorized, capTok, in.Author, in.PrivHex)
 		if err != nil {
 			return mcpErrResult("CAS 提交失敗：" + err.Error())
 		}
@@ -1684,6 +1813,16 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		store, err := OpenCASStore(storeDir)
 		if err != nil {
 			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
+		}
+		if in.Diff {
+			rep, err := store.HistoryDiff(strings.TrimSpace(in.Unit))
+			if err != nil {
+				return mcpErrResult("產生差異稽核失敗：" + err.Error())
+			}
+			if in.Compact {
+				return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: FormatHistoryCompact(rep)}}}
+			}
+			return mcpJSONResult(rep)
 		}
 		if in.Index != nil {
 			proof, err := store.GenerateInclusionProof(*in.Index)
@@ -2187,7 +2326,13 @@ func handleMCPMessage(raw string, out io.Writer, version string) error {
 		var result mcpCallResult
 		switch call.Name {
 		case "alang_guide":
-			result = mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: alangGuideSummary}}}
+			var gIn struct {
+				Topic string `json:"topic"`
+			}
+			if len(call.Arguments) > 0 {
+				_ = json.Unmarshal(call.Arguments, &gIn)
+			}
+			result = mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: AlangGuideTopic(gIn.Topic)}}}
 		case "alang_check":
 			result = mcpRunCheck(call.Arguments)
 		case "alang_build":

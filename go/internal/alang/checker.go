@@ -121,7 +121,7 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 		return &RType{Kind: TyInt, Min: spec.Min, Max: spec.Max, Epistemic: EpGrounded}
 	case TyDecimal:
 		if spec.Scale < 1 || spec.Scale > 6 {
-			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, "(decimal ...) 小數位數 scale 必須是 1 到 6 的整數", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, "(decimal ...) 小數位數 scale 必須是 1 到 6 的整數", "整數請改用 (int 最小值 最大值)；decimal 的小數位數 scale 必須為 1..6", "error", nil))
 			return nil
 		}
 		minVal, minErr := scaleDecimalRaw(spec.MinRaw, spec.Scale)
@@ -1542,6 +1542,9 @@ func CheckProgram(ast *ProgramAst) []Diagnostic {
 	protoNames := map[string]bool{}
 	for i := range ast.Protocols {
 		checkProtocol(&ast.Protocols[i], ctx, protoNames, ruleNames)
+	}
+	if len(ast.Worlds) > 0 {
+		diags = append(diags, VerifyWorlds(ast)...)
 	}
 	return diags
 }
