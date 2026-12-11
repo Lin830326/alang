@@ -1,11 +1,7 @@
 name: Deploy Docs Site to GitHub Pages
 
+# Manual only: GitHub Pages is not enabled for this repo, so automatic runs always fail.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'site/**'
-      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
