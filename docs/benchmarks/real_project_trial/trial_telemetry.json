@@ -1,8 +1,8 @@
 {
   "meta": {
-    "trial_name": "ttc-hualien-agent Dual-Clone Time-Lapse Real-Project A/B Trial",
+    "trial_name": "booking-agent-trial Dual-Clone Time-Lapse Real-Project A/B Trial",
     "evaluated_at": "2026-12-09T04:27:25Z",
-    "source_repo": "C:\\Users\\USER\\Documents\\GitHub\\ttc-hualien-agent",
+    "source_repo": "C:\\Users\\USER\\Documents\\GitHub\\booking-agent-trial",
     "orig_repo_integrity": {
       "untouched": true,
       "before_head": "50bba2d46cacf769c1ca2e230a68d2a06e93df6b",

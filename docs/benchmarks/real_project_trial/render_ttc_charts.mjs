@@ -1,5 +1,5 @@
 /**
- * ttc-hualien-agent 雙盲雙生實戰 A/B 對決 SVG 圖表渲染引擎
+ * booking-agent-trial 雙盲雙生實戰 A/B 對決 SVG 圖表渲染引擎
  * 讀取 docs/benchmarks/real_project_trial/trial_telemetry.json，輸出 4 張資料驅動 SVG 工程圖表。
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -69,7 +69,7 @@ function frame(w, h, title, subtitle, badge, body) {
   <rect x="${w - 252}" y="22" width="220" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#7DD3FC" stroke-width="1"/>
   <text x="${w - 142}" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#E0F2FE">${esc(badge)}</text>
   ${body}
-  <text x="32" y="${h - 14}" class="m" font-size="11" fill="${P.subtle}">Real-Project Dual-Clone Trial · Target: ttc-hualien-agent (Orig Repo Untouched)</text>
+  <text x="32" y="${h - 14}" class="m" font-size="11" fill="${P.subtle}">Real-Project Dual-Clone Trial · Target: booking-agent-trial (Orig Repo Untouched)</text>
   <text x="${w - 32}" y="${h - 14}" text-anchor="end" class="m" font-size="11" fill="${P.subtle}">Source: docs/benchmarks/real_project_trial/trial_telemetry.json</text>
 </svg>
 `;
@@ -153,7 +153,7 @@ function renderChart01(t) {
   return frame(
     1200,
     672,
-    '實戰圖 1：ttc-hualien-agent 雙生專案黑箱裁判總分卡（J1–J6）',
+    '實戰圖 1：booking-agent-trial 雙生專案黑箱裁判總分卡（J1–J6）',
     'Clone A（純 Python 3.12 + Markdown）vs Clone B（A-Lang Ω 四腦區結晶記憶 + Z3 + 生成碼）客觀對決',
     'Func 100% Tie · Gov 5/5 vs 0/5',
     body,
@@ -303,7 +303,7 @@ function renderChart03(t) {
 
     <!-- 右上卡：100 組銀行家捨入對帳 -->
     <rect x="696" y="102" width="476" height="248" rx="10" fill="${P.card}" stroke="${P.border}"/>
-    <text x="718" y="130" class="s" font-size="15" font-weight="700" fill="${P.ink}">B. 100 組花蓮聯票 .xx5 銀行家捨入對帳（J2）</text>
+    <text x="718" y="130" class="s" font-size="15" font-weight="700" fill="${P.ink}">B. 100 組跨運具聯票 .xx5 銀行家捨入對帳（J2）</text>
     <line x1="718" y1="142" x2="1152" y2="142" stroke="${P.grid}"/>
 
     <text x="718" y="172" class="s" font-size="12.5" font-weight="700" fill="${P.blue}">Clone A（手寫 Python Decimal ROUND_HALF_EVEN）</text>

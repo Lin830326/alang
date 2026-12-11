@@ -1,4 +1,4 @@
-"""ttc-hualien-agent 雙盲雙生實戰外部中立黑箱裁判腳本（Judge Harness）。
+"""booking-agent-trial 雙盲雙生實戰外部中立黑箱裁判腳本（Judge Harness）。
 
 設計原則：
 - 針對 Clone A (proj_A_baseline) 與 Clone B (proj_B_alang) 分別在獨立子行程啟動 Starlette TestClient，
@@ -20,7 +20,7 @@ ALANG_ROOT = Path(__file__).resolve().parents[3]
 TRIAL_ROOT = ALANG_ROOT / "dist" / "real_project_ab_trial"
 PROJ_A = TRIAL_ROOT / "proj_A_baseline"
 PROJ_B = TRIAL_ROOT / "proj_B_alang"
-ORIG_REPO = Path(r"C:\Users\USER\Documents\GitHub\ttc-hualien-agent")
+ORIG_REPO = Path(os.environ.get("TTC_SOURCE_REPO", ALANG_ROOT.parent / "booking-agent-trial"))
 VENV_PY = ORIG_REPO / ".venv" / "Scripts" / "python.exe"
 OUT_DIR = Path(__file__).resolve().parent
 OUT_TELEMETRY = OUT_DIR / "trial_telemetry.json"
@@ -539,7 +539,7 @@ def main() -> None:
 
     telemetry = {
         "meta": {
-            "trial_name": "ttc-hualien-agent Dual-Clone Time-Lapse Real-Project A/B Trial",
+            "trial_name": "booking-agent-trial Dual-Clone Time-Lapse Real-Project A/B Trial",
             "evaluated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "source_repo": str(ORIG_REPO),
             "orig_repo_integrity": orig_check,

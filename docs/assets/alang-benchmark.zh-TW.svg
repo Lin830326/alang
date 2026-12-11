@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 472" width="1080" height="472" role="img" aria-labelledby="bm-title bm-desc">
+  <title id="bm-title">真實專案實測：純 LLM 慣用開發 vs. 導入 A-Lang Ω</title>
+  <desc id="bm-desc">基於交通聯票系統雙克隆盲測與 156 KB 跨季文件壓測（相同硬體與模型環境實測）</desc>
+
+  <rect x="0.5" y="0.5" width="1079" height="471" rx="6" fill="#FAF8F4" stroke="#E4DFD5" stroke-width="1"/>
+
+  <!-- 標頭與圖例（平實石塊 vs 切面結晶） -->
+  <text x="44" y="46" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="20" font-weight="700" fill="#16181D">真實專案實測：純 LLM 慣用開發 vs. 導入 A-Lang Ω</text>
+  <text x="44" y="70" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="13" font-weight="400" fill="#5B696E">基於交通聯票系統雙克隆盲測與 156 KB 跨季文件壓測（相同硬體與模型環境實測）</text>
+
+  <g font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" fill="#4E5D63">
+    <rect x="710" y="33" width="13" height="13" rx="2" fill="#CEC9BE"/>
+    <text x="729" y="44">純 LLM／原生手寫對照組</text>
+    <g>
+      <polygon points="900,39.5 904,33 907.26,36.64" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="900,39.5 907.26,36.64 907.26,42.36" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="900,39.5 907.26,42.36 904,46" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="904,33 916,33 912.5,36.64 907.26,36.64" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="907.26,36.64 912.5,36.64 912.5,42.36" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="907.26,36.64 912.5,42.36 907.26,42.36" fill="#0D9488" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="907.26,42.36 912.5,42.36 916,46 904,46" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="916,33 922,39.5 912.5,36.64" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="912.5,36.64 922,39.5 912.5,42.36" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="912.5,42.36 922,39.5 916,46" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="904,33 916,33 922,39.5 916,46 904,46 900,39.5" fill="none" stroke="#0B7285" stroke-width="0.7" stroke-linejoin="miter"/>
+    </g>
+    <text x="928" y="44" fill="#16181D" font-weight="600">導入 A-Lang Ω</text>
+  </g>
+
+  <line x1="44" y1="90" x2="1036" y2="90" stroke="#E4DFD5" stroke-width="1"/>
+
+  <!-- Row 1 -->
+  <g>
+    <text x="44" y="125" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#16181D">跨代理報價協商（單筆耗時）</text>
+    <text x="44" y="147" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="400" fill="#5B696E">含底價保護與雙邊預算最佳化</text>
+
+    <!-- Baseline track & matte bar -->
+    <rect x="316" y="111" width="376" height="15" rx="2" fill="#EFECE6"/>
+    <rect x="316" y="111" width="376" height="15" rx="2" fill="#CEC9BE"/>
+    <text x="708" y="123" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="400" fill="#525E63">37.05 秒 · 4,682 Tokens</text>
+
+    <!-- A-Lang track & faceted crystal prism bar -->
+    <rect x="316" y="133" width="376" height="20" rx="2" fill="#EFECE6"/>
+    <g>
+      <polygon points="316,143 320,133 323.92,138.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="316,143 323.92,138.6 323.92,147.4" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="316,143 323.92,147.4 320,153" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="320,133 334,133 330.5,138.6 323.92,138.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="323.92,138.6 330.5,138.6 330.5,147.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="323.92,138.6 330.5,147.4 323.92,147.4" fill="#0D9488" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="323.92,147.4 330.5,147.4 334,153 320,153" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="334,133 340,143 330.5,138.6" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="330.5,138.6 340,143 330.5,147.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="330.5,147.4 340,143 334,153" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="320,133 334,133 340,143 334,153 320,153 316,143" fill="none" stroke="#0B7285" stroke-width="0.7" stroke-linejoin="miter"/>
+    </g>
+    <text x="708" y="147.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#0B7285">0.57 秒 · 0 協商 Token（快 65×）</text>
+  </g>
+
+  <!-- Row 2 -->
+  <g>
+    <text x="44" y="203" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#16181D">跨季記憶喚醒（冷啟動閱讀量）</text>
+    <text x="44" y="225" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="400" fill="#5B696E">半年累積文件壓測 · 審核 5 筆邊界單</text>
+
+    <!-- Baseline track & matte bar -->
+    <rect x="316" y="189" width="376" height="15" rx="2" fill="#EFECE6"/>
+    <rect x="316" y="189" width="376" height="15" rx="2" fill="#CEC9BE"/>
+    <text x="708" y="201" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="400" fill="#525E63">讀 156.0 KB · 耗時 36.2 秒</text>
+
+    <!-- A-Lang track & faceted crystal prism bar -->
+    <rect x="316" y="211" width="376" height="20" rx="2" fill="#EFECE6"/>
+    <g>
+      <polygon points="316,221 320,211 324.5,216.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="316,221 324.5,216.6 324.5,225.4" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="316,221 324.5,225.4 320,231" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="320,211 341,211 337.5,216.6 324.5,216.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="324.5,216.6 337.5,216.6 337.5,225.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="324.5,216.6 337.5,225.4 324.5,225.4" fill="#0D9488" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="324.5,225.4 337.5,225.4 341,231 320,231" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="341,211 350,221 337.5,216.6" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="337.5,216.6 350,221 337.5,225.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="337.5,225.4 350,221 341,231" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="320,211 341,211 350,221 341,231 320,231 316,221" fill="none" stroke="#0B7285" stroke-width="0.7" stroke-linejoin="miter"/>
+    </g>
+    <text x="708" y="225.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#0B7285">讀 6.1 KB · 15.4 秒（縮減 25.6×）</text>
+  </g>
+
+  <!-- Row 3 -->
+  <g>
+    <text x="44" y="281" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#16181D">建置＋30 筆線上協商總耗時</text>
+    <text x="44" y="303" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="400" fill="#5B696E">含前期規格投入（第 8 筆黃金交叉回本）</text>
+
+    <!-- Baseline track & matte bar -->
+    <rect x="316" y="267" width="376" height="15" rx="2" fill="#EFECE6"/>
+    <rect x="316" y="267" width="376" height="15" rx="2" fill="#CEC9BE"/>
+    <text x="708" y="279" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="400" fill="#525E63">累計 1,664 秒</text>
+
+    <!-- A-Lang track & faceted crystal prism bar -->
+    <rect x="316" y="289" width="376" height="20" rx="2" fill="#EFECE6"/>
+    <g>
+      <polygon points="316,299 320,289 324.5,294.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="316,299 324.5,294.6 324.5,303.4" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="316,299 324.5,303.4 320,309" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="320,289 376,289 369.5,294.6 324.5,294.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="324.5,294.6 369.5,294.6 369.5,303.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="324.5,294.6 369.5,303.4 324.5,303.4" fill="#0D9488" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="324.5,303.4 369.5,303.4 364,309 320,309" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="376,289 409,289 414.5,294.6 369.5,294.6" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="369.5,294.6 414.5,294.6 369.5,303.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="414.5,294.6 414.5,303.4 369.5,303.4" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="369.5,303.4 414.5,303.4 421,309 364,309" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="409,289 466,289 459.5,294.6 414.5,294.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="414.5,294.6 459.5,294.6 459.5,303.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="414.5,294.6 459.5,303.4 414.5,303.4" fill="#0D9488" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="414.5,303.4 459.5,303.4 454,309 421,309" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="466,289 508,289 504.5,294.6 459.5,294.6" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="459.5,294.6 504.5,294.6 459.5,303.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="504.5,294.6 504.5,303.4 459.5,303.4" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="459.5,303.4 504.5,303.4 508,309 454,309" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="508,289 518,299 504.5,294.6" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="504.5,294.6 518,299 504.5,303.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="504.5,303.4 518,299 508,309" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="320,289 508,289 518,299 508,309 320,309 316,299" fill="none" stroke="#0B7285" stroke-width="0.7" stroke-linejoin="miter"/>
+    </g>
+    <text x="708" y="303.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#0B7285">累計 894 秒（淨省 770 秒／14 萬 Tokens）</text>
+  </g>
+
+  <!-- Row 4 -->
+  <g>
+    <text x="44" y="359" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#16181D">跨季紅線漂移與跳關攔截率</text>
+    <text x="44" y="381" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="400" fill="#5B696E">事後偷改折扣上限與繞過主管簽核盲測</text>
+
+    <!-- Baseline track & matte bar -->
+    <rect x="316" y="345" width="376" height="15" rx="2" fill="#EFECE6"/>
+    <rect x="316" y="345" width="8" height="15" rx="2" fill="#CEC9BE"/>
+    <text x="708" y="357" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="400" fill="#525E63">0% 編譯期把關（壓縮後靜默退化）</text>
+
+    <!-- A-Lang track & faceted crystal prism bar -->
+    <rect x="316" y="367" width="376" height="20" rx="2" fill="#EFECE6"/>
+    <g>
+      <polygon points="316,377 320,367 324.5,372.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="316,377 324.5,372.6 324.5,381.4" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="316,377 324.5,381.4 320,387" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="320,367 381.57,367 375.07,372.6 324.5,372.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="324.5,372.6 375.07,372.6 375.07,381.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="324.5,372.6 375.07,381.4 324.5,381.4" fill="#0D9488" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="324.5,381.4 375.07,381.4 369.57,387 320,387" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="381.57,367 420.14,367 425.64,372.6 375.07,372.6" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="375.07,372.6 425.64,372.6 375.07,381.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="425.64,372.6 425.64,381.4 375.07,381.4" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="375.07,381.4 425.64,381.4 432.14,387 369.57,387" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="420.14,367 482.71,367 476.21,372.6 425.64,372.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="425.64,372.6 476.21,372.6 476.21,381.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="425.64,372.6 476.21,381.4 425.64,381.4" fill="#0D9488" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="425.64,381.4 476.21,381.4 470.71,387 432.14,387" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="482.71,367 521.29,367 526.79,372.6 476.21,372.6" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="476.21,372.6 526.79,372.6 476.21,381.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="526.79,372.6 526.79,381.4 476.21,381.4" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="476.21,381.4 526.79,381.4 533.29,387 470.71,387" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="521.29,367 583.86,367 577.36,372.6 526.79,372.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="526.79,372.6 577.36,372.6 577.36,381.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="526.79,372.6 577.36,381.4 526.79,381.4" fill="#0D9488" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="526.79,381.4 577.36,381.4 571.86,387 533.29,387" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="583.86,367 622.43,367 627.93,372.6 577.36,372.6" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="577.36,372.6 627.93,372.6 577.36,381.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="627.93,372.6 627.93,381.4 577.36,381.4" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="577.36,381.4 627.93,381.4 634.43,387 571.86,387" fill="#0F766E" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="622.43,367 682,367 678.5,372.6 627.93,372.6" fill="#5EEAD4" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="627.93,372.6 678.5,372.6 678.5,381.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="627.93,372.6 678.5,381.4 627.93,381.4" fill="#0D9488" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="627.93,381.4 678.5,381.4 682,387 634.43,387" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="682,367 692,377 678.5,372.6" fill="#2DD4BF" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="678.5,372.6 692,377 678.5,381.4" fill="#14B8A6" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="678.5,381.4 692,377 682,387" fill="#0B7285" stroke="#CCFBF1" stroke-opacity="0.5" stroke-width="0.55" stroke-linejoin="bevel"/>
+      <polygon points="320,367 682,367 692,377 682,387 320,387 316,377" fill="none" stroke="#0B7285" stroke-width="0.7" stroke-linejoin="miter"/>
+    </g>
+    <text x="708" y="381.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#0B7285">100% Z3 編譯期攔截（0 漏放）</text>
+  </g>
+
+  <line x1="44" y1="414" x2="1036" y2="414" stroke="#E4DFD5" stroke-width="1"/>
+  <g>
+    <text x="44" y="444" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="13" font-weight="400" fill="#4E5D63">100 組銀行家捨入對帳：<tspan font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-weight="700" fill="#16181D">0 分位尾差</tspan>（對照組 3.1% 誤差）</text>
+    <text x="430" y="444" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="13" font-weight="400" fill="#4E5D63">跨對話記憶帳本喚醒：<tspan font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-weight="700" fill="#16181D">13 ms</tspan>（alang cas status）</text>
+    <text x="760" y="444" font-family="'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-size="13" font-weight="400" fill="#4E5D63">編譯碼反射審 5 單：<tspan font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace, 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', 'IBM Plex Sans', system-ui, -apple-system, sans-serif" font-weight="700" fill="#16181D">0.14 ms</tspan>（0 Token）</text>
+  </g>
+</svg>

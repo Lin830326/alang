@@ -1,6 +1,6 @@
 """Mode B-System1（純 A-Lang Ω 零 LLM 營運期）實測腳本：
 - 賽道一：15 次 alang cas status 喚醒延遲 + 5 筆高難度邊界審單 (T1~T5) + 50 筆連續高頻審單（alang run 與已編譯 Python 結晶碼）
-- 賽道二：3 筆花蓮跨運具連假包車聯票交易 (D1~D3) 全程免 Server AL2A 簽章匯流排（Farkas + 淨空符號殘差 + a2a solve 0 Token）
+- 賽道二：3 筆跨運具票務連假包車聯票交易 (D1~D3) 全程免 Server AL2A 簽章匯流排（Farkas + 淨空符號殘差 + a2a solve 0 Token）
 """
 from __future__ import annotations
 
@@ -210,7 +210,7 @@ def bench_track1_native() -> dict:
 
 
 def bench_track2_native_bus() -> list[dict]:
-    proto_spec = PROJ_B / "specs" / "hualien_a2a_rental.alang"
+    proto_spec = PROJ_B / "specs" / "transit-booking_a2a_rental.alang"
     bus_work = WORK_DIR / "a2a_bus_deals"
     bus_work.mkdir(parents=True, exist_ok=True)
     results = []
@@ -280,7 +280,7 @@ def bench_track2_native_bus() -> list[dict]:
         t_deal0 = time.perf_counter()
         opened, _, _ = run_alang([
             "bus", "open", "--store", str(d_cas), "--file", str(proto_spec),
-            "--protocol", "hualien_fleet_negotiation", "--require-signed",
+            "--protocol", "transit-booking_fleet_negotiation", "--require-signed",
         ])
         sid = opened["session_id"]
         phash = opened["protocol_hash"]

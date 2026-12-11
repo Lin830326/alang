@@ -1,5 +1,5 @@
 /**
- * ttc-hualien-agent 營運期（Runtime）雙賽道速度對決 SVG 渲染引擎
+ * booking-agent-trial 營運期（Runtime）雙賽道速度對決 SVG 渲染引擎
  * 讀取 docs/benchmarks/real_project_trial/runtime_speed_telemetry.json，輸出 3 張高解析度 SVG 圖表：
  *   05_runtime_a2a_speed_showdown.svg
  *   06_runtime_memory_recall_speed.svg
@@ -70,14 +70,14 @@ function frame(w, h, title, subtitle, badge, body) {
   <rect x="${w - 256}" y="22" width="224" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
   <text x="${w - 144}" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#99F6E4">${esc(badge)}</text>
   ${body}
-  <text x="32" y="${h - 14}" class="m" font-size="11" fill="${P.subtle}">ttc-hualien-agent Runtime Speed Showdown · 100% Live Measured Timings (Zero Mock)</text>
+  <text x="32" y="${h - 14}" class="m" font-size="11" fill="${P.subtle}">booking-agent-trial Runtime Speed Showdown · 100% Live Measured Timings (Zero Mock)</text>
   <text x="${w - 32}" y="${h - 14}" text-anchor="end" class="m" font-size="11" fill="${P.subtle}">Source: docs/benchmarks/real_project_trial/runtime_speed_telemetry.json</text>
 </svg>
 `;
 }
 
 // ============================================================================
-// Chart 05: 賽道二 — 花蓮跨 Agent 議價速度對決（真實雙 LLM vs Hybrid vs System-1 Bus）
+// Chart 05: 賽道二 — 跨運具跨 Agent 議價速度對決（真實雙 LLM vs Hybrid vs System-1 Bus）
 // ============================================================================
 function renderChart05(t) {
   const t2 = t.track2_a2a_communication_speed;
@@ -137,7 +137,7 @@ function renderChart05(t) {
   const body = `
     <!-- 左卡 -->
     <rect x="28" y="102" width="614" height="538" rx="10" fill="${P.card}" stroke="${P.border}"/>
-    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">A. 3 筆花蓮跨運具連假包車議價真實秒數（實機 LLM 計時）</text>
+    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">A. 3 筆跨運具票務連假包車議價真實秒數（實機 LLM 計時）</text>
     <line x1="48" y1="142" x2="622" y2="142" stroke="${P.grid}"/>
 
     <rect x="78" y="150" width="12" height="12" rx="2" fill="${P.coral}"/>
@@ -185,7 +185,7 @@ function renderChart05(t) {
   return frame(
     1200,
     672,
-    '營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（花蓮跨運具 3 筆聯票議價）',
+    '營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（跨運具票務 3 筆聯票議價）',
     '100% 真實 LLM 對決：雙 LLM 多輪自然語言對話（35.23s）vs LLM+殘差求解（7.86s）vs 純 A-Lang Bus（0.54s）',
     `AL2A Bus ${t2.speedup_sys1_bus_vs_nl}x Faster`,
     body,

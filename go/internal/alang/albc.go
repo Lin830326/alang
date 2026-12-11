@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ const (
 	albcMagic          = "ALBC"
 	albcVersion        = uint16(2)
 	albcFlagCompressed = uint16(0x0001)
+	albcFlagHasWorlds  = uint16(0x0002)
 	albcHeaderSize     = 44
 	albcMaxDecompSize  = 64 << 20 // 64 MiB 安全上限，防範解壓縮炸彈
 )
@@ -456,6 +458,15 @@ func (e *albcEncoder) encodeProgram(p *AlirProgram) []byte {
 	e.writeUvarint(uint64(len(p.Protocols)))
 	for _, pr := range p.Protocols {
 		e.writeProtocol(pr)
+	}
+
+	// 嚴格向後相容：僅當模組含 (world ...) 時才於尾端附加 Worlds 區段並設定 albcFlagHasWorlds
+	if len(p.Worlds) > 0 {
+		if rawWorlds, err := json.Marshal(p.Worlds); err == nil {
+			e.writeStr(string(rawWorlds))
+		} else {
+			e.writeStr("[]")
+		}
 	}
 
 	// 組裝：[全域字串池][各二進位區段主體]
@@ -1197,7 +1208,7 @@ func (d *albcDecoder) readProtocol() (ProtocolDecl, error) {
 	return pr, nil
 }
 
-func (d *albcDecoder) decodeProgram() (*AlirProgram, error) {
+func (d *albcDecoder) decodeProgram(hasWorlds bool) (*AlirProgram, error) {
 	if err := d.readStringPool(); err != nil {
 		return nil, err
 	}
@@ -1282,6 +1293,16 @@ func (d *albcDecoder) decodeProgram() (*AlirProgram, error) {
 		}
 	}
 
+	if hasWorlds {
+		rawWorlds, err := d.readStr()
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(rawWorlds), &prog.Worlds); err != nil {
+			return nil, fmt.Errorf("invalid worlds payload: %w", err)
+		}
+	}
+
 	if d.remaining() != 0 {
 		return nil, fmt.Errorf("unexpected %d trailing bytes in payload", d.remaining())
 	}
@@ -1317,10 +1338,14 @@ func EncodeALBC(p *AlirProgram) ([]byte, [32]byte, error) {
 	body := compBuf.Bytes()
 	sum := sha256.Sum256(body)
 
+	flags := albcFlagCompressed
+	if len(p.Worlds) > 0 {
+		flags |= albcFlagHasWorlds
+	}
 	out := make([]byte, albcHeaderSize+len(body))
 	copy(out[0:4], albcMagic)
 	binary.LittleEndian.PutUint16(out[4:6], albcVersion)
-	binary.LittleEndian.PutUint16(out[6:8], albcFlagCompressed)
+	binary.LittleEndian.PutUint16(out[6:8], flags)
 	binary.LittleEndian.PutUint32(out[8:12], uint32(len(body)))
 	copy(out[12:44], sum[:])
 	copy(out[44:], body)
@@ -1341,9 +1366,10 @@ func DecodeALBC(data []byte) (*AlirProgram, [32]byte, error) {
 		return nil, [32]byte{}, fmt.Errorf("E_ALBC_INTEGRITY_MISMATCH: unsupported version %d", ver)
 	}
 	flags := binary.LittleEndian.Uint16(data[6:8])
-	if flags != albcFlagCompressed {
+	if flags != albcFlagCompressed && flags != (albcFlagCompressed|albcFlagHasWorlds) {
 		return nil, [32]byte{}, fmt.Errorf("E_ALBC_INTEGRITY_MISMATCH: unsupported flags 0x%04x", flags)
 	}
+	hasWorlds := (flags & albcFlagHasWorlds) != 0
 	payloadLen := binary.LittleEndian.Uint32(data[8:12])
 	var expected [32]byte
 	copy(expected[:], data[12:44])
@@ -1372,7 +1398,7 @@ func DecodeALBC(data []byte) (*AlirProgram, [32]byte, error) {
 	}
 
 	dec := newAlbcDecoder(uncompressed)
-	prog, err := dec.decodeProgram()
+	prog, err := dec.decodeProgram(hasWorlds)
 	if err != nil {
 		return nil, [32]byte{}, fmt.Errorf("E_ALBC_INTEGRITY_MISMATCH: %w", err)
 	}

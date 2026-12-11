@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（花蓮跨運具 3 筆聯票議價）">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（跨運具票務 3 筆聯票議價）">
   <defs>
     <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#0F172A"/>
@@ -14,14 +14,14 @@
   <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
   <rect x="0" y="0" width="1200" height="82" fill="url(#hdr)" rx="12"/>
   <rect x="0" y="68" width="1200" height="14" fill="url(#hdr)"/>
-  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（花蓮跨運具 3 筆聯票議價）</text>
+  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（跨運具票務 3 筆聯票議價）</text>
   <text x="32" y="62" class="s" font-size="13" fill="#CCFBF1">100% 真實 LLM 對決：雙 LLM 多輪自然語言對話（35.23s）vs LLM+殘差求解（7.86s）vs 純 A-Lang Bus（0.54s）</text>
   <rect x="944" y="22" width="224" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#5EEAD4" stroke-width="1"/>
   <text x="1056" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#99F6E4">AL2A Bus 65x Faster</text>
   
     <!-- 左卡 -->
     <rect x="28" y="102" width="614" height="538" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
-    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">A. 3 筆花蓮跨運具連假包車議價真實秒數（實機 LLM 計時）</text>
+    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="#0F172A">A. 3 筆跨運具票務連假包車議價真實秒數（實機 LLM 計時）</text>
     <line x1="48" y1="142" x2="622" y2="142" stroke="#E2E8F0"/>
 
     <rect x="78" y="150" width="12" height="12" rx="2" fill="#E11D48"/>
@@ -116,6 +116,6 @@
     <text x="698" y="576" class="m" font-size="11.5" fill="#059669">• 3/3 帕雷托最優 + Ed25519 + Farkas + RFC-6962 存證</text>
     <text x="698" y="600" class="m" font-size="10" fill="#64748B">D1 Root: 02e800486f8068b8a4d3b7867c215b810228dca016...</text>
   
-  <text x="32" y="658" class="m" font-size="11" fill="#64748B">ttc-hualien-agent Runtime Speed Showdown · 100% Live Measured Timings (Zero Mock)</text>
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">booking-agent-trial Runtime Speed Showdown · 100% Live Measured Timings (Zero Mock)</text>
   <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/runtime_speed_telemetry.json</text>
 </svg>

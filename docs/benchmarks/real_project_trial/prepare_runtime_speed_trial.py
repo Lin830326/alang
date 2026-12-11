@@ -1,6 +1,6 @@
-"""準備 ttc-hualien-agent 營運期（Runtime）雙賽道速度實測環境：
+"""準備 booking-agent-trial 營運期（Runtime）雙賽道速度實測環境：
 1. 在 proj_A_baseline 與 proj_B_alang 同步注入 ~120 KB 半年期真實感維運歷史文件（DEV_NOTES.md + docs/OPERATIONS_LOG_6M.md）。
-2. 於 proj_B_alang/specs/hualien_a2a_rental.alang 建立花蓮跨運具三方零信任議價協定，通過 Z3 --strict 並提交至 proj_B_alang/.alang-cas。
+2. 於 proj_B_alang/specs/transit-booking_a2a_rental.alang 建立跨運具票務三方零信任議價協定，通過 Z3 --strict 並提交至 proj_B_alang/.alang-cas。
 """
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ TRIAL_ROOT = ALANG_ROOT / "dist" / "real_project_ab_trial"
 PROJ_A = TRIAL_ROOT / "proj_A_baseline"
 PROJ_B = TRIAL_ROOT / "proj_B_alang"
 
-HUALIEN_A2A_SPEC = """(module "hualien_a2a_rental")
+TRANSIT_BOOKING_A2A_SPEC = """(module "transit-booking_a2a_rental")
 
-(skill "hualien-a2a-rental"
-  (when "當花蓮跨運具旅遊系統需要執行旅客規劃代理、花蓮租車行代理與 TTC 託管驗證器之零信任簽章議價與 Farkas 反駁時觸發"))
+(skill "transit-booking-a2a-rental"
+  (when "當跨運具票務旅遊系統需要執行旅客規劃代理、跨運具租車行代理與 TTC 託管驗證器之零信任簽章議價與 Farkas 反駁時觸發"))
 
 (type FleetBid
   (record
@@ -47,16 +47,16 @@ HUALIEN_A2A_SPEC = """(module "hualien_a2a_rental")
     (unit_bundle_twd (int 500 50000))
     (promo_bps (int 0 4000)))
   (invariant (>= pax 1) "escrow_pax_min"
-    (note "花蓮跨運具託管聯票最低人數 1 人")
+    (note "跨運具票務託管聯票最低人數 1 人")
     (author "principal:human:ttc_director"))
   (invariant (<= pax 20) "escrow_pax_max"
-    (note "花蓮跨運具託管聯票最高團體人數 20 人")
+    (note "跨運具票務託管聯票最高團體人數 20 人")
     (author "principal:human:ttc_director"))
   (invariant (>= unit_bundle_twd 1200) "escrow_unit_floor"
-    (note "花蓮鐵道加租車聯票防惡性傾銷底線 1200 TWD")
+    (note "跨運具鐵道加租車聯票防惡性傾銷底線 1200 TWD")
     (author "principal:human:ttc_director"))
   (invariant (<= promo_bps 2200) "escrow_promo_cap"
-    (note "花蓮跨運具聯票促銷折讓上限 2200 bps (22%)")
+    (note "跨運具票務聯票促銷折讓上限 2200 bps (22%)")
     (author "principal:human:ttc_director")))
 
 (rule ttc_fleet_escrow_rule
@@ -69,7 +69,7 @@ HUALIEN_A2A_SPEC = """(module "hualien_a2a_rental")
   (require (>= unit_bundle_twd 1200) "unit_below_escrow_floor")
   (require (<= promo_bps 2200) "promo_above_22pct_cap"))
 
-(protocol hualien_fleet_negotiation
+(protocol transit-booking_fleet_negotiation
   (roles traveler_agent fleet_operator_agent ttc_escrow_verifier)
   (budget max_turns 6)
   (deadline_ms 120000)
@@ -91,15 +91,15 @@ def build_six_month_ops_bloat() -> tuple[str, str]:
     dev_append = ["\n\n## 2027-01 ～ 2027-06 半年期維運、站點擴充與行銷討論紀要（歷史存檔）\n"]
     for week in range(1, 27):
         dev_append.append(
-            f"### 2027 W{week:02d} 跨運具營運週會（花蓮站 / 壽豐站 / 瑞穗站 / 玉里站）\n"
+            f"### 2027 W{week:02d} 跨運具營運週會（跨運具站 / 壽豐站 / 瑞穗站 / 玉里站）\n"
             f"- [TDX 同步] 本週模擬時刻表快照檢核完成，共追蹤 33 班對號列車，平均閘道延遲 {180 + (week * 17) % 90} ms。\n"
-            f"- [POI 維運] Moovo 電輔車電池更換率 {91 + (week % 8)}%，iRent 花蓮火車站前站巡檢車位 {12 + (week % 6)} 格。\n"
+            f"- [POI 維運] Moovo 電輔車電池更換率 {91 + (week % 8)}%，iRent 跨運具火車站前站巡檢車位 {12 + (week % 6)} 格。\n"
             f"- [行銷腦力激盪—未核准草稿] 業務組曾口頭詢問 W{week:02d} 連假是否可試行 {26 + (week % 9)}% 折讓或將旅平險暫降為 {4.0 + (week % 3) * 0.5:.1f}%，已退回待財務審查，未獲正式核准。\n"
             f"- [前端展示] Leaflet 地圖標記群聚半徑調整為 {35 + (week % 5) * 5}px，手機版班次表捲動條與深色模式字體對比調整完成。\n"
         )
 
     ops_lines = [
-        "# 花蓮跨運具旅遊系統半年營運事件總帳（2026-12 ～ 2027-06）",
+        "# 跨運具票務旅遊系統半年營運事件總帳（2026-12 ～ 2027-06）",
         "",
         "> 本文件收錄半年來所有閘道告警、車隊調度、行銷提案討論與 UI 微調紀錄，供人工回溯參考。",
         "",
@@ -142,9 +142,9 @@ def main() -> None:
             "estimated_md_tokens": round(total_md_bytes / 3.6),
         }
 
-    # 在 proj_B_alang 建立花蓮跨 Agent 租車議價協定並驗證提交 CAS
-    spec_path = PROJ_B / "specs" / "hualien_a2a_rental.alang"
-    spec_path.write_text(HUALIEN_A2A_SPEC, encoding="utf-8")
+    # 在 proj_B_alang 建立跨運具跨 Agent 租車議價協定並驗證提交 CAS
+    spec_path = PROJ_B / "specs" / "transit-booking_a2a_rental.alang"
+    spec_path.write_text(TRANSIT_BOOKING_A2A_SPEC, encoding="utf-8")
 
     p_chk = subprocess.run(
         ["alang", "check", str(PROJ_B / "specs"), "--z3", "--strict"],

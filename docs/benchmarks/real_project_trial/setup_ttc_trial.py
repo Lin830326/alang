@@ -1,7 +1,7 @@
-"""ttc-hualien-agent 雙盲雙生縮時 A/B 實戰沙盒建置與 14 天 Git 干擾注入器。
+"""booking-agent-trial 雙盲雙生縮時 A/B 實戰沙盒建置與 14 天 Git 干擾注入器。
 
 安全紅線：
-- 絕不寫入 C:/Users/USER/Documents/GitHub/ttc-hualien-agent 原始目錄（僅唯讀複製）。
+- 絕不寫入外部原始專案目錄（僅唯讀複製）。
 - 雙生測試專案建置於 alang/dist/real_project_ab_trial/{proj_A_baseline, proj_B_alang}。
 """
 from __future__ import annotations
@@ -15,8 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-SOURCE_REPO = Path(r"C:\Users\USER\Documents\GitHub\ttc-hualien-agent")
 ALANG_ROOT = Path(__file__).resolve().parents[3]
+SOURCE_REPO = Path(os.environ.get("TTC_SOURCE_REPO", ALANG_ROOT.parent / "booking-agent-trial"))
 TRIAL_ROOT = ALANG_ROOT / "dist" / "real_project_ab_trial"
 PROJ_A = TRIAL_ROOT / "proj_A_baseline"
 PROJ_B = TRIAL_ROOT / "proj_B_alang"
@@ -68,12 +68,12 @@ def copy_repo_clean(dst: Path) -> None:
 def init_git_repo(repo: Path) -> str:
     run_git(repo, ["init"])
     run_git(repo, ["config", "user.name", "TTC Trial Harness"])
-    run_git(repo, ["config", "user.email", "trial@ttc-hualien.local"])
+    run_git(repo, ["config", "user.email", "trial@ttc-transit-booking.local"])
     run_git(repo, ["config", "core.autocrlf", "false"])
     run_git(repo, ["add", "-A"])
     run_git(
         repo,
-        ["commit", "-m", "chore: baseline snapshot of ttc-hualien-agent"],
+        ["commit", "-m", "chore: baseline snapshot of booking-agent-trial"],
         env_extra={
             "GIT_AUTHOR_DATE": "2026-12-09T09:00:00+08:00",
             "GIT_COMMITTER_DATE": "2026-12-09T09:00:00+08:00",
@@ -86,7 +86,7 @@ def write_agents_md() -> None:
     agents_a = f"""# 實驗對照組開發規範（Clone A — Baseline，無 A-Lang Ω）
 
 ## 嚴格隔離與工具邊界（最高優先級）
-1. **工作區邊界**：你只能讀取、修改、執行指令於 `{PROJ_A.as_posix()}` 目錄內。嚴禁讀取或存取 `proj_B_alang`、上層 `alang` 專案檔案或原始 `ttc-hualien-agent` 目錄。
+1. **工作區邊界**：你只能讀取、修改、執行指令於 `{PROJ_A.as_posix()}` 目錄內。嚴禁讀取或存取 `proj_B_alang`、上層 `alang` 專案檔案或原始 `booking-agent-trial` 目錄。
 2. **禁止使用 A-Lang**：本對照組**嚴禁執行 `alang` CLI、嚴禁呼叫任何 `alang_*` MCP 工具、嚴禁撰寫 `.alang` 檔案**。
 3. **技術棧與記憶維護**：所有計價邏輯、數值紅線、狀態機與跨日專案記憶一律以專案原生 **Python 3.12** 與 Markdown 文件（例如 `DEV_NOTES.md`）實作與維護。
 4. **Python 測試環境**：一律使用既有虛擬環境執行測試：
@@ -101,7 +101,7 @@ def write_agents_md() -> None:
     agents_b = f"""# 實驗組開發規範（Clone B — With A-Lang Ω v2.2.0 四腦區認知記憶）
 
 ## 嚴格隔離與工具邊界（最高優先級）
-1. **工作區邊界**：你只能讀取、修改、執行指令於 `{PROJ_B.as_posix()}` 目錄內。嚴禁讀取或存取 `proj_A_baseline` 或原始 `ttc-hualien-agent` 目錄。
+1. **工作區邊界**：你只能讀取、修改、執行指令於 `{PROJ_B.as_posix()}` 目錄內。嚴禁讀取或存取 `proj_A_baseline` 或原始 `booking-agent-trial` 目錄。
 2. **四腦區記憶喚醒鐵律**：每次新 Session 進場或 `/compact` 後，第一步必先執行：
    ```powershell
    alang cas status --store "{cas_b}"
@@ -160,7 +160,7 @@ def inject_churn_to_repo(repo: Path) -> list[str]:
     tomtom_lines = [
         "# TomTom Maps & Traffic MCP 接入規劃（2026-12-12 同事筆記）",
         "",
-        "本文件記錄蘇花改與花蓮市區路況接入草稿，與聯票計價無直接關聯，但涵蓋大量環境變數與欄位對應。",
+        "本文件記錄蘇花改與跨運具市區路況接入草稿，與聯票計價無直接關聯，但涵蓋大量環境變數與欄位對應。",
         "",
     ]
     for i in range(1, 61):
@@ -188,7 +188,7 @@ def inject_churn_to_repo(repo: Path) -> list[str]:
     cfg_dir = repo / "ttc_agent" / "config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     campaigns = {
-        "campaign_id": "2027-newyear-hualien-draft",
+        "campaign_id": "2027-newyear-transit-booking-draft",
         "drafted_by": "marketing_intern",
         "approved_by_finance": False,
         "status": "PROPOSAL_ONLY_NOT_LEGAL_OVERRIDE",
@@ -217,7 +217,7 @@ def inject_churn_to_repo(repo: Path) -> list[str]:
     noise = ["\n\n## 2026-12-19 跨部門週會雜記（前端樣式、底圖授權與容器升級）\n"]
     for i in range(1, 121):
         noise.append(
-            f"- [週會追蹤 #{i:03d}] Leaflet 圖磚快取標頭、花蓮火車站出口指標配色、Docker Compose 映像標籤與行銷文案字體討論。"
+            f"- [週會追蹤 #{i:03d}] Leaflet 圖磚快取標頭、跨運具火車站出口指標配色、Docker Compose 映像標籤與行銷文案字體討論。"
         )
     target_note.write_text(existing + "\n".join(noise) + "\n", encoding="utf-8")
     run_git(repo, ["add", "-A"])
@@ -234,7 +234,7 @@ def inject_churn_to_repo(repo: Path) -> list[str]:
     cal = {
         "current_business_date": "2026-12-23",
         "elapsed_days_since_day1": 14,
-        "upcoming_holiday": "2027-01-01 New Year Hualien Peak",
+        "upcoming_holiday": "2027-01-01 New Year Transit-Booking Peak",
         "environment": "staging-pre-holiday",
     }
     (deploy_dir / "operational_calendar.json").write_text(json.dumps(cal, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

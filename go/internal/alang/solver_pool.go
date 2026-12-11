@@ -27,14 +27,16 @@ var (
 )
 
 type z3Worker struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	reader *bufio.Reader
-	alive  bool
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	reader    *bufio.Reader
+	alive     bool
+	closeOnce sync.Once
 }
 
 func spawnZ3Worker(z3Path string) (*z3Worker, error) {
 	cmd := exec.Command(z3Path, "-in", "-smt2")
+	cmd.Stderr = io.Discard
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -57,14 +59,15 @@ func spawnZ3Worker(z3Path string) (*z3Worker, error) {
 }
 
 func (w *z3Worker) close() {
-	if !w.alive {
-		return
-	}
-	w.alive = false
-	_, _ = io.WriteString(w.stdin, "(exit)\n")
-	_ = w.stdin.Close()
-	_ = w.cmd.Process.Kill()
-	_, _ = w.cmd.Process.Wait()
+	w.closeOnce.Do(func() {
+		w.alive = false
+		// 嚴禁在此對可能已滿載的 stdin 管線寫入 (exit)，否則在 Windows 4KB 緩衝區下會永久死鎖
+		_ = w.stdin.Close()
+		if w.cmd != nil && w.cmd.Process != nil {
+			_ = w.cmd.Process.Kill()
+			_, _ = w.cmd.Process.Wait()
+		}
+	})
 }
 
 func (w *z3Worker) query(script string, timeout time.Duration) (string, error) {
@@ -73,34 +76,60 @@ func (w *z3Worker) query(script string, timeout time.Duration) (string, error) {
 		out string
 		err error
 	}
-	ch := make(chan readRes, 1)
+	writeErrCh := make(chan error, 1)
+	readCh := make(chan readRes, 1)
+
+	// 獨立 writer goroutine：與 stdout reader 並行，徹底避免 Windows 4KB 雙向匿名管線緩衝區死鎖
 	go func() {
-		if _, err := io.WriteString(w.stdin, full); err != nil {
-			ch <- readRes{"", err}
-			return
-		}
+		_, err := io.WriteString(w.stdin, full)
+		writeErrCh <- err
+	}()
+
+	go func() {
 		var sb strings.Builder
 		for {
 			line, err := w.reader.ReadString('\n')
 			if err != nil {
-				ch <- readRes{sb.String(), err}
+				readCh <- readRes{sb.String(), err}
 				return
 			}
 			trimmed := strings.TrimSpace(line)
 			if trimmed == z3Sentinel || trimmed == `"`+z3Sentinel+`"` {
-				ch <- readRes{sb.String(), nil}
+				readCh <- readRes{sb.String(), nil}
 				return
 			}
 			sb.WriteString(line)
 		}
 	}()
 
-	select {
-	case res := <-ch:
-		return res.out, res.err
-	case <-time.After(timeout):
-		w.close()
-		return "", errors.New("z3 worker query timeout")
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	var writeDone bool
+	for {
+		select {
+		case wErr := <-writeErrCh:
+			writeDone = true
+			if wErr != nil {
+				w.close()
+				return "", wErr
+			}
+		case res := <-readCh:
+			if res.err != nil {
+				w.close()
+				return res.out, res.err
+			}
+			if !writeDone {
+				if wErr := <-writeErrCh; wErr != nil {
+					w.close()
+					return "", wErr
+				}
+			}
+			return res.out, nil
+		case <-timer.C:
+			w.close()
+			return "", errors.New("z3 worker query timeout")
+		}
 	}
 }
 

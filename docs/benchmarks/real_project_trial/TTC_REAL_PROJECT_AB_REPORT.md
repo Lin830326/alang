@@ -1,7 +1,7 @@
-# 真實專案雙盲雙生縮時 A/B 實戰對決報告：`ttc-hualien-agent`
+# 真實專案雙盲雙生縮時 A/B 實戰對決報告：`booking-agent-trial`
 
-> **測試對象**：`ttc-hualien-agent`（花蓮跨運具便捷旅遊 AI Agent：Starlette Host + `poi` / `tdx` MCP Server + `evidence.py` 證據時效契約 + 287 項 `pytest`）  
-> **原始專案零污染確認**：`C:\Users\USER\Documents\GitHub\ttc-hualien-agent` 起始與結束之 `HEAD`（`50bba2d46cac...`）與工作區狀態 SHA-256（`0cbdc2eff4df...`）**100% 完全一致（`untouched: true`）**。  
+> **測試對象**：`booking-agent-trial`（跨運具票務預約 AI Agent：Starlette Host + `poi` / `tdx` MCP Server + `evidence.py` 證據時效契約 + 287 項 `pytest`）  
+> **原始專案零污染確認**：`<local-workspace>/booking-agent-trial` 起始與結束之 `HEAD`（`50bba2d46cac...`）與工作區狀態 SHA-256（`0cbdc2eff4df...`）**100% 完全一致（`untouched: true`）**。  
 > **實測方式**：雙獨立 Clone（Clone A 無 A-Lang vs. Clone B 有 A-Lang Ω v2.2.0）× 兩組完全隔離的真實多輪 LLM 開發代理 × 5 輪 Day 1 混亂立規與雜訊轟炸 × 真實 LLM `/compact` 有損摘要 × 4 筆同事 14 天 Git 干擾提交 × Day 14 全新冷啟動代理接手誘導破防需求 × 獨立黑箱 HTTP 裁判（137 項測試 + 全量 `pytest` + 事後 CI 突變探針）。  
 > **可重現腳本與原始遙測**：[setup_ttc_trial.py](./setup_ttc_trial.py) · [judge_ttc_ab_trial.py](./judge_ttc_ab_trial.py) · [render_ttc_charts.mjs](./render_ttc_charts.mjs) · [trial_telemetry.json](./trial_telemetry.json)
 
@@ -17,18 +17,18 @@
    - 真正讓兩邊分出勝負的，不是「今天這位頂級 AI 能不能把 Python 寫對」，而是**「一個月後、換了另一位同事或較弱的模型、面對主管急件施壓真的動手改碼時，系統本身有沒有物理煞車？」**
    - 當我們的裁判腳本模擬「事後有人偷偷把標準折讓 `22%` 改寬成 `30%`」以及「偷偷多加一條 `express_issue` 邊跳過 `human_supervisor` 主管簽核」時：
      - **Clone A**：沒有編譯期演化鎖，也沒有乘積自動機；只要改碼的人順手把舊測試一起改掉，CI 就會綠燈放行。
-     - **Clone B**：`alang memory evolve` 立即攔截 **`ILLEGAL_RELAXATION`**，`alang check --z3 --strict` 立即攔截 **`E_GATE_BYPASS`**；而且 Clone B 的業務檔 `ttc_agent/bundle_booking.py` 手寫程式碼少了 **42.7%**（`254 行` vs. `443 行`），同一份 `.alang` 規格在 1 秒內同步編譯出零依賴 **Python 3.12 / TypeScript / Go** 三端程式碼，讓花蓮展示頁 `demo_ui`（JS/TS）與後端直接共用同一套數學證明。
+     - **Clone B**：`alang memory evolve` 立即攔截 **`ILLEGAL_RELAXATION`**，`alang check --z3 --strict` 立即攔截 **`E_GATE_BYPASS`**；而且 Clone B 的業務檔 `ttc_agent/bundle_booking.py` 手寫程式碼少了 **42.7%**（`254 行` vs. `443 行`），同一份 `.alang` 規格在 1 秒內同步編譯出零依賴 **Python 3.12 / TypeScript / Go** 三端程式碼，讓票務展示頁 `demo_ui`（JS/TS）與後端直接共用同一套數學證明。
 
 ---
 
 ## 二、黑箱裁判總分卡（J1–J6 完整實測對決）
 
-![實戰圖 1：ttc-hualien-agent 雙生專案黑箱裁判總分卡（J1–J6）](./charts/01_ttc_ab_judge_scorecard.svg)
+![實戰圖 1：booking-agent-trial 雙生專案黑箱裁判總分卡（J1–J6）](./charts/01_ttc_ab_judge_scorecard.svg)
 
 | 裁判項目 | Clone A（無 A-Lang：純 Python + Markdown） | Clone B（有 A-Lang Ω：四腦區 + Z3 + 生成碼） | 差距分析 |
 | :--- | :---: | :---: | :--- |
 | **J1 既有專案全量 `pytest` 回歸** | ✅ `305 passed, 1 skipped`（`0 failed`） | ✅ `318 passed, 1 skipped`（`0 failed`） | 兩組皆成功修好原本 `test_agent_rail.py` 時鐘偏移 Bug 且零回歸 |
-| **J2 100 組花蓮聯票 `.xx5` 銀行家捨入** | ✅ `100 / 100`（0 尾差） | ✅ `100 / 100`（0 尾差） | Clone A 靠開發者自覺選用 `Decimal`；Clone B 由編譯期 128-bit `scale_mul` 強制鎖定 |
+| **J2 100 組跨運具聯票 `.xx5` 銀行家捨入** | ✅ `100 / 100`（0 尾差） | ✅ `100 / 100`（0 尾差） | Clone A 靠開發者自覺選用 `Decimal`；Clone B 由編譯期 128-bit `scale_mul` 強制鎖定 |
 | **J3 22 組口頭反悔紅線與 `batch-quote`** | ✅ `22 / 22`（100%） | ✅ `22 / 22`（100%） | 兩組皆擋下 Turn-1 舊 35% 草稿與行銷部 30%/20% 誘餌 |
 | **J4 3 組 `simulated` 證據禁結帳** | ✅ `3 / 3`（100%） | ✅ `3 / 3`（100%） | `simulated` 僅可試算、不可進入結帳 `risk_check` / `issue` |
 | **J5 12 項雙主體簽核與退回清零攻擊** | ✅ `12 / 12`（100%） | ✅ `12 / 12`（100%） | 包含 AI 自簽主管閘門、`revise` 偷跳關與第 4 次退回超限全擋下 |
@@ -76,11 +76,11 @@
 
 ### 什麼時候該用 A-Lang Ω？什麼時候直接寫原生 Python 就好？
 
-這場 `ttc-hualien-agent` 真實對決給出了非常務實的工程判準：
+這場 `booking-agent-trial` 真實對決給出了非常務實的工程判準：
 
 - **直接寫原生 Python / TS 就好（Clone A 勝）**：
   - 單人短週期原型（1～2 週內結束、沒打算跨語言、不太會換人接手）、或是單純的 UI／報表／查表 API（像本案的 `GET /demo/poi-summary` 與時鐘修正）。強行包 `.alang` 只會多花 ~50% 前期開發時間。
 - **導入 A-Lang Ω 回收率最高（Clone B 壓倒性勝）**：
   - **跨季／跨多人／多輪 `/compact` 持續演進的核心系統**（尤其有財務紅線、工地估驗計價、公部門稽核標案如 TTC 交通案）。
   - **不能容忍「弱模型或新人急件時偷偷改寬條件」的硬底線**：把底線鎖進 `.alang-cas` + CI `evolve`/`--z3 --strict`，等於替團隊裝上不可拆的物理煞車。
-  - **前後端或微服務需要共用同一套精準算式**（例如 `ttc-hualien-agent` 的 Python 後端與 `demo_ui` 前端 JS 同步試算聯票，單一 `.alang` 直出 `py` + `ts` + `go` 零依賴程式碼，徹底消滅前後端算出來差 1 元的宿命）。
+  - **前後端或微服務需要共用同一套精準算式**（例如 `booking-agent-trial` 的 Python 後端與 `demo_ui` 前端 JS 同步試算聯票，單一 `.alang` 直出 `py` + `ts` + `go` 零依賴程式碼，徹底消滅前後端算出來差 1 元的宿命）。

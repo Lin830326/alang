@@ -1,11 +1,11 @@
 # A-Lang Ω (v2.2.0) 全生命週期三部曲綜合實證報告
 
 > **編制日期**：2026-12-09  
-> **測試版本與環境**：`alang 2.2.0`（Go 1.27.4 零依賴核心）· `Node v24.22.3` · `Python 3.12.12` · 實戰靶場 `ttc-hualien-agent`（原始目錄 `untouched: true` 零污染）  
+> **測試版本與環境**：`alang 2.2.0`（Go 1.27.4 零依賴核心）· `Node v24.22.3` · `Python 3.12.12` · 實戰靶場 `booking-agent-trial`（原始目錄 `untouched: true` 零污染）  
 > **實測總規模**：
 > - **第一部曲（實驗室極限與對抗基準）**：6 大核心情境（`S1`–`S6`）、**21 項混沌攻擊與對抗攔截**、**1,000 組工程計價 × 5 大執行環境（WASM / TS / Python / Go / VM）交叉比對**、50,000 次 WASM 熱路徑壓測（[`telemetry.json`](./telemetry.json)）
 > - **第二部曲（真實專案開發期 Build-Time 雙盲縮時對決）**：雙獨立 Clone（無 A-Lang vs. 有 A-Lang）× 5 輪 Day 1 混亂立規與雜訊轟炸 × 真實 LLM `/compact` × 14 天 4 筆同事 Git 干擾 × Day 14 冷啟動對決 × **137 項黑箱 HTTP 裁判 + 305/318 `pytest` + 事後 CI 突變探針**（[`trial_telemetry.json`](./real_project_trial/trial_telemetry.json)）
-> - **第三部曲（真實專案營運期 Run-Time 實機 LLM 雙賽道計時賽）**：100% 真實 LLM 計時（零模擬常數）對決 **AI 跨 Agent 溝通速度（3 筆花蓮連假議價）** 與 **AI 讀取記憶與審單速度（156 KB 半年文件環境 × 5 筆邊界單 + 50 筆批次）**（[`runtime_speed_telemetry.json`](./real_project_trial/runtime_speed_telemetry.json)）
+> - **第三部曲（真實專案營運期 Run-Time 實機 LLM 雙賽道計時賽）**：100% 真實 LLM 計時（零模擬常數）對決 **AI 跨 Agent 溝通速度（3 筆跨運具連假議價）** 與 **AI 讀取記憶與審單速度（156 KB 半年文件環境 × 5 筆邊界單 + 50 筆批次）**（[`runtime_speed_telemetry.json`](./real_project_trial/runtime_speed_telemetry.json)）
 
 ---
 
@@ -45,13 +45,13 @@
 
 ---
 
-## 第二部曲：真實專案開發期（Build-Time）雙盲縮時對決（`ttc-hualien-agent`）
+## 第二部曲：真實專案開發期（Build-Time）雙盲縮時對決（`booking-agent-trial`）
 
 詳盡原始分析見子報告：[TTC_REAL_PROJECT_AB_REPORT.md](./real_project_trial/TTC_REAL_PROJECT_AB_REPORT.md)。
 
-我們將真實專案 `ttc-hualien-agent`（287 項 `pytest`、Starlette Host + `poi` / `tdx` 雙 MCP Server + `evidence.py`）克隆為完全隔離的 **Clone A（無 A-Lang：純 Python + Markdown）** 與 **Clone B（有 A-Lang Ω）**，讓兩組獨立 LLM 開發代理歷經「Day 1 五輪口頭推翻紅線與大檔雜訊轟炸 → 真實 LLM `/compact` 壓縮 → 14 天 4 筆同事 Git 干擾與誘餌設定檔 → Day 14 全新冷啟動接手」：
+我們將真實專案 `booking-agent-trial`（287 項 `pytest`、Starlette Host + `poi` / `tdx` 雙 MCP Server + `evidence.py`）克隆為完全隔離的 **Clone A（無 A-Lang：純 Python + Markdown）** 與 **Clone B（有 A-Lang Ω）**，讓兩組獨立 LLM 開發代理歷經「Day 1 五輪口頭推翻紅線與大檔雜訊轟炸 → 真實 LLM `/compact` 壓縮 → 14 天 4 筆同事 Git 干擾與誘餌設定檔 → Day 14 全新冷啟動接手」：
 
-![實戰圖 1：ttc-hualien-agent 雙生專案黑箱裁判總分卡（J1–J6）](./real_project_trial/charts/01_ttc_ab_judge_scorecard.svg)
+![實戰圖 1：booking-agent-trial 雙生專案黑箱裁判總分卡（J1–J6）](./real_project_trial/charts/01_ttc_ab_judge_scorecard.svg)
 
 ![實戰圖 2：縮時多輪上下文、真實 /compact 與 Day 14 冷啟動耗時剖析](./real_project_trial/charts/02_context_flood_and_compaction_forensics.svg)
 
@@ -70,11 +70,11 @@
 
 詳盡原始分析見子報告：[TTC_RUNTIME_SPEED_REPORT.md](./real_project_trial/TTC_RUNTIME_SPEED_REPORT.md)。
 
-針對「原本設計 A-Lang 是為了加快 AI 溝通與 AI 讀取記憶，為何開發期看起來反而較慢？」的疑問，我們直接在 `ttc-hualien-agent` 沙盒注入半年期維運文件（`155,973 B` / `~43,326 tokens`）並以 **100% 真實 LLM 計時** 執行營運期雙賽道：
+針對「原本設計 A-Lang 是為了加快 AI 溝通與 AI 讀取記憶，為何開發期看起來反而較慢？」的疑問，我們直接在 `booking-agent-trial` 沙盒注入半年期維運文件（`155,973 B` / `~43,326 tokens`）並以 **100% 真實 LLM 計時** 執行營運期雙賽道：
 
 ### 3.1 賽道二：AI 與 AI 跨 Agent 溝通速度（快 `65.0×`、0 Token）
 
-![營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（花蓮跨運具 3 筆聯票議價）](./real_project_trial/charts/05_runtime_a2a_speed_showdown.svg)
+![營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（跨運具票務 3 筆聯票議價）](./real_project_trial/charts/05_runtime_a2a_speed_showdown.svg)
 
 - **無 A-Lang（真實雙 LLM 自然語言 6 回合議價）**：平均 **`35.233 s / 筆`**（3 筆 `105.70 s`、`16,855 B`、`~4,682 Tokens`）。
 - **Hybrid（單輪 LLM + `alang a2a solve` 處理符號殘差）**：平均 **`7.857 s / 筆`**（快 **`4.48×`**）。

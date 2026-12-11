@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="實戰圖 1：ttc-hualien-agent 雙生專案黑箱裁判總分卡（J1–J6）">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-label="實戰圖 1：booking-agent-trial 雙生專案黑箱裁判總分卡（J1–J6）">
   <defs>
     <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#0F172A"/>
@@ -14,7 +14,7 @@
   <rect x="0" y="0" width="1200" height="672" fill="#F8FAFC" rx="12"/>
   <rect x="0" y="0" width="1200" height="82" fill="url(#hdr)" rx="12"/>
   <rect x="0" y="68" width="1200" height="14" fill="url(#hdr)"/>
-  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">實戰圖 1：ttc-hualien-agent 雙生專案黑箱裁判總分卡（J1–J6）</text>
+  <text x="32" y="36" class="s" font-size="20.5" font-weight="700" fill="#FFFFFF">實戰圖 1：booking-agent-trial 雙生專案黑箱裁判總分卡（J1–J6）</text>
   <text x="32" y="62" class="s" font-size="13" fill="#BAE6FD">Clone A（純 Python 3.12 + Markdown）vs Clone B（A-Lang Ω 四腦區結晶記憶 + Z3 + 生成碼）客觀對決</text>
   <rect x="948" y="22" width="220" height="36" rx="18" fill="#0F172A" fill-opacity="0.45" stroke="#7DD3FC" stroke-width="1"/>
   <text x="1058" y="45" text-anchor="middle" class="m" font-size="11.5" font-weight="700" fill="#E0F2FE">Func 100% Tie · Gov 5/5 vs 0/5</text>
@@ -132,6 +132,6 @@
     <text x="650" y="579" class="s" font-size="11.5" fill="#0F172A">真正拉開差距的是「交接給未來的人/弱模型/CI 之後」：Clone A 仰賴自律，</text>
     <text x="650" y="599" class="s" font-size="11.5" fill="#0F172A">Clone B 靠 Z3 + 演化鎖 + Merkle 帳本提供 5/5 物理治理與 3 語言直出能力。</text>
   
-  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: ttc-hualien-agent (Orig Repo Untouched)</text>
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: booking-agent-trial (Orig Repo Untouched)</text>
   <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/trial_telemetry.json</text>
 </svg>
