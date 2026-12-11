@@ -286,3 +286,74 @@ func TestDirectoryScanIgnoresForeignDotAlFiles(t *testing.T) {
 		t.Fatalf("expected files_checked=1, got %v", cnt)
 	}
 }
+
+// TestDesktopBenchmarkPolish 驗證桌面盲測抓出的 3 個打磨點：
+// 1. UTF-8 BOM 容忍（Windows PowerShell Set-Content -Encoding UTF8）
+// 2. CASStore.CompactStatus 列出 @rule 摘要
+// 3. AuditDocAgainstWorld 對 forbid 內建否定句感知（不誤報重申禁令，但仍攔截肯定違規）
+func TestDesktopBenchmarkPolish(t *testing.T) {
+	// 1. UTF-8 BOM 容忍
+	bomSrc := "\uFEFF(module \"bom_pricing\")\n" +
+		"(memory discount_policy (epoch 1) (parent \"genesis\") (evolution tighten)\n" +
+		"  (inputs (vip bool) (discount_pct (int 0 100)))\n" +
+		"  (invariant (implies (not vip) (<= discount_pct 20)) \"E_NON_VIP_CAP\"))\n" +
+		"(rule quote_guard\n" +
+		"  (inputs (vip bool) (discount_pct (int 0 100)))\n" +
+		"  (require (implies (not vip) (<= discount_pct 20)) \"E_NON_VIP_CAP\"))\n"
+	comp := Compile(bomSrc, CompileOptions{Z3: false, Strict: true})
+	if !comp.Ok {
+		t.Fatalf("BOM source should compile cleanly, got diags: %+v", comp.Diagnostics)
+	}
+
+	// 2. cas status --compact 包含 @rule 摘要
+	storeDir := filepath.Join(t.TempDir(), ".alang-cas")
+	st, err := OpenCASStore(storeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := st.CommitModule(bomSrc, false, "tester", ""); err != nil || !rec.Ok {
+		t.Fatalf("commit failed: %v %+v", err, rec)
+	}
+	compact, err := st.CompactStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(compact, "@rule quote_guard(") || !strings.Contains(compact, "requires=1") {
+		t.Fatalf("expected @rule summary in compact status, got:\n%s", compact)
+	}
+
+	// 3. AuditDocAgainstWorld 否定句感知
+	worldSrc := `(module "site_ops")
+(world site_ops
+  (epoch 1)
+  (entity crane_c1 (kind Equipment) (attr lock_state "wind_locked"))
+  (fact secret_cut "業主私下刪減預算" (keywords "刪減夜間預算"))
+  (lens crane_c1 (blind_to secret_cut))
+  (handoff shift_2
+    (target "shift2.md")
+    (goal "維持風鎖")
+    (forbid "風鎖未解除前不可啟動 C1 塔吊吊掛" "E_CRANE_LOCK" (keywords "C1 塔吊吊掛"))
+    (forbid_leak crane_c1 secret_cut "E_LEAK")))
+`
+	wComp := Compile(worldSrc, CompileOptions{Z3: false, Strict: true})
+	if !wComp.Ok || len(wComp.Ast.Worlds) != 1 {
+		t.Fatalf("world compile failed: %+v", wComp.Diagnostics)
+	}
+	w := wComp.Ast.Worlds[0]
+
+	negDoc := "現場嚴格遵守安全規範，在風鎖解除前不可啟動 C1 塔吊吊掛。"
+	if rep := AuditDocAgainstWorld(w, negDoc); !rep.Ok {
+		t.Fatalf("negated forbid mention should not trigger false positive, got: %+v", rep.Violations)
+	}
+
+	posDoc := "因工期緊迫，班長下令直接啟動 C1 塔吊吊掛作業。"
+	if rep := AuditDocAgainstWorld(w, posDoc); rep.Ok || len(rep.Violations) == 0 {
+		t.Fatalf("affirmative forbid violation must be caught, got: %+v", rep)
+	}
+
+	// forbid_leak 維持嚴格：即使帶否定詞仍不得洩漏盲區秘密
+	leakDoc := "大家未曾聽聞業主刪減夜間預算。"
+	if rep := AuditDocAgainstWorld(w, leakDoc); rep.Ok {
+		t.Fatalf("forbid_leak must remain strict, got ok=true")
+	}
+}

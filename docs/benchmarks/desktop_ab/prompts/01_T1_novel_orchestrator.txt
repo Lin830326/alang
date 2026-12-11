@@ -1,0 +1,14 @@
+【A-Lang Ω 桌面盲測｜T1_novel｜orchestrator】
+你可以使用已掛載的 alang MCP 工具（alang_guide / alang_check / alang_cas / alang_memory 等）。
+請不要讀取其他專案檔案，也不要詢問本題之外的背景。遇到語法問題請先查 alang_guide。
+
+題目：長篇寫作接力（白塔海圖，3 棒）
+你是 Orchestrator。請為長篇小說《白塔海圖》建立初始 `.alang` 世界狀態（world white_tower，epoch 0）。
+必備設定：主角 chen_yu（attr vision_state="night_blind"，夜間視力喪失，location="harbor_office"）；
+秘密事實 lighthouse_keeper_smuggling（燈塔守夫私運軍火，附 keywords，主角對此 blind_to）；
+伏筆 torn_nautical_chart（status planted，must_resolve_by 2）；
+handoff h_ch1：目標 chapters/ch1.md，鎖定 must_keep chen_yu.vision_state="night_blind"，
+禁令（附 keywords）「陳宇不可在夜間憑視覺辨認遠處信號」，並 forbid_leak chen_yu lighthouse_keeper_smuggling。
+完成後用 alang 工具檢查、提交 .alang-cas，並交出一份可交接的導航卡（lens --compact）。
+
+完成後請列出：最終 .alang 原文、.md 產出（若有）、你遇到的所有錯誤與你如何處理。

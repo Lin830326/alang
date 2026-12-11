@@ -71,6 +71,8 @@ func isSep(b byte) bool {
 }
 
 func tokenize(source string, diags *[]Diagnostic) []token {
+	// 容忍 Windows PowerShell Set-Content -Encoding UTF8 預設附帶的 UTF-8 BOM
+	source = strings.TrimPrefix(source, "\uFEFF")
 	var tokens []token
 	i := 0
 	line := 1

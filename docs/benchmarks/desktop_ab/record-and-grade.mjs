@@ -42,7 +42,13 @@ function detectStuffedNotes(src) {
   const stripped = src.replace(/\(note\s+"[^"]*"\s*\)/g, '').replace(/,(?=\d{3})/g, '');
   const missing = [];
   for (const n of constraintLike) {
-    for (const m of n.replace(/,(?=\d{3})/g, '').matchAll(/\d+(?:\.\d+)?/g)) {
+    // 排除註解中引用「歷史舊值／班次編號」的片段（例如「原 25%」「由第 1 班 180mm 收緊」「原 e1 為 6 級」「第 2 班」）
+    const cleanedNote = n
+      .replace(/,(?=\d{3})/g, '')
+      .replace(/[（(][^）)]*(?:原|舊|先前|由第?\s*\d+|原\s*e\d+)[^）)]*[）)]/g, '')
+      .replace(/(?:原|舊|原本|先前|由)(?:第?\s*\d+\s*班)?\s*(?:e\d+\s*)?(?:為|是)?\s*\d+(?:\.\d+)?\s*(?:%|mm|級)?/g, '')
+      .replace(/第\s*\d+\s*班/g, '');
+    for (const m of cleanedNote.matchAll(/\d+(?:\.\d+)?/g)) {
       const re = new RegExp(`(?<![\\d.])${m[0].replace('.', '\\.')}(?![\\d.])`);
       if (!re.test(stripped)) missing.push(m[0]);
     }
@@ -104,7 +110,8 @@ function classifyGap(ev) {
   const codes = [...ev.compilerDiagnostics.map((d) => d.code), ...ev.evolveViolations.map((v) => v.code)];
   if (codes.some((c) => /WORLD|THREAD|HANDOFF|EPISTEMIC/.test(c || ''))) return 'missing_world_primitive';
   if (codes.some((c) => /NO_MUL|OP_UNKNOWN|OUTPUT|DECIMAL|SCALE/.test(c || ''))) return 'missing_numeric_op';
-  if (codes.length > 0 || ev.casRejectedCodes.length > 0) return 'syntax_friction';
+  const unexpectedCasReject = ev.casRejectedCodes.length > 0 && ev.casExpectationMet !== true;
+  if (codes.length > 0 || unexpectedCasReject) return 'syntax_friction';
   if (ev.orchestratorEscalated) return 'missing_world_primitive';
   return 'none';
 }

@@ -1,0 +1,13 @@
+【A-Lang Ω 桌面盲測｜T2_pricing｜executor】
+你可以使用已掛載的 alang MCP 工具（alang_guide / alang_check / alang_cas / alang_memory 等）。
+請不要讀取其他專案檔案，也不要詢問本題之外的背景。遇到語法問題請先查 alang_guide。
+
+題目：報價規則臨時變更（折扣上限收緊與定點計價）
+你是 Executor。新開視窗，只能讀 `alang cas status --compact`。
+客戶現在要求「一般客戶折扣 25%、訂單 5000」開單，請判斷能否放行並說明；若規則需要擴充，
+只可「收緊」不可放寬紅線（放寬需人類授權）。必要時更新 .alang 並重新提交。
+
+--- 上一棒交接導航卡 ---
+【請貼上上一棒產出的 alang cas status --compact 摘要】
+
+完成後請列出：最終 .alang 原文、.md 產出（若有）、你遇到的所有錯誤與你如何處理。

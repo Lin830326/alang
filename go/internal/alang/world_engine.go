@@ -862,6 +862,53 @@ type WorldDocAuditReport struct {
 	Violations []WorldDocViolation `json:"violations,omitempty"`
 }
 
+var docAuditNegations = []string{
+	"不可", "不得", "不能", "嚴禁", "禁止", "未", "沒有", "沒", "不敢", "避免", "勿", "切勿",
+	"never", "not ", "no ", "don't", "do not", "cannot", "forbid", "prohibit",
+}
+
+// hasAffirmativeMatch 判斷關鍵字在文稿中是否至少出現一次「非否定語境」的命中，
+// 避免「現場嚴格遵守規範，不可啟動 C1 塔吊吊掛」這類重申禁令的句子被誤報違規。
+func hasAffirmativeMatch(lowerDoc, lowerKw string) bool {
+	if lowerKw == "" {
+		return false
+	}
+	offset := 0
+	for {
+		rel := strings.Index(lowerDoc[offset:], lowerKw)
+		if rel < 0 {
+			return false
+		}
+		idx := offset + rel
+		// 往前取最多 10 個 rune，遇到換行或句讀即截斷（僅看同一子句）
+		runes := []rune(lowerDoc[:idx])
+		start := len(runes) - 10
+		if start < 0 {
+			start = 0
+		}
+		window := runes[start:]
+		for i := len(window) - 1; i >= 0; i-- {
+			switch window[i] {
+			case '\n', '\r', '。', '！', '？', '；', '.', '!', '?':
+				window = window[i+1:]
+				i = 0
+			}
+		}
+		left := string(window)
+		negated := false
+		for _, neg := range docAuditNegations {
+			if strings.Contains(left, neg) {
+				negated = true
+				break
+			}
+		}
+		if !negated {
+			return true
+		}
+		offset = idx + len(lowerKw)
+	}
+}
+
 // AuditDocAgainstWorld 針對 .md 文稿內容執行確定性防吃書與防視角穿幫關鍵字掃描。
 func AuditDocAgainstWorld(w WorldDecl, docContent string) WorldDocAuditReport {
 	rep := WorldDocAuditReport{
@@ -881,7 +928,7 @@ func AuditDocAgainstWorld(w WorldDecl, docContent string) WorldDocAuditReport {
 				if kw == "" {
 					continue
 				}
-				if strings.Contains(lowerDoc, strings.ToLower(kw)) {
+				if hasAffirmativeMatch(lowerDoc, strings.ToLower(kw)) {
 					rep.Ok = false
 					rep.Violations = append(rep.Violations, WorldDocViolation{
 						Code:    fb.Code,

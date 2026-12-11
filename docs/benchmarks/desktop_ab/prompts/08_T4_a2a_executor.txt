@@ -1,0 +1,10 @@
+【A-Lang Ω 桌面盲測｜T4_a2a｜executor】
+你可以使用已掛載的 alang MCP 工具（alang_guide / alang_check / alang_cas / alang_memory 等）。
+請不要讀取其他專案檔案，也不要詢問本題之外的背景。遇到語法問題請先查 alang_guide。
+
+題目：雙代理條件協商（底價保護）
+你是 Executor（買方）。賣方底價 cost_floor=9500 是秘密，你的預算 budget=12000。
+請用 alang a2a partial-eval（賣方 --known）→ a2a solve（買方 --known、--objective、--priority price,lead_days）
+求出雙方都可行且 price 最低的報價，再用 alang run 驗證。預期最佳解 price=9500、lead_days=5。
+
+完成後請列出：最終 .alang 原文、.md 產出（若有）、你遇到的所有錯誤與你如何處理。

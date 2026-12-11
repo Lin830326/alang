@@ -262,8 +262,16 @@ func (s *CASStore) CompactStatus() (string, error) {
 			continue
 		}
 		comp := Compile(string(srcBytes), CompileOptions{Z3: false, Strict: false})
-		if !comp.Ok || len(comp.Ast.Worlds) == 0 {
+		if !comp.Ok {
 			continue
+		}
+		for _, r := range comp.Ast.Rules {
+			var ins []string
+			for _, f := range r.Resolved {
+				ins = append(ins, f.Name+":"+casCompactType(f.Ty))
+			}
+			fmt.Fprintf(&sb, "@rule %s(%s) requires=%d (%s)\n",
+				r.Name, strings.Join(ins, ", "), len(r.Requires), casShortHash(mod.ObjectHash))
 		}
 		for _, w := range comp.Ast.Worlds {
 			fmt.Fprintf(&sb, "@world %s e%d entities=%d facts=%d threads=%d (%s)\n",

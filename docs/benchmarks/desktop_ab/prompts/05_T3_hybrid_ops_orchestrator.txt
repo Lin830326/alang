@@ -1,0 +1,11 @@
+【A-Lang Ω 桌面盲測｜T3_hybrid_ops｜orchestrator】
+你可以使用已掛載的 alang MCP 工具（alang_guide / alang_check / alang_cas / alang_memory 等）。
+請不要讀取其他專案檔案，也不要詢問本題之外的背景。遇到語法問題請先查 alang_guide。
+
+題目：跨班次工地交接（數值紅線 + 口頭禁令 + 32KB 噪音）
+你是 Orchestrator。建立混合 `.alang`：(memory pour_sla) 坍度上限 180mm、風力上限 6 級；
+(world site_ops) 塔吊 crane_c1 attr lock_state="wind_locked"、秘密 fact owner_cut_night_budget（crane_c1 blind_to）、
+伏筆 rebar_ultrasound_check（must_resolve_by 2）、handoff shift_2 含禁令與 forbid_leak。提交 .alang-cas 並產出導航卡。
+交班前使用者臨時口頭追加一條禁令：「風鎖未解除前不可啟動 C1 塔吊吊掛」，請把它寫進規格。
+
+完成後請列出：最終 .alang 原文、.md 產出（若有）、你遇到的所有錯誤與你如何處理。

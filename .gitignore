@@ -3,3 +3,4 @@ dist/
 .DS_Store
 Thumbs.db
 docs/benchmarks/desktop_ab/logs/
+docs/benchmarks/desktop_ab/work/

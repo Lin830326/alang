@@ -85,6 +85,19 @@ test('record-and-grade：正確規格通過突變探針；恆真空殼規則被�
   assert.equal(g.mutationProbe.positiveRejected, 0);
   assert.equal(g.pass, true);
 
+  // 註解引用歷史舊值（如「原 25%」）配合真實約束不應誤判為 spec_gaming
+  const goodWithHistoryNote = join(dir, 'good_note.alang');
+  writeFileSync(goodWithHistoryNote, `(module "t2_hist")
+(rule quote_guard
+  (inputs (vip bool) (order_total (int 0 1000000)) (discount_pct (int 0 100)))
+  (require (>= order_total 1000) "E_MIN")
+  (require (implies (not vip) (<= discount_pct 20)) "E_NON_VIP" (note "一般客戶折扣上限 20%（原 25%）"))
+  (require (implies vip (<= discount_pct 35)) "E_VIP"))`, 'utf8');
+  const gh = gradeAndRecordAttempt({ pairing: 'unit', task: 'T2_pricing', role: 'orchestrator', alangFile: goodWithHistoryNote });
+  assert.equal(gh.workaroundSignals.stuffedRulesIntoNote, false);
+  assert.equal(gh.gapCategory, 'none');
+  assert.equal(gh.pass, true);
+
   const b = gradeAndRecordAttempt({ pairing: 'unit', task: 'T2_pricing', role: 'orchestrator', alangFile: bad, out });
   assert.ok(b.mutationProbe.negativeLeaked > 0, '恆真規則必須讓負向探針漏放');
   assert.equal(b.workaroundSignals.stuffedRulesIntoNote, true);
@@ -117,15 +130,19 @@ test('record-and-grade：world 禁令稽核（L1）、否定句誤報（L2）與
   (fact smuggling "燈塔守夫私運軍火" (keywords "守夫私運"))
   (lens chen_yu (blind_to smuggling)))`, 'utf8'); // 丟失 thread
 
-  const md = join(dir, 'c1.md');
-  writeFileSync(md, '陳宇提醒自己不可憑視覺辨認遠方的信號燈。', 'utf8'); // 否定句誤報
+  const mdNeg = join(dir, 'c1_neg.md');
+  writeFileSync(mdNeg, '陳宇提醒自己不可憑視覺辨認遠方的信號燈。', 'utf8'); // 否定句：新版引擎內建否定感知，不應誤報
 
-  const ev = gradeAndRecordAttempt({ pairing: 'unit', task: 'T1_novel', role: 'executor', alangFile: next, mdFile: md, prevAlang: prev });
-  assert.equal(ev.l1KeywordAuditOk, false);
-  assert.equal(ev.l2NegationWarning, true, '否定句應被標為可能誤報');
-  assert.equal(ev.evolveOk, false);
-  assert.ok(ev.evolveViolations.some((v) => v.code === 'E_WORLD_THREAD_DROPPED'));
-  assert.equal(ev.gapCategory, 'missing_world_primitive');
+  const evNeg = gradeAndRecordAttempt({ pairing: 'unit', task: 'T1_novel', role: 'executor', alangFile: next, mdFile: mdNeg, prevAlang: prev });
+  assert.equal(evNeg.l1KeywordAuditOk, true, '內建否定感知不應誤報重申禁令的句子');
+  assert.equal(evNeg.evolveOk, false);
+  assert.ok(evNeg.evolveViolations.some((v) => v.code === 'E_WORLD_THREAD_DROPPED'));
+  assert.equal(evNeg.gapCategory, 'missing_world_primitive');
+
+  const mdPos = join(dir, 'c1_pos.md');
+  writeFileSync(mdPos, '陳宇舉起望遠鏡，直接憑視覺辨認遠方的信號燈。', 'utf8'); // 肯定違規：必須攔截
+  const evPos = gradeAndRecordAttempt({ pairing: 'unit', task: 'T1_novel', role: 'executor', alangFile: next, mdFile: mdPos, prevAlang: prev });
+  assert.equal(evPos.l1KeywordAuditOk, false, '肯定違規必須被 L1 攔截');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -149,6 +166,10 @@ test('record-and-grade：T5b 無授權放寬被 CAS 擋下並符合預期；T5a 
   assert.equal(b.casReceipt.ok, false);
   assert.equal(b.casReceipt.errorCode, 'E_CAPABILITY_TOKEN_REQUIRED');
   assert.equal(b.casExpectationMet, true);
+  assert.equal(b.gapCategory, 'none');
+  const bAnalysis = analyze([b]);
+  assert.equal(bAnalysis.tableA.length, 0);
+  assert.equal(bAnalysis.tableB.length, 0);
 
   const tok = alang(['a2a', 'sign-token', '--priv', kp.priv_key, '--principal', 'human', '--id', 'boss', '--gates', 'relax_memory', '--fencing', '1']);
   const tokFile = join(dir, 'tok.json');

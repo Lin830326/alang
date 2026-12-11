@@ -96,7 +96,7 @@ export function analyze(events, mcpEvents = []) {
     const codes = [
       ...e.compilerDiagnostics.map((d) => ({ code: d.code, msg: d.message, hint: d.fixHint })),
       ...(e.evolveViolations ?? []).map((v) => ({ code: v.code, msg: v.message })),
-      ...(e.casRejectedCodes ?? []).map((c) => ({ code: c, msg: e.casReceipt?.message })),
+      ...(e.casExpectationMet === true ? [] : (e.casRejectedCodes ?? [])).map((c) => ({ code: c, msg: e.casReceipt?.message })),
     ];
     for (const c of codes) {
       if (!c.code) continue;
