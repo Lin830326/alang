@@ -2,9 +2,37 @@
   "name": "alang",
   "version": "2.2.1",
   "private": false,
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "author": "A-Lang Contributors",
   "homepage": "https://lin830326.github.io/alang/",
-  "description": "A-Lang Ω (alang): Formally verified specification, four-brain crystallized memory, and zero-trust multi-agent protocol language powered by Z3, compiling to WebAssembly, TypeScript, Python 3.12, Go, and Agent Skills.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lin830326/alang.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Lin830326/alang/issues"
+  },
+  "keywords": [
+    "alang",
+    "z3",
+    "formal-verification",
+    "ai-agents",
+    "mcp",
+    "webassembly",
+    "dsl",
+    "a2a"
+  ],
+  "files": [
+    "src/",
+    "skills/",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE",
+    "README.md",
+    "AI_GUIDE.md"
+  ],
+  "description": "A-Lang Ω (alang): AI-native formally verified language (.alang) with Z3 mathematical gates, semantic world/lens relay memory (.alang-cas), and zero-trust multi-agent protocols compiling to WebAssembly, TypeScript, Python 3.12, Go, and Agent Skills.",
   "type": "module",
   "engines": {
     "node": ">=24"

@@ -89,6 +89,7 @@ func OpenCASStore(dir string) (*CASStore, error) {
 		filepath.Join(cleanDir, "sources"),
 		filepath.Join(cleanDir, "certs"),
 		filepath.Join(cleanDir, "refs", "memories"),
+		filepath.Join(cleanDir, "refs", "worlds"),
 		filepath.Join(cleanDir, "audit"),
 	}
 	for _, sub := range subdirs {
@@ -124,6 +125,10 @@ func (s *CASStore) certPath(hashHex string) string {
 
 func (s *CASStore) memoryRefPath(unit string) string {
 	return filepath.Join(s.dir, "refs", "memories", sanitizeCASName(unit)+".json")
+}
+
+func (s *CASStore) worldRefPath(unit string) string {
+	return filepath.Join(s.dir, "refs", "worlds", sanitizeCASName(unit)+".json")
 }
 
 func sanitizeCASName(name string) string {
@@ -236,6 +241,12 @@ func (s *CASStore) CommitModule(src string, humanAuthorized bool, author string,
 // 當模組包含 import 時，會先將展開後的自包含 AST 投影回無 import 相依之 .alang 原始碼再用於記憶演化驗證與儲存，
 // 確保 CAS 快照與後續跨代 EvolveMemory 檢核完全自包含、無外部檔案路徑依賴。
 func (s *CASStore) CommitModuleWithBaseDir(src, baseDir string, humanAuthorized bool, author string, privHex string) (CASCommitReceipt, error) {
+	return s.CommitModuleWithAuth(src, baseDir, humanAuthorized, nil, author, privHex)
+}
+
+// CommitModuleWithAuth 在 CommitModuleWithBaseDir 基礎上支援 Ed25519 Capability Token 驗證，
+// 當 .alang-cas/trust/human.pub 已釘選時，記憶放寬必須提供有效的人類簽章憑證，且所有被擋下的嘗試會記入 audit/rejected.jsonl。
+func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized bool, capToken *CapabilityToken, author string, privHex string) (CASCommitReceipt, error) {
 	if strings.TrimSpace(src) == "" {
 		return CASCommitReceipt{
 			Ok:        false,
@@ -252,17 +263,28 @@ func (s *CASStore) CommitModuleWithBaseDir(src, baseDir string, humanAuthorized 
 	if !res.Ok {
 		errCode := "E_COMPILE_FAILED"
 		msg := "module compilation failed"
+		unit := ""
 		for _, d := range res.Diagnostics {
 			if d.Severity == "error" {
 				errCode = d.Code
 				msg = d.Message
+				unit = d.Unit
 				break
 			}
 		}
 		if errCode == "E_COMPILE_FAILED" && len(res.Diagnostics) > 0 {
 			errCode = res.Diagnostics[0].Code
 			msg = res.Diagnostics[0].Message
+			unit = res.Diagnostics[0].Unit
 		}
+		s.appendRejectedEventLocked(CASRejectedEvent{
+			Module:         res.Ast.Module,
+			Unit:           unit,
+			Author:         author,
+			ErrorCode:      errCode,
+			Classification: "COMPILE_REJECTED",
+			Message:        msg,
+		})
 		return CASCommitReceipt{
 			Ok:        false,
 			Module:    res.Ast.Module,
@@ -343,7 +365,34 @@ func (s *CASStore) CommitModuleWithBaseDir(src, baseDir string, humanAuthorized 
 			}, err
 		}
 
-		rep, err := EvolveMemory(string(oldSrcBytes), effectiveSrc, mem.Name, humanAuthorized)
+		// 若已釘選 .alang-cas/trust/human.pub，放寬演化絕不可僅憑 --human-authorized 旗標通過，
+		// 必須通過 Ed25519 Capability Token 驗簽才允許 humanAuthorized=true。
+		effectiveHumanAuth := humanAuthorized
+		hasTrust := s.hasHumanTrustLocked()
+		if hasTrust {
+			effectiveHumanAuth = false
+			if capToken != nil {
+				if err := s.verifyHumanCapTokenLocked(capToken); err != nil {
+					s.appendRejectedEventLocked(CASRejectedEvent{
+						Module:         res.Ast.Module,
+						Unit:           mem.Name,
+						Author:         author,
+						ErrorCode:      "E_CAPABILITY_TOKEN_REQUIRED",
+						Classification: "INVALID_CAPABILITY_TOKEN",
+						Message:        err.Error(),
+					})
+					return CASCommitReceipt{
+						Ok:        false,
+						Module:    res.Ast.Module,
+						ErrorCode: "E_CAPABILITY_TOKEN_REQUIRED",
+						Message:   err.Error(),
+					}, nil
+				}
+				effectiveHumanAuth = true
+			}
+		}
+
+		rep, err := EvolveMemory(string(oldSrcBytes), effectiveSrc, mem.Name, effectiveHumanAuth)
 		if err != nil {
 			return CASCommitReceipt{
 				Ok:        false,
@@ -354,13 +403,27 @@ func (s *CASStore) CommitModuleWithBaseDir(src, baseDir string, humanAuthorized 
 		}
 		evoReports = append(evoReports, rep)
 		if !rep.Ok {
+			errCode := rep.ErrorCode
+			msg := rep.Message
+			if hasTrust && rep.Status == MemEvoRelax && capToken == nil {
+				errCode = "E_CAPABILITY_TOKEN_REQUIRED"
+				msg = "human trust key is pinned in .alang-cas/trust/human.pub; memory relaxation requires --cap-token signed by the pinned human key (--human-authorized flag alone is ignored)"
+			}
+			s.appendRejectedEventLocked(CASRejectedEvent{
+				Module:         res.Ast.Module,
+				Unit:           mem.Name,
+				Author:         author,
+				ErrorCode:      errCode,
+				Classification: string(rep.Status),
+				Message:        msg,
+			})
 			// 演化驗證失敗（例如 E_MEMORY_ILLEGAL_RELAXATION 或 SELF_UNSAT）：立即中止且不更動磁碟
 			return CASCommitReceipt{
 				Ok:               false,
 				Module:           res.Ast.Module,
 				EvolutionReports: evoReports,
-				ErrorCode:        rep.ErrorCode,
-				Message:          rep.Message,
+				ErrorCode:        errCode,
+				Message:          msg,
 			}, nil
 		}
 
@@ -373,6 +436,72 @@ func (s *CASStore) CommitModuleWithBaseDir(src, baseDir string, humanAuthorized 
 			epoch:      nextEpoch,
 			parentHash: prevRef.HeadHash,
 		})
+	}
+
+	// 2b. 針對所有 WorldDecl 檢查跨代語意連續性（防伏筆遺忘、屬性吃書與視角穿幫）
+	pendingWorldRefs := make([]pendingRefUpdate, 0, len(res.Ast.Worlds))
+	for _, w := range res.Ast.Worlds {
+		wRefPath := s.worldRefPath(w.Name)
+		rawWRef, err := os.ReadFile(wRefPath)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return CASCommitReceipt{
+					Ok:        false,
+					Module:    res.Ast.Module,
+					ErrorCode: "E_CAS_IO",
+					Message:   fmt.Sprintf("read world ref %s: %v", w.Name, err),
+				}, err
+			}
+			ph := w.ParentHash
+			if ph == "" {
+				ph = "genesis"
+			}
+			pendingWorldRefs = append(pendingWorldRefs, pendingRefUpdate{unit: w.Name, epoch: w.Epoch, parentHash: ph})
+			continue
+		}
+		var prevWRef MemoryRef
+		if err := json.Unmarshal(rawWRef, &prevWRef); err != nil {
+			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_CORRUPT_REF", Message: err.Error()}, err
+		}
+		oldWSrc, err := os.ReadFile(s.sourcePath(prevWRef.HeadHash))
+		if err != nil {
+			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_MISSING_PARENT", Message: err.Error()}, err
+		}
+		effectiveHumanAuth := humanAuthorized
+		if s.hasHumanTrustLocked() {
+			effectiveHumanAuth = capToken != nil && s.verifyHumanCapTokenLocked(capToken) == nil
+		}
+		wRep, err := EvolveWorld(string(oldWSrc), effectiveSrc, w.Name, effectiveHumanAuth)
+		if err != nil {
+			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_WORLD_EVOLUTION_ERROR", Message: err.Error()}, err
+		}
+		if !wRep.Ok {
+			firstCode := "E_WORLD_CONTINUITY_BROKEN"
+			firstMsg := "world continuity violation"
+			if len(wRep.Violations) > 0 {
+				firstCode = wRep.Violations[0].Code
+				firstMsg = wRep.Violations[0].Message
+			}
+			s.appendRejectedEventLocked(CASRejectedEvent{
+				Module:         res.Ast.Module,
+				Unit:           w.Name,
+				Author:         author,
+				ErrorCode:      firstCode,
+				Classification: "WORLD_CONTINUITY_REJECTED",
+				Message:        firstMsg,
+			})
+			return CASCommitReceipt{
+				Ok:        false,
+				Module:    res.Ast.Module,
+				ErrorCode: firstCode,
+				Message:   firstMsg,
+			}, nil
+		}
+		nextEpoch := prevWRef.Epoch + 1
+		if w.Epoch > nextEpoch {
+			nextEpoch = w.Epoch
+		}
+		pendingWorldRefs = append(pendingWorldRefs, pendingRefUpdate{unit: w.Name, epoch: nextEpoch, parentHash: prevWRef.HeadHash})
 	}
 
 	// 3. 編譯正規化 ALIR 與 .albc，並簽發 ProofCertificate
@@ -444,6 +573,22 @@ func (s *CASStore) CommitModuleWithBaseDir(src, baseDir string, humanAuthorized 
 		}
 		if wErr := writeFileAtomic(s.memoryRefPath(upd.unit), refBytes); wErr != nil {
 			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: wErr.Error()}, wErr
+		}
+	}
+	for _, upd := range pendingWorldRefs {
+		_ = os.MkdirAll(filepath.Dir(s.worldRefPath(upd.unit)), 0o755)
+		ref := MemoryRef{
+			Unit:       upd.unit,
+			Module:     res.Ast.Module,
+			Epoch:      upd.epoch,
+			HeadHash:   objectHash,
+			ParentHash: upd.parentHash,
+			UpdatedAt:  nowMicro,
+		}
+		if refBytes, mErr := json.MarshalIndent(ref, "", "  "); mErr == nil {
+			if wErr := writeFileAtomic(s.worldRefPath(upd.unit), refBytes); wErr != nil {
+				return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: wErr.Error()}, wErr
+			}
 		}
 	}
 
@@ -798,6 +943,7 @@ type CASModuleDigest struct {
 	Transforms         []string `json:"transforms,omitempty"`
 	Flows              []string `json:"flows,omitempty"`
 	Protocols          []string `json:"protocols,omitempty"`
+	Worlds             []string `json:"worlds,omitempty"`
 }
 
 // CASStoreStatus 為 `alang cas status` 與 MCP `alang_cas{op:"status"}` 回傳的左腦記憶總覽。
@@ -932,6 +1078,9 @@ func (s *CASStore) Status() (CASStoreStatus, error) {
 				}
 				for _, pr := range comp.Ast.Protocols {
 					mod.Protocols = append(mod.Protocols, pr.Name)
+				}
+				for _, w := range comp.Ast.Worlds {
+					mod.Worlds = append(mod.Worlds, fmt.Sprintf("%s@e%d", w.Name, w.Epoch))
 				}
 			}
 		}

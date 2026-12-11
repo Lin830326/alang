@@ -3,6 +3,7 @@ package alang
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -164,6 +165,7 @@ type AlirProgram struct {
 	Units     []AlirUnit
 	Flows     []FlowDecl
 	Protocols []ProtocolDecl
+	Worlds    []WorldDecl
 	Digest    [32]byte
 }
 
@@ -510,6 +512,7 @@ func CompileToALIR(ast ProgramAst) (*AlirProgram, error) {
 		Types:     ast.Types,
 		Flows:     ast.Flows,
 		Protocols: ast.Protocols,
+		Worlds:    ast.Worlds,
 	}
 
 	for _, r := range ast.Rules {
@@ -823,6 +826,11 @@ func FormatALIR(p *AlirProgram) string {
 		formatProtoNodesALIR(&sb, pr.Nodes, "  ")
 		sb.WriteString("ENDPROTO\n")
 	}
+	for _, w := range p.Worlds {
+		if raw, err := json.Marshal(w); err == nil {
+			fmt.Fprintf(&sb, "WORLD_JSON %s\n", jsonQ(string(raw)))
+		}
+	}
 	return sb.String()
 }
 
@@ -1053,6 +1061,7 @@ func AlirToAst(p *AlirProgram) ProgramAst {
 			ast.Memories = append(ast.Memories, m)
 		}
 	}
+	ast.Worlds = p.Worlds
 	return ast
 }
 
@@ -1113,6 +1122,13 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			prog.Skill = &SkillDecl{Name: unquoteALIR(f[1]), When: unquoteALIR(f[2]), Span: sp}
 		case kw == "TYPE" && len(f) >= 3:
 			prog.Types = append(prog.Types, TypeDecl{Name: f[1], Ref: parseTypeRefFlat(f[2], sp), Span: sp})
+		case kw == "WORLD_JSON" && len(f) >= 2:
+			var w WorldDecl
+			if err := json.Unmarshal([]byte(unquoteALIR(f[1])), &w); err != nil {
+				diags = append(diags, makeDiag("E_SYNTAX", "alir", sp, "無效的 WORLD_JSON："+err.Error(), "", "error", nil))
+			} else {
+				prog.Worlds = append(prog.Worlds, w)
+			}
 		case kw == "UNIT" && len(f) >= 3:
 			curUnit = newUnitBuilder(f[1], f[2])
 			if f[1] == "memory" {
@@ -1629,6 +1645,9 @@ func ProjectToAlang(p *AlirProgram) string {
 		}
 		formatProtoNodesSExpr(&sb, pr.Nodes, "  ")
 		sb.WriteString(")\n\n")
+	}
+	for _, w := range ast.Worlds {
+		FormatWorldSExpr(&sb, w)
 	}
 	return strings.TrimSpace(sb.String()) + "\n"
 }

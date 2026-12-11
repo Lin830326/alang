@@ -1522,7 +1522,10 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		if errors.Is(err, ErrZ3Unavailable) {
 			return "unavailable", nil
 		}
-		return "ok", nil
+		*diags = append(*diags, makeDiag("E_Z3_TIMEOUT", u.unit, u.span,
+			"Z3 求解逾時或異常中止："+err.Error(),
+			"請將過大的單元拆分為多個小單元，或簡化約束條件", "error", nil))
+		return "timeout", nil
 	}
 
 	sec := splitSections(stdout)

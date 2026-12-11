@@ -1,7 +1,7 @@
 {
   "meta": {
     "evaluated_at": "2026-12-09T04:49:51Z",
-    "project": "ttc-hualien-agent (Runtime Speed Showdown)",
+    "project": "booking-agent-trial (Runtime Speed Showdown)",
     "llm_model_tier": "flash (identical across all LLM arms)",
     "zero_mock_timings": true
   },

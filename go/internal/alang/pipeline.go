@@ -42,6 +42,7 @@ type CompileSummary struct {
 	Memories   int    `json:"memories,omitempty"`
 	Flows      int    `json:"flows"`
 	Protocols  int    `json:"protocols,omitempty"`
+	Worlds     int    `json:"worlds,omitempty"`
 	Errors     int    `json:"errors"`
 	Warnings   int    `json:"warnings"`
 	Z3         string `json:"z3"`
@@ -196,6 +197,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 			Memories:   len(ast.Memories),
 			Flows:      len(ast.Flows),
 			Protocols:  len(ast.Protocols),
+			Worlds:     len(ast.Worlds),
 			Errors:     errCnt,
 			Warnings:   warnCnt,
 			Z3:         z3,

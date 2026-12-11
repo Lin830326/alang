@@ -2,8 +2,8 @@
  * A-Lang Ω (v2.2.0) 三部曲全景總覽 SVG 渲染器
  * 同步讀取三次獨立實測之真實遙測 JSON：
  *   1. docs/benchmarks/telemetry.json（實驗室六大情境極限與 21 項對抗壓測）
- *   2. docs/benchmarks/real_project_trial/trial_telemetry.json（ttc-hualien-agent 開發期雙盲縮時對決）
- *   3. docs/benchmarks/real_project_trial/runtime_speed_telemetry.json（ttc-hualien-agent 營運期雙賽道實機 LLM 計時賽）
+ *   2. docs/benchmarks/real_project_trial/trial_telemetry.json（booking-agent-trial 開發期雙盲縮時對決）
+ *   3. docs/benchmarks/real_project_trial/runtime_speed_telemetry.json（booking-agent-trial 營運期雙賽道實機 LLM 計時賽）
  * 輸出：docs/benchmarks/charts/00_trilogy_executive_overview.svg
  */
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -121,7 +121,7 @@ const svg = `<?xml version="1.0" encoding="UTF-8"?>
   <rect x="416" y="106" width="368" height="398" rx="10" fill="${P.card}" stroke="${P.amber}" stroke-width="1.5"/>
   <rect x="416" y="106" width="368" height="46" rx="10" fill="${P.amberBg}"/>
   <text x="436" y="135" class="s" font-size="15" font-weight="700" fill="${P.amber}">第二部曲：真實專案開發期（Build-Time）</text>
-  <text x="436" y="172" class="s" font-size="11.5" fill="${P.muted}">驗證標的：ttc-hualien-agent 雙盲縮時 14 天對決</text>
+  <text x="436" y="172" class="s" font-size="11.5" fill="${P.muted}">驗證標的：booking-agent-trial 雙盲縮時 14 天對決</text>
 
   <rect x="434" y="186" width="332" height="66" rx="8" fill="#F8FAFC" stroke="${P.grid}"/>
   <text x="448" y="209" class="s" font-size="11.5" font-weight="700" fill="${P.ink}">當下黑箱評測（J1–J5：137 項 + pytest）</text>

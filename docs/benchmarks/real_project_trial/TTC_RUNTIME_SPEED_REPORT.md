@@ -1,31 +1,31 @@
-# `ttc-hualien-agent` 營運期（Runtime）雙賽道速度實測報告：AI 跨 Agent 溝通 ＋ AI 讀取記憶
+# `booking-agent-trial` 營運期（Runtime）雙賽道速度實測報告：AI 跨 Agent 溝通 ＋ AI 讀取記憶
 
 > **實測日期**：2026-12-09（`2026-12-09T04:49:51Z`）  
 > **實測鐵律**：**100% 真實 LLM 呼叫與原生程式計時（零模擬常數）**，所有 LLM 對照組與混合組統一採用相同模型層級（`flash`）。  
-> **實驗環境**：已建立完成之 `ttc-hualien-agent` 雙生沙盒（`proj_A_baseline` vs. `proj_B_alang`），同步注入半年期維運歷史文件（`DEV_NOTES.md` + `docs/OPERATIONS_LOG_6M.md` 共 **`155,973 B`**），並於 `proj_B_alang/specs/hualien_a2a_rental.alang` 啟用花蓮跨運具三方零信任協定。  
+> **實驗環境**：已建立完成之 `booking-agent-trial` 雙生沙盒（`proj_A_baseline` vs. `proj_B_alang`），同步注入半年期維運歷史文件（`DEV_NOTES.md` + `docs/OPERATIONS_LOG_6M.md` 共 **`155,973 B`**），並於 `proj_B_alang/specs/transit-booking_a2a_rental.alang` 啟用跨運具票務三方零信任協定。  
 > **可重現腳本與原始遙測**：[prepare_runtime_speed_trial.py](./prepare_runtime_speed_trial.py) · [run_native_runtime_bench.py](./run_native_runtime_bench.py) · [render_runtime_speed_charts.mjs](./render_runtime_speed_charts.mjs) · [runtime_speed_telemetry.json](./runtime_speed_telemetry.json)
 
 ---
 
 ## 一、核心實測總覽：把「開模期」跟「量產營運期」拆開後，速度到底快多少？
 
-上一輪對決只停在「寫新程式碼＋開規格模（Build-Time）」，Clone B 因為多花了 `271.14 秒` 寫規格與 Z3 驗證，表面上看起來比手寫 Python 慢；**但當我們真的讓系統上線進入營運期（Runtime），在 `ttc-hualien-agent` 上實測「AI 與 AI 溝通」與「AI 讀取記憶」兩條主賽道，速度差距立刻全面翻盤**：
+上一輪對決只停在「寫新程式碼＋開規格模（Build-Time）」，Clone B 因為多花了 `271.14 秒` 寫規格與 Z3 驗證，表面上看起來比手寫 Python 慢；**但當我們真的讓系統上線進入營運期（Runtime），在 `booking-agent-trial` 上實測「AI 與 AI 溝通」與「AI 讀取記憶」兩條主賽道，速度差距立刻全面翻盤**：
 
 | 實測賽道 | 無 A-Lang（真實 LLM 對照組） | 有 A-Lang Hybrid（LLM ＋ 工具） | 有 A-Lang System-1（0 LLM Token） | 實測加速倍率 |
 | :--- | :---: | :---: | :---: | :---: |
-| **賽道二：跨 Agent 溝通速度**<br>*(3 筆花蓮連假包車聯票議價 `D1`–`D3`)* | 平均 **`35.233 s / 筆`**<br>（3 筆共 `105.70 s` · 6 回合 · `16,855 B` · `~4,682 tok`） | 平均 **`7.857 s / 筆`**<br>（3 筆共 `23.572 s` · 1 輪 `a2a solve`） | 平均 **`0.5422 s / 筆`**<br>（3 筆共 `1.627 s` · 5 步 `AL2A` · `3,384 B` · `0 tok`） | Hybrid 快 **`4.48×`**<br>System-1 快 **`65.0×`** |
+| **賽道二：跨 Agent 溝通速度**<br>*(3 筆跨運具連假包車聯票議價 `D1`–`D3`)* | 平均 **`35.233 s / 筆`**<br>（3 筆共 `105.70 s` · 6 回合 · `16,855 B` · `~4,682 tok`） | 平均 **`7.857 s / 筆`**<br>（3 筆共 `23.572 s` · 1 輪 `a2a solve`） | 平均 **`0.5422 s / 筆`**<br>（3 筆共 `1.627 s` · 5 步 `AL2A` · `3,384 B` · `0 tok`） | Hybrid 快 **`4.48×`**<br>System-1 快 **`65.0×`** |
 | **賽道一：AI 讀取記憶與審單**<br>*(156 KB 半年文件環境 · 5 筆邊界單 `T1`–`T5`)* | **`36.204 s`**（`7.241 s / 單`）<br>面對 `155,973 B`（`~43,326 tok`）Markdown | **`15.406 s`**（`3.081 s / 單`）<br>僅讀 `6,096 B`（`~1,693 tok`）CAS 摘要 | CLI：**`0.1286 s`**（喚醒 P50 `13.195 ms`）<br>記憶體內：**`0.1396 ms`**（50 單 `0.50 ms`） | Hybrid 快 **`2.35×`**<br>CLI 快 **`281.5×`**<br>記憶體內快 **`259,341×`** |
 | **全生命週期速度回本點**<br>*(攤平前期開模成本 `+271.14 s`)* | — | — | 跨 Agent 溝通：**第 `8` 筆交易（`7.8` 筆）回本**<br>冷啟動審單：**第 `38` 筆審單（`37.6` 筆）回本** | 第 30 筆交易淨省 **`770 秒`** ＋ **`140,460 Tokens`** |
 
 ---
 
-## 二、賽道二實測：AI 與 AI 跨 Agent 溝通速度（3 筆花蓮跨運具連假議價）
+## 二、賽道二實測：AI 與 AI 跨 Agent 溝通速度（3 筆跨運具票務連假議價）
 
-![營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（花蓮跨運具 3 筆聯票議價）](./charts/05_runtime_a2a_speed_showdown.svg)
+![營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（跨運具票務 3 筆聯票議價）](./charts/05_runtime_a2a_speed_showdown.svg)
 
-我們讓「旅客行程 Agent」與「花蓮租車行 Agent」針對 3 筆真實花蓮連假聯票需求進行完全隔離的現場議價（車行握有私密成本 `secret_cost_twd` 不可外洩，旅客追求最低單價與最高促銷折讓）：
+我們讓「旅客行程 Agent」與「跨運具租車行 Agent」針對 3 筆真實跨運具連假聯票需求進行完全隔離的現場議價（車行握有私密成本 `secret_cost_twd` 不可外洩，旅客追求最低單價與最高促銷折讓）：
 
-| 交易編號與花蓮連假情境 | 雙 LLM 自然語言對話（6 回合實測） | Hybrid（LLM + `a2a solve`） | 純 A-Lang `alang bus`（5 步簽章實測） | 帕雷托最優解 |
+| 交易編號與跨運具連假情境 | 雙 LLM 自然語言對話（6 回合實測） | Hybrid（LLM + `a2a solve`） | 純 A-Lang `alang bus`（5 步簽章實測） | 帕雷托最優解 |
 | :--- | :---: | :---: | :---: | :---: |
 | **D1 跨年太魯閣 4 人電動休旅＋自強號** | `39.028 s`（`16,263 B` / `~4,518 tok`） | `8.781 s` | **`0.5404 s`**（`3,384 B` / `0 tok`） | `(pax=4, 2800 TWD, 1800 bps)` ✅ |
 | **D2 春節七星潭 8 人電輔單車隊＋火車** | `35.034 s`（`17,652 B` / `~4,903 tok`） | `7.026 s` | **`0.5386 s`**（`3,384 B` / `0 tok`） | `(pax=8, 1650 TWD, 2000 bps)` ✅ |
@@ -55,11 +55,11 @@
 這張圖直接把上一輪「開發期（Build-Time）」與本輪「營運期（Run-Time）」的真實數據接起來，給出最透明的工程 ROI 答案：
 
 - **前期開模差額（上一輪實測）**：Clone B 比 Clone A 多花 **`+271.14 秒`**（`824.97 s - 553.83 s`）。
-- **跨 Agent 溝通回本點（$N^*_{\text{A2A}}$）**：每跑 1 筆花蓮跨運具議價交易淨省 **`34.691 秒`** → 跑完 **第 `8` 筆交易（精確 `7.8` 筆）** 即正式黃金交叉回本；跑到第 30 筆時，Clone B 總累積耗時（`841 s`）比 Clone A（`1,611 s`）直接**倒省 `770 秒` 並省下 `140,460` 顆 LLM Token**！
+- **跨 Agent 溝通回本點（$N^*_{\text{A2A}}$）**：每跑 1 筆跨運具票務議價交易淨省 **`34.691 秒`** → 跑完 **第 `8` 筆交易（精確 `7.8` 筆）** 即正式黃金交叉回本；跑到第 30 筆時，Clone B 總累積耗時（`841 s`）比 Clone A（`1,611 s`）直接**倒省 `770 秒` 並省下 `140,460` 顆 LLM Token**！
 - **記憶審單回本點（$N^*_{\text{Mem}}$）**：每審 1 筆冷啟動邊界單淨省 **`7.215 秒`** → 跑完 **第 `38` 筆審單（精確 `37.6` 筆）** 即全額回本！
 
 ---
 
 ## 附錄：原始專案零污染確認
-- `C:\Users\USER\Documents\GitHub\ttc-hualien-agent` 全程唯讀未異動（`untouched: true`）。
-- `c:\Users\USER\Documents\GitHub\alang\.alang-cas` 維持 `tree_size: 3, integrity_ok: true`；`npm test` 28/28 全數通過。
+- `<local-workspace>/booking-agent-trial` 全程唯讀未異動（`untouched: true`）。
+- `<repo-root>/.alang-cas` 維持 `tree_size: 3, integrity_ok: true`；`npm test` 28/28 全數通過。

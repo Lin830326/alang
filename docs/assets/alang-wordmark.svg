@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 268 56" width="268" height="56" role="img" aria-labelledby="title">
+  <title id="title">A-Lang Ω</title>
+  <style>
+    :root { --ink: #16181d; --mark: #0b7285; }
+    @media (prefers-color-scheme: dark) {
+      :root { --ink: #f2f4f7; --mark: #2dd4bf; }
+    }
+  </style>
+  <!-- 官方 A-Lang Ω 負空間結晶切面標誌（取自 docs/assets/alang-logo.svg） -->
+  <g transform="translate(2, 3) scale(0.31)">
+    <polygon points="98,14 26,64 46,138 72,138 72,158 22,158 14,138 14,60 98,4" fill="#0B7285"/>
+    <polygon points="98,14 170,64 150,138 124,138 124,158 174,158 182,138 182,60 98,4" fill="#14B8A6"/>
+    <polygon points="98,14 26,64 62,84 98,52" fill="#5EEAD4"/>
+    <polygon points="98,14 98,52 134,84 170,64" fill="#2DD4BF"/>
+    <polygon points="26,64 62,84 58,138 46,138" fill="#0F766E"/>
+    <polygon points="170,64 150,138 138,138 134,84" fill="#0D9488"/>
+    <polygon points="22,158 78,158 78,134 58,134 46,138" fill="#0B7285"/>
+    <polygon points="174,158 118,158 118,134 138,134 150,138" fill="#14B8A6"/>
+  </g>
+  <!-- 乾淨字標 -->
+  <text x="72" y="39" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="31" font-weight="700" letter-spacing="-0.6" fill="var(--ink)">A-Lang <tspan fill="var(--mark)" font-weight="600">Ω</tspan></text>
+</svg>

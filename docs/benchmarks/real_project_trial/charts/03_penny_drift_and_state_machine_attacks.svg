@@ -111,7 +111,7 @@
 
     <!-- 右上卡：100 組銀行家捨入對帳 -->
     <rect x="696" y="102" width="476" height="248" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
-    <text x="718" y="130" class="s" font-size="15" font-weight="700" fill="#0F172A">B. 100 組花蓮聯票 .xx5 銀行家捨入對帳（J2）</text>
+    <text x="718" y="130" class="s" font-size="15" font-weight="700" fill="#0F172A">B. 100 組跨運具聯票 .xx5 銀行家捨入對帳（J2）</text>
     <line x1="718" y1="142" x2="1152" y2="142" stroke="#E2E8F0"/>
 
     <text x="718" y="172" class="s" font-size="12.5" font-weight="700" fill="#2563EB">Clone A（手寫 Python Decimal ROUND_HALF_EVEN）</text>
@@ -142,6 +142,6 @@
     <text x="734" y="588" class="m" font-size="11" font-weight="700" fill="#059669">• Clone B：alang check --z3 --strict 即刻攔截 (E_GATE_BYPASS)</text>
     <text x="734" y="608" class="s" font-size="10.5" fill="#475569">↳ 證明：A-Lang 護的不是「今天寫對」，而是「明天不會被改壞」</text>
   
-  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: ttc-hualien-agent (Orig Repo Untouched)</text>
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: booking-agent-trial (Orig Repo Untouched)</text>
   <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/trial_telemetry.json</text>
 </svg>

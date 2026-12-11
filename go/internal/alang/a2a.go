@@ -163,14 +163,16 @@ type ResidualPacket struct {
 	ResidualAlang    string         `json:"residual_alang"`
 	ResidualAlir     string         `json:"residual_alir"`
 	WorldHash        string         `json:"world_hash"`
+	PrivacyNotice    string         `json:"privacy_notice,omitempty"`
 }
 
 // ResidualSolveResult 為 SolveResidualA2A 對等體約束交集與確定性最佳化求解結果。
 type ResidualSolveResult struct {
-	Ok        bool           `json:"ok"`
-	Status    string         `json:"status"`
-	Witness   map[string]any `json:"witness,omitempty"`
-	UnsatCore []string       `json:"unsat_core,omitempty"`
+	Ok                bool           `json:"ok"`
+	Status            string         `json:"status"`
+	Witness           map[string]any `json:"witness,omitempty"`
+	UnsatCore         []string       `json:"unsat_core,omitempty"`
+	UnboundPeerInputs []string       `json:"unbound_peer_inputs,omitempty"`
 }
 
 type peEnv struct {
@@ -912,6 +914,11 @@ func PartialEvalResidualWithOptions(src, unitName string, known map[string]any, 
 	}
 	worldHash := a2aCanonicalWorldHash(resAlir, outKnown)
 
+	privacyNotice := ""
+	if !unsatNow && len(known) > 0 && len(residualClauses) > 0 {
+		privacyNotice = "symbolic residual exposes derived threshold inequalities; keep seller rules private and verify proposals via alang run if zero threshold disclosure is required"
+	}
+
 	return ResidualPacket{
 		Unit:             unit.name,
 		Known:            outKnown,
@@ -921,6 +928,7 @@ func PartialEvalResidualWithOptions(src, unitName string, known map[string]any, 
 		ResidualAlang:    resAlang,
 		ResidualAlir:     resAlir,
 		WorldHash:        worldHash,
+		PrivacyNotice:    privacyNotice,
 	}, nil
 }
 
@@ -974,11 +982,14 @@ func a2aAssertKnownBindings(known map[string]any, resolved []ResolvedField) ([]s
 	return asserts, conflicts
 }
 
-// SolveResidualA2A 將對等 Agent 的記憶／規則與收到的 ResidualPacket 約束在 Z3 中做邏輯交集求解：
-// - 若無解，回傳 Ok: false、Status: "unsat" 與最小 UnsatCore
-// - 若 objective 指定有界整數／小數變數的 "maximize" 或 "minimize"，透過確定性二分搜尋 Z3 check-sat
-//   以 0 LLM Token 求出精確最優解 Witness。
+// SolveResidualA2A 將對等 Agent 的記憶／規則與收到的 ResidualPacket 約束在 Z3 中做邏輯交集求解。
 func SolveResidualA2A(peerSrc, peerUnit string, residual ResidualPacket, objective map[string]string) (ResidualSolveResult, error) {
+	return SolveResidualA2AWithKnown(peerSrc, peerUnit, nil, residual, objective, nil)
+}
+
+// SolveResidualA2AWithKnown 支援直接代入本方私密輸入（peerKnown）與指定多目標最佳化順序（priority），
+// 並偵測未綁定的非協商自由變數回報於 UnboundPeerInputs。
+func SolveResidualA2AWithKnown(peerSrc, peerUnit string, peerKnown map[string]any, residual ResidualPacket, objective map[string]string, priority []string) (ResidualSolveResult, error) {
 	if residual.UnsatImmediately {
 		var core []string
 		if residual.ViolatedCode != "" {
@@ -1036,12 +1047,43 @@ func SolveResidualA2A(peerSrc, peerUnit string, residual ResidualPacket, objecti
 		combinedResolved = pUnit.resolved
 	}
 
-	knownAsserts, knownConflicts := a2aAssertKnownBindings(residual.Known, combinedResolved)
+	// 合併 residual.Known 與 peerKnown（peerKnown 優先）
+	mergedKnown := make(map[string]any, len(residual.Known)+len(peerKnown))
+	for k, v := range residual.Known {
+		mergedKnown[k] = v
+	}
+	for k, v := range peerKnown {
+		mergedKnown[k] = v
+	}
+
+	// 偵測本方規則中有哪些非協商輸入既未出現在 residual 也未透過 --known 綁定
+	resInputSet := map[string]bool{}
+	if hasResUnit {
+		for _, rf := range rUnit.resolved {
+			resInputSet[rf.Name] = true
+		}
+	}
+	for _, uf := range residual.UnknownFields {
+		resInputSet[uf] = true
+	}
+	var unboundPeer []string
+	for _, pf := range pUnit.resolved {
+		if resInputSet[pf.Name] {
+			continue
+		}
+		if _, has := mergedKnown[pf.Name]; !has {
+			unboundPeer = append(unboundPeer, pf.Name)
+		}
+	}
+	slices.Sort(unboundPeer)
+
+	knownAsserts, knownConflicts := a2aAssertKnownBindings(mergedKnown, combinedResolved)
 	if len(knownConflicts) > 0 {
 		return ResidualSolveResult{
-			Ok:        false,
-			Status:    "unsat",
-			UnsatCore: knownConflicts,
+			Ok:                false,
+			Status:            "unsat",
+			UnsatCore:         knownConflicts,
+			UnboundPeerInputs: unboundPeer,
 		}, nil
 	}
 
@@ -1129,9 +1171,10 @@ func SolveResidualA2A(peerSrc, peerUnit string, residual ResidualPacket, objecti
 	}
 	if len(objective) == 0 {
 		return ResidualSolveResult{
-			Ok:      true,
-			Status:  "sat",
-			Witness: witness,
+			Ok:                true,
+			Status:            "sat",
+			Witness:           witness,
+			UnboundPeerInputs: unboundPeer,
 		}, nil
 	}
 
@@ -1143,17 +1186,50 @@ func SolveResidualA2A(peerSrc, peerUnit string, residual ResidualPacket, objecti
 	optBase = append(optBase, knownAsserts...)
 	optBase = append(optBase, hardClauseLines...)
 
-	objKeys := make([]string, 0, len(objective))
-	for k := range objective {
-		objKeys = append(objKeys, k)
+	// 零摩擦正規化：相容 {"price":"minimize"} 與 {"minimize":"price"} 兩種常見寫法
+	isDirWord := func(s string) bool {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "maximize", "max", "minimize", "min":
+			return true
+		}
+		return false
 	}
-	slices.Sort(objKeys)
+	normObj := make(map[string]string, len(objective))
+	for k, v := range objective {
+		if isDirWord(k) && !isDirWord(v) {
+			normObj[strings.TrimSpace(v)] = strings.ToLower(strings.TrimSpace(k))
+		} else {
+			normObj[strings.TrimSpace(k)] = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+
+	// 依 --priority 指定順序優先最佳化，其餘依變數名稱字典序排序
+	seenObj := map[string]bool{}
+	objKeys := make([]string, 0, len(normObj))
+	for _, pk := range priority {
+		pk = strings.TrimSpace(pk)
+		if pk == "" || seenObj[pk] {
+			continue
+		}
+		if _, exists := normObj[pk]; exists {
+			objKeys = append(objKeys, pk)
+			seenObj[pk] = true
+		}
+	}
+	var restKeys []string
+	for k := range normObj {
+		if !seenObj[k] {
+			restKeys = append(restKeys, k)
+		}
+	}
+	slices.Sort(restKeys)
+	objKeys = append(objKeys, restKeys...)
 
 	optimizedAny := false
 	for _, rawKey := range objKeys {
-		dir := strings.ToLower(strings.TrimSpace(objective[rawKey]))
-		if dir != "maximize" && dir != "max" && dir != "minimize" && dir != "min" {
-			return ResidualSolveResult{}, fmt.Errorf("unsupported objective direction %q for %s (expected maximize or minimize)", objective[rawKey], rawKey)
+		dir := normObj[rawKey]
+		if !isDirWord(dir) {
+			return ResidualSolveResult{}, fmt.Errorf(`invalid objective for variable %q: direction %q must be "maximize" or "minimize" (format: {"%s":"minimize"})`, rawKey, dir, rawKey)
 		}
 		maximize := dir == "maximize" || dir == "max"
 
@@ -1254,9 +1330,10 @@ func SolveResidualA2A(peerSrc, peerUnit string, residual ResidualPacket, objecti
 		status = "optimal"
 	}
 	return ResidualSolveResult{
-		Ok:      true,
-		Status:  status,
-		Witness: witness,
+		Ok:                true,
+		Status:            status,
+		Witness:           witness,
+		UnboundPeerInputs: unboundPeer,
 	}, nil
 }
 

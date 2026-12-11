@@ -129,6 +129,6 @@
     <text x="816" y="588" class="s" font-size="11" fill="#475569">Clone A 讀 /compact (1774字)+186行 MD；</text>
     <text x="816" y="605" class="s" font-size="11" fill="#475569">Clone B 直喚 .alang-cas e2 鎖定雜湊。</text>
   
-  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: ttc-hualien-agent (Orig Repo Untouched)</text>
+  <text x="32" y="658" class="m" font-size="11" fill="#64748B">Real-Project Dual-Clone Trial · Target: booking-agent-trial (Orig Repo Untouched)</text>
   <text x="1168" y="658" text-anchor="end" class="m" font-size="11" fill="#64748B">Source: docs/benchmarks/real_project_trial/trial_telemetry.json</text>
 </svg>

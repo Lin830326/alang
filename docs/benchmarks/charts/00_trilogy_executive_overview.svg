@@ -50,7 +50,7 @@
   <rect x="416" y="106" width="368" height="398" rx="10" fill="#FFFFFF" stroke="#D97706" stroke-width="1.5"/>
   <rect x="416" y="106" width="368" height="46" rx="10" fill="#FFFBEB"/>
   <text x="436" y="135" class="s" font-size="15" font-weight="700" fill="#D97706">第二部曲：真實專案開發期（Build-Time）</text>
-  <text x="436" y="172" class="s" font-size="11.5" fill="#475569">驗證標的：ttc-hualien-agent 雙盲縮時 14 天對決</text>
+  <text x="436" y="172" class="s" font-size="11.5" fill="#475569">驗證標的：booking-agent-trial 雙盲縮時 14 天對決</text>
 
   <rect x="434" y="186" width="332" height="66" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
   <text x="448" y="209" class="s" font-size="11.5" font-weight="700" fill="#0F172A">當下黑箱評測（J1–J5：137 項 + pytest）</text>

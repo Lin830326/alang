@@ -31,6 +31,11 @@ const DELEGATE_SUBCMDS = new Set([
   'serve',
   'lsp',
   'mcp',
+  'guide',
+  'example',
+  'examples',
+  'lens',
+  'help',
 ]);
 
 const DELEGATE_TARGETS = new Set(['wasm', 'skill', 'alir', 'albc', 'go']);
@@ -52,6 +57,7 @@ const V1_V2_MARKERS = [
   'promote_quorum',
   'promote_verified',
   '(ensures ',
+  '(world ',
 ];
 
 function usage(): never {
@@ -157,7 +163,7 @@ function pathNeedsGoEngine(targetPath: string): boolean {
         const full = join(dir, entry.name);
         if (entry.isDirectory()) {
           stack.push(full);
-        } else if (entry.isFile() && /\.(alang|al|alir|albc)$/i.test(entry.name)) {
+        } else if (entry.isFile() && /\.(alang|alir|albc)$/i.test(entry.name)) {
           if (fileNeedsGoEngine(full)) return true;
         }
       }
@@ -176,7 +182,7 @@ function collectAlFiles(targetPath: string): { isDir: boolean; files: string[] }
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && /\.(alang|al)$/.test(entry.name)) files.push(full);
+      else if (entry.isFile() && /\.alang$/i.test(entry.name)) files.push(full);
     }
   };
   walk(targetPath);
@@ -197,8 +203,8 @@ if (cmd === 'version' || cmd === '--version' || cmd === '-v') {
 }
 if (!cmd) usage();
 
-// 1. 若為 v2 子命令，直接委派純 Go 引擎（完整 passthrough stdin/stdout/stderr 與 exit code）
-if (DELEGATE_SUBCMDS.has(cmd)) {
+// 1. 若為 v2 子命令或請求 --help/-h，直接委派純 Go 引擎（完整 passthrough stdin/stdout/stderr 與 exit code）
+if (DELEGATE_SUBCMDS.has(cmd) || args.includes('--help') || args.includes('-h')) {
   delegateToGoBinary(args);
 }
 

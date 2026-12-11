@@ -75,6 +75,7 @@
       <div class="sidebar-group">
         <p class="sidebar-group-title" data-en="Get started">快速入門</p>
         <a class="sidebar-link" href="index.html" aria-current="page" data-en="Overview">總覽與核心定位</a>
+        <a class="sidebar-link" href="#memory-and-ci" data-en="Long-term memory and CI">長期記憶與 CI 防線</a>
         <a class="sidebar-link" href="quickstart.html" data-en="10-minute quickstart">10 分鐘實作 Quickstart</a>
         <a class="sidebar-link" href="quickstart.html#setup" data-en="Install and MCP setup">一鍵安裝與 MCP 接線</a>
       </div>
@@ -383,6 +384,40 @@ alang_cas {
               <span class="brain-carrier">.alang-cas / .albc / .wasm</span>
               <p class="brain-desc" data-en="Crystallized invariants and fixed-point pricing executed as fast zero-LLM reflexes.">練熟硬化的數值紅線與計價反射，毫秒級零幻覺直出。</p>
             </div>
+          </div>
+        </section>
+
+        <section class="home-section">
+          <h2 id="memory-and-ci" data-en="Why it matters for long-term memory and CI">對長期記憶與 CI 自動防線的實際幫助</h2>
+          <p data-en="Markdown notes explain intent, and unit tests probe sample inputs — A-Lang Ω closes the remaining gap where AI agents forget numeric bounds after /compact or silently loosen guardrails in a pull request.">Markdown 適合記敘事脈絡、單元測試適合驗範例點；A-Lang Ω 補上最容易出事的那一塊——防止 AI 跨季失憶、壓縮後稀釋紅線，以及在 PR 裡為了讓測試變綠而偷放寬規則或跳過簽核。</p>
+
+          <div class="inspector-grid" style="margin: 20px 0 20px;">
+            <div class="brain-card brain-card--core">
+              <span class="brain-step" data-en="LONG-TERM MEMORY · 25.6x SMALLER">長期記憶 · 閱讀量縮減 25.6×</span>
+              <h3 class="brain-name" data-en="Survive /compact and multi-quarter context bloat">抗壓縮、防跨季遺忘與記憶退化</h3>
+              <p class="brain-desc" data-en="Instead of re-reading 156 KB of sprawling docs every session, one alang cas status call wakes up every Merkle-verified invariant in 13 ms (6.1 KB).">不必每次開新對話重讀 156 KB 歷史文件；一行 alang cas status 即可在 13 ms 內喚醒全部 Merkle 驗真紅線（僅 6.1 KB）。</p>
+              <p class="brain-desc" data-en="Z3 monotonic evolution blocks silent loosening of historical rules unless explicit --human-authorized sign-off is provided, while compiled reflexes run in 0.14 ms with zero tokens.">跨季改規則時由 Z3 檢驗單調演化，未經人類授權禁止偷放寬舊紅線；硬化後的規則以 0.14 ms、0 Token 反射執行。</p>
+            </div>
+
+            <div class="brain-card brain-card--core">
+              <span class="brain-step" data-en="CI GUARDRAIL · 100% DRIFT BLOCK">CI 防線 · 100% 攔截偷改與跳關</span>
+              <h3 class="brain-name" data-en="Sub-second mathematical gate on every pull request">把全值域數學證明與單一真相鎖進 PR</h3>
+              <p class="brain-desc" data-en="While unit tests only check chosen examples, alang check --z3 --strict proves absence of contradictions, fixed-point overflows, and human-gate bypasses across the entire input domain.">單元測試只能測少數範例點，alang check --z3 --strict 則在 1 秒內證明整個輸入空間無矛盾、無溢位且無法繞過人類簽核（E_GATE_BYPASS）。</p>
+              <p class="brain-desc" data-en="Rebuilding in CI and checking git diff --exit-code blocks any AI or developer from hand-editing generated code behind the spec's back.">在 CI 重新編譯並跑 git diff --exit-code，只要有人或 AI 繞過規格偷改產出碼，合併前立刻紅燈擋下。</p>
+            </div>
+          </div>
+
+          <div class="code-block" style="margin-bottom: 28px;">
+            <div class="code-header">
+              <span class="code-filename">.github/workflows/alang-guard.yml</span>
+              <button class="copy-btn" type="button">Copy</button>
+            </div>
+<pre><code>- <span class="tok-kw">name</span>: Formal proof, memory audit &amp; single-source-of-truth check
+  <span class="tok-kw">run</span>: |
+    alang cas status --store .alang-cas
+    alang check specs --z3 --strict
+    alang build specs --out-dir src/specs_generated --target ts --z3 --strict
+    git diff --exit-code src/specs_generated</code></pre>
           </div>
 
           <div class="doc-pager">

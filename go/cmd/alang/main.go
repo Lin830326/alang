@@ -27,27 +27,23 @@ import (
 
 const version = "2.2.1"
 
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		if a == "--help" || a == "-h" {
+			return true
+		}
+	}
+	return false
+}
+
 func usage() {
-	fmt.Fprintln(os.Stderr, `用法：
-  alang check    <file_or_dir> [--z3] [--strict]
-  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>] [--emit-http-stub <file> | --emit-http-stub-dir <dir>] [--emit-mcp-stub <file> | --emit-mcp-stub-dir <dir>] [--go-pkg <pkg>]
-  alang explain  <file> [--z3] [--strict] [--out <file.md>]
-  alang smt      <file>
-  alang mermaid  <file>
-  alang ir       <file> [--to alir|alang|albc] [--out <file>] [--stats]
-  alang run      <file> --unit <name> [--input <json>] [--action <act>] [--ctx <json>] [--rule-inputs <json>] [--token <cap_json>]
-  alang memory   <evolve|merge|query|synthesize> ...
-  alang a2a      <partial-eval|solve|keygen|sign-token> ...
-  alang bus      <open|join|send|inbox|transcript> [--server <url> | --store <dir>] ...
-  alang grammar  [--format gbnf|lark|json_schema] [--spec <file>] [--out <file>]
-  alang complete --prefix <alir_text_or_@file>
-  alang cert     <issue|verify> <spec_file> [--out <cert.json>] [--cert <cert.json>] [--priv <hex>]
-  alang cas      <commit|audit|status|verify-proof> [--store <dir>] [--file <spec>] [--human-authorized] [--author <name>] [--index <n>] [--proof <json>]
-  alang serve    [--addr <127.0.0.1:8080>] [--store <dir>]
-  alang lsp
-  alang mcp
-  alang version`)
+	fmt.Fprintln(os.Stderr, alang.AlangSubcommandHelp(""))
 	os.Exit(2)
+}
+
+func printHelpAndExit(sub string) {
+	fmt.Println(alang.AlangSubcommandHelp(sub))
+	os.Exit(0)
 }
 
 func hasFlag(args []string, flag string) bool {
@@ -112,7 +108,7 @@ func positionalArgs(args []string, valueFlags map[string]bool) []string {
 
 func hasSpecExt(name string) bool {
 	low := strings.ToLower(name)
-	return strings.HasSuffix(low, ".alang") || strings.HasSuffix(low, ".al") || strings.HasSuffix(low, ".alir") || strings.HasSuffix(low, ".albc")
+	return strings.HasSuffix(low, ".alang") || strings.HasSuffix(low, ".alir") || strings.HasSuffix(low, ".albc")
 }
 
 func trimSpecExt(name string) string {
@@ -129,7 +125,7 @@ func isALBCFile(path string, raw []byte) bool {
 	return strings.HasSuffix(strings.ToLower(path), ".albc") || (len(raw) >= 4 && string(raw[:4]) == "ALBC")
 }
 
-// readSpecSource 讀取 .alang / .al / .alir / .albc 規格；若為 .albc 則驗證 SHA-256 並無損投影回 .alang。
+// readSpecSource 讀取 .alang / .alir / .albc 規格；若為 .albc 則驗證 SHA-256 並無損投影回 .alang。
 func readSpecSource(path string) (string, bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -243,6 +239,9 @@ func targetExt(t alang.TargetLang) string {
 }
 
 func runIRCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("ir")
+	}
 	if len(args) < 1 {
 		usage()
 	}
@@ -397,10 +396,14 @@ func runIRCmd(args []string) {
 }
 
 func runVMCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("run")
+	}
 	valFlags := map[string]bool{
 		"--unit": true, "--input": true, "--action": true,
 		"--ctx": true, "--rule-inputs": true, "--token": true,
 	}
+	exitZero := hasFlag(args, "--exit-zero")
 	pos := positionalArgs(args, valFlags)
 	if len(pos) < 1 {
 		usage()
@@ -463,7 +466,7 @@ func runVMCmd(args []string) {
 				out["errors"] = ev.Errors
 			}
 			printJSON(out)
-			if !ev.Ok {
+			if !ev.Ok && !exitZero {
 				os.Exit(1)
 			}
 			return
@@ -477,7 +480,7 @@ func runVMCmd(args []string) {
 				out["errors"] = ev.Errors
 			}
 			printJSON(out)
-			if !ev.Ok {
+			if !ev.Ok && !exitZero {
 				os.Exit(1)
 			}
 			return
@@ -494,7 +497,7 @@ func runVMCmd(args []string) {
 				out["errors"] = ev.Errors
 			}
 			printJSON(out)
-			if !ev.Ok {
+			if !ev.Ok && !exitZero {
 				os.Exit(1)
 			}
 			return
@@ -582,7 +585,7 @@ func runVMCmd(args []string) {
 				}
 			}
 			printJSON(out)
-			if !step.Ok {
+			if !step.Ok && !exitZero {
 				os.Exit(1)
 			}
 			return
@@ -594,6 +597,9 @@ func runVMCmd(args []string) {
 }
 
 func runMemoryCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("memory")
+	}
 	if len(args) < 1 {
 		usage()
 	}
@@ -770,6 +776,9 @@ func runMemoryCmd(args []string) {
 }
 
 func runA2ACmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("a2a")
+	}
 	if len(args) < 1 {
 		usage()
 	}
@@ -827,7 +836,7 @@ func runA2ACmd(args []string) {
 		printJSON(pkt)
 
 	case "solve":
-		valFlags := map[string]bool{"--peer": true, "--unit": true, "--residual": true, "--objective": true}
+		valFlags := map[string]bool{"--peer": true, "--unit": true, "--known": true, "--residual": true, "--objective": true, "--priority": true}
 		pos := positionalArgs(rest, valFlags)
 		peerFile := argVal(rest, "--peer")
 		if peerFile == "" && len(pos) >= 1 {
@@ -835,11 +844,13 @@ func runA2ACmd(args []string) {
 		}
 		residualRaw := argVal(rest, "--residual")
 		if peerFile == "" || residualRaw == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang a2a solve --peer <file> [--unit <name>] --residual <json_or_file> [--objective <json>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": `用法：alang a2a solve --peer <file> [--unit <name>] [--known <json>] --residual <json_or_file> [--objective '{"price":"minimize"}'] [--priority price,lead_days]`})
 			os.Exit(2)
 		}
 		unit := argVal(rest, "--unit")
+		knownRaw := argVal(rest, "--known")
 		objRaw := argVal(rest, "--objective")
+		prioRaw := argVal(rest, "--priority")
 
 		peerSrc, _, err := readSpecSource(peerFile)
 		if err != nil {
@@ -856,6 +867,18 @@ func runA2ACmd(args []string) {
 			printJSON(map[string]any{"ok": false, "error": "invalid_residual_json", "message": err.Error()})
 			os.Exit(2)
 		}
+		var peerKnown map[string]any
+		if strings.TrimSpace(knownRaw) != "" {
+			kb, rErr := readJSONOrFile(knownRaw)
+			if rErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_known", "message": rErr.Error()})
+				os.Exit(2)
+			}
+			if err := decodeNumberJSON(kb, &peerKnown); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_known_json", "message": err.Error()})
+				os.Exit(2)
+			}
+		}
 		var obj map[string]string
 		if strings.TrimSpace(objRaw) != "" {
 			ob, rErr := readJSONOrFile(objRaw)
@@ -868,7 +891,13 @@ func runA2ACmd(args []string) {
 				os.Exit(2)
 			}
 		}
-		sol, err := alang.SolveResidualA2A(peerSrc, unit, pkt, obj)
+		var priority []string
+		for _, p := range strings.Split(prioRaw, ",") {
+			if t := strings.TrimSpace(p); t != "" {
+				priority = append(priority, t)
+			}
+		}
+		sol, err := alang.SolveResidualA2AWithKnown(peerSrc, unit, peerKnown, pkt, obj, priority)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "solve_failed", "message": err.Error()})
 			os.Exit(1)
@@ -1033,6 +1062,9 @@ func busDoHTTP(method, fullURL string, reqBody any, timeout time.Duration) (int,
 }
 
 func runBusCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("bus")
+	}
 	if len(args) < 1 {
 		usage()
 	}
@@ -1509,6 +1541,9 @@ func runGrammarCmd(args []string) {
 }
 
 func runCompleteCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("complete")
+	}
 	valFlags := map[string]bool{"--prefix": true}
 	pos := positionalArgs(args, valFlags)
 	prefixArg := argVal(args, "--prefix")
@@ -1570,6 +1605,9 @@ func parseProofCertList(data []byte) ([]alang.ProofCertificate, error) {
 }
 
 func runCertCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("cert")
+	}
 	if len(args) < 1 {
 		usage()
 	}
@@ -1718,6 +1756,9 @@ func runCertCmd(args []string) {
 }
 
 func runCASCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("cas")
+	}
 	if len(args) < 1 {
 		usage()
 	}
@@ -1726,20 +1767,41 @@ func runCASCmd(args []string) {
 
 	switch sub {
 	case "commit":
-		valFlags := map[string]bool{"--store": true, "--file": true, "--author": true, "--priv": true}
+		valFlags := map[string]bool{"--store": true, "--file": true, "--author": true, "--priv": true, "--cap-token": true}
 		pos := positionalArgs(rest, valFlags)
-		storeDir := argVal(rest, "--store")
+		storeDir := strings.TrimSpace(argVal(rest, "--store"))
+		if storeDir == "" {
+			storeDir = ".alang-cas"
+		}
 		filePath := argVal(rest, "--file")
 		if filePath == "" && len(pos) >= 1 {
 			filePath = pos[0]
 		}
-		if storeDir == "" || filePath == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cas commit --store <dir> --file <spec> [--human-authorized] [--author <name>] [--priv <hex>]"})
+		if filePath == "" {
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cas commit [--store <dir>] --file <spec> [--human-authorized] [--cap-token <json|@file>] [--author <name>] [--priv <hex>]"})
 			os.Exit(2)
 		}
 		humanAuth := hasFlag(rest, "--human-authorized")
 		author := argVal(rest, "--author")
 		privHex := argVal(rest, "--priv")
+		capTokenRaw := argVal(rest, "--cap-token")
+		var capTok *alang.CapabilityToken
+		if strings.TrimSpace(capTokenRaw) != "" {
+			tb, tErr := readAtOrInlineJSON(capTokenRaw)
+			if tErr != nil {
+				tb, tErr = readJSONOrFile(capTokenRaw)
+			}
+			if tErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "cannot_read_cap_token", "message": tErr.Error()})
+				os.Exit(2)
+			}
+			var parsed alang.CapabilityToken
+			if err := json.Unmarshal(tb, &parsed); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_cap_token_json", "message": err.Error()})
+				os.Exit(2)
+			}
+			capTok = &parsed
+		}
 
 		store, err := alang.OpenCASStore(storeDir)
 		if err != nil {
@@ -1755,7 +1817,7 @@ func runCASCmd(args []string) {
 			printJSON(map[string]any{"ok": false, "error": code, "file": filePath, "message": err.Error()})
 			os.Exit(exitCode)
 		}
-		receipt, err := store.CommitModuleWithBaseDir(src, filepath.Dir(filePath), humanAuth, author, privHex)
+		receipt, err := store.CommitModuleWithAuth(src, filepath.Dir(filePath), humanAuth, capTok, author, privHex)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cas_commit_error", "message": err.Error(), "receipt": receipt})
 			os.Exit(1)
@@ -1765,18 +1827,83 @@ func runCASCmd(args []string) {
 			os.Exit(1)
 		}
 
-	case "audit":
-		valFlags := map[string]bool{"--store": true, "--index": true}
-		_ = positionalArgs(rest, valFlags)
-		storeDir := argVal(rest, "--store")
+	case "init-trust":
+		storeDir := strings.TrimSpace(argVal(rest, "--store"))
 		if storeDir == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_store", "message": "用法：alang cas audit --store <dir> [--index <n>]"})
+			storeDir = ".alang-cas"
+		}
+		pubHex := strings.TrimSpace(argVal(rest, "--pub"))
+		keyFile := strings.TrimSpace(argVal(rest, "--key-file"))
+		if pubHex == "" && keyFile != "" {
+			p, _, err := readBusKeyFile(keyFile)
+			if err != nil {
+				printJSON(map[string]any{"ok": false, "error": "cannot_read_key_file", "file": keyFile, "message": err.Error()})
+				os.Exit(2)
+			}
+			pubHex = p
+		}
+		if pubHex == "" {
+			printJSON(map[string]any{"ok": false, "error": "missing_pub", "message": "用法：alang cas init-trust [--store <dir>] (--pub <64-hex> | --key-file <json>)"})
 			os.Exit(2)
 		}
 		store, err := alang.OpenCASStore(storeDir)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
 			os.Exit(1)
+		}
+		if err := store.InitHumanTrust(pubHex); err != nil {
+			printJSON(map[string]any{"ok": false, "error": "init_trust_failed", "message": err.Error()})
+			os.Exit(1)
+		}
+		printJSON(map[string]any{"ok": true, "store_dir": filepath.ToSlash(storeDir), "pinned_human_pub": strings.ToLower(pubHex)})
+
+	case "history":
+		storeDir := strings.TrimSpace(argVal(rest, "--store"))
+		if storeDir == "" {
+			storeDir = ".alang-cas"
+		}
+		unitFilter := strings.TrimSpace(argVal(rest, "--unit"))
+		compact := hasFlag(rest, "--compact")
+		store, err := alang.OpenCASStore(storeDir)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
+			os.Exit(1)
+		}
+		rep, err := store.HistoryDiff(unitFilter)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "cas_history_failed", "message": err.Error()})
+			os.Exit(1)
+		}
+		if compact {
+			fmt.Print(alang.FormatHistoryCompact(rep))
+			return
+		}
+		printJSON(rep)
+
+	case "audit":
+		valFlags := map[string]bool{"--store": true, "--index": true, "--unit": true}
+		_ = positionalArgs(rest, valFlags)
+		storeDir := strings.TrimSpace(argVal(rest, "--store"))
+		if storeDir == "" {
+			storeDir = ".alang-cas"
+		}
+		store, err := alang.OpenCASStore(storeDir)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
+			os.Exit(1)
+		}
+		if hasFlag(rest, "--diff") {
+			rep, err := store.HistoryDiff(strings.TrimSpace(argVal(rest, "--unit")))
+			if err != nil {
+				printJSON(map[string]any{"ok": false, "error": "cas_history_failed", "message": err.Error()})
+				os.Exit(1)
+			}
+			if hasFlag(rest, "--compact") {
+				fmt.Print(alang.FormatHistoryCompact(rep))
+				return
+			}
+			printJSON(rep)
+			return
 		}
 		indexRaw := argVal(rest, "--index")
 		if indexRaw != "" {
@@ -1817,6 +1944,15 @@ func runCASCmd(args []string) {
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
 			os.Exit(1)
+		}
+		if hasFlag(rest, "--compact") {
+			txt, err := store.CompactStatus()
+			if err != nil {
+				printJSON(map[string]any{"ok": false, "error": "cas_status_failed", "store": storeDir, "message": err.Error()})
+				os.Exit(1)
+			}
+			fmt.Print(txt)
+			return
 		}
 		st, err := store.Status()
 		if err != nil {
@@ -1870,7 +2006,100 @@ func runCASCmd(args []string) {
 	}
 }
 
+func runLensCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("lens")
+	}
+	valFlags := map[string]bool{"--world": true, "--actor": true, "--audit-doc": true, "--evolve-from": true}
+	pos := positionalArgs(args, valFlags)
+	if len(pos) < 1 {
+		printHelpAndExit("lens")
+	}
+	filePath := pos[0]
+	worldName := strings.TrimSpace(argVal(args, "--world"))
+	actor := strings.TrimSpace(argVal(args, "--actor"))
+	auditDoc := strings.TrimSpace(argVal(args, "--audit-doc"))
+	evolveFrom := strings.TrimSpace(argVal(args, "--evolve-from"))
+	compact := hasFlag(args, "--compact")
+	humanAuth := hasFlag(args, "--human-authorized")
+
+	src, isAlbc, err := readSpecSource(filePath)
+	if err != nil {
+		code, exitCode := "cannot_read_file", 2
+		if isAlbc {
+			code, exitCode = "albc_decode_failed", 1
+		}
+		printJSON(map[string]any{"ok": false, "error": code, "file": filePath, "message": err.Error()})
+		os.Exit(exitCode)
+	}
+	res := alang.Compile(src, alang.CompileOptions{Z3: false, Strict: false, SourceName: filepath.Base(filePath), BaseDir: filepath.Dir(filePath)})
+	if !res.Ok {
+		printJSON(singleReport(filePath, res, false, nil))
+		os.Exit(1)
+	}
+	if len(res.Ast.Worlds) == 0 {
+		printJSON(map[string]any{"ok": false, "error": "no_world_declared", "file": filepath.ToSlash(filePath), "message": "檔案內未宣告任何 (world ...) 單元"})
+		os.Exit(1)
+	}
+	targetWorld := res.Ast.Worlds[0]
+	if worldName != "" {
+		found := false
+		for _, w := range res.Ast.Worlds {
+			if w.Name == worldName {
+				targetWorld = w
+				found = true
+				break
+			}
+		}
+		if !found {
+			printJSON(map[string]any{"ok": false, "error": "world_not_found", "world": worldName})
+			os.Exit(1)
+		}
+	}
+
+	if evolveFrom != "" {
+		oldSrc, _, err := readSpecSource(evolveFrom)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "cannot_read_old", "file": evolveFrom, "message": err.Error()})
+			os.Exit(2)
+		}
+		rep, err := alang.EvolveWorld(oldSrc, src, targetWorld.Name, humanAuth)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "world_evolve_failed", "message": err.Error()})
+			os.Exit(1)
+		}
+		printJSON(rep)
+		if !rep.Ok {
+			os.Exit(1)
+		}
+		return
+	}
+
+	if auditDoc != "" {
+		docBytes, err := os.ReadFile(auditDoc)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "cannot_read_doc", "doc": auditDoc, "message": err.Error()})
+			os.Exit(2)
+		}
+		rep := alang.AuditDocAgainstWorld(targetWorld, string(docBytes))
+		printJSON(rep)
+		if !rep.Ok {
+			os.Exit(1)
+		}
+		return
+	}
+
+	if compact {
+		fmt.Print(alang.FormatWorldLens(targetWorld, actor, true))
+		return
+	}
+	fmt.Print(alang.FormatWorldLens(targetWorld, actor, false))
+}
+
 func runServeCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("serve")
+	}
 	addr := argVal(args, "--addr")
 	if addr == "" {
 		addr = "127.0.0.1:8080"
@@ -1903,11 +2132,35 @@ func main() {
 		usage()
 	}
 	cmd := args[0]
+	if cmd == "--help" || cmd == "-h" || cmd == "help" {
+		topic := ""
+		if len(args) >= 2 {
+			topic = args[1]
+		}
+		printHelpAndExit(topic)
+	}
+	if cmd == "guide" || cmd == "example" || cmd == "examples" {
+		if wantsHelp(args[1:]) {
+			printHelpAndExit("guide")
+		}
+		topic := "all"
+		if cmd != "guide" {
+			topic = "memory"
+		}
+		if len(args) >= 2 {
+			topic = args[1]
+		}
+		fmt.Println(alang.AlangGuideTopic(topic))
+		return
+	}
 	if cmd == "version" || cmd == "--version" || cmd == "-v" {
 		fmt.Println("alang " + version)
 		return
 	}
 	if cmd == "mcp" {
+		if wantsHelp(args[1:]) {
+			printHelpAndExit("mcp")
+		}
 		if err := alang.ServeMCP(os.Stdin, os.Stdout, version); err != nil {
 			fmt.Fprintln(os.Stderr, "alang mcp error:", err)
 			os.Exit(1)
@@ -1915,6 +2168,9 @@ func main() {
 		return
 	}
 	if cmd == "lsp" {
+		if wantsHelp(args[1:]) {
+			printHelpAndExit("lsp")
+		}
 		if err := alang.ServeLSP(os.Stdin, os.Stdout, version); err != nil {
 			fmt.Fprintln(os.Stderr, "alang lsp error:", err)
 			os.Exit(1)
@@ -1942,6 +2198,9 @@ func main() {
 		return
 	}
 	if cmd == "grammar" {
+		if wantsHelp(args[1:]) {
+			printHelpAndExit("grammar")
+		}
 		runGrammarCmd(args[1:])
 		return
 	}
@@ -1957,11 +2216,18 @@ func main() {
 		runCASCmd(args[1:])
 		return
 	}
+	if cmd == "lens" {
+		runLensCmd(args[1:])
+		return
+	}
 	if cmd == "serve" {
 		runServeCmd(args[1:])
 		return
 	}
 
+	if wantsHelp(args[1:]) {
+		printHelpAndExit(cmd)
+	}
 	if len(args) < 2 {
 		usage()
 	}
