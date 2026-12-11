@@ -16,8 +16,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
       - name: Install Z3
         run: sudo apt-get update && sudo apt-get install -y z3
+      # src/cli.ts delegates a2a / build stubs to the Go engine in dist/
+      - name: Build Go engine for Node CLI delegation
+        working-directory: go
+        run: go build -o ../dist/alang ./cmd/alang
       - name: Run Node test suite (incl. Z3 + TS/Python parity)
         run: node --test tests/alang.test.ts
       - name: Check benchmark specs strictly with Node CLI
