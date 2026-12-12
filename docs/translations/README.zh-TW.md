@@ -1,21 +1,21 @@
 <p align="center"><img src="../../docs/assets/alang-wordmark.svg" width="268" alt="A-Lang Ω"></p>
 
-<p align="center"><strong>專為 AI 設計的形式化語言、三層結晶記憶與零信任協商契約引擎</strong></p>
+<p align="center"><strong>給 AI Agent 的形式化規則語言、結晶記憶與零信任契約引擎</strong></p>
 
 <p align="center">
-  <a href="../../CHANGELOG.md"><img src="../../docs/assets/badges/version.zh-TW.svg" alt="版本：v2.2.1"></a>
+  <a href="https://github.com/Lin830326/alang/actions/workflows/ci.yml"><img src="https://github.com/Lin830326/alang/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Lin830326/alang/releases/latest"><img src="https://img.shields.io/github/v/release/Lin830326/alang?color=0b7285" alt="Latest Release"></a>
   <a href="https://lin830326.github.io/alang/quickstart.html"><img src="../../docs/assets/badges/quickstart.zh-TW.svg" alt="線上教學：10 分鐘上手"></a>
   <a href="../../go/"><img src="../../docs/assets/badges/engine.zh-TW.svg" alt="核心引擎：Go 1.27 · 零依賴"></a>
   <a href="../../go/internal/alang/mcp.go"><img src="../../docs/assets/badges/mcp.zh-TW.svg" alt="MCP 工具：內建 13 支"></a>
   <a href="../../go/internal/alang/"><img src="../../docs/assets/badges/targets.zh-TW.svg" alt="編譯目標：WASM · TS · Py · Go"></a>
-  <a href="../../LICENSE"><img src="../../docs/assets/badges/license.zh-TW.svg" alt="授權：MIT / Apache-2.0"></a>
+  <a href="#授權"><img src="../../docs/assets/badges/license.zh-TW.svg" alt="授權：MIT / Apache-2.0"></a>
 </p>
 
 <p align="center">
+  <a href="#30-秒快速上手"><b>30 秒上手</b></a> ·
   <a href="#實測數據">實測數據</a> ·
   <a href="#三層結晶記憶架構">結晶記憶</a> ·
-  <a href="#長期記憶與-ci-防線">長期記憶與 CI</a> ·
-  <a href="#30-秒快速上手">30 秒上手</a> ·
   <a href="#規格範例">規格範例</a> ·
   <a href="#核心形式化保證">核心保證</a> ·
   <a href="../../site/llms.txt"><code>llms.txt</code></a>
@@ -29,9 +29,11 @@
 
 ---
 
-AI 很擅長讀檔案、寫文案與探索架構，但在長對話壓縮（`/compact`）之後還是會遺忘紅線、偶爾把浮點金額算差一分，甚至在寫流程時不小心繞過主管簽核。
+> **100% 本地執行 · 零遙測 · 零外部執行期依賴。** 純 Go 單一靜態執行檔（附 Node >= 24 純 TS 鏡像），內建 13 支 stdio MCP 工具、原生 LSP 與編譯器產出物例外聲明（產出的程式碼／WASM 完全歸你所有）。
 
-**A-Lang Ω（`alang`）** 是一套**專為 AI 設計的極簡形式化語言（`.alang`）**——無論是 AI 跨對話自我閱讀、Agent-to-Agent 零信任協商，或是讓 Agent 直接在軟體系統中執行規則，皆由 **Z3 在程式碼執行前先完成數學證明**。把業務規則、128-bit 定點計價、長期記憶不變量、狀態機與跨 Agent 協商契約寫進同一份規格——毫秒內攔截矛盾與繞過漏洞、下沉結晶進 Merkle 透明帳本（`.alang-cas`），再直出零外部依賴的原生程式碼、WebAssembly 與 HTTP／MCP 膠水層。
+**別再讓 AI 在 `/compact` 後忘記紅線、算錯金額尾差，或偷偷繞過人工簽核。**
+
+**A-Lang Ω（`alang`）** 是專為 AI Agent 與高可靠軟體設計的形式化規格語言（`.alang`）。把業務規則、128-bit 定點計價、長期記憶不變量、狀態機與跨 Agent 契約寫進同一份規格——**Z3 在程式碼執行前毫秒內完成數學證明**，下沉結晶至 Merkle 帳本（`.alang-cas`），並直出零外部依賴的 **WebAssembly、TypeScript、Python 3.12、Go** 與 HTTP／MCP 膠水層。
 
 - **終結 AI 記憶漂移與靜默算數 Bug。** 所有 `int`、定點小數 `decimal`（`1..6` 位小數、128-bit 銀行家捨入 `scale_mul`）與有界陣列 `vec` 都強制宣告邊界；Z3 在編譯期直接攔截規則矛盾（`unsat_core`）、輸出溢位、越界存取（`at`）與未驗證推測外流（`E_EPISTEMIC_TAINT_VIOLATION`）。
 - **三層結晶記憶架構（`alang-memory`）。** 將容易漂移的 `.md` 流動筆記、負責衝突煞車的 `Z3` 數學檢核層，以及硬化後的 `.alang` / `.alang-cas` 結晶層清楚分離；壓縮或重開對話後，一行 `alang cas status --compact` 即可在 `13 ms` 內以比 Markdown 表格更精簡的體積喚醒全部紅線，並透過 `alang cas history --compact` 稽核跨代變更與被拒嘗試（`audit/rejected.jsonl`）。
@@ -128,7 +130,12 @@ A-Lang Ω 把「拍板定案的紅線」從散文中抽離並結晶，帶來三�
 
 想一步一步跟著實作？直接打開互動式 **[10 分鐘 A-Lang Quickstart 教學頁](https://lin830326.github.io/alang/quickstart.html)**，或把 [`site/llms.txt`](../../site/llms.txt) 直接交給你的 AI 助手。
 
-### 1. 一鍵安裝（純 Go 執行檔 ＋ 雙技能同步 ＋ 13 支 MCP 工具）
+### 1. 安裝（`macOS` / `Linux` / `Windows`）
+
+**方式 A — 直接下載預編譯執行檔（最快，免裝 Go）：**
+前往 [GitHub Releases](https://github.com/Lin830326/alang/releases/latest) 下載對應平台靜態執行檔（macOS `arm64` / `amd64`、Linux `amd64`、Windows `amd64`，附 `SHA256SUMS.txt`）。
+
+**方式 B — 從原始碼一鍵安裝（純 Go 執行檔 ＋ 雙技能同步 ＋ 13 支 MCP 工具）：**
 
 ```powershell
 # Windows (PowerShell 5.1+)
@@ -140,7 +147,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
 bash scripts/install.sh
 ```
 
-安裝腳本會自動編譯零外部依賴的 `alang` 單一執行檔，同步 `alang` 與 `alang-memory` 兩份全域技能至 Antigravity / Claude Code / Codex，並自動寫入 **13 支工具的標準 stdio MCP Server**（`alang mcp`）。
+安裝腳本會自動編譯零外部依賴的 `alang` 單一執行檔，同步 `alang` 與 `alang-memory` 兩份全域技能至 Antigravity / Claude Code / Codex，並自動寫入 **13 支工具的標準 stdio MCP Server**（`alang mcp`）。*（如需啟用 `--z3` 數學證明，請另安裝 Z3：`brew install z3`、`apt install z3` 或 `winget install Microsoft.Z3`。）*
 
 ### 2. v2.2.1 核心工作流
 
@@ -273,6 +280,15 @@ alang/
 - 純數值 WebAssembly（`--target wasm`）匯出標量與數值單元（`int`、`decimal`、`bool`、`date`、`opinion`、純數值 `record`）；含 `str`、`enum` 或 `vec` 的單元在編譯 `.wasm` 時會安全略過，並維持在 TS、Python 3.12、Go 與原生 VM 的完整支援。
 - 字串轉換（`trim`、`upper`、`lower`）、非線性 `consensus` 與 `record_lit` 條款在 Z3 SMT 層保守略過該條款，但仍保留完整靜態檢查、執行期跨語言等價與其餘條款的數學證明。
 - Farkas 對偶證明適用於直線線性算術約束（`QF_LRA`/`QF_LIA` 鬆弛）；含分支或向量量詞的單元在 Proof Certificate 內仍附帶 Ed25519 簽章之 ALIR 摘要與 VM 正反例回放。
+
+---
+
+## 生態系關聯
+
+| 專案 | 定位 |
+| --- | --- |
+| **A-Lang Ω** *（本專案）* | 形式化規格語言（`.alang`）、Z3 驗證引擎、結晶 Merkle 記憶（`.alang-cas`）與多目標編譯器（`WASM` / `TS` / `Py` / `Go`）。 |
+| **[Phycord](https://github.com/Lin830326/phycord)** | 建構於 A-Lang Ω 之上的開箱即用 Go 護欄與 15 支 MCP 工具——補齊階段切片記憶、Ed25519 人類簽核硬閘門與仿生空間導航。 |
 
 ---
 
