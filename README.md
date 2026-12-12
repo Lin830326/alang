@@ -149,6 +149,8 @@ bash scripts/install.sh
 
 The installer builds the zero-dependency Go binary, syncs both `alang` and `alang-memory` skills to Antigravity / Claude Code / Codex, and registers the built-in **13-tool stdio MCP server** (`alang mcp`). *(To enable `--z3` proofs, install Z3 via `brew install z3`, `apt install z3`, or `winget install Microsoft.Z3`.)*
 
+[View A-Lang on Glama](https://glama.ai/mcp/servers/Lin830326/alang)
+
 ### 2. Core v2.2.1 workflow
 
 ```bash
