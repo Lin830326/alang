@@ -1,21 +1,21 @@
 <p align="center"><img src="docs/assets/alang-wordmark.svg" width="268" alt="A-Lang Ω"></p>
 
-<p align="center"><strong>An AI-native verified language, crystallized memory, and zero-trust contract engine for AI agents</strong></p>
+<p align="center"><strong>Verified policy language, crystallized memory, and zero-trust contracts for AI agents.</strong></p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="docs/assets/badges/version.svg" alt="version: v2.2.1"></a>
+  <a href="https://github.com/Lin830326/alang/actions/workflows/ci.yml"><img src="https://github.com/Lin830326/alang/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Lin830326/alang/releases/latest"><img src="https://img.shields.io/github/v/release/Lin830326/alang?color=0b7285" alt="Latest Release"></a>
   <a href="https://lin830326.github.io/alang/quickstart.html"><img src="docs/assets/badges/quickstart.svg" alt="guide: 10-min quickstart"></a>
   <a href="go/"><img src="docs/assets/badges/engine.svg" alt="engine: Go 1.27 · 0 deps"></a>
   <a href="go/internal/alang/mcp.go"><img src="docs/assets/badges/mcp.svg" alt="MCP: 13 built-in tools"></a>
   <a href="go/internal/alang/"><img src="docs/assets/badges/targets.svg" alt="targets: WASM · TS · Py · Go"></a>
-  <a href="LICENSE"><img src="docs/assets/badges/license.svg" alt="license: MIT / Apache-2.0"></a>
+  <a href="#license"><img src="docs/assets/badges/license.svg" alt="license: MIT / Apache-2.0"></a>
 </p>
 
 <p align="center">
+  <a href="#get-started-in-30-seconds"><b>Quickstart</b></a> ·
   <a href="#measured-results">Measured results</a> ·
   <a href="#crystallized-memory-architecture">Crystallized memory</a> ·
-  <a href="#long-term-memory-and-ci-guardrails">Memory & CI</a> ·
-  <a href="#get-started-in-30-seconds">Quickstart</a> ·
   <a href="#see-it-in-action">Example spec</a> ·
   <a href="#formal-guarantees-at-a-glance">Guarantees</a> ·
   <a href="site/llms.txt"><code>llms.txt</code></a>
@@ -29,9 +29,11 @@
 
 ---
 
-AI agents are great at writing prose and exploring codebases, yet they still drift after `/compact`, make silent floating-point rounding mistakes, and occasionally skip a mandatory approval check.
+> **100% local · Zero telemetry · Zero external runtime dependencies.** Pure Go single binary (+ Node >= 24 mirror) with 13 built-in stdio MCP tools, native LSP, and Compiler Output Exception (emitted code/WASM is yours with zero copyleft).
 
-**A-Lang Ω (`alang`)** is an **AI-native specification language (`.alang`)** designed for AI agents themselves — whether an agent is reading its own long-term memory, negotiating Agent-to-Agent (`A2A`), or running verified logic inside production software — where **Z3 proves every invariant before code runs**. Write business rules, 128-bit fixed-point pricing formulas, memory invariants, state machines, and multi-agent contracts once — verify them in milliseconds, crystallize proven invariants into a Merkle-transparent ledger (`.alang-cas`), and emit zero-dependency code, WebAssembly, and HTTP/MCP glue stubs.
+**Stop AI agents from drifting after `/compact`, rounding money wrong, or quietly skipping approval gates.**
+
+**A-Lang Ω (`alang`)** is a formal specification language (`.alang`) built for AI agents and production guardrails. Write business rules, 128-bit fixed-point pricing, memory invariants, state machines, and multi-agent contracts once — **Z3 proves every invariant in milliseconds before code runs**, crystallizes proven bounds into a Merkle ledger (`.alang-cas`), and compiles to zero-dependency **WebAssembly, TypeScript, Python 3.12, Go**, plus HTTP/MCP stubs.
 
 - **Stop LLM drift & silent math bugs.** Every `int`, fixed-point `decimal` (`1..6` places with 128-bit banker's rounding `scale_mul`), and bounded `vec` carries explicit bounds. Z3 catches rule contradictions (`unsat_core`), dead checks, output overflows, vector out-of-bounds (`at`), and untrusted AI claims leaking into verified outputs (`E_EPISTEMIC_TAINT_VIOLATION`).
 - **Three-Layer Crystallized Memory (`alang-memory`).** Separates fluid Markdown prose (`.md`) from Z3 mathematical verification (`alang check` / `evolve`) and crystallized `.alang-cas` + `.wasm`/VM reflexes. After `/compact` or a fresh session, `alang cas status --compact` wakes up active invariants in `13 ms` with smaller payload than Markdown tables, while `alang cas history --compact` audits cross-epoch diffs and rejected relaxation attempts (`audit/rejected.jsonl`).
@@ -128,7 +130,12 @@ See [docs/INTEGRATION.md](docs/INTEGRATION.md) for cross-project integration pat
 
 Prefer a guided walkthrough? Open the interactive **[10-minute A-Lang Quickstart](https://lin830326.github.io/alang/quickstart.html)** (or feed [`site/llms.txt`](site/llms.txt) directly to your AI coding assistant).
 
-### 1. One-command install (CLI + Dual Skills + Global 13-Tool MCP)
+### 1. Install (`macOS` / `Linux` / `Windows`)
+
+**Option A — Prebuilt static binary (fastest, no Go required):**
+Download `alang` for macOS (`arm64` / `amd64`), Linux (`amd64`), or Windows (`amd64`) from [GitHub Releases](https://github.com/Lin830326/alang/releases/latest) (verified via `SHA256SUMS.txt`).
+
+**Option B — One-command install from source (CLI + Dual Skills + Global 13-Tool MCP):**
 
 ```powershell
 # Windows (PowerShell 5.1+)
@@ -140,7 +147,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
 bash scripts/install.sh
 ```
 
-The installer builds the zero-dependency Go binary, syncs both `alang` and `alang-memory` skills to Antigravity / Claude Code / Codex, and registers the built-in **13-tool stdio MCP server** (`alang mcp`).
+The installer builds the zero-dependency Go binary, syncs both `alang` and `alang-memory` skills to Antigravity / Claude Code / Codex, and registers the built-in **13-tool stdio MCP server** (`alang mcp`). *(To enable `--z3` proofs, install Z3 via `brew install z3`, `apt install z3`, or `winget install Microsoft.Z3`.)*
 
 ### 2. Core v2.2.1 workflow
 
@@ -273,6 +280,15 @@ alang/
 - Pure-numeric WebAssembly (`--target wasm`) exports scalar/numeric units (`int`, `decimal`, `bool`, `date`, `opinion`, numeric `record`); units containing `str`, `enum`, or `vec` are safely skipped during `.wasm` emission while remaining fully supported in TS, Python 3.12, Go, and the native VM.
 - String transforms (`trim`, `upper`, `lower`), non-linear `consensus`, and `record_lit` clauses are conservatively skipped on the Z3 SMT side for that specific clause while keeping full static checking, runtime parity, and proofs on all remaining clauses.
 - Farkas dual proofs apply to straight-line linear arithmetic constraints (`QF_LRA`/`QF_LIA` relaxations); units with branching or vector quantifiers still carry Ed25519-signed ALIR digests and VM-replayed positive/negative witnesses in their Proof Certificates.
+
+---
+
+## Ecosystem
+
+| Project | Role |
+| --- | --- |
+| **A-Lang Ω** *(this repo)* | Formal specification language (`.alang`), Z3 verification engine, crystallized Merkle memory (`.alang-cas`), and multi-target compiler (`WASM` / `TS` / `Py` / `Go`). |
+| **[Phycord](https://github.com/Lin830326/phycord)** | Turnkey single-binary Go guardrail & 15-tool MCP server built on A-Lang Ω — adds stage-sliced memory, Ed25519 human approval gates, and biomimetic spatial navigation for multi-window ops workflows. |
 
 ---
 

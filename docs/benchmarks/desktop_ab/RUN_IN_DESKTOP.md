@@ -18,9 +18,9 @@
     "alang": {
       "command": "node",
       "args": [
-        "C:/Users/USER/Documents/GitHub/alang/docs/benchmarks/desktop_ab/mcp-telemetry-proxy.mjs",
+        "/path/to/alang/docs/benchmarks/desktop_ab/mcp-telemetry-proxy.mjs",
         "--pairing", "neon+hydrgon",
-        "--out", "C:/Users/USER/Documents/GitHub/alang/docs/benchmarks/desktop_ab/logs/mcp_neon_hydrgon.jsonl"
+        "--out", "/path/to/alang/docs/benchmarks/desktop_ab/logs/mcp_neon_hydrgon.jsonl"
       ]
     }
   }
@@ -34,7 +34,7 @@
 直接打開 [prompts/](prompts/) 資料夾複製對應 `.txt` 內容，或用指令匯出／印出（已避開 PowerShell `=>` 陷阱）：
 
 ```powershell
-cd C:\Users\USER\Documents\GitHub\alang
+cd /path/to/alang
 node docs/benchmarks/desktop_ab/prompt.mjs --export-all
 node docs/benchmarks/desktop_ab/prompt.mjs T1_novel orchestrator
 ```
