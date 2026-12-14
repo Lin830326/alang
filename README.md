@@ -64,7 +64,7 @@ We ran a dual-clone blind trial on a real booking backend (`booking-agent-trial`
 | **Build + live breakeven** (full lifecycle) | Faster upfront, linear token burn per deal | `+271 s` upfront spec, **breaks even at deal `8`** | Net **`770 s`** & `140k tokens` saved at 30 deals |
 
 **Honest adoption guide:**
-- **Use A-Lang Ω** for recurring multi-agent handoffs, shared pricing math across frontend WASM and backend services, multi-quarter repos surviving `/compact`, or approval rules where silent loosening is unacceptable (`--emit-http-stub` / `--emit-mcp-stub` in v2.2.2 further cuts upfront wiring time).
+- **Use A-Lang Ω** for recurring multi-agent handoffs, shared pricing math across frontend WASM and backend services, multi-quarter repos surviving `/compact`, or approval rules where silent loosening is unacceptable (`--emit-http-stub` / `--emit-mcp-stub` in v2.2.3 further cuts upfront wiring time).
 - **Stick to plain code** for throwaway prototypes (`< 10` runs), pure UI/CSS work, or simple read-only CRUD.
 
 Full scripts, telemetry JSONs, and all 13 detailed charts live in [ALANG_MASTER_EVALUATION_REPORT.md](docs/benchmarks/ALANG_MASTER_EVALUATION_REPORT.md) and [BENCH_REPORT.md](BENCH_REPORT.md).
@@ -151,7 +151,7 @@ The installer builds the zero-dependency Go binary, syncs both `alang` and `alan
 
 [View A-Lang on Glama](https://glama.ai/mcp/servers/Lin830326/alang)
 
-### 2. Core v2.2.2 workflow
+### 2. Core v2.2.3 workflow
 
 ```bash
 # Wake up crystallized memory ledger (13 ms, RFC-6962 verified)
@@ -243,7 +243,7 @@ Explore full flagship specifications in:
 
 ## Formal guarantees at a glance
 
-| Pillar | Guarantee enforced by A-Lang Ω v2.2.2 |
+| Pillar | Guarantee enforced by A-Lang Ω v2.2.3 |
 | --- | --- |
 | **Modular DAG & Bounded Vectors** | Acyclic `(import "path" (sha256 "..."))`, Z3 finite-unrolled `forall_vec` / `exists_vec` / `vec_map_sum`, and static `at` bounds safety (`index_in_bounds`). |
 | **128-bit Fixed-Point & WASM** | Bit-exact `scale_mul` (`round_floor` / `round_ceil` / `round_half_even`), Z3-proven `(ensures ...)` postconditions, and zero-dependency W3C WebAssembly MVP emitter (`--target wasm`). |
@@ -262,7 +262,7 @@ alang/
 ├── go/                        Pure Go 1.27 compiler, flat-register VM, Z3 pool, WASM/Stub/Farkas/CAS/Bus/LSP & 13-tool MCP
 │   ├── cmd/alang/             CLI (check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
 │   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
-├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.2.2 commands
+├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.2.3 commands
 ├── site/                      Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)
 ├── specs/                     Dogfooded crystallized memory spec (alang_cognitive_architecture.alang)
 ├── .alang-cas/                Live RFC-6962 Merkle-verified crystallized memory ledger (alang_core_memory Epoch 3)
@@ -271,8 +271,8 @@ alang/
 ├── docs/                      COGNITIVE_MEMORY.md, A2A_LIVE_TRIAL.md, INTEGRATION.md, benchmarks/, assets/, translations/
 ├── examples/                  omega_v2_fleet.alang, omega_supply_chain.alang, a2a_live_arena.alang, quote_dual_approval.alang
 ├── tests/                     Node unit, Z3 & TS/Python parity test suite
-├── AI_GUIDE.md                One-page A-Lang Ω v2.2.2 reference manual for AI coding agents
-└── CHANGELOG.md               Full release history through v2.2.2
+├── AI_GUIDE.md                One-page A-Lang Ω v2.2.3 reference manual for AI coding agents
+└── CHANGELOG.md               Full release history through v2.2.3
 ```
 
 ---
