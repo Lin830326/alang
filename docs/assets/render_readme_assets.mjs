@@ -317,7 +317,7 @@ ${footMarkup}
 writeFileSync(join(assetsDir, 'alang-wordmark.svg'), renderWordmark(), 'utf8');
 
 const zhBadges = [
-  ['version.zh-TW.svg', '版本', 'v2.2.1', '#1f4e5f'],
+  ['version.zh-TW.svg', '版本', 'v2.2.2', '#1f4e5f'],
   ['quickstart.zh-TW.svg', '線上教學', '10 分鐘上手', '#1f4e5f'],
   ['engine.zh-TW.svg', '核心引擎', 'Go 1.27 · 零依賴', '#2f3e46'],
   ['mcp.zh-TW.svg', 'MCP 工具', '內建 13 支', '#2f3e46'],
@@ -329,7 +329,7 @@ for (const [file, l, v, bg] of zhBadges) {
 }
 
 const enBadges = [
-  ['version.svg', 'version', 'v2.2.1', '#1f4e5f'],
+  ['version.svg', 'version', 'v2.2.2', '#1f4e5f'],
   ['quickstart.svg', 'guide', '10-min quickstart', '#1f4e5f'],
   ['engine.svg', 'engine', 'Go 1.27 · 0 deps', '#2f3e46'],
   ['mcp.svg', 'MCP', '13 built-in tools', '#2f3e46'],
