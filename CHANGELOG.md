@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.2.2 (English MCP tool descriptions)
+- All 13 tools and 123 input parameters now have English descriptions in `tools/list`. Tool names, input types, required fields, and defaults are unchanged.
+
 ## 2.2.1 (Default A2A Secret Redaction, HTTP/MCP Glue-Code Stub Emitters & Trilogy Evaluation)
 - **安全強化：`partial-eval` 與 `bus send` 預設淨空私密 `known` 並阻斷 `world_hash` 離線反推（`a2a.go`、`main.go`、`mcp.go`）**：
   - `PartialEvalResidual` 預設清空輸出封包外殼中的 `known`（`{}`），並以淨空後的 `outKnown` 計算 `world_hash`，從源頭杜絕私密底價（如 `secret_cost_cents`）隨殘差封包外洩或被小範圍雜湊字典反推。

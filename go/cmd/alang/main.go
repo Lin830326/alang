@@ -25,7 +25,7 @@ import (
 	"alang/internal/alang"
 )
 
-const version = "2.2.1"
+const version = "2.2.2"
 
 func wantsHelp(args []string) bool {
 	for _, a := range args {
