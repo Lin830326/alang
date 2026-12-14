@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.3 (MCP tool selection and side effects)
+- Clarify when to use each of the 13 MCP tools, how to combine inputs, and what to expect on success or failure. Document file overwrites, persistent state, and handling of sensitive inputs.
+- Refine 18 parameter descriptions without changing the call interface or execution behavior.
+
 ## 2.2.2 (English MCP tool descriptions)
 - All 13 tools and 123 input parameters now have English descriptions in `tools/list`. Tool names, input types, required fields, and defaults are unchanged.
 
