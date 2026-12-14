@@ -57,7 +57,7 @@ type mcpToolDef struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.2.2）
+const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.2.3）
 
 ## 觸發邊界
 - **優先使用**：業務檢核規則（rule）、結晶記憶不變量（memory）、128-bit 定點計價與認知晉升（transform）、主體綁定高風險副作用狀態機（flow）、多方會話協定（protocol）、模組化匯入（import）、有界向量量詞（vec / forall_vec / exists_vec / vec_map_sum）、純數值 WebAssembly（--target wasm）、Farkas 零信任證明憑證、CAS Merkle-DAG 透明稽核與 Dual-Brain Agent Skill 封裝。
@@ -71,7 +71,7 @@ const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.2.2）
 5. **形式化閉環與零信任證明**：一律先呼叫 alang_check（預設 z3=true, strict=true），依 diagnostics[].counterexample / unsat_core / fix_hint 修正至 ok=true；並可簽發含 Farkas 引理代數 UNSAT 對偶證明的 Proof Certificate（alang_cert）與提交至 RFC-6962 透明稽核 CAS 儲存庫（alang_cas）。
 
 ## 13 支 MCP 工具閉環
-1. **alang_guide**：取得本 v2.2.2 語法與操作鐵則速查。
+1. **alang_guide**：取得本 v2.2.3 語法與操作鐵則速查。
 2. **alang_check**：驗證 .alang / .alir / .albc 規格（語法、import DAG、型別、有界向量、認知格、Z3、乘積自動機與 MPST）。
 3. **alang_build**：編譯為零依賴 ts / py / go（可選 emit_http_stub / emit_mcp_stub）、純數值 WebAssembly（wasm）、Dual-Brain skill、.alir 或 .albc。
 4. **alang_explain**：產出人類與審計可讀 Markdown 驗收單（含 Z3 見證表與 Mermaid 圖）。
@@ -299,7 +299,7 @@ func mcpToolDefs() []mcpToolDef {
 	return []mcpToolDef{
 		{
 			Name:        "alang_guide",
-			Description: "Get a quick syntax reference and minimal working examples for A-Lang. Choose a topic to focus on a specific feature.",
+			Description: "Look up A-Lang syntax before writing a specification. Omit topic for a Traditional Chinese overview and example index, or choose a feature such as flow for a focused example. Unknown topics return the available choices. This read-only reference does not validate code. Use alang_check to test your draft.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -309,7 +309,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_check",
-			Description: "Validate .alang, .alir, or .albc specifications. Checks syntax, import cycles, types, bounded vectors, the five-level epistemic lattice, Z3 proofs, product automata, and multiparty session types. Failures include structured diagnostics, counterexamples, and fix_hint where available.",
+			Description: "Validate a specification before building or running it. Pass inline source or a path to one file or a directory. Returns JSON with ok, summary, diagnostics and timing, plus proofs when available or per-file results for directories. Inspect diagnostics when ok is false. Z3 proofs can be slow. Set z3=false for a quick check, or strict=false to allow warnings. Read-only. Use alang_build to generate artifacts.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -322,7 +322,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_build",
-			Description: "Validate and compile a specification to zero-dependency TypeScript, Python 3.12, Go, numeric WebAssembly, a Dual-Brain skill, .alir, or .albc. Optionally generate tests or stubs and write artifacts to disk.",
+			Description: "Compile source or one file (path) to TypeScript by default. Choose target=py, go, wasm, skill, alir or albc for other formats. Use alang_check for validation alone and alang_run for execution. Z3 proofs default on and strict mode rejects warnings. Failed validation returns ok=false and diagnostics before any writes. Success returns JSON containing code, skill files or Base64 binary data. Output paths can create directories and overwrite files. Tests require ts. HTTP and MCP stubs require ts, py or go.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -330,35 +330,35 @@ func mcpToolDefs() []mcpToolDef {
 					"path":       map[string]any{"type": "string", "description": "Path to one .alang, .alir, or .albc file. Provide either path or source."},
 					"target":     map[string]any{"type": "string", "enum": []string{"ts", "py", "go", "wasm", "skill", "alir", "albc"}, "description": "Output format. Defaults to ts."},
 					"z3":         map[string]any{"type": "boolean", "description": "Enable Z3 verification. Defaults to true."},
-					"strict":     map[string]any{"type": "boolean", "description": "Enable strict mode. Defaults to true."},
+					"strict":     map[string]any{"type": "boolean", "description": "Treat warnings as validation failures. Defaults to true."},
 					"emit_tests":     map[string]any{"type": "boolean", "description": "Generate automated tests for target=ts only. Defaults to false."},
 					"emit_http_stub": map[string]any{"type": "boolean", "description": "Generate a zero-dependency HTTP router or handler for ts, py, or go. Defaults to false."},
-					"out_http_stub":  map[string]any{"type": "string", "description": "Optional file path for the generated HTTP stub."},
+					"out_http_stub":  map[string]any{"type": "string", "description": "Providing this file path enables HTTP stub generation even if emit_http_stub is false. Overrides out_dir for this stub."},
 					"emit_mcp_stub":  map[string]any{"type": "boolean", "description": "Generate a zero-dependency MCP tool schema and JSON-RPC 2.0 stdio server for ts, py, or go. Defaults to false."},
-					"out_mcp_stub":   map[string]any{"type": "string", "description": "Optional file path for the generated MCP stub."},
+					"out_mcp_stub":   map[string]any{"type": "string", "description": "Providing this file path enables MCP stub generation even if emit_mcp_stub is false. Overrides out_dir for this stub."},
 					"out_path":       map[string]any{"type": "string", "description": "Optional output file path. For target=skill, this can be the root output directory."},
-					"out_dir":        map[string]any{"type": "string", "description": "Write the skill package under <out_dir>/<skill_name>/ for target=skill. Requested HTTP and MCP stubs are also written to the output directory."},
+					"out_dir":        map[string]any{"type": "string", "description": "For target=skill, write under <out_dir>/<skill_name>/ and prefer this root over out_path. For code targets, use this directory for requested stubs without explicit paths."},
 					"go_package":     map[string]any{"type": "string", "description": "Optional Go package name for target=go."},
 				},
 			},
 		},
 		{
 			Name:        "alang_explain",
-			Description: "Generate a Markdown report for reviewers and auditors from a validated specification and its Z3 proofs. Includes memory provenance, principal-bound gates, Z3 witness tables, and Mermaid state and sequence diagrams.",
+			Description: "Generate a Markdown review report with provenance, gates, diagrams and available Z3 witnesses. Pass inline source or one file directly. Validation runs first and returns JSON diagnostics instead of Markdown on failure. Use alang_check for machine-readable checks alone. The report is returned as text. Only out_path writes it to disk, creating directories and overwriting an existing file.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"source":   map[string]any{"type": "string", "description": "Inline .alang or .alir source. Provide either source or path."},
 					"path":     map[string]any{"type": "string", "description": "Path to one .alang, .alir, or .albc file. Provide either path or source."},
-					"z3":       map[string]any{"type": "boolean", "description": "Include a table of Z3 witness examples. Defaults to true."},
-					"strict":   map[string]any{"type": "boolean", "description": "Enable strict mode. Defaults to true."},
+					"z3":       map[string]any{"type": "boolean", "description": "Run Z3 proofs and include available witnesses in the report. Defaults to true."},
+					"strict":   map[string]any{"type": "boolean", "description": "Treat warnings as validation failures. Defaults to true."},
 					"out_path": map[string]any{"type": "string", "description": "Optional file path for the Markdown report."},
 				},
 			},
 		},
 		{
 			Name:        "alang_ir",
-			Description: "Convert losslessly between .alang, .alir, and .albc. Report token savings, nesting depth, and SHA-256 content hashes.",
+			Description: "Convert inline source or one file between .alang, .alir and .albc for interchange. Set to=albc for bytecode. Returns JSON with text in output or binary in albc_base64, hashes and optional token and nesting statistics. Compilation failures return diagnostics. Only out_path writes or replaces a file, using raw bytes for .albc. Use alang_check for Z3 proofs or alang_build for code generation.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -372,7 +372,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_run",
-			Description: "Execute a rule, memory, or transform in the native Go VM without an LLM. For a flow, omit action to initialize its context or supply action to advance one step. Supports Ed25519 capability tokens and monotonic fencing tokens.",
+			Description: "Evaluate a named unit locally in the Go VM without an LLM. Use alang_check for validation alone. Supply source or path and unit. Pass input for a rule, memory or transform. Inspect ok, errors and any transform value. For flows, omit action to obtain ctx, then pass ctx with one action and any required rule_inputs or token. Save the returned ctx yourself. The VM reports effects without executing them.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -390,27 +390,27 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_memory",
-			Description: "Use evolve, merge, query, or synthesize for numeric memory. For world state, use world_lens to summarize a viewpoint, world_evolve to detect continuity or viewpoint violations across versions, or world_audit_doc to check a Markdown draft against handoff restrictions.",
+			Description: "Analyze memory constraints or world continuity without saving changes. Use evolve or world_evolve with old and new specs to check revisions, or merge with branches A and B for a merge report. For a single spec, use query to find matches for obs or synthesize to measure rewrite savings. world_lens returns a text handoff. world_audit_doc checks a Markdown draft for violations. Other reports are JSON. Use alang_cas to persist an approved revision.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"op":               map[string]any{"type": "string", "enum": []string{"evolve", "merge", "query", "synthesize", "world_lens", "world_evolve", "world_audit_doc"}, "description": "Memory or world-state operation."},
+					"op":               map[string]any{"type": "string", "enum": []string{"evolve", "merge", "query", "synthesize", "world_lens", "world_evolve", "world_audit_doc"}, "description": "Choose old_source/old_path and new_source/new_path for evolution, a_source/a_path and b_source/b_path for merge, or source/path for other operations."},
 					"old_source":       map[string]any{"type": "string", "description": "Previous specification source for evolve or world_evolve."},
 					"old_path":         map[string]any{"type": "string", "description": "Previous specification file path for evolve or world_evolve."},
 					"new_source":       map[string]any{"type": "string", "description": "New specification source for evolve or world_evolve."},
 					"new_path":         map[string]any{"type": "string", "description": "New specification file path for evolve or world_evolve."},
 					"human_authorized": map[string]any{"type": "boolean", "description": "Whether a human authorized relaxing constraints for evolve or world_evolve. Defaults to false."},
-					"a_source":         map[string]any{"type": "string", "description": "Source of branch A for merge."},
+					"a_source":         map[string]any{"type": "string", "description": "Inline branch A specification for merge. Pair with b_source or b_path."},
 					"a_path":           map[string]any{"type": "string", "description": "Specification file path for branch A for merge."},
-					"b_source":         map[string]any{"type": "string", "description": "Source of branch B for merge."},
+					"b_source":         map[string]any{"type": "string", "description": "Inline branch B specification for merge. Pair with a_source or a_path."},
 					"b_path":           map[string]any{"type": "string", "description": "Specification file path for branch B for merge."},
 					"source":           map[string]any{"type": "string", "description": "Specification source for query, synthesize, world_lens, or world_audit_doc."},
 					"path":             map[string]any{"type": "string", "description": "Specification file path for query, synthesize, world_lens, or world_audit_doc."},
 					"unit":             map[string]any{"type": "string", "description": "Optional memory, rule, or world name."},
 					"actor":            map[string]any{"type": "string", "description": "For world_lens, restrict the view to this entity."},
 					"compact":          map[string]any{"type": "boolean", "description": "Use a compact handoff card for world_lens. Defaults to true."},
-					"doc_content":      map[string]any{"type": "string", "description": "Markdown draft to check with world_audit_doc."},
-					"doc_path":         map[string]any{"type": "string", "description": "Path to the Markdown draft to check with world_audit_doc."},
+					"doc_content":      map[string]any{"type": "string", "description": "Markdown draft for world_audit_doc. Takes precedence over doc_path when nonempty."},
+					"doc_path":         map[string]any{"type": "string", "description": "Path to the Markdown draft for world_audit_doc. Takes precedence over doc_path when nonempty."},
 					"obs":              map[string]any{"description": "Observed field values for query as a JSON object, e.g. {\"discount_bps\": 1500}."},
 				},
 				"required": []string{"op"},
@@ -418,7 +418,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_a2a",
-			Description: "Negotiate constraints between agents or manage credentials. Use partial_eval to derive residual constraints, solve to intersect and optimize peer constraints with Z3, keygen to generate an Ed25519 key pair, or sign_token to issue a principal-bound capability token.",
+			Description: "Prepare negotiation data locally without sending messages or saving keys. Use partial_eval with source or path and known inputs to produce a residual packet. Redaction removes known by default but thresholds may remain visible. Pass residual and a peer spec to solve for a Z3 solution. keygen returns Ed25519 pub_key and secret priv_key. Keep secrets out of logs. sign_token takes priv, principal, id and gates and returns a signed capability. Use alang_bus for delivery.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -429,13 +429,13 @@ func mcpToolDefs() []mcpToolDef {
 					"peer_path":   map[string]any{"type": "string", "description": "Peer specification file path for solve."},
 					"unit":         map[string]any{"type": "string", "description": "Optional rule or memory name for partial_eval or solve."},
 					"known":        map[string]any{"description": "Known inputs as a JSON object for partial_eval or solve. Use this to apply private local budgets or limits during solve."},
-					"redact_known": map[string]any{"type": "boolean", "description": "Clear private known fields from the partial_eval result. Defaults to true. Residual constraints can still reveal derived thresholds."},
+					"redact_known": map[string]any{"type": "boolean", "description": "Clear known fields from the partial_eval result. Defaults to redaction. An explicit redact_known overrides keep_known."},
 					"keep_known":   map[string]any{"type": "boolean", "description": "Keep known fields in partial_eval results for debugging or sharing public inputs. Defaults to false."},
 					"residual":     map[string]any{"description": "ResidualPacket for solve as a JSON object, JSON string, or file path."},
 					"objective":    map[string]any{"description": "Optional optimization objectives for solve, e.g. {\"price\":\"minimize\"} or {\"minimize\":\"price\"}."},
 					"priority":     map[string]any{"description": "Lexicographic priority for multiple solve objectives as an array or comma-separated string, e.g. \"price,lead_days\"."},
 					"priv":        map[string]any{"type": "string", "description": "Ed25519 private key in hexadecimal for sign_token."},
-					"principal":   map[string]any{"type": "string", "enum": []string{"human", "verifier", "agent"}, "description": "Principal type for sign_token."},
+					"principal":   map[string]any{"type": "string", "enum": []string{"human", "verifier", "agent"}, "description": "Principal type for sign_token. Choose human, verifier or agent."},
 					"id":          map[string]any{"type": "string", "description": "Principal identifier for sign_token, e.g. cfo."},
 					"gates":       map[string]any{"description": "Gates authorized by sign_token as a string array or comma-separated string."},
 					"fencing":     map[string]any{"type": "integer", "description": "Monotonically increasing fencing token for sign_token. Defaults to 1."},
@@ -447,7 +447,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_grammar",
-			Description: "Export the linear, parenthesis-free .alir SSA grammar as llama.cpp GBNF, vLLM/Outlines Lark CFG, or JSON Schema. Supply source or path to specialize it. For .alang S-expression examples, use alang_guide.",
+			Description: "Export a reusable decoding grammar for linear .alir SSA. Choose gbnf for llama.cpp, lark for a CFG or json_schema for JSON Schema. Omit both source and path for a generic grammar, or supply one spec to constrain names and types. Returns grammar, format and specialized in JSON or diagnostics on invalid input. Read-only. Use alang_complete for the next token or alang_guide for .alang syntax.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -459,25 +459,25 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_complete",
-			Description: "Validate a partial .alir prefix with a type-stack automaton and return the next tokens allowed by the current types in allowed_tokens.",
+			Description: "Suggest legal next tokens while generating linear .alir. Send the full prefix each time, preserving trailing whitespace to distinguish a finished token from a partial one. Returns JSON with valid_prefix, complete_line, expected_category and allowed_tokens. If invalid, inspect reason and revise the prefix. Stateless and read-only. Use alang_check for a finished program or alang_grammar for a reusable grammar.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"prefix": map[string]any{"type": "string", "description": "Partially generated .alir text."},
+					"prefix": map[string]any{"type": "string", "description": "Full .alir text so far, including newlines. Pass an empty string for initial suggestions."},
 				},
 				"required": []string{"prefix"},
 			},
 		},
 		{
 			Name:        "alang_cert",
-			Description: "Issue a portable proof certificate or verify one independently without Z3. Certificates support ALIR module hashes, Ed25519 signatures, VM witness replay, and algebraic proofs of unsatisfiability using Farkas' lemma.",
+			Description: "Issue or verify portable proof certificates for one specification. Pass source or path for both operations. issue runs Z3 and returns count and certificates in JSON. Supply priv_hex only for Ed25519 signing. Keep it secret. To verify offline without Z3, pass the certificates array as cert_json with the same spec. Check overall ok and per-unit results for errors. No files are written. Use alang_check for diagnostics alone.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"op":        map[string]any{"type": "string", "enum": []string{"issue", "verify"}, "description": "Certificate operation."},
 					"source":    map[string]any{"type": "string", "description": "Specification source. Provide either source or path."},
 					"path":      map[string]any{"type": "string", "description": "Specification file path. Provide either path or source."},
-					"priv_hex":  map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing during issue."},
+					"priv_hex":  map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing during issue. Omit for unsigned certificates."},
 					"cert_json": map[string]any{"description": "One ProofCertificate or an array of certificates for verify, supplied as JSON, a JSON string, or a file path."},
 				},
 				"required": []string{"op"},
@@ -485,7 +485,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_cas",
-			Description: "Manage a persistent content-addressed Merkle DAG and RFC 6962 audit log. Use status for a summary, commit to record a change, history to review changes and rejected attempts, audit for differences or inclusion proofs, init_trust to pin a key, and verify_proof to check inclusion.",
+			Description: "Inspect or update a persistent local memory store. Use status for a summary, history for changes and rejections, or audit with index for an inclusion_proof. Pass it as proof_json to verify_proof. Opening a store can create directories. init_trust sets or replaces the human key. commit writes a revision from source or path and returns a receipt. Rejections may be logged. Use alang_memory to preview changes without committing.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -501,7 +501,7 @@ func mcpToolDefs() []mcpToolDef {
 					"pub_hex":          map[string]any{"type": "string", "description": "Human approver's Ed25519 public key for init_trust as 64 hexadecimal characters."},
 					"author":           map[string]any{"type": "string", "description": "Identity of the committer."},
 					"priv_hex":         map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing repository certificates during commit."},
-					"index":            map[string]any{"type": "integer", "description": "Optional leaf index for audit. Supply it to request an RFC 6962 MerkleInclusionProof for that leaf."},
+					"index":            map[string]any{"type": "integer", "description": "Leaf index for an RFC 6962 inclusion proof. Leave diff false because audit processes diff before index."},
 					"proof_json":       map[string]any{"description": "MerkleInclusionProof for verify_proof as a JSON object, JSON string, or file path."},
 				},
 				"required": []string{"op"},
@@ -509,7 +509,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_bus",
-			Description: "Open or join a negotiation session, send signed AL2A messages, long-poll the inbox, or read the transcript with its RFC 6962 Merkle root. Connect to a remote alang serve endpoint or omit server to use local storage with atomic locking.",
+			Description: "Coordinate a stateful negotiation. Use open with source or file to create a session. Reuse its session_id to join with role and pub_key_hex, then send as that role. These operations persist locally in store_dir unless server selects a remote HTTP endpoint. Supply priv_key_hex to sign sends locally. Use inbox with since_seq for new messages or transcript for the log and Merkle root. Check JSON errors before retrying a send. Use alang_a2a for local solving or key generation.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -523,7 +523,7 @@ func mcpToolDefs() []mcpToolDef {
 					"protocol_name":       map[string]any{"type": "string", "description": "Protocol name for open."},
 					"require_signed_al2a": map[string]any{"type": "boolean", "description": "Require signed AL2A envelopes and type checks for every step when opening a session. Defaults to false."},
 					"role_pub_keys":       map[string]any{"description": "Optional map of roles to pinned public keys for open. Each key must contain 64 hexadecimal characters."},
-					"role":                map[string]any{"type": "string", "description": "Role name for join, send, or inbox."},
+					"role":                map[string]any{"type": "string", "description": "Required for join and send. Optional role filter for inbox."},
 					"pub_key_hex":         map[string]any{"type": "string", "description": "Role's Ed25519 public key for join as 64 hexadecimal characters."},
 					"priv_key_hex":        map[string]any{"type": "string", "description": "Role's Ed25519 private key for send as 128 hexadecimal characters. If supplied, the server wraps and signs the binary AL2A envelope."},
 					"step_id":             map[string]any{"type": "string", "description": "Optional step ID for send."},
@@ -531,7 +531,7 @@ func mcpToolDefs() []mcpToolDef {
 					"performative":        map[string]any{"type": "string", "enum": []string{"PROPOSE", "ASK_RESIDUAL", "REFUTE_FARKAS", "ACCEPT_WITNESS", "COMMIT_RECEIPT"}, "description": "Optional negotiation speech act for send."},
 					"payload":             map[string]any{"description": "Optional typed JSON payload for send."},
 					"residual":            map[string]any{"description": "Optional ResidualPacket JSON for send. The known fields are cleared by default to protect private inputs."},
-					"redact_known":        map[string]any{"type": "boolean", "description": "Clear known fields from the outgoing residual packet. Defaults to true."},
+					"redact_known":        map[string]any{"type": "boolean", "description": "Clear known fields from the outgoing residual packet by default. An explicit redact_known overrides keep_known."},
 					"keep_known":          map[string]any{"type": "boolean", "description": "Explicitly retain known fields in the outgoing residual packet. Defaults to false."},
 					"farkas_proof":        map[string]any{"description": "Optional FarkasProof JSON for send."},
 					"rule_inputs":         map[string]any{"description": "Inputs for rules and memories required by the step, keyed by name, e.g. {\"ruleName\": {...}}."},
@@ -2235,7 +2235,7 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 // ServeMCP 在 stdin/stdout 執行零外部依賴的標準 MCP stdio JSON-RPC 2.0 Server。
 func ServeMCP(in io.Reader, out io.Writer, version string) error {
 	if version == "" {
-		version = "2.2.2"
+		version = "2.2.3"
 	}
 	reader := bufio.NewReader(in)
 	for {

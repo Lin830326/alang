@@ -1,7 +1,7 @@
 /**
  * alang CLI（支援單檔與整個資料夾批次檢查／編譯，輸出一律為結構化 JSON）：
  *   Legacy 純 TS 子集：check / build (--target ts|py) / explain / smt / mermaid / version
- *   v2.2.2 自動委派純 Go 核心引擎（dist/alang.exe | dist/alang | PATH alang）：
+ *   v2.2.3 自動委派純 Go 核心引擎（dist/alang.exe | dist/alang | PATH alang）：
  *     ir / run / memory / a2a / bus / grammar / complete / cert / cas / serve / lsp / mcp、
  *     --target wasm|skill|alir|albc|go、.alir/.albc 檔案或含 v1/v2 原語的 .alang 規格
  */
@@ -16,7 +16,7 @@ import { compile } from './pipeline.ts';
 import type { TargetLang } from './pipeline.ts';
 import { generateSmtLib2 } from './verifier_rule.ts';
 
-const VERSION = '2.2.2';
+const VERSION = '2.2.3';
 
 const DELEGATE_SUBCMDS = new Set([
   'ir',
