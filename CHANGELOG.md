@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.0 (Security Hardening, Cross-Boundary AncestryMask & World/Protocol Certs)
+- **AL2A Bus & Farkas Security Hardening (`daemon.go`, `farkas_checker.go`, `cas_store.go`, `world_engine.go`)**:
+  - Enforce Payload-wins merge when both signed AL2A `payload` and `rule_inputs` are supplied, preventing payload/rule bait-and-switch (V3).
+  - Enforce conditional `performative` parity on reserved A2A speech-act step names (`E_INVALID_PERFORMATIVE`) and atomic `max_turns` budget deduction/blocking (`E_PROTOCOL_BUDGET_EXCEEDED`) (V6, V7).
+  - Bind `VerifyFarkasProof` to step-derived linear constraint whitelists (`validateFarkasProofContext`, `ValidateFarkasConstraintsAgainstStep`) to block unrelated or fabricated constraints (V9, V9b).
+  - Enforce CAS/evolution anti-renaming and anti-deletion guards for `memory` and `world` redlines (`E_MEMORY_ILLEGAL_DELETION`, `E_WORLD_FORBID_DROPPED`, `E_WORLD_DEADLINE_POSTPONED`).
+- **Cross-Boundary `AncestryMask` & `world` Audit Normalization (`alir_vm.go`, `vm.go`, `a2a.go`, `world_engine.go`, `proof_cert.go`)**:
+  - Propagate and auto-assign disjoint `OpinionVal.Ancestry` bitmasks across VM transforms and AL2A `header[92:100]` (`AncestryMask`) so cross-transform/cross-step Sybil fusion triggers `E_EPISTEMIC_ECHO_CHAMBER` (V8 / P3-2).
+  - Add zero-LLM deterministic fullwidth, thousand-separator, and Chinese numeral normalization (`normalizeAuditDocText`) in `AuditDocAgainstWorld`, plus Ed25519 structural proof certificates (`IssueAllProofCertificates` / `VerifyProofCertificate`) for `protocol` and `world` units (V11 / P3-3).
+- **Syntax & Diagnostic Polish (`parser.go`, `checker.go`, `guide.go`, `wasm_emitter.go`)**:
+  - Add symmetric `in`/`out`/`assert`/`ensure` aliases on `transform` and clearer `fix_hint` diagnostics for dot access, `decimal` casts, `scale_mul`, and `flow` clauses.
+
 ## 2.2.3 (MCP tool selection and side effects)
 - Clarify when to use each of the 13 MCP tools, how to combine inputs, and what to expect on success or failure. Document file overwrites, persistent state, and handling of sensitive inputs.
 - Refine 18 parameter descriptions without changing the call interface or execution behavior.
