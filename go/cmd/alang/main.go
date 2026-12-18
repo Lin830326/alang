@@ -1061,14 +1061,48 @@ func busDoHTTP(method, fullURL string, reqBody any, timeout time.Duration) (int,
 	return resp.StatusCode, respBytes, nil
 }
 
-func runBusCmd(args []string) {
-	if wantsHelp(args) {
-		printHelpAndExit("bus")
+func extractJSONAncestryMask(v any) uint64 {
+	var mask uint64
+	switch tv := v.(type) {
+	case map[string]any:
+		if rawAnc, ok := tv["ancestry"]; ok && rawAnc != nil {
+			switch av := rawAnc.(type) {
+			case float64:
+				if av > 0 {
+					mask |= uint64(av)
+				}
+			case int64:
+				if av > 0 {
+					mask |= uint64(av)
+				}
+			case json.Number:
+				if u, err := strconv.ParseUint(av.String(), 10, 64); err == nil {
+					mask |= u
+				}
+			}
+		}
+		for _, sub := range tv {
+			mask |= extractJSONAncestryMask(sub)
+		}
+	case []any:
+		for _, elem := range tv {
+			mask |= extractJSONAncestryMask(elem)
+		}
 	}
+	return mask
+}
+
+func runBusCmd(args []string) {
 	if len(args) < 1 {
 		usage()
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	if wantsHelp(args) {
+		if sub == "--help" || sub == "-h" || sub == "help" {
+			printHelpAndExit("bus")
+		}
+		printHelpAndExit("bus " + sub)
+	}
 	rest := args[1:]
 
 	server := strings.TrimRight(strings.TrimSpace(argVal(rest, "--server")), "/")
@@ -1351,11 +1385,43 @@ func runBusCmd(args []string) {
 				printJSON(map[string]any{"ok": false, "error": "marshal_bundle_failed", "message": err.Error()})
 				os.Exit(1)
 			}
+			var stateID uint16 = kind
+			var turnCounter uint16 = 1
+			var deadlineMicros uint32
+			if sessionID != "" {
+				q := "/v1/a2a/session/inbox?session_id=" + url.QueryEscape(sessionID) + "&since_seq=999999"
+				if stCode, stBytes, stErr := busDispatch(http.MethodGet, q, nil, 0, 10*time.Second); stErr == nil && stCode < 400 {
+					var snap struct {
+						State struct {
+							TurnCount         int      `json:"turn_count"`
+							DeadlineUnixMicro int64    `json:"deadline_unix_micro"`
+							History           []string `json:"history"`
+						} `json:"state"`
+					}
+					if json.Unmarshal(stBytes, &snap) == nil {
+						stateID = uint16(len(snap.State.History))
+						turnCounter = uint16(snap.State.TurnCount + 1)
+						if snap.State.DeadlineUnixMicro > 0 {
+							rem := snap.State.DeadlineUnixMicro - time.Now().UnixMicro()
+							if rem < 0 {
+								rem = 0
+							}
+							if rem > math.MaxUint32 {
+								rem = math.MaxUint32
+							}
+							deadlineMicros = uint32(rem)
+						}
+					}
+				}
+			}
 			env := alang.A2AEnvelope{
-				FencingToken: fencing,
-				ProtocolHash: protoHash,
-				StateID:      kind,
-				Payload:      bytes.TrimSpace(bundleBuf.Bytes()),
+				FencingToken:   fencing,
+				ProtocolHash:   protoHash,
+				StateID:        stateID,
+				TurnCounter:    turnCounter,
+				DeadlineMicros: deadlineMicros,
+				AncestryMask:   extractJSONAncestryMask(payloadVal),
+				Payload:        bytes.TrimSpace(bundleBuf.Bytes()),
 			}
 			wire, err := alang.EncodeA2AEnvelope(env, ed25519.PrivateKey(privBytes))
 			if err != nil {
@@ -1648,7 +1714,7 @@ func runCertCmd(args []string) {
 			printJSON(singleReport(specFile, res, true, nil))
 			os.Exit(1)
 		}
-		certs, err := alang.IssueProofCertificates(res.Ast, res.Proofs, privHex)
+		certs, err := alang.IssueAllProofCertificates(res.Ast, res.Proofs, privHex)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cert_issue_failed", "file": filepath.ToSlash(specFile), "message": err.Error()})
 			os.Exit(1)

@@ -416,12 +416,14 @@ func validateVMValue(raw any, fieldPath string, ty RType, errs *[]string) any {
 func validateInputsVM(fields []ResolvedField, input map[string]any) (map[string]any, []string) {
 	var errs []string
 	env := make(map[string]any, len(fields))
+	opIdx := 0
 	for _, f := range fields {
 		var raw any
 		if input != nil {
 			raw = input[f.Name]
 		}
-		env[f.Name] = validateVMValue(raw, f.Name, f.Ty, &errs)
+		val := validateVMValue(raw, f.Name, f.Ty, &errs)
+		env[f.Name] = assignDefaultOpinionAncestryRec(val, f.Ty, &opIdx)
 	}
 	return env, errs
 }

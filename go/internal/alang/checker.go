@@ -363,9 +363,15 @@ func isDecKind(t RType) bool {
 
 func unifyDecimalPair(e0 *Expr, t0 RType, e1 *Expr, t1 RType, unit string, span Span, diags *[]Diagnostic) (*RType, *RType, bool) {
 	if !isDecKind(t0) || !isDecKind(t1) {
+		hint := "兩邊必須同為 int 或同為相同 scale 的 decimal"
+		if e0 != nil && e0.Kind == ExprInt && isDecKind(t1) {
+			hint = fmt.Sprintf("不可將整數字面量與 decimal 混用，請補上小數點（例如將 %d 改寫為 %d.00）", e0.Int, e0.Int)
+		} else if e1 != nil && e1.Kind == ExprInt && isDecKind(t0) {
+			hint = fmt.Sprintf("不可將整數字面量與 decimal 混用，請補上小數點（例如將 %d 改寫為 %d.00）", e1.Int, e1.Int)
+		}
 		*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span,
 			"無法混用 "+typeLabel(t0)+" 與 "+typeLabel(t1)+"（禁止隱式轉換）",
-			"兩邊必須同為 int 或同為相同 scale 的 decimal", "error", nil))
+			hint, "error", nil))
 		return nil, nil, false
 	}
 	if t0.Kind == TyDecimal && t1.Kind == TyDecimal {
@@ -429,9 +435,15 @@ func infer(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType {
 			return set(&cp)
 		}
 		if !env.bad[e.Name] {
+			hint := "在 (inputs ...) 加上 (" + e.Name + " <型別>)，不要依賴外部變數"
+			if parts := strings.SplitN(e.Name, ".", 2); len(parts) == 2 {
+				if recTy, ok := env.types[parts[0]]; ok && recTy.Kind == TyRecord {
+					hint = fmt.Sprintf("record 欄位不可使用點號，請改用 (get %s %s)", parts[0], parts[1])
+				}
+			}
 			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, e.Span,
 				"變數 "+e.Name+" 不在此區塊的 (inputs ...) 內；每個區塊只能存取自己宣告的輸入",
-				"在 (inputs ...) 加上 ("+e.Name+" <型別>)，不要依賴外部變數", "error", nil))
+				hint, "error", nil))
 		}
 		return nil
 	case ExprCall:
@@ -673,7 +685,8 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 	case "opinion":
 		for i, t := range tys {
 			if t.Kind != TyInt {
-				return castErr(fmt.Sprintf("opinion 第 %d 個參數必須是 int (0..1000000)，但這是 %s", i+1, typeLabel(*t)), "")
+				return castErr(fmt.Sprintf("opinion 第 %d 個參數必須是 int (0..1000000)，但這是 %s", i+1, typeLabel(*t)),
+					"opinion 四個參數皆須為 0..1000000 的 ppm 整數且 b+d+u=1000000（例如 0.7/0.2/0.1/0.5 請改寫為 (opinion 700000 200000 100000 500000)）")
 			}
 		}
 		if e.Args[0].Kind == ExprInt && e.Args[1].Kind == ExprInt && e.Args[2].Kind == ExprInt && e.Args[3].Kind == ExprInt {
@@ -1234,9 +1247,13 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 		}
 		// 認知污點借用檢查：未晉升的 claim / untrusted 不可直接流入高可信輸出欄位
 		if em.Expr != nil && em.Expr.Epistemic > target.Epistemic {
+			taintHint := "先使用 (promote_quorum 值 意見 最小信任 最大無知) 或 (promote_verified 值 條件) 晉升，或將輸出標記為 (epistemic claim)"
+			if em.Expr.Epistemic == EpGrounded {
+				taintHint = fmt.Sprintf("promote_quorum 僅能將資料晉升至 grounded（低於輸出欄位要求的 %s）；請將輸出欄位標記改為 (epistemic grounded)，或改用 (promote_verified 值 條件) 晉升至 verified", target.Epistemic.String())
+			}
 			*ctx.diags = append(*ctx.diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, em.Span,
 				fmt.Sprintf("emit %s 的認知等級為 %s，違反目標輸出欄位要求（上限 %s）", em.Field, em.Expr.Epistemic.String(), target.Epistemic.String()),
-				"先使用 (promote_quorum 值 意見 最小信任 最大無知) 或 (promote_verified 值 條件) 晉升，或將輸出標記為 (epistemic claim)", "error",
+				taintHint, "error",
 				map[string]any{"field": em.Field, "actual_epistemic": em.Expr.Epistemic.String(), "allowed_max": target.Epistemic.String()}))
 		}
 	}

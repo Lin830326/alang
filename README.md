@@ -12,6 +12,8 @@
   <a href="#license"><img src="docs/assets/badges/license.svg" alt="license: MIT / Apache-2.0"></a>
 </p>
 
+<p align="center"><a href="https://glama.ai/mcp/servers/Lin830326/alang/schema"><strong>All 13 MCP tools earned an A</strong></a> · <a href="https://glama.ai/mcp/servers/Lin830326/alang">Glama Tool Definition Quality Score: A (4.2/5)</a> · 15 Dec 2026</p>
+
 <p align="center">
   <a href="#get-started-in-30-seconds"><b>Quickstart</b></a> ·
   <a href="#measured-results">Measured results</a> ·

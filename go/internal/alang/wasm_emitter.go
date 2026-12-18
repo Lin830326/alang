@@ -2405,6 +2405,27 @@ func InspectWasmExports(ast ProgramAst) []string {
 	return names
 }
 
+// InspectWasmSkippedUnits 回傳此 ProgramAst 中因含有 str / enum / vec 等非純數值型別而無法編譯進 WASM MVP 的單元名稱。
+func InspectWasmSkippedUnits(ast ProgramAst) []string {
+	var skipped []string
+	for _, r := range ast.Rules {
+		if !wasmRuleExportable(r) {
+			skipped = append(skipped, r.Name)
+		}
+	}
+	for _, m := range ast.Memories {
+		if !wasmMemoryExportable(m) {
+			skipped = append(skipped, m.Name)
+		}
+	}
+	for _, t := range ast.Transforms {
+		if !wasmTransformExportable(t) {
+			skipped = append(skipped, t.Name)
+		}
+	}
+	return skipped
+}
+
 // EmitWasmBinary 將 ProgramAst 中所有純數值／標量單元直接編譯為零依賴 W3C WebAssembly MVP (.wasm) 位元組碼。
 // 含有 str / enum / vec 的單元會被安全跳過；即使 0 個單元可匯出，仍輸出合法可實例化的 .wasm 模組。
 func EmitWasmBinary(ast ProgramAst) ([]byte, error) {

@@ -319,7 +319,7 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 				return "", false
 			}
 			if len(sx.Items) != 4 || sx.Items[3].Kind != SNum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(decimal 最小 最大 小數位數) 需要兩個數值與一個整數小數位數", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(decimal 最小 最大 小數位數) 需要兩個數值與一個整數小數位數", "例如：(decimal 0.00 10000.00 2)", "error", nil))
 				return TypeRef{}, false
 			}
 			minRaw, okMin := numRaw(sx.Items[1])
@@ -416,6 +416,8 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 			var hint string
 			if (h == "+" || h == "-") && len(rawArgs) > 2 {
 				hint = fmt.Sprintf("本語言的 %s 嚴格為二元，請改用巢狀寫法，例如 (%s a (%s b c))", h, h, h)
+			} else if h == "scale_mul" {
+				hint = "寫成 (scale_mul 數值 分子整數 分母整數 round_floor|round_ceil|round_half_even)"
 			}
 			exp := strconv.Itoa(arity.min)
 			if arity.min != arity.max {
@@ -701,7 +703,7 @@ func parseTransform(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 			}
 			sawInputs = true
 			tr.Inputs = append(tr.Inputs, parseFieldDecls(item, "inputs", unit, diags)...)
-		case "outputs":
+		case "outputs", "out":
 			if sawOutputs {
 				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "transform 只能有一個 (outputs ...)", "", "error", nil))
 			}
@@ -711,7 +713,7 @@ func parseTransform(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 			if req, ok := parseRequireClause(item, "require", unit, len(tr.Requires)+1, diags); ok {
 				tr.Requires = append(tr.Requires, req)
 			}
-		case "ensures":
+		case "ensures", "ensure":
 			if ens, ok := parseRequireClause(item, "ensures", unit, len(tr.Ensures)+1, diags); ok {
 				tr.Ensures = append(tr.Ensures, ens)
 			}
@@ -842,11 +844,11 @@ func parseEdge(clause SExpr, unit string, diags *[]Diagnostic) (EdgeDecl, bool) 
 				edge.MaxLoops = &v
 			}
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "edge 內不認得 "+h, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "edge 內不認得 "+h, `可用子句：(action "<動作>") (passes gate) (clears_gates ...) (clears_rules ...) (effects ...) (requires_rule ...) (requires_memory ...) (uses_budget ...) (max_loops N)`, "error", nil))
 		}
 	}
 	if !hasAction {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, `edge 必須有 (action "<名稱>")`, "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, `edge 必須有 (action "<名稱>")`, `注意動作名稱須加雙引號，例如：(action "submit")`, "error", nil))
 	}
 	return edge, true
 }
@@ -935,17 +937,17 @@ func parseFlow(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 				flow.Edges = append(flow.Edges, edge)
 			}
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "flow 內不認得 "+h, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "flow 內不認得 "+h, "可用子句：states / start / ends / effects / gates / budget / require_gate / require_rule / require_memory / edge", "error", nil))
 		}
 	}
 	if !seen["states"] {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow 缺少 (states ...)", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow 缺少 (states ...)", "例如：(states draft submitted approved)", "error", nil))
 	}
 	if !seen["start"] {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow 缺少 (start ...)", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow 缺少 (start ...)", "例如：(start draft)（注意使用 start 而非 initial）", "error", nil))
 	}
 	if !seen["ends"] {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow 缺少 (ends ...)", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow 缺少 (ends ...)", "例如：(ends approved rejected)（注意使用 ends 而非 terminal）", "error", nil))
 	}
 	ast.Flows = append(ast.Flows, flow)
 }
