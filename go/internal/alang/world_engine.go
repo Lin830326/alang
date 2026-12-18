@@ -3,7 +3,9 @@ package alang
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // ---------- 非數值語意狀態層 AST（World / Entity / Fact / Rel / Lens / Thread / Handoff） ----------
@@ -76,6 +78,7 @@ type WorldForbidRule struct {
 	Description string   `json:"description"`
 	Code        string   `json:"code"`
 	Keywords    []string `json:"keywords,omitempty"`
+	Sticky      bool     `json:"sticky,omitempty"`
 	Span        Span     `json:"-"`
 }
 
@@ -101,16 +104,17 @@ type WorldHandoff struct {
 
 // WorldDecl 為頂層非數值語意狀態原語：(world <名稱> ...)。
 type WorldDecl struct {
-	Name       string         `json:"name"`
-	Epoch      int64          `json:"epoch"`
-	ParentHash string         `json:"parent_hash,omitempty"`
-	Entities   []WorldEntity  `json:"entities,omitempty"`
-	Facts      []WorldFact    `json:"facts,omitempty"`
-	Rels       []WorldRel     `json:"rels,omitempty"`
-	Lenses     []WorldLens    `json:"lenses,omitempty"`
-	Threads    []WorldThread  `json:"threads,omitempty"`
-	Handoffs   []WorldHandoff `json:"handoffs,omitempty"`
-	Span       Span           `json:"-"`
+	Name       string            `json:"name"`
+	Epoch      int64             `json:"epoch"`
+	ParentHash string            `json:"parent_hash,omitempty"`
+	Entities   []WorldEntity     `json:"entities,omitempty"`
+	Facts      []WorldFact       `json:"facts,omitempty"`
+	Rels       []WorldRel        `json:"rels,omitempty"`
+	Lenses     []WorldLens       `json:"lenses,omitempty"`
+	Threads    []WorldThread     `json:"threads,omitempty"`
+	Forbids    []WorldForbidRule `json:"forbids,omitempty"`
+	Handoffs   []WorldHandoff    `json:"handoffs,omitempty"`
+	Span       Span              `json:"-"`
 }
 
 // ---------- Parser ----------
@@ -407,7 +411,7 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 					}
 				case "forbid":
 					if len(sub.Items) < 2 {
-						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `(forbid "<禁止事項>" ["<錯誤碼>"] [(keywords "詞1,詞2")]) 格式錯誤`, "", "error", nil))
+						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `(forbid "<禁止事項>" ["<錯誤碼>"] [(keywords "詞1,詞2")] [(sticky)]) 格式錯誤`, "", "error", nil))
 						continue
 					}
 					desc, okD := worldIdentOrStr(sub.Items[1])
@@ -416,18 +420,23 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 					}
 					code := fmt.Sprintf("E_%s_FORBID_%d", sanitizeAutoCodeIdent(hid), len(ho.Forbids)+1)
 					var kws []string
+					sticky := false
 					for _, extra := range sub.Items[2:] {
 						if extra.Kind == SStr {
 							code = extra.Str
+						} else if extra.Kind == SAtom && extra.Str == "sticky" {
+							sticky = true
 						} else if eh, okE := headOf(extra); okE && eh == "keywords" {
 							for _, kwItem := range extra.Items[1:] {
 								if kw, okKw := worldIdentOrStr(kwItem); okKw {
 									kws = append(kws, parseKeywordsCSV(kw)...)
 								}
 							}
+						} else if okE && eh == "sticky" {
+							sticky = true
 						}
 					}
-					ho.Forbids = append(ho.Forbids, WorldForbidRule{Description: desc, Code: code, Keywords: kws, Span: sub.Span})
+					ho.Forbids = append(ho.Forbids, WorldForbidRule{Description: desc, Code: code, Keywords: kws, Sticky: sticky, Span: sub.Span})
 
 				case "forbid_leak":
 					if len(sub.Items) < 3 {
@@ -451,8 +460,32 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 			}
 			w.Handoffs = append(w.Handoffs, ho)
 
+		case "forbid":
+			if len(item.Items) < 2 {
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `(forbid "<禁止事項>" ["<錯誤碼>"] [(keywords "詞1,詞2")]) 格式錯誤`, "", "error", nil))
+				continue
+			}
+			desc, okD := worldIdentOrStr(item.Items[1])
+			if !okD {
+				continue
+			}
+			code := fmt.Sprintf("E_%s_FORBID_%d", sanitizeAutoCodeIdent(unit), len(w.Forbids)+1)
+			var kws []string
+			for _, extra := range item.Items[2:] {
+				if extra.Kind == SStr {
+					code = extra.Str
+				} else if eh, okE := headOf(extra); okE && eh == "keywords" {
+					for _, kwItem := range extra.Items[1:] {
+						if kw, okKw := worldIdentOrStr(kwItem); okKw {
+							kws = append(kws, parseKeywordsCSV(kw)...)
+						}
+					}
+				}
+			}
+			w.Forbids = append(w.Forbids, WorldForbidRule{Description: desc, Code: code, Keywords: kws, Sticky: true, Span: item.Span})
+
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "world 內不認得 "+h, "可用子句：epoch / parent / entity / fact / rel / lens / thread / handoff", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "world 內不認得 "+h, "可用子句：epoch / parent / entity / fact / rel / lens / thread / forbid / handoff", "error", nil))
 		}
 	}
 
@@ -673,6 +706,13 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 		NewEpoch: newW.Epoch,
 	}
 
+	mustAdvanceSet := map[string]bool{}
+	for _, ho := range oldW.Handoffs {
+		for _, tid := range ho.MustAdvance {
+			mustAdvanceSet[tid] = true
+		}
+	}
+
 	newThreads := map[string]WorldThread{}
 	for _, th := range newW.Threads {
 		newThreads[th.ID] = th
@@ -688,12 +728,30 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 				Code:    "E_WORLD_THREAD_DROPPED",
 				Message: fmt.Sprintf("未結案伏筆／待辦 %s（原狀態 %s）在新版 epoch %d 憑空消失", oldTh.ID, oldTh.Status, newW.Epoch),
 			})
-		} else if nt.Status != oldTh.Status {
+			continue
+		}
+		if nt.Status != oldTh.Status {
 			rep.Changes = append(rep.Changes, fmt.Sprintf("thread %s: %s -> %s", oldTh.ID, oldTh.Status, nt.Status))
+		}
+		if nt.Status != "resolved" && nt.Status != "abandoned" && !humanAuthorized {
+			if oldTh.HasDeadline && (!nt.HasDeadline || nt.MustResolveBy > oldTh.MustResolveBy) {
+				rep.Ok = false
+				rep.Violations = append(rep.Violations, WorldEvolutionViolation{
+					Code:    "E_WORLD_DEADLINE_POSTPONED",
+					Message: fmt.Sprintf("未結案伏筆／待辦 %s 原定 deadline epoch=%d，未經授權不得於 epoch %d 延後或移除期限", oldTh.ID, oldTh.MustResolveBy, newW.Epoch),
+				})
+			}
+			if mustAdvanceSet[oldTh.ID] && oldTh.Status != "planted" && nt.Status == "planted" {
+				rep.Ok = false
+				rep.Violations = append(rep.Violations, WorldEvolutionViolation{
+					Code:    "E_WORLD_THREAD_REGRESSED",
+					Message: fmt.Sprintf("受 must_advance 約束之 thread %s 原狀態為 %s，未經授權不得倒退回 planted", oldTh.ID, oldTh.Status),
+				})
+			}
 		}
 	}
 
-	// 檢查上一代 handoff 的 must_keep 與 forbid_leak 是否在下一代被違反
+	// 檢查上一代 handoff 的 must_keep、forbid 與 forbid_leak 是否在下一代被違反
 	newEntAttrs := map[string]map[string]string{}
 	for _, e := range newW.Entities {
 		m := map[string]string{}
@@ -706,8 +764,60 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 	for _, ln := range newW.Lenses {
 		newLensByEnt[ln.Entity] = ln
 	}
+	newForbidCodes := map[string]bool{}
+	newForbidTexts := map[string]bool{}
+	newHandoffIDs := map[string]bool{}
+	for _, fb := range newW.Forbids {
+		if fb.Code != "" {
+			newForbidCodes[fb.Code] = true
+		}
+		if fb.Description != "" {
+			newForbidTexts[fb.Description] = true
+		}
+	}
+	for _, ho := range newW.Handoffs {
+		newHandoffIDs[ho.ID] = true
+		for _, fb := range ho.Forbids {
+			if fb.Code != "" {
+				newForbidCodes[fb.Code] = true
+			}
+			if fb.Description != "" {
+				newForbidTexts[fb.Description] = true
+			}
+		}
+	}
+
+	if !humanAuthorized {
+		for _, fb := range oldW.Forbids {
+			preserved := (fb.Code != "" && newForbidCodes[fb.Code]) || (fb.Code == "" && fb.Description != "" && newForbidTexts[fb.Description])
+			if !preserved {
+				rep.Ok = false
+				rep.Violations = append(rep.Violations, WorldEvolutionViolation{
+					Code:    "E_WORLD_FORBID_DROPPED",
+					Message: fmt.Sprintf("world %s 宣告之持久禁令 %q (%s) 在新版 epoch %d 被靜默刪除", oldW.Name, fb.Description, fb.Code, newW.Epoch),
+				})
+			}
+		}
+	}
 
 	for _, ho := range oldW.Handoffs {
+		for _, fb := range ho.Forbids {
+			if humanAuthorized {
+				continue
+			}
+			// 若該 forbid 標記為 (sticky)，或新版沿用同一個 handoff ID 卻把禁令刪掉，則強制攔截
+			if !fb.Sticky && !newHandoffIDs[ho.ID] {
+				continue
+			}
+			preserved := (fb.Code != "" && newForbidCodes[fb.Code]) || (fb.Code == "" && fb.Description != "" && newForbidTexts[fb.Description])
+			if !preserved {
+				rep.Ok = false
+				rep.Violations = append(rep.Violations, WorldEvolutionViolation{
+					Code:    "E_WORLD_FORBID_DROPPED",
+					Message: fmt.Sprintf("上一代 handoff %s 宣告之禁令 %q (%s) 在新版 epoch %d 被靜默刪除", ho.ID, fb.Description, fb.Code, newW.Epoch),
+				})
+			}
+		}
 		for _, kp := range ho.MustKeep {
 			actual := ""
 			if m, ok := newEntAttrs[kp.Entity]; ok {
@@ -745,6 +855,193 @@ func firstDiagMsg(diags []Diagnostic) string {
 		return diags[0].Code + ": " + diags[0].Message
 	}
 	return "unknown error"
+}
+
+func toHalfwidthRune(r rune) rune {
+	if r == '\u3000' {
+		return ' '
+	}
+	if r >= 0xFF01 && r <= 0xFF5E {
+		return r - 0xFEE0
+	}
+	return r
+}
+
+func chineseDigitVal(r rune) (int64, bool) {
+	switch r {
+	case '零', '〇':
+		return 0, true
+	case '一', '壹':
+		return 1, true
+	case '二', '貳', '兩':
+		return 2, true
+	case '三', '參':
+		return 3, true
+	case '四', '肆':
+		return 4, true
+	case '五', '伍':
+		return 5, true
+	case '六', '陸':
+		return 6, true
+	case '七', '柒':
+		return 7, true
+	case '八', '捌':
+		return 8, true
+	case '九', '玖':
+		return 9, true
+	default:
+		return 0, false
+	}
+}
+
+func chineseUnitVal(r rune) (int64, bool) {
+	switch r {
+	case '十', '拾':
+		return 10, true
+	case '百', '佰':
+		return 100, true
+	case '千', '仟':
+		return 1000, true
+	case '萬':
+		return 10000, true
+	case '億':
+		return 100000000, true
+	default:
+		return 0, false
+	}
+}
+
+func isChineseNumeralRune(r rune) bool {
+	if _, ok := chineseDigitVal(r); ok {
+		return true
+	}
+	_, ok := chineseUnitVal(r)
+	return ok
+}
+
+// parseChineseNumeralSpan 將確定性中文數字片段（如 "九千五百"、"一萬二"、"十二"）轉為阿拉伯整數。
+func parseChineseNumeralSpan(runes []rune) (int64, bool) {
+	if len(runes) == 0 {
+		return 0, false
+	}
+	hasUnit := false
+	for _, r := range runes {
+		if _, ok := chineseUnitVal(r); ok {
+			hasUnit = true
+			break
+		}
+	}
+	if !hasUnit {
+		// 單字如 "一" / "兩" 不強行轉換以免干擾日常詞彙；兩位以上純中文數字如 "九五零零" 才轉
+		if len(runes) < 2 {
+			return 0, false
+		}
+		var acc int64
+		for _, r := range runes {
+			d, ok := chineseDigitVal(r)
+			if !ok {
+				return 0, false
+			}
+			acc = acc*10 + d
+		}
+		return acc, true
+	}
+
+	var total int64
+	var section int64
+	var currDigit int64 = -1
+	var lastUnit int64
+	for _, r := range runes {
+		if d, ok := chineseDigitVal(r); ok {
+			currDigit = d
+			if d != 0 {
+				lastUnit = 0
+			}
+			continue
+		}
+		u, ok := chineseUnitVal(r)
+		if !ok {
+			return 0, false
+		}
+		if u >= 10000 {
+			if currDigit >= 0 {
+				section += currDigit
+				currDigit = -1
+			}
+			if section == 0 {
+				section = 1
+			}
+			total += section * u
+			section = 0
+			lastUnit = u
+		} else {
+			d := currDigit
+			if d < 0 {
+				d = 1 // 支援 "十二"、"十"
+			}
+			section += d * u
+			currDigit = -1
+			lastUnit = u
+		}
+	}
+	if currDigit >= 0 {
+		// 口語進位："一萬二" -> 12000，"兩千五" -> 2500，"三百五" -> 350
+		if lastUnit >= 100 && currDigit > 0 {
+			section += currDigit * (lastUnit / 10)
+			if lastUnit == 10000 {
+				total += currDigit * 1000
+				currDigit = 0
+			} else {
+				currDigit = 0
+			}
+		}
+		section += currDigit
+	}
+	return total + section, true
+}
+
+// normalizeAuditDocText 執行零 LLM、100% 確定性文字正規化（V11）：
+// 全形轉半形、移除數字千分位逗號（9,500 -> 9500）、並將中文數字詞轉成阿拉伯數字（九千五百 -> 9500）。
+func normalizeAuditDocText(raw string) string {
+	hwRunes := make([]rune, 0, len(raw))
+	for _, r := range raw {
+		hwRunes = append(hwRunes, unicode.ToLower(toHalfwidthRune(r)))
+	}
+	// 1. 移除數字間的千分位逗號（例如 9,500 -> 9500、1,200,000.50 -> 1200000.50）
+	noComma := make([]rune, 0, len(hwRunes))
+	for i, r := range hwRunes {
+		if r == ',' && i > 0 && i+1 < len(hwRunes) && hwRunes[i-1] >= '0' && hwRunes[i-1] <= '9' && hwRunes[i+1] >= '0' && hwRunes[i+1] <= '9' {
+			continue
+		}
+		noComma = append(noComma, r)
+	}
+	// 2. 掃描並轉換中文數字詞，並移除緊鄰漢字前後的空白（如 "調高至 12000" -> "調高至12000"）
+	var sb strings.Builder
+	sb.Grow(len(noComma))
+	for i := 0; i < len(noComma); {
+		if noComma[i] == ' ' && ((i > 0 && unicode.Is(unicode.Han, noComma[i-1])) || (i+1 < len(noComma) && unicode.Is(unicode.Han, noComma[i+1]))) {
+			i++
+			continue
+		}
+		if isChineseNumeralRune(noComma[i]) {
+			j := i + 1
+			for j < len(noComma) && isChineseNumeralRune(noComma[j]) {
+				j++
+			}
+			if val, ok := parseChineseNumeralSpan(noComma[i:j]); ok {
+				sb.WriteString(strconv.FormatInt(val, 10))
+			} else {
+				for k := i; k < j; k++ {
+					sb.WriteRune(noComma[k])
+				}
+			}
+			i = j
+			continue
+		}
+		sb.WriteRune(noComma[i])
+		i++
+	}
+	return sb.String()
 }
 
 // ---------- 極簡 AI 喚醒導航卡與文稿防穿幫稽核 ----------
@@ -821,6 +1118,10 @@ func FormatWorldLens(w WorldDecl, actorFilter string, compact bool) string {
 			}
 			fmt.Fprintf(&sb, "  %s [%s%s]%s\n", th.ID, th.Status, dl, note)
 		}
+	}
+
+	for _, fb := range w.Forbids {
+		sb.WriteString("WORLD_FORBID [" + fb.Code + "]: " + fb.Description + "\n")
 	}
 
 	for _, ho := range w.Handoffs {
@@ -917,18 +1218,47 @@ func AuditDocAgainstWorld(w WorldDecl, docContent string) WorldDocAuditReport {
 		Epoch: w.Epoch,
 	}
 	lowerDoc := strings.ToLower(docContent)
+	normDoc := normalizeAuditDocText(docContent)
 	factMap := map[string]WorldFact{}
 	for _, f := range w.Facts {
 		factMap[f.ID] = f
 	}
 
+	matchForbid := func(kw string) bool {
+		if kw == "" {
+			return false
+		}
+		lk := strings.ToLower(kw)
+		nk := normalizeAuditDocText(kw)
+		return hasAffirmativeMatch(lowerDoc, lk) || (nk != "" && hasAffirmativeMatch(normDoc, nk))
+	}
+	matchLeak := func(kw string) bool {
+		if kw == "" {
+			return false
+		}
+		lk := strings.ToLower(kw)
+		nk := normalizeAuditDocText(kw)
+		return strings.Contains(lowerDoc, lk) || (nk != "" && strings.Contains(normDoc, nk))
+	}
+
+	for _, fb := range w.Forbids {
+		for _, kw := range fb.Keywords {
+			if matchForbid(kw) {
+				rep.Ok = false
+				rep.Violations = append(rep.Violations, WorldDocViolation{
+					Code:    fb.Code,
+					Kind:    "forbid",
+					Matched: kw,
+					Message: fmt.Sprintf("文稿觸犯禁令 %s（%s），偵測到違規片段 %q", fb.Code, fb.Description, kw),
+				})
+			}
+		}
+	}
+
 	for _, ho := range w.Handoffs {
 		for _, fb := range ho.Forbids {
 			for _, kw := range fb.Keywords {
-				if kw == "" {
-					continue
-				}
-				if hasAffirmativeMatch(lowerDoc, strings.ToLower(kw)) {
+				if matchForbid(kw) {
 					rep.Ok = false
 					rep.Violations = append(rep.Violations, WorldDocViolation{
 						Code:    fb.Code,
@@ -945,10 +1275,7 @@ func AuditDocAgainstWorld(w WorldDecl, docContent string) WorldDocAuditReport {
 				continue
 			}
 			for _, kw := range fc.Keywords {
-				if kw == "" {
-					continue
-				}
-				if strings.Contains(lowerDoc, strings.ToLower(kw)) {
+				if matchLeak(kw) {
 					rep.Ok = false
 					rep.Violations = append(rep.Violations, WorldDocViolation{
 						Code:    lk.Code,

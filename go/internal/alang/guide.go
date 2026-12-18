@@ -230,7 +230,23 @@ func AlangSubcommandHelp(sub string) string {
 範例：alang ir policy.alang --to alir --stats`
 	case "bus":
 		return `用法：alang bus <open|join|send|inbox|transcript> [--store <dir> | --server <url>] ...
-說明：省略 --server 時自動使用本地原子鎖 .alang-cas 無伺服器匯流排。`
+子命令：
+  open       <spec.alang> [--store <dir>] [--protocol <name>] [--require-signed] [--role-key role=pubhex]...
+  join       --session <id> --role <role> (--pub <64-hex> | --key-file <json>)
+  send       --session <id> --role <role> [--performative P] [--payload <json|@file>] [--rule-inputs <json|@file>] [--residual <json|@file>] [--farkas <json|@file>] (--key-file <json> | --priv <128-hex>) [--fencing N] [--proto-hash <64-hex>]
+  inbox      --session <id> [--role <role>] [--since-seq N] [--wait-ms N]
+  transcript --session <id>
+說明：省略 --server 時自動使用本地原子鎖 .alang-cas 無伺服器匯流排（預設 --store .alang-cas）。`
+	case "bus open":
+		return `用法：alang bus open <spec.alang> [--store <dir> | --server <url>] [--protocol <name>] [--require-signed] [--role-key role=pubhex]...`
+	case "bus join":
+		return `用法：alang bus join --session <id> --role <role> (--pub <64-hex> | --key-file <json>) [--store <dir> | --server <url>]`
+	case "bus send":
+		return `用法：alang bus send --session <id> --role <role> [--step-id <id>] [--branch <name>] [--performative <PROPOSE|ASK_RESIDUAL|REFUTE_FARKAS|ACCEPT_WITNESS|COMMIT_RECEIPT>] [--payload <json|@file>] [--residual <json|@file>] [--farkas <json|@file>] [--rule-inputs <json|@file>] (--priv <128-hex> | --key-file <json>) [--fencing <uint64>] [--proto-hash <64-hex>] [--kind <0..3>] [--store <dir> | --server <url>]`
+	case "bus inbox":
+		return `用法：alang bus inbox --session <id> [--role <role>] [--since-seq <n>] [--wait-ms <n>] [--store <dir> | --server <url>]`
+	case "bus transcript":
+		return `用法：alang bus transcript --session <id> [--store <dir> | --server <url>]`
 	case "cert":
 		return `用法：
   alang cert issue  <spec_file> [--out <cert.json>] [--priv <128-hex>]

@@ -438,6 +438,76 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 		})
 	}
 
+	// 2a-bis. 保護已登記的結晶記憶不可在同模組、同 world 或銜接相同 parent_hash 時透過改名／省略來靜默放寬或漂白
+	presentMemNames := make(map[string]bool, len(res.Ast.Memories))
+	presentParentHashes := make(map[string]bool, len(res.Ast.Memories))
+	for _, mem := range res.Ast.Memories {
+		presentMemNames[mem.Name] = true
+		if ph := strings.TrimSpace(mem.ParentHash); ph != "" && ph != "genesis" {
+			presentParentHashes[ph] = true
+		}
+	}
+	linkedModules := map[string]bool{res.Ast.Module: true}
+	for _, w := range res.Ast.Worlds {
+		if rawW, wErr := os.ReadFile(s.worldRefPath(w.Name)); wErr == nil {
+			var pw MemoryRef
+			if json.Unmarshal(rawW, &pw) == nil && pw.Module != "" {
+				linkedModules[pw.Module] = true
+			}
+		}
+	}
+	memRefsDir := filepath.Join(s.dir, "refs", "memories")
+	if memEntries, rErr := os.ReadDir(memRefsDir); rErr == nil {
+		for _, ent := range memEntries {
+			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+				continue
+			}
+			rawExisting, rErr2 := os.ReadFile(filepath.Join(memRefsDir, ent.Name()))
+			if rErr2 != nil {
+				continue
+			}
+			var existingRef MemoryRef
+			if json.Unmarshal(rawExisting, &existingRef) != nil || existingRef.Unit == "" {
+				continue
+			}
+			if presentMemNames[existingRef.Unit] {
+				continue
+			}
+			sameLineage := (existingRef.Module != "" && linkedModules[existingRef.Module]) ||
+				presentParentHashes[existingRef.HeadHash]
+			if !sameLineage {
+				continue
+			}
+			effectiveHumanAuth := humanAuthorized
+			hasTrust := s.hasHumanTrustLocked()
+			if hasTrust {
+				effectiveHumanAuth = capToken != nil && s.verifyHumanCapTokenLocked(capToken) == nil
+			}
+			if !effectiveHumanAuth {
+				errCode := "E_MEMORY_ILLEGAL_DELETION"
+				msg := fmt.Sprintf("memory %q (module %q) cannot be omitted or renamed without human authorization", existingRef.Unit, existingRef.Module)
+				if hasTrust {
+					errCode = "E_CAPABILITY_TOKEN_REQUIRED"
+					msg = fmt.Sprintf("human trust key is pinned; omitting or renaming memory %q requires a signed --cap-token", existingRef.Unit)
+				}
+				s.appendRejectedEventLocked(CASRejectedEvent{
+					Module:         res.Ast.Module,
+					Unit:           existingRef.Unit,
+					Author:         author,
+					ErrorCode:      errCode,
+					Classification: "MEMORY_OMISSION_OR_RENAME",
+					Message:        msg,
+				})
+				return CASCommitReceipt{
+					Ok:        false,
+					Module:    res.Ast.Module,
+					ErrorCode: errCode,
+					Message:   msg,
+				}, nil
+			}
+		}
+	}
+
 	// 2b. 針對所有 WorldDecl 檢查跨代語意連續性（防伏筆遺忘、屬性吃書與視角穿幫）
 	pendingWorldRefs := make([]pendingRefUpdate, 0, len(res.Ast.Worlds))
 	for _, w := range res.Ast.Worlds {

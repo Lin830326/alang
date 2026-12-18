@@ -1476,3 +1476,142 @@ func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
 
 	return proofs
 }
+
+func gcdInt64(a, b int64) int64 {
+	if a < 0 {
+		a = -a
+	}
+	if b < 0 {
+		b = -b
+	}
+	for b != 0 {
+		a, b = b, a%b
+	}
+	if a == 0 {
+		return 1
+	}
+	return a
+}
+
+func canonicalLinearConstraintKey(c LinearConstraint) string {
+	g := int64(0)
+	keys := make([]string, 0, len(c.Coeffs))
+	for k, v := range c.Coeffs {
+		if v == 0 {
+			continue
+		}
+		keys = append(keys, k)
+		if g == 0 {
+			g = v
+			if g < 0 {
+				g = -g
+			}
+		} else {
+			g = gcdInt64(g, v)
+		}
+	}
+	if c.RHS != 0 {
+		if g == 0 {
+			g = c.RHS
+			if g < 0 {
+				g = -g
+			}
+		} else {
+			g = gcdInt64(g, c.RHS)
+		}
+	}
+	if g <= 0 {
+		g = 1
+	}
+	sort.Strings(keys)
+	var sb strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			sb.WriteByte(';')
+		}
+		fmt.Fprintf(&sb, "%s=%d", k, c.Coeffs[k]/g)
+	}
+	fmt.Fprintf(&sb, "|<=%d", c.RHS/g)
+	return sb.String()
+}
+
+func addAstUnitConstraints(lb *linBuilder, ast ProgramAst, unitFilter map[string]bool) {
+	for _, r := range ast.Rules {
+		if unitFilter != nil && !unitFilter[r.Name] {
+			continue
+		}
+		for _, rf := range r.Resolved {
+			lb.addDomain(rf.Name, rf.Ty)
+		}
+		for _, req := range r.Requires {
+			lb.addPremiseBool(req.Expr, false, req.Code, false)
+			lb.addPremiseBool(req.Expr, true, "not_"+req.Code, false)
+		}
+	}
+	for _, m := range ast.Memories {
+		if unitFilter != nil && !unitFilter[m.Name] {
+			continue
+		}
+		for _, rf := range m.Resolved {
+			lb.addDomain(rf.Name, rf.Ty)
+		}
+		for _, inv := range m.Invariants {
+			lb.addPremiseBool(inv.Expr, false, inv.Code, false)
+			lb.addPremiseBool(inv.Expr, true, "not_"+inv.Code, false)
+		}
+	}
+}
+
+// ValidateFarkasConstraintsAgainstStep 驗證 Farkas 證明中的每條有效約束確實源自步驟綁定之 rule/memory、
+// 型別上下界、ResidualPacket 或已簽章 payload，防止借用真實變數名捏造假不等式繞過（V9b）。
+func ValidateFarkasConstraintsAgainstStep(
+	ast ProgramAst,
+	step ProtoNode,
+	hasStep bool,
+	residual *ResidualPacket,
+	payloadInts map[string]int64,
+	fp FarkasProof,
+) error {
+	if !(hasStep && len(step.RequiresRules) > 0) && residual == nil {
+		return nil
+	}
+	lb := &linBuilder{
+		emitMap:   map[string]linExpr{},
+		emitExprs: map[string]*Expr{},
+	}
+	if hasStep && len(step.RequiresRules) > 0 {
+		want := make(map[string]bool, len(step.RequiresRules))
+		for _, rn := range step.RequiresRules {
+			want[rn] = true
+		}
+		addAstUnitConstraints(lb, ast, want)
+	}
+	if residual != nil && strings.TrimSpace(residual.ResidualAlang) != "" {
+		resComp := Compile(residual.ResidualAlang, CompileOptions{Z3: false, Strict: false})
+		if resComp.Ok {
+			addAstUnitConstraints(lb, resComp.Ast, nil)
+		}
+	}
+	if hasStep && step.ResolvedPayload != nil && len(payloadInts) > 0 {
+		lb.addDomain("payload", *step.ResolvedPayload)
+	}
+	for k, v := range payloadInts {
+		lb.addBound(k, v, v)
+	}
+
+	allowed := make(map[string]bool, len(lb.constraints))
+	for _, c := range lb.constraints {
+		allowed[canonicalLinearConstraintKey(c)] = true
+	}
+
+	for i, c := range fp.Constraints {
+		if i < len(fp.Multipliers) && strings.TrimSpace(fp.Multipliers[i]) == "0" {
+			continue
+		}
+		key := canonicalLinearConstraintKey(c)
+		if !allowed[key] {
+			return farkasErr("constraint #%d (%s) is not derived from step rules, type bounds, residual, or payload", i, c.Label)
+		}
+	}
+	return nil
+}

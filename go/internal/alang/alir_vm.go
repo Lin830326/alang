@@ -1211,15 +1211,73 @@ func validateVMValueToSlot(raw any, fieldPath string, ty RType, errs *[]string) 
 	}
 }
 
+func assignDefaultOpinionAncestryRec(val any, ty RType, slotIdx *int) any {
+	switch ty.Kind {
+	case TyOpinion:
+		if ov, ok := val.(OpinionVal); ok {
+			if ov.Ancestry == 0 {
+				ov.Ancestry = uint64(1) << uint((*slotIdx)%64)
+			}
+			*slotIdx++
+			return ov
+		}
+		return val
+	case TyRecord:
+		m, ok := val.(map[string]any)
+		if !ok || m == nil {
+			return val
+		}
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		for _, f := range ty.Fields {
+			out[f.Name] = assignDefaultOpinionAncestryRec(out[f.Name], f.Ty, slotIdx)
+		}
+		return out
+	case TyVec:
+		if ty.Elem == nil {
+			return val
+		}
+		s, ok := val.([]any)
+		if !ok {
+			return val
+		}
+		out := make([]any, len(s))
+		for i, elem := range s {
+			out[i] = assignDefaultOpinionAncestryRec(elem, *ty.Elem, slotIdx)
+		}
+		return out
+	default:
+		return val
+	}
+}
+
 func validateInputsToSlots(fields []ResolvedField, input map[string]any) ([]regSlot, []string) {
 	var errs []string
 	slots := make([]regSlot, len(fields))
+	opIdx := 0
 	for i, f := range fields {
 		var raw any
 		if input != nil {
 			raw = input[f.Name]
 		}
-		slots[i] = validateVMValueToSlot(raw, f.Name, f.Ty, &errs)
+		slot := validateVMValueToSlot(raw, f.Name, f.Ty, &errs)
+		if f.Ty.Kind == TyOpinion && slot.kind == regOpinion {
+			if slot.op.Ancestry == 0 {
+				slot.op.Ancestry = uint64(1) << uint(opIdx%64)
+			}
+			opIdx++
+		} else if f.Ty.Kind == TyRecord && slot.kind == regRec {
+			if updated, ok := assignDefaultOpinionAncestryRec(slot.rec, f.Ty, &opIdx).(map[string]any); ok {
+				slot.rec = updated
+			}
+		} else if f.Ty.Kind == TyVec && slot.kind == regVec {
+			if updated, ok := assignDefaultOpinionAncestryRec(slot.vec, f.Ty, &opIdx).([]any); ok {
+				slot.vec = updated
+			}
+		}
+		slots[i] = slot
 	}
 	return slots, errs
 }

@@ -2,6 +2,7 @@ package alang
 
 import (
 	"encoding/hex"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -141,6 +142,12 @@ func Compile(source string, opts CompileOptions) CompileResult {
 			} else {
 				wasmBytes = raw
 				wasmExports = InspectWasmExports(ast)
+				for _, skipped := range InspectWasmSkippedUnits(ast) {
+					diags = append(diags, makeDiag("W_WASM_UNSUPPORTED_UNIT", skipped, Span{Line: 1, Col: 1},
+						fmt.Sprintf("單元 %s 含有 str / enum / vec 等非 WASM MVP 純數值型別，已略過不匯出至 .wasm", skipped),
+						"若需完整匯出此單元，請改用 --target ts、py 或 go", "warning", nil))
+					warnCnt++
+				}
 			}
 		case TargetALIR:
 			alirProg, err := CompileToALIR(ast)

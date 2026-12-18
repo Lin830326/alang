@@ -12,6 +12,8 @@
   <a href="#授權"><img src="../../docs/assets/badges/license.zh-TW.svg" alt="授權：MIT / Apache-2.0"></a>
 </p>
 
+<p align="center"><a href="https://glama.ai/mcp/servers/Lin830326/alang/schema"><strong>13 個 MCP 工具全數獲評 A 級</strong></a> · <a href="https://glama.ai/mcp/servers/Lin830326/alang">Glama 工具定義品質評分 A 級（4.2／5）</a> · 2026 年 12 月 15 日</p>
+
 <p align="center">
   <a href="#30-秒快速上手"><b>30 秒上手</b></a> ·
   <a href="#實測數據">實測數據</a> ·

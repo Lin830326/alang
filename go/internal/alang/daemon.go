@@ -639,6 +639,10 @@ func advanceLoops(rootNodes []ProtoNode, stack []protoFrame, budgets map[string]
 			}
 		}
 		for _, bName := range node.UsesBudgets {
+			// max_turns 已於本回合主步進原子扣減，此處僅檢查剩餘額度不重複扣減。
+			if bName == "max_turns" {
+				continue
+			}
 			budgets[bName]--
 		}
 		targetStack, ok := findProtoStepTarget(rootNodes, node.LoopTarget)
@@ -732,35 +736,122 @@ func isValidA2APerformative(p string) bool {
 	}
 }
 
-func requiredUnitInputNames(ast ProgramAst, unit string) ([]string, bool) {
+func requiredUnitInputs(ast ProgramAst, unit string) ([]InputDecl, []ResolvedField, bool) {
 	for i := range ast.Rules {
 		if ast.Rules[i].Name == unit {
-			names := make([]string, len(ast.Rules[i].Inputs))
-			for j, in := range ast.Rules[i].Inputs {
-				names[j] = in.Name
-			}
-			return names, true
+			return ast.Rules[i].Inputs, ast.Rules[i].Resolved, true
 		}
 	}
 	for i := range ast.Memories {
 		if ast.Memories[i].Name == unit {
-			names := make([]string, len(ast.Memories[i].Inputs))
-			for j, in := range ast.Memories[i].Inputs {
-				names[j] = in.Name
-			}
-			return names, true
+			return ast.Memories[i].Inputs, ast.Memories[i].Resolved, true
 		}
 	}
 	for i := range ast.Transforms {
 		if ast.Transforms[i].Name == unit {
-			names := make([]string, len(ast.Transforms[i].Inputs))
-			for j, in := range ast.Transforms[i].Inputs {
-				names[j] = in.Name
-			}
-			return names, true
+			return ast.Transforms[i].Inputs, ast.Transforms[i].ResolvedInputs, true
 		}
 	}
-	return nil, false
+	return nil, nil, false
+}
+
+func requiredUnitInputNames(ast ProgramAst, unit string) ([]string, bool) {
+	ins, _, ok := requiredUnitInputs(ast, unit)
+	if !ok {
+		return nil, false
+	}
+	names := make([]string, len(ins))
+	for j, in := range ins {
+		names[j] = in.Name
+	}
+	return names, true
+}
+
+func protocolRoleAncestryBit(roles []string, role string) uint64 {
+	for i, r := range roles {
+		if r == role {
+			return uint64(1) << uint(i%64)
+		}
+	}
+	return 1
+}
+
+func propagatePayloadOpinionAncestry(val any, ty RType, roleBit uint64, headerAncestry uint64) (any, uint64) {
+	switch ty.Kind {
+	case TyOpinion:
+		switch ov := val.(type) {
+		case OpinionVal:
+			if ov.Ancestry == 0 {
+				ov.Ancestry = roleBit | headerAncestry
+			} else {
+				ov.Ancestry |= headerAncestry
+			}
+			return ov, ov.Ancestry
+		case *OpinionVal:
+			if ov == nil {
+				return val, 0
+			}
+			cp := *ov
+			if cp.Ancestry == 0 {
+				cp.Ancestry = roleBit | headerAncestry
+			} else {
+				cp.Ancestry |= headerAncestry
+			}
+			return cp, cp.Ancestry
+		case map[string]any:
+			cp := make(map[string]any, len(ov)+1)
+			maps.Copy(cp, ov)
+			var anc uint64
+			if rawAnc, ok := cp["ancestry"]; ok && rawAnc != nil {
+				if u, okU := toUint64Strict(rawAnc); okU {
+					anc = u
+				}
+			}
+			if anc == 0 {
+				anc = roleBit | headerAncestry
+			} else {
+				anc |= headerAncestry
+			}
+			cp["ancestry"] = anc
+			return cp, anc
+		default:
+			return val, 0
+		}
+	case TyRecord:
+		m, ok := val.(map[string]any)
+		if !ok || m == nil {
+			return val, 0
+		}
+		out := make(map[string]any, len(m))
+		maps.Copy(out, m)
+		var mask uint64
+		for _, f := range ty.Fields {
+			if sub, exists := out[f.Name]; exists {
+				nv, fm := propagatePayloadOpinionAncestry(sub, f.Ty, roleBit, headerAncestry)
+				out[f.Name] = nv
+				mask |= fm
+			}
+		}
+		return out, mask
+	case TyVec:
+		if ty.Elem == nil {
+			return val, 0
+		}
+		s, ok := val.([]any)
+		if !ok {
+			return val, 0
+		}
+		out := make([]any, len(s))
+		var mask uint64
+		for i, elem := range s {
+			nv, em := propagatePayloadOpinionAncestry(elem, *ty.Elem, roleBit, headerAncestry)
+			out[i] = nv
+			mask |= em
+		}
+		return out, mask
+	default:
+		return val, 0
+	}
 }
 
 func payloadMatchesRuleInputs(payloadMap map[string]any, inputNames []string) bool {
@@ -773,6 +864,356 @@ func payloadMatchesRuleInputs(payloadMap map[string]any, inputNames []string) bo
 		}
 	}
 	return true
+}
+
+func recordFieldSetMatch(rf RType, payloadMap map[string]any) bool {
+	if rf.Kind != TyRecord || len(rf.Fields) == 0 || len(payloadMap) == 0 {
+		return false
+	}
+	for _, f := range rf.Fields {
+		if _, ok := payloadMap[f.Name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// mergePayloadIntoRuleInputs 強制執行「Payload-wins merge」：
+// 允許接收端透過 rule_inputs 補充額外上下文欄位（如 contract_cap），但凡與已簽章 payload 對應的欄位或巢狀紀錄，
+// 一律以 payload 中的權威數值覆寫，防止 Bait-and-Switch 雙面數據掉包（V3）。
+func mergePayloadIntoRuleInputs(ast ProgramAst, step ProtoNode, unit string, payload any, existing map[string]any) map[string]any {
+	ins, resolved, ok := requiredUnitInputs(ast, unit)
+	if !ok {
+		return existing
+	}
+	var merged map[string]any
+	if existing != nil {
+		merged = make(map[string]any, len(existing))
+		maps.Copy(merged, existing)
+	}
+	if payload == nil {
+		return merged
+	}
+	if payloadMap, isMap := payload.(map[string]any); isMap {
+		// 1. 頂層欄位直接同名覆寫
+		for _, in := range ins {
+			if pv, exists := payloadMap[in.Name]; exists {
+				if merged == nil {
+					merged = make(map[string]any, len(ins))
+				}
+				merged[in.Name] = pv
+			}
+		}
+		// 2. 若 rule/memory 輸入為紀錄型別（且對應步驟 payload 型別或欄位完全吻合），將 payload 覆寫進該紀錄輸入
+		for idx, in := range ins {
+			matchesType := step.PayloadType.IsNamed && in.Type.IsNamed && in.Type.Name == step.PayloadType.Name
+			matchesFields := idx < len(resolved) && recordFieldSetMatch(resolved[idx].Ty, payloadMap)
+			if matchesType || matchesFields {
+				if merged != nil || len(ins) == 1 {
+					if merged == nil {
+						merged = make(map[string]any, 1)
+					}
+					if sub, okSub := merged[in.Name].(map[string]any); okSub {
+						clonedSub := make(map[string]any, len(sub)+len(payloadMap))
+						maps.Copy(clonedSub, sub)
+						maps.Copy(clonedSub, payloadMap)
+						merged[in.Name] = clonedSub
+					} else {
+						clonedPayload := make(map[string]any, len(payloadMap))
+						maps.Copy(clonedPayload, payloadMap)
+						merged[in.Name] = clonedPayload
+					}
+				}
+			}
+		}
+	} else if len(ins) == 1 && merged != nil {
+		merged[ins[0].Name] = payload
+	}
+	return merged
+}
+
+func collectAstSymbolHints(ast ProgramAst) map[string]bool {
+	syms := make(map[string]bool)
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s != "" {
+			syms[s] = true
+		}
+	}
+	for _, td := range ast.Types {
+		add(td.Name)
+		for _, f := range td.Ref.Spec.Fields {
+			add(f.Name)
+		}
+	}
+	for _, r := range ast.Rules {
+		add(r.Name)
+		for _, in := range r.Inputs {
+			add(in.Name)
+		}
+		for _, rf := range r.Resolved {
+			add(rf.Name)
+			for _, f := range rf.Ty.Fields {
+				add(f.Name)
+			}
+		}
+		for _, req := range r.Requires {
+			add(req.Code)
+		}
+	}
+	for _, m := range ast.Memories {
+		add(m.Name)
+		for _, in := range m.Inputs {
+			add(in.Name)
+		}
+		for _, rf := range m.Resolved {
+			add(rf.Name)
+			for _, f := range rf.Ty.Fields {
+				add(f.Name)
+			}
+		}
+		for _, inv := range m.Invariants {
+			add(inv.Code)
+		}
+	}
+	for _, p := range ast.Protocols {
+		add(p.Name)
+		for _, role := range p.Roles {
+			add(role)
+		}
+	}
+	return syms
+}
+
+func collectUnitSymbolHints(ast ProgramAst, unitNames []string) map[string]bool {
+	syms := make(map[string]bool)
+	want := make(map[string]bool, len(unitNames))
+	for _, u := range unitNames {
+		want[u] = true
+	}
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s != "" {
+			syms[s] = true
+		}
+	}
+	for _, r := range ast.Rules {
+		if !want[r.Name] {
+			continue
+		}
+		add(r.Name)
+		for _, in := range r.Inputs {
+			add(in.Name)
+		}
+		for _, rf := range r.Resolved {
+			add(rf.Name)
+			for _, f := range rf.Ty.Fields {
+				add(f.Name)
+			}
+		}
+		for _, req := range r.Requires {
+			add(req.Code)
+		}
+	}
+	for _, m := range ast.Memories {
+		if !want[m.Name] {
+			continue
+		}
+		add(m.Name)
+		for _, in := range m.Inputs {
+			add(in.Name)
+		}
+		for _, rf := range m.Resolved {
+			add(rf.Name)
+			for _, f := range rf.Ty.Fields {
+				add(f.Name)
+			}
+		}
+		for _, inv := range m.Invariants {
+			add(inv.Code)
+		}
+	}
+	return syms
+}
+
+func symbolMatchesToken(sym string, candidates map[string]bool) bool {
+	sym = strings.ToLower(strings.TrimSpace(sym))
+	if sym == "" {
+		return false
+	}
+	if candidates[sym] {
+		return true
+	}
+	for cand := range candidates {
+		if strings.HasSuffix(cand, "_"+sym) || strings.HasPrefix(cand, sym+"_") {
+			return true
+		}
+		if len(sym) >= 4 && strings.Contains(cand, sym) {
+			return true
+		}
+		if len(cand) >= 4 && strings.Contains(sym, cand) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractPayloadLinearInts(payload any, resolved *RType) map[string]int64 {
+	out := map[string]int64{}
+	toInt := func(v any, scale int) (int64, bool) {
+		if scale > 0 {
+			var raw string
+			switch tv := v.(type) {
+			case json.Number:
+				raw = tv.String()
+			case string:
+				raw = tv
+			case float64:
+				raw = strconv.FormatFloat(tv, 'f', -1, 64)
+			case int64:
+				raw = strconv.FormatInt(tv, 10)
+			case int:
+				raw = strconv.Itoa(tv)
+			default:
+				return 0, false
+			}
+			if scaled, errCode := scaleDecimalRaw(raw, scale); errCode == "" {
+				return scaled, true
+			}
+			return 0, false
+		}
+		switch tv := v.(type) {
+		case int64:
+			return tv, true
+		case int:
+			return int64(tv), true
+		case float64:
+			if float64(int64(tv)) == tv {
+				return int64(tv), true
+			}
+		case json.Number:
+			if n, err := tv.Int64(); err == nil {
+				return n, true
+			}
+		}
+		return 0, false
+	}
+
+	fieldScales := map[string]int{}
+	if resolved != nil && resolved.Kind == TyRecord {
+		for _, f := range resolved.Fields {
+			if f.Ty.Kind == TyDecimal {
+				fieldScales[f.Name] = f.Ty.Scale
+			}
+		}
+	}
+
+	if m, ok := payload.(map[string]any); ok {
+		for k, v := range m {
+			if n, okN := toInt(v, fieldScales[k]); okN {
+				out[k] = n
+			}
+		}
+	} else if payload != nil && resolved != nil {
+		scale := 0
+		if resolved.Kind == TyDecimal {
+			scale = resolved.Scale
+		}
+		if n, okN := toInt(payload, scale); okN {
+			out["payload"] = n
+		}
+	}
+	return out
+}
+
+func validateFarkasProofContext(ast ProgramAst, step ProtoNode, hasStep bool, residual *ResidualPacket, effectivePayload any, fp FarkasProof) error {
+	fpVars := make([]string, 0)
+	seenVar := make(map[string]bool)
+	for _, v := range fp.Variables {
+		vn := strings.TrimSpace(v)
+		if vn != "" && !seenVar[vn] {
+			seenVar[vn] = true
+			fpVars = append(fpVars, vn)
+		}
+	}
+	fpLabels := make([]string, 0, len(fp.Constraints))
+	for _, c := range fp.Constraints {
+		if lbl := strings.TrimSpace(c.Label); lbl != "" {
+			fpLabels = append(fpLabels, lbl)
+		}
+		for k := range c.Coeffs {
+			kn := strings.TrimSpace(k)
+			if kn != "" && !seenVar[kn] {
+				seenVar[kn] = true
+				fpVars = append(fpVars, kn)
+			}
+		}
+	}
+	if len(fpVars) == 0 {
+		return farkasErr("proof has no variables to bind to session context")
+	}
+
+	if residual != nil {
+		resSyms := make(map[string]bool)
+		for _, uf := range residual.UnknownFields {
+			resSyms[strings.ToLower(strings.TrimSpace(uf))] = true
+		}
+		for _, line := range strings.Split(residual.ResidualAlir, "\n") {
+			flds := strings.Fields(strings.TrimSpace(line))
+			if len(flds) >= 2 && flds[0] == "IN" {
+				resSyms[strings.ToLower(strings.TrimSpace(flds[1]))] = true
+			}
+		}
+		if len(resSyms) > 0 {
+			for _, v := range fpVars {
+				if !symbolMatchesToken(v, resSyms) {
+					return farkasErr("proof variable %q does not belong to residual packet fields", v)
+				}
+			}
+			return nil
+		}
+	}
+
+	if hasStep && len(step.RequiresRules) > 0 {
+		reqSyms := collectUnitSymbolHints(ast, step.RequiresRules)
+		for _, v := range fpVars {
+			if !symbolMatchesToken(v, reqSyms) {
+				return farkasErr("proof variable %q is unrelated to step %s required rules (%s)", v, step.ID, strings.Join(step.RequiresRules, ", "))
+			}
+		}
+		payloadInts := extractPayloadLinearInts(effectivePayload, step.ResolvedPayload)
+		return ValidateFarkasConstraintsAgainstStep(ast, step, hasStep, residual, payloadInts, fp)
+	}
+
+	if residual != nil {
+		payloadInts := extractPayloadLinearInts(effectivePayload, step.ResolvedPayload)
+		if err := ValidateFarkasConstraintsAgainstStep(ast, step, hasStep, residual, payloadInts, fp); err != nil {
+			return err
+		}
+	}
+
+	domainSyms := collectAstSymbolHints(ast)
+	if len(domainSyms) > 0 {
+		matched := false
+		for _, v := range fpVars {
+			if symbolMatchesToken(v, domainSyms) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			for _, lbl := range fpLabels {
+				if symbolMatchesToken(lbl, domainSyms) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return farkasErr("proof variables/labels (%s) do not reference any symbol in the protocol module", strings.Join(fpVars, ", "))
+		}
+	}
+	return nil
 }
 
 func decodeJSONValueUseNumber(raw []byte) (any, error) {
@@ -1120,6 +1561,7 @@ type a2aEnvelopeSummary struct {
 	StateID        uint16 `json:"state_id"`
 	TurnCounter    uint16 `json:"turn_counter"`
 	DeadlineMicros uint32 `json:"deadline_micros"`
+	AncestryMask   uint64 `json:"ancestry_mask,omitempty"`
 	PubKeyHex      string `json:"pub_key_hex"`
 	ProtocolHash   string `json:"protocol_hash,omitempty"`
 	PayloadSize    int    `json:"payload_size"`
@@ -1495,7 +1937,19 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		rawWireBytes = wire
 	}
 
-	// 7. 有型別 Wire Payload 遞迴驗證（ResolvedPayload != nil）
+	// 6b. 條件式 Performative 校驗（V6）：若步驟宣告的 msg 名稱本身為保留 A2A 語用原語（如 ASK_RESIDUAL / PROPOSE），
+	// 則強制要求請求之 performative 與步驟一致，防止階段錯置欺騙。
+	if hasExecutedStep && isValidA2APerformative(executedStep.MsgName) {
+		if effectivePerformative == "" {
+			effectivePerformative = executedStep.MsgName
+		} else if effectivePerformative != executedStep.MsgName {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_INVALID_PERFORMATIVE",
+				fmt.Sprintf("step %s expects performative %q, got %q", executedStep.ID, executedStep.MsgName, effectivePerformative), nil)
+			return
+		}
+	}
+
+	// 7. 有型別 Wire Payload 遞迴驗證（ResolvedPayload != nil）與跨邊界 AncestryMask 血統釘選（P3-2）
 	if hasExecutedStep && executedStep.ResolvedPayload != nil {
 		if effectivePayload != nil {
 			if pErrs := ValidatePayloadValue(effectivePayload, *executedStep.ResolvedPayload, "payload"); len(pErrs) > 0 {
@@ -1503,21 +1957,34 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 					fmt.Sprintf("step %s payload validation failed: %s", executedStep.ID, strings.Join(pErrs, "; ")), pErrs)
 				return
 			}
+			roleBit := protocolRoleAncestryBit(sess.protocol.Roles, role)
+			var hdrAnc uint64
+			if verifiedEnv != nil {
+				hdrAnc = verifiedEnv.AncestryMask
+			}
+			stampedPayload, ancMask := propagatePayloadOpinionAncestry(effectivePayload, *executedStep.ResolvedPayload, roleBit, hdrAnc)
+			effectivePayload = stampedPayload
+			if verifiedEnv != nil && ancMask != 0 {
+				verifiedEnv.AncestryMask |= ancMask
+			}
 		} else if sess.requireSignedAL2A && effectiveResidual == nil {
 			writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_PROTOCOL_PAYLOAD_INVALID", "typed payload required", nil)
 			return
 		}
 	}
 
-	// 8. 強制檢核步驟宣告的 requires_rule / requires_memory（嚴格模式缺輸入必回 409 E_PROTOCOL_RULE_MISSING；違規回 409 E_PROTOCOL_RULE_VIOLATED）
+	// 8. 強制檢核步驟宣告的 requires_rule / requires_memory（Payload-wins merge + 嚴格模式缺輸入必回 409）
 	if hasExecutedStep && len(executedStep.RequiresRules) > 0 {
 		payloadMap, payloadIsMap := effectivePayload.(map[string]any)
 		for _, rn := range executedStep.RequiresRules {
-			var inMap map[string]any
+			var provided map[string]any
 			if effectiveRuleInputs != nil {
-				inMap = effectiveRuleInputs[rn]
+				provided = effectiveRuleInputs[rn]
 			}
-			if inMap == nil && payloadIsMap {
+			var inMap map[string]any
+			if provided != nil {
+				inMap = mergePayloadIntoRuleInputs(sess.ast, executedStep, rn, effectivePayload, provided)
+			} else if payloadIsMap {
 				if reqInputs, found := requiredUnitInputNames(sess.ast, rn); found && payloadMatchesRuleInputs(payloadMap, reqInputs) {
 					inMap = payloadMap
 				}
@@ -1535,10 +2002,14 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 9. 零信任 Farkas 證明數學檢核（任何竄改或偽造證明必回 422 E_INVALID_FARKAS_PROOF）
+	// 9. 零信任 Farkas 證明數學檢核與會話語境綁定（V9：任何竄改、偽造或與會話無關的證明必回 422 E_INVALID_FARKAS_PROOF）
 	var farkasVerified *bool
 	if effectiveFarkas != nil {
 		if err := VerifyFarkasProof(*effectiveFarkas); err != nil {
+			writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_INVALID_FARKAS_PROOF", err.Error(), nil)
+			return
+		}
+		if err := validateFarkasProofContext(sess.ast, executedStep, hasExecutedStep, effectiveResidual, effectivePayload, *effectiveFarkas); err != nil {
 			writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_INVALID_FARKAS_PROOF", err.Error(), nil)
 			return
 		}
@@ -1546,7 +2017,16 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		farkasVerified = &v
 	}
 
-	// 10. 自動推進後續 loop_to 並檢核預算（超支回 HTTP 409 + E_PROTOCOL_BUDGET_EXCEEDED）
+	// 10. 扣減全域 max_turns 預算並自動推進後續 loop_to（V7：超支回 HTTP 409 + E_PROTOCOL_BUDGET_EXCEEDED）
+	if hasExecutedStep {
+		if rem, hasMaxTurns := candBudgets["max_turns"]; hasMaxTurns {
+			if rem <= 0 {
+				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_BUDGET_EXCEEDED", "protocol budget \"max_turns\" exhausted", nil)
+				return
+			}
+			candBudgets["max_turns"] = rem - 1
+		}
+	}
 	nextStack, loopErrCode, loopErrMsg := advanceLoops(sess.protocol.Nodes, candStack, candBudgets)
 	if loopErrCode != "" {
 		writeStepError(w, http.StatusConflict, sess.id, curState, loopErrCode, loopErrMsg, nil)
@@ -1585,6 +2065,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 			StateID:        verifiedEnv.StateID,
 			TurnCounter:    verifiedEnv.TurnCounter,
 			DeadlineMicros: verifiedEnv.DeadlineMicros,
+			AncestryMask:   verifiedEnv.AncestryMask,
 			PubKeyHex:      pubHex,
 			ProtocolHash:   protoHashHex,
 			PayloadSize:    len(verifiedEnv.Payload),
@@ -1597,6 +2078,9 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 			"pub_key_hex":     pubHex,
 			"protocol_hash":   protoHashHex,
 			"payload_size":    len(verifiedEnv.Payload),
+		}
+		if verifiedEnv.AncestryMask != 0 {
+			envMap["ancestry_mask"] = verifiedEnv.AncestryMask
 		}
 	}
 

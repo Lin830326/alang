@@ -31,6 +31,7 @@ type A2AEnvelope struct {
 	StateID        uint16   `json:"state_id"`
 	TurnCounter    uint16   `json:"turn_counter"`
 	DeadlineMicros uint32   `json:"deadline_micros"`
+	AncestryMask   uint64   `json:"ancestry_mask,omitempty"`
 	PubKey         []byte   `json:"pub_key"`
 	Payload        []byte   `json:"payload"`
 	Signature      []byte   `json:"signature"`
@@ -72,7 +73,8 @@ func EncodeA2AEnvelope(env A2AEnvelope, priv ed25519.PrivateKey) ([]byte, error)
 	copy(header[24:56], env.ProtocolHash[:])
 	copy(header[56:88], env.MemoryHash[:])
 	binary.LittleEndian.PutUint32(header[88:92], uint32(len(env.Payload)))
-	// header[92:128] 保留區固定為 0
+	binary.LittleEndian.PutUint64(header[92:100], env.AncestryMask)
+	// header[100:128] 保留區固定為 0
 
 	// 組合簽章原文：Header(128) || PubKey(32) || Payload
 	signed := make([]byte, 0, a2aHeaderSize+len(pub)+len(env.Payload))
@@ -112,6 +114,7 @@ func DecodeAndVerifyA2AEnvelope(wire []byte) (A2AEnvelope, error) {
 	copy(protoHash[:], header[24:56])
 	copy(memHash[:], header[56:88])
 	payloadLen := binary.LittleEndian.Uint32(header[88:92])
+	ancestryMask := binary.LittleEndian.Uint64(header[92:100])
 
 	if int(pubLen) != ed25519.PublicKeySize {
 		return A2AEnvelope{}, fmt.Errorf("E_INVALID_A2A_SIGNATURE: invalid public key length %d", pubLen)
@@ -145,6 +148,7 @@ func DecodeAndVerifyA2AEnvelope(wire []byte) (A2AEnvelope, error) {
 		StateID:        stateID,
 		TurnCounter:    turn,
 		DeadlineMicros: deadline,
+		AncestryMask:   ancestryMask,
 		PubKey:         pub,
 		Payload:        payload,
 		Signature:      sig,
@@ -1555,6 +1559,11 @@ func ValidatePayloadValue(val any, ty RType, path string) []string {
 			ppmValid := okBI && okDI && okUI && okAI && OpinionVal{B: bi, D: di, U: ui, A: ai}.Valid()
 			if !floatUnitValid && !ppmValid {
 				errs = append(errs, fmt.Sprintf("%s: opinion (b,d,u,a) must satisfy [0,1] with |b+d+u-1|<=1e-6 or PPM [0,%d] with b+d+u=%d", p, OpinionScale, OpinionScale))
+			}
+			if rawAnc, hasAnc := ov["ancestry"]; hasAnc && rawAnc != nil {
+				if _, okAnc := toUint64Strict(rawAnc); !okAnc {
+					errs = append(errs, fmt.Sprintf("%s: opinion ancestry must be a non-negative uint64 bitmask", p))
+				}
 			}
 		default:
 			errs = append(errs, fmt.Sprintf("%s: expected opinion object, got %T", p, val))

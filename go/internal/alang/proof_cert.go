@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -86,9 +87,36 @@ func proofCertSignMessage(digest string) []byte {
 	return []byte(proofCertDomainPrefix + digest)
 }
 
-// IssueProofCertificates 依據已編譯之 AST 與 Z3 產出的 RuleProof 簽發可攜式證明憑證。
+func protocolStructDigestHex(pr ProtocolDecl) (string, error) {
+	raw, err := json.Marshal(pr)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(append([]byte("alang-proto-struct-v1:"), raw...))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func worldStructDigestHex(w WorldDecl) (string, error) {
+	raw, err := json.Marshal(w)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(append([]byte("alang-world-struct-v1:"), raw...))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// IssueProofCertificates 依據已編譯之 AST 與 Z3 產出的 RuleProof 簽發可攜式證明憑證（與 proofs 數量 1:1 對應）。
 // 若 privHex 非空，將以 Ed25519 私鑰對每份憑證的規範雜湊進行簽章。
 func IssueProofCertificates(ast ProgramAst, proofs []RuleProof, privHex string) ([]ProofCertificate, error) {
+	return issueProofCertificatesInternal(ast, proofs, privHex, false)
+}
+
+// IssueAllProofCertificates 除 rule/memory/transform/flow 外，亦為 protocol 與 world 簽發 Ed25519 結構憑證（P3-3）。
+func IssueAllProofCertificates(ast ProgramAst, proofs []RuleProof, privHex string) ([]ProofCertificate, error) {
+	return issueProofCertificatesInternal(ast, proofs, privHex, true)
+}
+
+func issueProofCertificatesInternal(ast ProgramAst, proofs []RuleProof, privHex string, includeStructural bool) ([]ProofCertificate, error) {
 	alirProg, err := CompileToALIR(ast)
 	if err != nil {
 		return nil, fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: failed to compile ALIR: %w", err)
@@ -106,14 +134,32 @@ func IssueProofCertificates(ast ProgramAst, proofs []RuleProof, privHex string) 
 		pubHex = hex.EncodeToString(pub)
 	}
 
-	certs := make([]ProofCertificate, 0, len(proofs))
+	signAndFinalize := func(cert ProofCertificate) (ProofCertificate, error) {
+		digest, err := computeProofCertDigest(cert)
+		if err != nil {
+			return ProofCertificate{}, fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: failed to compute digest for %s: %w", cert.Unit, err)
+		}
+		cert.Digest = digest
+		if priv != nil {
+			cert.PubKeyHex = pubHex
+			sig := ed25519.Sign(priv, proofCertSignMessage(digest))
+			cert.SignatureHex = hex.EncodeToString(sig)
+		}
+		return cert, nil
+	}
+
+	capHint := len(proofs)
+	if includeStructural {
+		capHint += len(ast.Protocols) + len(ast.Worlds)
+	}
+	certs := make([]ProofCertificate, 0, capHint)
 	for _, p := range proofs {
 		props := slices.Clone(p.ProvenProperties)
 		if props == nil {
 			props = []string{}
 		}
 		farkasProofs := ExtractUnitFarkasProofs(ast, p.Unit)
-		cert := ProofCertificate{
+		cert, err := signAndFinalize(ProofCertificate{
 			Version:          proofCertVersion,
 			ModuleHash:       moduleHash,
 			Unit:             p.Unit,
@@ -123,19 +169,60 @@ func IssueProofCertificates(ast ProgramAst, proofs []RuleProof, privHex string) 
 			Witness:          p.Witness,
 			Counterexamples:  p.RequireCounterexamples,
 			FarkasProofs:     farkasProofs,
-		}
-		digest, err := computeProofCertDigest(cert)
+		})
 		if err != nil {
-			return nil, fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: failed to compute digest for %s: %w", p.Unit, err)
-		}
-		cert.Digest = digest
-
-		if priv != nil {
-			cert.PubKeyHex = pubHex
-			sig := ed25519.Sign(priv, proofCertSignMessage(digest))
-			cert.SignatureHex = hex.EncodeToString(sig)
+			return nil, err
 		}
 		certs = append(certs, cert)
+	}
+
+	if includeStructural {
+		for _, pr := range ast.Protocols {
+			structHex, err := protocolStructDigestHex(pr)
+			if err != nil {
+				return nil, err
+			}
+			cert, err := signAndFinalize(ProofCertificate{
+				Version:    proofCertVersion,
+				ModuleHash: moduleHash,
+				Unit:       pr.Name,
+				Kind:       "protocol",
+				Rlimit:     0,
+				ProvenProperties: []string{
+					"protocol_roles:" + strings.Join(pr.Roles, ","),
+					"protocol_nodes:" + strconv.Itoa(len(pr.Nodes)),
+					"protocol_struct_sha256:" + structHex,
+				},
+			})
+			if err != nil {
+				return nil, err
+			}
+			certs = append(certs, cert)
+		}
+
+		for _, w := range ast.Worlds {
+			structHex, err := worldStructDigestHex(w)
+			if err != nil {
+				return nil, err
+			}
+			cert, err := signAndFinalize(ProofCertificate{
+				Version:    proofCertVersion,
+				ModuleHash: moduleHash,
+				Unit:       w.Name,
+				Kind:       "world",
+				Rlimit:     0,
+				ProvenProperties: []string{
+					"world_epoch:" + strconv.FormatInt(w.Epoch, 10),
+					"world_entities:" + strconv.Itoa(len(w.Entities)),
+					"world_forbids:" + strconv.Itoa(len(w.Forbids)),
+					"world_struct_sha256:" + structHex,
+				},
+			})
+			if err != nil {
+				return nil, err
+			}
+			certs = append(certs, cert)
+		}
 	}
 
 	return certs, nil
@@ -180,6 +267,39 @@ func VerifyProofCertificate(cert ProofCertificate, ast ProgramAst) error {
 		if err := VerifyFarkasProof(fp); err != nil {
 			return fmt.Errorf("farkas_proofs[%d] (%s): %w", i, fp.Theorem, err)
 		}
+	}
+
+	if cert.Kind == "protocol" {
+		for _, pr := range ast.Protocols {
+			if pr.Name == cert.Unit {
+				structHex, err := protocolStructDigestHex(pr)
+				if err != nil {
+					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: protocol digest failed: %w", err)
+				}
+				wantProp := "protocol_struct_sha256:" + structHex
+				if !slices.Contains(cert.ProvenProperties, wantProp) {
+					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: protocol %q structural hash mismatch", cert.Unit)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: protocol %q not found in AST", cert.Unit)
+	}
+	if cert.Kind == "world" {
+		for _, w := range ast.Worlds {
+			if w.Name == cert.Unit {
+				structHex, err := worldStructDigestHex(w)
+				if err != nil {
+					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: world digest failed: %w", err)
+				}
+				wantProp := "world_struct_sha256:" + structHex
+				if !slices.Contains(cert.ProvenProperties, wantProp) {
+					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: world %q structural hash mismatch", cert.Unit)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: world %q not found in AST", cert.Unit)
 	}
 
 	evalUnit := func(inp map[string]any) (bool, []string) {
