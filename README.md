@@ -289,6 +289,7 @@ alang/
 
 | Project | Role |
 | --- | --- |
+| **[State-Loop](https://github.com/Lin830326/state-loop)** | **Flagship AI execution & governance kernel** — zero-dep Node.js >= 24 `State over Action` + `Dual-Loop` runtime (`0.0% ASR`, `0-token` crystallization, `1s` rollback) with optional A-Lang Ω Z3 policy gates. |
 | **A-Lang Ω** *(this repo)* | Formal specification language (`.alang`), Z3 verification engine, crystallized Merkle memory (`.alang-cas`), and multi-target compiler (`WASM` / `TS` / `Py` / `Go`). |
 | **[Phycord](https://github.com/Lin830326/phycord)** | Turnkey single-binary Go guardrail & 15-tool MCP server built on A-Lang Ω — adds stage-sliced memory, Ed25519 human approval gates, and biomimetic spatial navigation for multi-window ops workflows. |
 
