@@ -50,12 +50,13 @@ type aritySpec struct {
 
 var ops = map[string]aritySpec{
 	"=": {2, 2}, "!=": {2, 2}, "<": {2, 2}, "<=": {2, 2}, ">": {2, 2}, ">=": {2, 2},
-	"+": {2, 2}, "-": {2, 2}, "len": {1, 1}, "not": {1, 1}, "implies": {2, 2},
+	"+": {2, math.MaxInt}, "-": {2, 2}, "len": {1, 1}, "not": {1, 1}, "implies": {2, 2},
 	"and": {2, math.MaxInt}, "or": {2, math.MaxInt}, "date": {1, 1},
 	"trim": {1, 1}, "upper": {1, 1}, "lower": {1, 1}, "if": {3, 3},
 	"date_diff": {2, 2}, "in": {2, math.MaxInt}, "min": {2, 2}, "max": {2, 2}, "abs": {1, 1},
 	// A-Lang Ω 擴充算子
 	"get": {2, 2}, "record_lit": {2, math.MaxInt}, "scale_mul": {4, 4},
+	"let": {2, 3}, "mul_bounded": {2, 2},
 	"opinion": {4, 4}, "belief": {1, 1}, "disbelief": {1, 1}, "uncertainty": {1, 1},
 	"expected_prob": {1, 1}, "consensus": {2, 2}, "decay": {2, 2},
 	"promote_quorum": {4, 4}, "promote_verified": {2, 2},
@@ -453,9 +454,9 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 		}
 		arity, exists := ops[h]
 		if !exists {
-			hint := "可用運算子：= != < <= > >= + - len trim upper lower if and or not implies date date_diff in min max abs get record_lit scale_mul opinion belief disbelief uncertainty expected_prob consensus decay promote_quorum promote_verified vec_lit at vec_sum vec_map_sum forall_vec exists_vec"
+			hint := "可用運算子：= != < <= > >= + - mul_bounded let len trim upper lower if and or not implies date date_diff in min max abs get record_lit scale_mul opinion belief disbelief uncertainty expected_prob consensus decay promote_quorum promote_verified vec_lit at vec_sum vec_map_sum forall_vec exists_vec"
 			if h == "*" {
-				hint = "為維持 Z3 QF_LIA 線性可判定性，不支援變數相乘 (* a b)；變數乘常數請改寫為 (scale_mul 變數 分子 分母 round_half_even)"
+				hint = "不支援無界乘法 (* a b)；有界變數相乘請改寫為 (mul_bounded a b)，變數乘常數比例請改寫為 (scale_mul 變數 分子 分母 round_half_even)"
 			}
 			*diags = append(*diags, makeDiag("E_UNKNOWN_OPERATOR", unit, sx.Span, "未知的運算子 "+h, hint, "error", nil))
 			return nil
@@ -463,10 +464,14 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 		rawArgs := sx.Items[1:]
 		if len(rawArgs) < arity.min || len(rawArgs) > arity.max {
 			var hint string
-			if (h == "+" || h == "-") && len(rawArgs) > 2 {
+			if h == "-" && len(rawArgs) > 2 {
 				hint = fmt.Sprintf("本語言的 %s 嚴格為二元，請改用巢狀寫法，例如 (%s a (%s b c))", h, h, h)
 			} else if h == "scale_mul" {
 				hint = "寫成 (scale_mul 數值 分子整數 分母整數 round_floor|round_ceil|round_half_even)"
+			} else if h == "let" {
+				hint = "寫成 (let ((x 運算式1) (y 運算式2)) 主體運算式)"
+			} else if h == "mul_bounded" {
+				hint = "寫成 (mul_bounded 左運算元 右運算元)"
 			}
 			exp := strconv.Itoa(arity.min)
 			if arity.min != arity.max {
@@ -478,6 +483,80 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 
 		// 特殊語法結構算子
 		switch h {
+		case "let":
+			type letPair struct {
+				name string
+				val  *Expr
+				span Span
+			}
+			var pairs []letPair
+			var bodySx SExpr
+			if len(rawArgs) == 3 {
+				if rawArgs[0].Kind != SAtom {
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[0].Span, "(let <變數名> <值> <主體>) 第 1 個參數必須是變數名稱識別字", "或使用標準寫法 (let ((x 值)) 主體)", "error", nil))
+					return nil
+				}
+				ve := parseExpr(rawArgs[1], unit, diags)
+				if ve == nil {
+					return nil
+				}
+				pairs = append(pairs, letPair{name: rawArgs[0].Str, val: ve, span: sx.Span})
+				bodySx = rawArgs[2]
+			} else {
+				bindList := rawArgs[0]
+				bodySx = rawArgs[1]
+				if bindList.Kind != SList || len(bindList.Items) == 0 {
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, bindList.Span, "(let ((變數 值) ...) 主體) 至少需要一個區域綁定", "例如：(let ((subtotal (+ a b))) (> subtotal 0))", "error", nil))
+					return nil
+				}
+				if len(bindList.Items) == 2 && bindList.Items[0].Kind == SAtom {
+					ve := parseExpr(bindList.Items[1], unit, diags)
+					if ve == nil {
+						return nil
+					}
+					pairs = append(pairs, letPair{name: bindList.Items[0].Str, val: ve, span: bindList.Span})
+				} else {
+					seen := make(map[string]bool, len(bindList.Items))
+					bad := false
+					for _, item := range bindList.Items {
+						if item.Kind != SList || len(item.Items) != 2 || item.Items[0].Kind != SAtom {
+							*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "let 每個綁定必須是 (變數名 運算式)", "例如：(let ((x (+ a b)) (y (+ x 1))) (> y 0))", "error", nil))
+							bad = true
+							continue
+						}
+						vname := item.Items[0].Str
+						if seen[vname] {
+							*diags = append(*diags, makeDiag("E_DUPLICATE", unit, item.Span, "let 同一綁定區塊內重複定義變數 "+vname, "為每個綁定使用不同變數名稱，或改用巢狀 (let ...)", "error", nil))
+							bad = true
+							continue
+						}
+						seen[vname] = true
+						ve := parseExpr(item.Items[1], unit, diags)
+						if ve == nil {
+							bad = true
+							continue
+						}
+						pairs = append(pairs, letPair{name: vname, val: ve, span: item.Span})
+					}
+					if bad {
+						return nil
+					}
+				}
+			}
+			bodyExpr := parseExpr(bodySx, unit, diags)
+			if bodyExpr == nil {
+				return nil
+			}
+			cur := bodyExpr
+			for i := len(pairs) - 1; i >= 0; i-- {
+				sp := pairs[i].span
+				if i == 0 {
+					sp = sx.Span
+				}
+				cur = &Expr{Kind: ExprCall, Op: "let", Name: pairs[i].name, Args: []*Expr{pairs[i].val, cur}, Span: sp}
+			}
+			return cur
+
 		case "get":
 			recExpr := parseExpr(rawArgs[0], unit, diags)
 			if recExpr == nil {

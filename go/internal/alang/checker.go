@@ -25,7 +25,7 @@ var reservedWords = map[string]bool{
 	"trim": true, "upper": true, "lower": true, "if": true,
 	"int": true, "str": true, "bool": true, "enum": true, "let": true, "ite": true,
 	"distinct": true, "assert": true,
-	"scale_mul": true, "consensus": true, "decay": true, "promote_quorum": true, "promote_verified": true,
+	"scale_mul": true, "mul_bounded": true, "consensus": true, "decay": true, "promote_quorum": true, "promote_verified": true,
 	"record_lit": true, "vec_lit": true, "at": true, "vec_sum": true, "vec_map_sum": true,
 	"forall_vec": true, "exists_vec": true,
 }
@@ -42,10 +42,18 @@ type typeCtx struct {
 	diags    *[]Diagnostic
 }
 
+type letFrame struct {
+	name string
+	val  *Expr
+}
+
 type checkEnv struct {
 	types             map[string]RType
 	bad               map[string]bool
 	varSources        map[string][]string
+	letFrames         []letFrame
+	letDecLits        map[string]*Expr
+	letLitOpinions    map[string]bool
 	ctx               *typeCtx
 	promotions        *[]PromotionObligation
 	indexBounds       *[]IndexBoundObligation
@@ -53,6 +61,40 @@ type checkEnv struct {
 	scope             string // "require" | "emit" | "ensures"
 	requireIdx        int
 	pathGuards        []PathGuard
+}
+
+func (e *checkEnv) wrapLetFrames(target *Expr) *Expr {
+	if target == nil || e == nil || len(e.letFrames) == 0 {
+		return target
+	}
+	cur := target
+	for i := len(e.letFrames) - 1; i >= 0; i-- {
+		fr := e.letFrames[i]
+		cur = &Expr{
+			Kind:      ExprCall,
+			Op:        "let",
+			Name:      fr.name,
+			Args:      []*Expr{fr.val, cur},
+			Span:      target.Span,
+			Ty:        target.Ty,
+			Epistemic: target.Epistemic,
+		}
+	}
+	return cur
+}
+
+func (e *checkEnv) wrapPathGuards() []PathGuard {
+	if e == nil || len(e.pathGuards) == 0 {
+		return nil
+	}
+	out := make([]PathGuard, len(e.pathGuards))
+	for i, g := range e.pathGuards {
+		out[i] = PathGuard{
+			Expr:    e.wrapLetFrames(g.Expr),
+			Negated: g.Negated,
+		}
+	}
+	return out
 }
 
 func (e *checkEnv) withGuards(guards []PathGuard) *checkEnv {
@@ -73,6 +115,9 @@ func (e *checkEnv) withScope(scope string, requireIdx int) *checkEnv {
 	cp.scope = scope
 	cp.requireIdx = requireIdx
 	cp.pathGuards = nil
+	cp.letFrames = nil
+	cp.letDecLits = nil
+	cp.letLitOpinions = nil
 	return &cp
 }
 
@@ -551,6 +596,32 @@ func comparable(a, b RType) string {
 var wideInt = RType{Kind: TyInt, Min: math.MinInt64 / 2, Max: math.MaxInt64 / 2, Epistemic: EpGrounded}
 
 func stampDecLit(expr *Expr, scale int, unit string, diags *[]Diagnostic) *RType {
+	if expr == nil {
+		return nil
+	}
+	if expr.Kind == ExprCall && expr.Op == "let" && len(expr.Args) == 2 {
+		ty := stampDecLit(expr.Args[1], scale, unit, diags)
+		if ty != nil {
+			cp := *ty
+			cp.Epistemic = expr.Epistemic
+			expr.Ty = &cp
+			return &cp
+		}
+		return nil
+	}
+	if expr.Kind == ExprVar && expr.decLitOrigin != nil {
+		ty := stampDecLit(expr.decLitOrigin, scale, unit, diags)
+		if ty != nil {
+			cp := *ty
+			cp.Epistemic = expr.Epistemic
+			expr.Ty = &cp
+			if expr.decLitScope != nil {
+				expr.decLitScope[expr.Name] = cp
+			}
+			return &cp
+		}
+		return nil
+	}
 	if expr.Kind != ExprDec {
 		if expr.Ty != nil && expr.Ty.Kind == TyDecimal {
 			return expr.Ty
@@ -648,15 +719,31 @@ func intAddSubBounds(op string, aMin, aMax, bMin, bMax int64) (int64, int64) {
 }
 
 func exprHasVar(e *Expr) bool {
+	return exprHasVarEnv(e, nil)
+}
+
+func exprHasVarEnv(e *Expr, letConst map[string]bool) bool {
 	if e == nil {
 		return false
 	}
 	switch e.Kind {
 	case ExprVar:
+		if letConst != nil && letConst[e.Name] {
+			return false
+		}
 		return true
 	case ExprCall:
+		if e.Op == "let" && len(e.Args) == 2 {
+			valHas := exprHasVarEnv(e.Args[0], letConst)
+			next := make(map[string]bool, len(letConst)+1)
+			for k, v := range letConst {
+				next[k] = v
+			}
+			next[e.Name] = !valHas
+			return exprHasVarEnv(e.Args[1], next)
+		}
 		for _, a := range e.Args {
-			if exprHasVar(a) {
+			if exprHasVarEnv(a, letConst) {
 				return true
 			}
 		}
@@ -665,11 +752,20 @@ func exprHasVar(e *Expr) bool {
 }
 
 func exprHasNonUntrustedBoolVar(e *Expr) bool {
+	return exprHasNonUntrustedBoolVarEnv(e, nil)
+}
+
+func exprHasNonUntrustedBoolVarEnv(e *Expr, letSafe map[string]bool) bool {
 	if e == nil {
 		return false
 	}
 	switch e.Kind {
 	case ExprVar:
+		if letSafe != nil {
+			if safe, exists := letSafe[e.Name]; exists {
+				return safe
+			}
+		}
 		if e.Ty == nil {
 			return false
 		}
@@ -678,6 +774,15 @@ func exprHasNonUntrustedBoolVar(e *Expr) bool {
 		}
 		return true
 	case ExprCall:
+		if e.Op == "let" && len(e.Args) == 2 {
+			valSafe := exprHasNonUntrustedBoolVarEnv(e.Args[0], letSafe)
+			next := make(map[string]bool, len(letSafe)+1)
+			for k, v := range letSafe {
+				next[k] = v
+			}
+			next[e.Name] = valSafe
+			return exprHasNonUntrustedBoolVarEnv(e.Args[1], next)
+		}
 		if e.Op == "get" || e.Op == "at" {
 			if e.Ty != nil && e.Ty.Kind == TyBool && e.Epistemic > EpGrounded {
 				return false
@@ -687,7 +792,7 @@ func exprHasNonUntrustedBoolVar(e *Expr) bool {
 			}
 		}
 		for _, a := range e.Args {
-			if exprHasNonUntrustedBoolVar(a) {
+			if exprHasNonUntrustedBoolVarEnv(a, letSafe) {
 				return true
 			}
 		}
@@ -696,8 +801,15 @@ func exprHasNonUntrustedBoolVar(e *Expr) bool {
 }
 
 func containsLiteralOpinion(e *Expr) bool {
+	return containsLiteralOpinionEnv(e, nil)
+}
+
+func containsLiteralOpinionEnv(e *Expr, litVars map[string]bool) bool {
 	if e == nil {
 		return false
+	}
+	if e.Kind == ExprVar {
+		return litVars != nil && litVars[e.Name]
 	}
 	if e.Kind != ExprCall {
 		return false
@@ -706,13 +818,23 @@ func containsLiteralOpinion(e *Expr) bool {
 		return true
 	}
 	switch e.Op {
+	case "let":
+		if len(e.Args) == 2 {
+			valLit := containsLiteralOpinionEnv(e.Args[0], litVars)
+			next := make(map[string]bool, len(litVars)+1)
+			for k, v := range litVars {
+				next[k] = v
+			}
+			next[e.Name] = valLit
+			return containsLiteralOpinionEnv(e.Args[1], next)
+		}
 	case "decay", "consensus", "if", "promote_quorum", "promote_verified":
 		start := 0
 		if e.Op == "if" {
 			start = 1
 		}
 		for i := start; i < len(e.Args); i++ {
-			if containsLiteralOpinion(e.Args[i]) {
+			if containsLiteralOpinionEnv(e.Args[i], litVars) {
 				return true
 			}
 		}
@@ -720,24 +842,24 @@ func containsLiteralOpinion(e *Expr) bool {
 		if e.Args[0].Kind == ExprCall && e.Args[0].Op == "record_lit" {
 			for i, fn := range e.Args[0].FieldNames {
 				if fn == e.Name && i < len(e.Args[0].Args) {
-					return containsLiteralOpinion(e.Args[0].Args[i])
+					return containsLiteralOpinionEnv(e.Args[0].Args[i], litVars)
 				}
 			}
 		}
-		return containsLiteralOpinion(e.Args[0])
+		return containsLiteralOpinionEnv(e.Args[0], litVars)
 	case "at":
 		if e.Args[0].Kind == ExprCall && e.Args[0].Op == "vec_lit" {
 			if e.Args[1].Kind == ExprInt && e.Args[1].Int >= 0 && int(e.Args[1].Int) < len(e.Args[0].Args) {
-				return containsLiteralOpinion(e.Args[0].Args[e.Args[1].Int])
+				return containsLiteralOpinionEnv(e.Args[0].Args[e.Args[1].Int], litVars)
 			}
 			for _, a := range e.Args[0].Args {
-				if containsLiteralOpinion(a) {
+				if containsLiteralOpinionEnv(a, litVars) {
 					return true
 				}
 			}
 			return false
 		}
-		return containsLiteralOpinion(e.Args[0])
+		return containsLiteralOpinionEnv(e.Args[0], litVars)
 	}
 	return false
 }
@@ -790,7 +912,7 @@ func checkVerifiedGuardReason(g *Expr) string {
 			return checkVerifiedGuardReason(g.Args[2])
 		case "promote_verified", "promote_quorum":
 			return checkVerifiedGuardReason(g.Args[0])
-		case "forall_vec", "exists_vec":
+		case "forall_vec", "exists_vec", "let":
 			return checkVerifiedGuardReason(g.Args[1])
 		case "=", "!=", "in":
 			// 禁止對 untrusted/claim 布林值做 (= u_bool true) / (!= u_bool false) 變形偽造守衛
@@ -842,6 +964,31 @@ func canonicalSourcePaths(e *Expr, env *checkEnv) []string {
 	case ExprCall:
 		switch e.Op {
 		case "opinion":
+			return nil
+		case "let":
+			if len(e.Args) == 2 {
+				s0 := e.Args[0].OpinionSources
+				if len(s0) == 0 {
+					s0 = canonicalSourcePaths(e.Args[0], env)
+				}
+				var nextEnv *checkEnv
+				if env != nil {
+					cp := *env
+					ns := make(map[string][]string, len(env.varSources)+1)
+					for k, v := range env.varSources {
+						ns[k] = v
+					}
+					ns[e.Name] = s0
+					cp.varSources = ns
+					nextEnv = &cp
+				} else {
+					nextEnv = &checkEnv{varSources: map[string][]string{e.Name: s0}}
+				}
+				if len(e.Args[1].OpinionSources) > 0 {
+					return slices.Clone(e.Args[1].OpinionSources)
+				}
+				return canonicalSourcePaths(e.Args[1], nextEnv)
+			}
 			return nil
 		case "decay", "promote_quorum", "promote_verified":
 			if len(e.Args[0].OpinionSources) > 0 {
@@ -1046,6 +1193,12 @@ func infer(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType {
 			if cp.Kind == TyOpinion {
 				e.OpinionSources = canonicalSourcePaths(e, env)
 			}
+			if cp.Kind == TyDecLit && env.letDecLits != nil {
+				if orig, okO := env.letDecLits[e.Name]; okO {
+					e.decLitOrigin = orig
+					e.decLitScope = env.types
+				}
+			}
 			return set(&cp)
 		}
 		if !env.bad[e.Name] {
@@ -1070,6 +1223,95 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 	castErr := func(msg, hint string) *RType {
 		*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, e.Span, msg, hint, "error", nil))
 		return nil
+	}
+
+	// 區域綁定 (let ((x val)) body)：先推導 val，再於擴展環境中綁定 x 推導 body
+	if e.Op == "let" {
+		if !reIdent.MatchString(e.Name) || reservedWords[e.Name] {
+			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, e.Span, "let 區域變數名稱 "+e.Name+" 不合法（小寫英數底線、不可是保留字）", "", "error", nil))
+			return nil
+		}
+		valExpr := e.Args[0]
+		valTy := infer(valExpr, env, unit, diags)
+		if valTy == nil {
+			return nil
+		}
+		innerTypes := make(map[string]RType, len(env.types)+1)
+		for k, v := range env.types {
+			innerTypes[k] = v
+		}
+		boundTy := taintRTypeDownward(*valTy, EpistemicJoin(valExpr.Epistemic, valTy.Epistemic))
+		innerTypes[e.Name] = boundTy
+
+		innerBad := make(map[string]bool, len(env.bad))
+		for k, v := range env.bad {
+			innerBad[k] = v
+		}
+		delete(innerBad, e.Name)
+
+		innerSources := make(map[string][]string, len(env.varSources)+1)
+		for k, v := range env.varSources {
+			innerSources[k] = v
+		}
+		valSrc := valExpr.OpinionSources
+		if len(valSrc) == 0 {
+			valSrc = canonicalSourcePaths(valExpr, env)
+		}
+		innerSources[e.Name] = valSrc
+
+		innerDecLits := make(map[string]*Expr, len(env.letDecLits)+1)
+		for k, v := range env.letDecLits {
+			innerDecLits[k] = v
+		}
+		if valTy.Kind == TyDecLit {
+			innerDecLits[e.Name] = valExpr
+		} else {
+			delete(innerDecLits, e.Name)
+		}
+
+		innerLitOps := make(map[string]bool, len(env.letLitOpinions)+1)
+		for k, v := range env.letLitOpinions {
+			innerLitOps[k] = v
+		}
+		innerLitOps[e.Name] = containsLiteralOpinionEnv(valExpr, env.letLitOpinions)
+
+		innerFrames := make([]letFrame, len(env.letFrames)+1)
+		copy(innerFrames, env.letFrames)
+		innerFrames[len(env.letFrames)] = letFrame{name: e.Name, val: valExpr}
+
+		innerEnv := &checkEnv{
+			types:             innerTypes,
+			bad:               innerBad,
+			varSources:        innerSources,
+			letFrames:         innerFrames,
+			letDecLits:        innerDecLits,
+			letLitOpinions:    innerLitOps,
+			ctx:               env.ctx,
+			promotions:        env.promotions,
+			indexBounds:       env.indexBounds,
+			scaleMulOverflows: env.scaleMulOverflows,
+			scope:             env.scope,
+			requireIdx:        env.requireIdx,
+			pathGuards:        env.pathGuards,
+		}
+		bodyExpr := e.Args[1]
+		bodyTy := infer(bodyExpr, innerEnv, unit, diags)
+		if bodyTy == nil {
+			return nil
+		}
+		// 若區域綁定為未與具體 decimal 統一之小數字面量（且主體未直接回傳該 TyDecLit 供外層統一），預設以其自身精度定型，確保各目標語言產生器取得明確定點整數值
+		if valExpr.Ty != nil && valExpr.Ty.Kind == TyDecLit && bodyTy.Kind != TyDecLit {
+			defScale := max(fracLength(valTy.Lit), 1)
+			stampDecLit(valExpr, defScale, unit, diags)
+		}
+		cp := cloneRTypeDeep(*bodyTy)
+		e.Epistemic = bodyExpr.Epistemic
+		cp.Epistemic = EpistemicJoin(cp.Epistemic, bodyExpr.Epistemic)
+		e.OpinionSources = bodyExpr.OpinionSources
+		if cp.Kind == TyOpinion && len(e.OpinionSources) == 0 {
+			e.OpinionSources = canonicalSourcePaths(bodyExpr, innerEnv)
+		}
+		return &cp
 	}
 
 	// 有界向量量詞需先推導 vec 運算式，再以擴展環境綁定迭代變數推導布林主體
@@ -1116,10 +1358,23 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			}
 		}
 		innerSources[e.Name] = elemSources
+		innerLitOps := make(map[string]bool, len(env.letLitOpinions))
+		for k, v := range env.letLitOpinions {
+			innerLitOps[k] = v
+		}
+		delete(innerLitOps, e.Name)
+		innerDecLits := make(map[string]*Expr, len(env.letDecLits))
+		for k, v := range env.letDecLits {
+			innerDecLits[k] = v
+		}
+		delete(innerDecLits, e.Name)
 		innerEnv := &checkEnv{
 			types:             innerTypes,
 			bad:               innerBad,
 			varSources:        innerSources,
+			letFrames:         env.letFrames,
+			letDecLits:        innerDecLits,
+			letLitOpinions:    innerLitOps,
 			ctx:               env.ctx,
 			promotions:        env.promotions,
 			indexBounds:       env.indexBounds,
@@ -1153,7 +1408,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				guards := make([]PathGuard, len(env.pathGuards), len(env.pathGuards)+i)
 				copy(guards, env.pathGuards)
 				for j := 0; j < i; j++ {
-					guards = append(guards, PathGuard{Expr: e.Args[j], Negated: false})
+					guards = append(guards, PathGuard{Expr: env.wrapLetFrames(e.Args[j]), Negated: false})
 				}
 				argEnv = env.withGuards(guards)
 			}
@@ -1162,19 +1417,19 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				guards := make([]PathGuard, len(env.pathGuards), len(env.pathGuards)+i)
 				copy(guards, env.pathGuards)
 				for j := 0; j < i; j++ {
-					guards = append(guards, PathGuard{Expr: e.Args[j], Negated: true})
+					guards = append(guards, PathGuard{Expr: env.wrapLetFrames(e.Args[j]), Negated: true})
 				}
 				argEnv = env.withGuards(guards)
 			}
 		case "implies":
 			if i == 1 {
-				argEnv = env.withGuard(PathGuard{Expr: e.Args[0], Negated: false})
+				argEnv = env.withGuard(PathGuard{Expr: env.wrapLetFrames(e.Args[0]), Negated: false})
 			}
 		case "if":
 			if i == 1 {
-				argEnv = env.withGuard(PathGuard{Expr: e.Args[0], Negated: false})
+				argEnv = env.withGuard(PathGuard{Expr: env.wrapLetFrames(e.Args[0]), Negated: false})
 			} else if i == 2 {
-				argEnv = env.withGuard(PathGuard{Expr: e.Args[0], Negated: true})
+				argEnv = env.withGuard(PathGuard{Expr: env.wrapLetFrames(e.Args[0]), Negated: true})
 			}
 		}
 		t := infer(arg, argEnv, unit, diags)
@@ -1310,8 +1565,8 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		}
 		if env.indexBounds != nil {
 			*env.indexBounds = append(*env.indexBounds, IndexBoundObligation{
-				VecExpr:    e.Args[0],
-				IdxExpr:    e.Args[1],
+				VecExpr:    env.wrapLetFrames(e.Args[0]),
+				IdxExpr:    env.wrapLetFrames(e.Args[1]),
 				Span:       e.Span,
 				Scope:      env.scope,
 				RequireIdx: env.requireIdx,
@@ -1408,7 +1663,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			hi = ScaleMulExact(a.Max, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
 			if env.scaleMulOverflows != nil {
 				*env.scaleMulOverflows = append(*env.scaleMulOverflows, ScaleMulOverflowObligation{
-					Expr:       e,
+					Expr:       env.wrapLetFrames(e),
 					Span:       e.Span,
 					Scope:      env.scope,
 					RequireIdx: env.requireIdx,
@@ -1420,6 +1675,86 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			return &RType{Kind: TyInt, Min: min(lo, hi), Max: max(lo, hi), Epistemic: joinedEp}
 		}
 		return &RType{Kind: TyDecimal, Min: min(lo, hi), Max: max(lo, hi), Scale: a.Scale, Epistemic: joinedEp}
+
+	case "mul_bounded":
+		var r0, r1 RType
+		resKind := TyInt
+		resScale := 0
+		switch {
+		case a.Kind == TyInt && b.Kind == TyInt:
+			r0, r1 = a, b
+		case isDecKind(a) && b.Kind == TyInt:
+			if a.Kind == TyDecimal {
+				r0 = a
+			} else {
+				sc := max(fracLength(a.Lit), 1)
+				st := stampDecLit(e.Args[0], sc, unit, diags)
+				if st == nil {
+					return nil
+				}
+				r0 = *st
+			}
+			r1 = b
+			resKind = TyDecimal
+			resScale = r0.Scale
+		case a.Kind == TyInt && isDecKind(b):
+			r0 = a
+			if b.Kind == TyDecimal {
+				r1 = b
+			} else {
+				sc := max(fracLength(b.Lit), 1)
+				st := stampDecLit(e.Args[1], sc, unit, diags)
+				if st == nil {
+					return nil
+				}
+				r1 = *st
+			}
+			resKind = TyDecimal
+			resScale = r1.Scale
+		default:
+			hint := "mul_bounded 支援 (int, int)、(decimal, int) 或 (int, decimal)"
+			if isDecKind(a) && isDecKind(b) {
+				hint = "兩個 decimal 相乘涉及小數位數捨入，請將其一改為整數比例並搭配 (scale_mul 數值 分子 分母 round_half_even)"
+			}
+			return castErr("mul_bounded 只能用在 (int, int)、(decimal, int) 或 (int, decimal)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", hint)
+		}
+		corners := [4]*big.Int{
+			new(big.Int).Mul(big.NewInt(r0.Min), big.NewInt(r1.Min)),
+			new(big.Int).Mul(big.NewInt(r0.Min), big.NewInt(r1.Max)),
+			new(big.Int).Mul(big.NewInt(r0.Max), big.NewInt(r1.Min)),
+			new(big.Int).Mul(big.NewInt(r0.Max), big.NewInt(r1.Max)),
+		}
+		loBig, hiBig := corners[0], corners[0]
+		for _, c := range corners[1:] {
+			if c.Cmp(loBig) < 0 {
+				loBig = c
+			}
+			if c.Cmp(hiBig) > 0 {
+				hiBig = c
+			}
+		}
+		if !loBig.IsInt64() || !hiBig.IsInt64() {
+			if r0.Min == r0.Max && r1.Min == r1.Max {
+				*diags = append(*diags, makeDiag("E_INT64_OVERFLOW", unit, e.Span,
+					fmt.Sprintf("mul_bounded 常數計算結果超出 64 位元整數範圍（%d * %d）", r0.Min, r1.Min),
+					"縮小乘數或調整輸入範圍避免 64 位元溢位", "error", nil))
+				return nil
+			}
+			if env.scaleMulOverflows != nil {
+				*env.scaleMulOverflows = append(*env.scaleMulOverflows, ScaleMulOverflowObligation{
+					Expr:       env.wrapLetFrames(e),
+					Span:       e.Span,
+					Scope:      env.scope,
+					RequireIdx: env.requireIdx,
+					PathGuards: slices.Clone(env.pathGuards),
+				})
+			}
+		}
+		lo, hi := clampBigInt64(loBig), clampBigInt64(hiBig)
+		if resKind == TyDecimal {
+			return &RType{Kind: TyDecimal, Min: lo, Max: hi, Scale: resScale, Epistemic: joinedEp}
+		}
+		return &RType{Kind: TyInt, Min: lo, Max: hi, Epistemic: joinedEp}
 
 	case "opinion":
 		for i, t := range tys {
@@ -1493,7 +1828,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				"promote_quorum 第 3、4 參數（min_belief, max_uncertainty）必須是 0..1000000 的整數字面量", "", "error", nil))
 			return nil
 		}
-		if containsLiteralOpinion(e.Args[1]) {
+		if containsLiteralOpinionEnv(e.Args[1], env.letLitOpinions) {
 			*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, e.Args[1].Span,
 				"promote_quorum 禁止使用自造常數 (opinion ...) 作為共識證據（防止以硬編碼高信任度洗白未驗證資料）",
 				"請改用由外部輸入或獨立多方 consensus 傳入的 opinion 證據", "error",
@@ -1510,7 +1845,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if env.promotions != nil {
 			*env.promotions = append(*env.promotions, PromotionObligation{
 				Kind:           "quorum",
-				OpExpr:         e.Args[1],
+				OpExpr:         env.wrapLetFrames(e.Args[1]),
 				MinBelief:      e.Args[2].Int,
 				MaxUncertainty: e.Args[3].Int,
 				Span:           e.Span,
@@ -1527,7 +1862,8 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if b.Kind != TyBool {
 			return castErr("promote_verified 第 2 參數必須是 bool 驗證條件，但這是 "+typeLabel(b), "")
 		}
-		if reason := checkVerifiedGuardReason(e.Args[1]); reason != "" {
+		wrappedGuard := env.wrapLetFrames(e.Args[1])
+		if reason := checkVerifiedGuardReason(wrappedGuard); reason != "" {
 			*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, e.Args[1].Span,
 				fmt.Sprintf("promote_verified 拒絕無效或偽造守衛條件（%s）：禁止使用常數 true、恆真式或裸 untrusted/claim 布林作為驗證守衛", reason),
 				"改用具體數值／範圍／邊界比較條件（例如 (and (>= x 1) (<= x 1000))）或 grounded/verified 驗證旗標", "error",
@@ -1537,7 +1873,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if env.promotions != nil {
 			*env.promotions = append(*env.promotions, PromotionObligation{
 				Kind:      "verified",
-				GuardExpr: e.Args[1],
+				GuardExpr: wrappedGuard,
 				Span:      e.Span,
 			})
 		}
@@ -1577,19 +1913,90 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			return nil
 		}
 		return castErr(e.Op+" 只能比較 (int, int)、(decimal, decimal) 或 (date, date)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩邊改成同為 int、同 scale 的 decimal 或同為 date")
-	case "+", "-":
+	case "+":
+		allInt := true
+		anyDec := false
+		for _, t := range tys {
+			if t.Kind != TyInt {
+				allInt = false
+			}
+			if isDecKind(*t) {
+				anyDec = true
+			}
+		}
+		if allInt {
+			lo, hi := tys[0].Min, tys[0].Max
+			for i := 1; i < len(tys); i++ {
+				lo, hi = intAddSubBounds("+", lo, hi, tys[i].Min, tys[i].Max)
+			}
+			return &RType{Kind: TyInt, Min: lo, Max: hi, Epistemic: joinedEp}
+		}
+		if anyDec {
+			scale := 0
+			hasConcreteDec := false
+			for i, t := range tys {
+				if !isDecKind(*t) {
+					hint := "所有加法參數都必須同為 int 或同為相同 scale 的 decimal"
+					if e.Args[i] != nil && e.Args[i].Kind == ExprInt {
+						hint = fmt.Sprintf("不可將整數字面量與 decimal 混用，請補上小數點（例如將 %d 改寫為 %d.00）", e.Args[i].Int, e.Args[i].Int)
+					}
+					return castErr("無法混用 decimal 與 "+typeLabel(*t)+"（禁止隱式轉換）", hint)
+				}
+				if t.Kind == TyDecimal {
+					if hasConcreteDec && t.Scale != scale {
+						return castErr(fmt.Sprintf("兩個 decimal 的小數位數不同（scale %d vs %d，禁止隱式轉換）", scale, t.Scale), "讓所有加法項使用相同的 decimal scale")
+					}
+					scale = t.Scale
+					hasConcreteDec = true
+				}
+			}
+			if !hasConcreteDec {
+				scale = 1
+				for _, t := range tys {
+					if t.Kind == TyDecLit {
+						scale = max(scale, fracLength(t.Lit))
+					}
+				}
+			}
+			var decLo, decHi int64
+			for i, t := range tys {
+				var rt RType
+				if t.Kind != TyDecimal {
+					st := stampDecLit(e.Args[i], scale, unit, diags)
+					if st == nil {
+						return nil
+					}
+					rt = *st
+				} else {
+					rt = *t
+				}
+				if i == 0 {
+					decLo, decHi = rt.Min, rt.Max
+				} else {
+					decLo, decHi = intAddSubBounds("+", decLo, decHi, rt.Min, rt.Max)
+				}
+			}
+			return &RType{Kind: TyDecimal, Min: decLo, Max: decHi, Scale: scale, Epistemic: joinedEp}
+		}
+		labels := make([]string, len(tys))
+		for i, t := range tys {
+			labels[i] = typeLabel(*t)
+		}
+		return castErr("+ 只能用在 (int, ...) 或 (decimal, ...)，但這是 ("+strings.Join(labels, ", ")+")", "所有參數都改成 int 或相同 scale 的 decimal")
+	case "-":
 		if a.Kind == TyInt && b.Kind == TyInt {
-			lo, hi := intAddSubBounds(e.Op, a.Min, a.Max, b.Min, b.Max)
+			lo, hi := intAddSubBounds("-", a.Min, a.Max, b.Min, b.Max)
 			return &RType{Kind: TyInt, Min: lo, Max: hi, Epistemic: joinedEp}
 		}
 		if isDecKind(a) || isDecKind(b) {
-			r0, _, ok := unifyDecimalPair(e.Args[0], a, e.Args[1], b, unit, e.Span, diags)
+			r0, r1, ok := unifyDecimalPair(e.Args[0], a, e.Args[1], b, unit, e.Span, diags)
 			if !ok {
 				return nil
 			}
-			return &RType{Kind: TyDecimal, Min: -10_000_000_000, Max: 10_000_000_000, Scale: r0.Scale, Epistemic: joinedEp}
+			lo, hi := intAddSubBounds("-", r0.Min, r0.Max, r1.Min, r1.Max)
+			return &RType{Kind: TyDecimal, Min: lo, Max: hi, Scale: r0.Scale, Epistemic: joinedEp}
 		}
-		return castErr(e.Op+" 只能用在 (int, int) 或 (decimal, decimal)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩邊都改成 int 或相同 scale 的 decimal")
+		return castErr("- 只能用在 (int, int) 或 (decimal, decimal)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩邊都改成 int 或相同 scale 的 decimal")
 	case "len":
 		if a.Kind == TyStr || a.Kind == TyStrLit {
 			return &RType{Kind: TyInt, Min: 0, Max: math.MaxInt64 / 2, Epistemic: joinedEp}

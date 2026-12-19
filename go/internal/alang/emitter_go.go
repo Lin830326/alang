@@ -326,7 +326,7 @@ func exprUsesVar(e *Expr, name string) bool {
 		return e.Name == name
 	}
 	if e.Kind == ExprCall {
-		if e.Op == "forall_vec" || e.Op == "exists_vec" {
+		if e.Op == "forall_vec" || e.Op == "exists_vec" || e.Op == "let" {
 			if len(e.Args) >= 1 && exprUsesVar(e.Args[0], name) {
 				return true
 			}
@@ -485,6 +485,24 @@ func goExprCtx(e *Expr, bound map[string]string, inFields map[string]string, sco
 		}
 		return "in." + pascal(e.Name)
 	case ExprCall:
+		if e.Op == "let" {
+			valGo := goExprCtx(e.Args[0], bound, inFields, scope, seq)
+			*seq++
+			varName := fmt.Sprintf("_l%d_%s", *seq, e.Name)
+			nextBound := make(map[string]string, len(bound)+1)
+			for k, v := range bound {
+				nextBound[k] = v
+			}
+			nextBound[e.Name] = varName
+			bodyGo := goExprCtx(e.Args[1], nextBound, inFields, scope, seq)
+			valTy := scope.goExprValType(e.Args[0])
+			retTy := scope.goExprValType(e)
+			paramName := varName
+			if !exprUsesVar(e.Args[1], e.Name) {
+				paramName = "_"
+			}
+			return fmt.Sprintf("func(%s %s) %s { return %s }(%s)", paramName, valTy, retTy, bodyGo, valGo)
+		}
 		if e.Op == "forall_vec" || e.Op == "exists_vec" {
 			vecGo := goExprCtx(e.Args[0], bound, inFields, scope, seq)
 			*seq++
@@ -535,9 +553,15 @@ func goExprCtx(e *Expr, bound map[string]string, inFields map[string]string, sco
 		case "<", "<=", ">", ">=":
 			return "(" + a[0] + " " + e.Op + " " + a[1] + ")"
 		case "+":
-			return scope.fn("Add") + "(" + a[0] + ", " + a[1] + ")"
+			acc := a[0]
+			for i := 1; i < len(a); i++ {
+				acc = scope.fn("Add") + "(" + acc + ", " + a[i] + ")"
+			}
+			return acc
 		case "-":
 			return scope.fn("Sub") + "(" + a[0] + ", " + a[1] + ")"
+		case "mul_bounded":
+			return scope.fn("Mul") + "(" + a[0] + ", " + a[1] + ")"
 		case "len":
 			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
 				return "int64(len(" + a[0] + "))"
@@ -814,6 +838,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	needDateDiff := false
 	needAdd := false
 	needSub := false
+	needMul := false
 	needAbs := false
 	needAt := false
 	needStrLen := false
@@ -866,6 +891,9 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		}
 		if usesExprOp(e, map[string]bool{"-": true}) {
 			needSub = true
+		}
+		if usesExprOp(e, map[string]bool{"mul_bounded": true}) {
+			needMul = true
 		}
 		if usesExprOp(e, map[string]bool{"abs": true}) {
 			needAbs = true
@@ -1041,9 +1069,21 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	if needSub {
 		out = append(out,
 			"func "+scope.fn("Sub")+"(a, b int64) int64 {",
-			"\td := a - b",
-			"\tif ((a ^ b) & (a ^ d)) < 0 { panic(\"E_INT64_OVERFLOW\") }",
-			"\treturn d",
+			"	d := a - b",
+			"	if ((a ^ b) & (a ^ d)) < 0 { panic(\"E_INT64_OVERFLOW\") }",
+			"	return d",
+			"}",
+			"",
+		)
+	}
+	if needMul {
+		out = append(out,
+			"func "+scope.fn("Mul")+"(a, b int64) int64 {",
+			"	if a == 0 || b == 0 { return 0 }",
+			"	if (a == -1<<63 && b == -1) || (b == -1<<63 && a == -1) { panic(\"E_INT64_OVERFLOW\") }",
+			"	p := a * b",
+			"	if p/b != a { panic(\"E_INT64_OVERFLOW\") }",
+			"	return p",
 			"}",
 			"",
 		)

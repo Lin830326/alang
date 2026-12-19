@@ -1643,6 +1643,8 @@ var alangBuiltinDocs = map[string]string{
 	"get":              "Record field projection `(get rec field) -> FieldType`.",
 	"record_lit":       "Record literal constructor `(record_lit TypeName (f1 v1) ...) -> TypeName`.",
 	"scale_mul":        "Deterministic fixed-point linear scaling `(scale_mul val num denom round_mode)` with constant `num`/`denom`.",
+	"mul_bounded":      "Safe bounded multiplication `(mul_bounded a b)` over `(int, int)`, `(decimal, int)`, or `(int, decimal)` with int64 overflow verification.",
+	"let":              "Local lexical binding `(let ((x expr) ...) body)` supporting sequential bindings and shadowing.",
 	"opinion":          "Jøsang subjective logic opinion `(opinion b d u a) -> opinion` (`b+d+u=1_000_000`).",
 	"belief":           "Extract belief mass `(belief op) -> int` (`0..1_000_000`).",
 	"disbelief":        "Extract disbelief mass `(disbelief op) -> int` (`0..1_000_000`).",

@@ -401,6 +401,31 @@ func rustExprModeCtx(e *Expr, bound, boundRef, inFields map[string]string, seq *
 		}
 		return field + ".clone()"
 	case ExprCall:
+		if e.Op == "let" {
+			valRs := rustExprModeCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg, false)
+			*seq++
+			varName := fmt.Sprintf("_l%d_%s", *seq, e.Name)
+			nextBound := make(map[string]string, len(bound)+1)
+			for k, v := range bound {
+				nextBound[k] = v
+			}
+			nextBoundRef := make(map[string]string, len(boundRef)+1)
+			for k, v := range boundRef {
+				nextBoundRef[k] = v
+			}
+			if rustTypeIsCopy(e.Args[0].Ty) {
+				nextBound[e.Name] = varName
+				delete(nextBoundRef, e.Name)
+			} else {
+				nextBound[e.Name] = varName + ".clone()"
+				nextBoundRef[e.Name] = "(&" + varName + ")"
+			}
+			bodyRs := rustExprModeCtx(e.Args[1], nextBound, nextBoundRef, inFields, seq, inTry, reg, false)
+			if borrow {
+				return fmt.Sprintf("(&({ let %s = %s; %s }))", varName, valRs, bodyRs)
+			}
+			return fmt.Sprintf("({ let %s = %s; %s })", varName, valRs, bodyRs)
+		}
 		if e.Op == "forall_vec" || e.Op == "exists_vec" {
 			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg, true)
 			*seq++
@@ -564,9 +589,15 @@ func rustExprModeCtx(e *Expr, bound, boundRef, inFields map[string]string, seq *
 		case "<", "<=", ">", ">=":
 			return "(" + a[0] + " " + e.Op + " " + a[1] + ")"
 		case "+":
-			return "alang_add(" + a[0] + ", " + a[1] + ")" + trySuffix
+			acc := a[0]
+			for i := 1; i < len(a); i++ {
+				acc = "alang_add(" + acc + ", " + a[i] + ")" + trySuffix
+			}
+			return acc
 		case "-":
 			return "alang_sub(" + a[0] + ", " + a[1] + ")" + trySuffix
+		case "mul_bounded":
+			return "alang_mul(" + a[0] + ", " + a[1] + ")" + trySuffix
 		case "if":
 			return fmt.Sprintf("(if %s { %s } else { %s })", a[0], a[1], a[2])
 		case "and":
@@ -810,6 +841,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	needDateDiff := false
 	needAdd := false
 	needSub := false
+	needMul := false
 	needAbs := false
 	needAt := false
 	needDecimal := false
@@ -903,6 +935,9 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		}
 		if usesExprOp(e, map[string]bool{"-": true}) {
 			needSub = true
+		}
+		if usesExprOp(e, map[string]bool{"mul_bounded": true}) {
+			needMul = true
 		}
 		if usesExprOp(e, map[string]bool{"abs": true}) {
 			needAbs = true
@@ -1066,6 +1101,14 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		out = append(out,
 			"fn alang_sub(a: i64, b: i64) -> ::std::result::Result<i64, &'static str> {",
 			"    a.checked_sub(b).ok_or(\"E_INT64_OVERFLOW\")",
+			"}",
+			"",
+		)
+	}
+	if needMul {
+		out = append(out,
+			"fn alang_mul(a: i64, b: i64) -> ::std::result::Result<i64, &'static str> {",
+			"    a.checked_mul(b).ok_or(\"E_INT64_OVERFLOW\")",
 			"}",
 			"",
 		)
