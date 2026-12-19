@@ -168,21 +168,21 @@ bash scripts/install.sh
 
 安裝腳本會自動編譯零外部依賴的 `alang` 單一執行檔，同步 `alang` 與 `alang-memory` 兩份全域技能至 Antigravity / Claude Code / Codex，並自動寫入 **13 支工具的標準 stdio MCP Server**（`alang mcp`）。*（如需啟用 `--z3` 數學證明，請另安裝 Z3：`brew install z3`、`apt install z3` 或 `winget install Microsoft.Z3`。）*
 
-### 2. v2.3.1 核心工作流
+### 2. v2.4.0 核心工作流
 
 ```bash
 # 毫秒級喚醒結晶記憶並驗證 RFC-6962 Merkle 完整性
 alang cas status --store .alang-cas
 
-# 以 Z3 嚴格驗證規格（跨檔 DAG import、向量量詞、定點計價、狀態機與協定）
+# 以 Z3 嚴格驗證規格（命名空間匯入、大型向量 Array Theory、let / mul_bounded、定點計價、狀態機與協定）
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
-# 編譯為 WASM / TypeScript / Python 3.12 / Go / Rust / Skill，並一鍵產出 HTTP 與 MCP 膠水層 Stub
+# 編譯為 WASM（自動附帶 .abi.json / .d.ts / .wasm.mjs）、TS / Python 3.12 / Go（強型別 Flow RuleInput）/ Rust（--rust-serde）/ Skill，支援全目標 --emit-tests 與 HTTP/MCP Stub
 alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
-alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
+alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-tests-dir dist/py --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
 alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts
-alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
-alang build examples/omega_v2_fleet.alang --out dist/fleet.rs --target rust --z3 --strict
+alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-tests-dir dist/go --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
+alang build examples/omega_v2_fleet.alang --out-dir dist/rs --target rust --rust-serde --z3 --strict --emit-tests-dir dist/rs
 alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill --z3 --strict
 
 # 簽發與零 Z3 獨立重驗 Proof Certificate（Ed25519 簽章 ＋ Farkas 代數對偶證明 ＋ VM 回放）
@@ -194,15 +194,15 @@ alang a2a partial-eval examples/omega_supply_chain.alang --unit seller_quote --k
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 
-# 免 Server 零信任多 Agent 匯流排（省略 --server 自動使用 .alang-cas 本地原子鎖）
-alang bus open       --store .alang-cas --file specs/alang_cognitive_architecture.alang --protocol serverless_swarm_handoff --require-signed
+# 免 Server 零信任多 Agent 匯流排（可將已提交 CAS 記憶綁定釘選至協商會話）
+alang bus open       --store .alang-cas --file specs/alang_cognitive_architecture.alang --protocol serverless_swarm_handoff --require-signed --bind-cas-memory
 alang bus join       --store .alang-cas --session <sid> --role coordinator_agent --key-file coord.key.json
 alang bus send       --store .alang-cas --session <sid> --role coordinator_agent --performative PROPOSE --payload @task.json --key-file coord.key.json --fencing 1 --proto-hash <64-hex>
 alang bus inbox      --store .alang-cas --session <sid> --role worker_agent --since 0 --wait-ms 5000
 alang bus transcript --store .alang-cas --session <sid>
 
-# 啟動 13 支工具 MCP Server、原生 LSP 或 HTTP/AL2A 常駐引擎
-alang mcp
+# 啟動 13 支工具 MCP Server（支援零私鑰外洩 key_ref 鑰匙圈）、原生 LSP 或 HTTP/AL2A 常駐引擎
+alang mcp --keyring keyring.json
 alang lsp
 alang serve --addr 127.0.0.1:8080 --store .alang-cas
 ```
@@ -261,15 +261,15 @@ alang serve --addr 127.0.0.1:8080 --store .alang-cas
 
 ## 核心形式化保證一覽
 
-| 能力支柱 | A-Lang Ω v2.3.1 如何落實保證 |
+| 能力支柱 | A-Lang Ω v2.4.0 如何落實保證 |
 | --- | --- |
-| **模組化 DAG 與有界向量** | 無環 `(import "path" (sha256 "..."))`、Z3 有限展開 `forall_vec` / `exists_vec` / `vec_map_sum` 與靜態 `at` 越界證明（`index_in_bounds`）。 |
-| **128-bit 定點與純數值 WASM** | 位元一致 `scale_mul`（`round_floor` / `round_ceil` / `round_half_even`）、Z3 後置條件證明 `(ensures ...)` 與零依賴 W3C WebAssembly MVP 編譯器（`--target wasm`）。 |
+| **模組化 DAG、命名空間與大型向量** | 無環 `(import "path" [(sha256 "...")] (as alias))`、`(let ...)` 區域綁定、多元 `+`、`(mul_bounded ...)`、Z3 有限展開（`<=32`）＋ **Array Theory（`>32` 至 `1024`）** `forall_vec` / `exists_vec` / `at` 越界證明。 |
+| **128-bit 定點、Rust 與 WASM 伴隨檔** | 位元一致 `scale_mul`、Z3 後置條件證明 `(ensures ...)`、零依賴 WASM MVP 自動附帶 **`.abi.json` / `.d.ts` / `.wasm.mjs`**、零外部 crate Rust 2021（**`--rust-serde` / `.into_result()`**）與 **Go 強型別 Flow `RuleInput`**。 |
 | **五階認知安全格** | `axiom < verified < grounded < claim < untrusted` 污點追蹤、Jøsang `opinion` 單純形檢核、防女巫回音室 `consensus` 與 Z3 晉升門檻證明。 |
-| **結晶記憶與 CAS 透明稽核** | 4 態 Z3 記憶演化（防非法放寬）、RFC-6962 Merkle 透明稽核樹與 `13 ms` 喚醒摘要（`alang cas status`）。 |
+| **結晶記憶與 CAS 透明稽核** | 4 態 Z3 記憶演化（防非法放寬）、RFC-6962 Merkle 透明稽核樹、`13 ms` 喚醒摘要（`alang cas status`）與 `--bind-cas-memory` 會話記憶釘選。 |
 | **零 Z3 信任證明憑證** | Phase-I 單形法 Farkas 對偶乘子（$\lambda \ge 0, \lambda^T A = 0, \lambda^T b < 0$）＋ Ed25519 簽章 ＋ VM 見證回放（`alang cert`），驗收端純靠 `math/big` 即可獨立核驗。 |
-| **主體簽核流程與零信任匯流排** | 位元向量乘積自動機 `flow`（`E_GATE_BYPASS`）、MPST 協定、Ed25519 角色公鑰釘選、預設淨空 `known` 私密底價的殘差求解與免 Server 本地匯流排（`alang bus`）。 |
-| **一鍵膠水層、LSP 與 MCP** | `--emit-http-stub` / `--emit-mcp-stub`（TS / Python / Go）、受約束解碼文法（`alang grammar`）、前綴自動機（`alang complete`）、原生 `alang lsp` 與 **13 支內建 MCP 工具**。 |
+| **主體簽核流程、匯流排與鑰匙圈** | 位元向量乘積自動機 `flow`（`E_GATE_BYPASS`）、MPST 協定、Ed25519 角色公鑰釘選與 PoP、預設淨空 `known` 的殘差求解、免 Server 本地匯流排與 **MCP `key_ref` 零私鑰外洩鑰匙圈**。 |
+| **全目標測試、膠水層、LSP 與 MCP** | **TS / Python / Go / Rust 全目標 `--emit-tests`**、`--emit-http-stub` / `--emit-mcp-stub`（TS / Python / Go）、受約束解碼文法（`alang grammar`）、前綴自動機（`alang complete`）、原生 `alang lsp` 與 **13 支內建 MCP 工具**。 |
 
 ---
 
@@ -280,7 +280,7 @@ alang/
 ├── go/                        純 Go 1.27 編譯器、平面暫存器 VM、Z3 求解器池、WASM/Stub/Farkas/CAS/Bus/LSP 與 13 支 MCP 工具
 │   ├── cmd/alang/             CLI（check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp）
 │   └── internal/alang/        Parser、DAG imports、Checker、Z3 驗證器、轉譯器（TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub）、Farkas、CAS 與 Bus
-├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.3.1 自動委派純 Go 核心引擎
+├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.4.0 自動委派純 Go 核心引擎
 ├── site/                      Quickstart 與手冊靜態網站（0 依賴、雙語切換、llms.txt 與 .md 純文字鏡像）
 ├── specs/                     本倉 Dogfooding 結晶記憶規格（alang_cognitive_architecture.alang）
 ├── .alang-cas/                實機 RFC-6962 Merkle 結晶記憶帳本（alang_core_memory Epoch 3）
@@ -289,8 +289,8 @@ alang/
 ├── docs/                      COGNITIVE_MEMORY.md、A2A_LIVE_TRIAL.md、INTEGRATION.md、benchmarks/、assets/、translations/
 ├── examples/                  omega_v2_fleet.alang、omega_supply_chain.alang、a2a_live_arena.alang、quote_dual_approval.alang
 ├── tests/                     Node 單元測試、Z3 與 TS/Python 跨語言等價測試
-├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.3.1 語法與工具手冊
-└── CHANGELOG.md               v0.1.0 至 v2.3.1 完整更新紀錄
+├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.4.0 語法與工具手冊
+└── CHANGELOG.md               v0.1.0 至 v2.4.0 完整更新紀錄
 ```
 
 ---

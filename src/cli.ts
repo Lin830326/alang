@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * alang CLI 入口（v2.3.1 — 純 Go 核心引擎嚴格委派）：
+ * alang CLI 入口（v2.4.0 — 純 Go 核心引擎嚴格委派）：
  *   - 僅解析套件內建 <repoRoot>/dist/alang(.exe) 或受信任 PATH（顯式排除 CWD，阻斷 SURF-4 CWD 劫持）。
  *   - 全面委派純 Go 編譯器與執行期（淘汰舊版 TS CLI 退回路徑，消除語法裂腦 F16）。
  */
