@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -13,6 +14,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
+)
+
+const (
+	maxLSPContentLength   = 16 * 1024 * 1024 // 16 MiB（防 SURF-7 OOM）
+	maxLSPHeaderLineBytes = 64 * 1024        // 單行標頭上限
+	maxLSPHeaders         = 64               // 單封框標頭數量上限
 )
 
 // ---------- JSON-RPC 2.0 / LSP 訊息型別 ----------
@@ -144,12 +152,32 @@ func newLSPServer(out io.Writer, version string) *lspServer {
 
 // ---------- Content-Length Frame 讀寫 ----------
 
+func readBoundedHeaderLine(br *bufio.Reader, maxBytes int) (string, error) {
+	var buf []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(buf)+len(frag) > maxBytes {
+			return "", fmt.Errorf("LSP header line exceeds maximum allowed %d bytes", maxBytes)
+		}
+		buf = append(buf, frag...)
+		if err == nil {
+			return string(buf), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return string(buf), err
+	}
+}
+
 func readLSPFrame(br *bufio.Reader) ([]byte, error) {
 	contentLength := -1
+	seenContentLength := false
 	sawAnyHeader := false
+	headerCount := 0
 
 	for {
-		line, err := br.ReadString('\n')
+		line, err := readBoundedHeaderLine(br, maxLSPHeaderLineBytes)
 		if err != nil {
 			if err == io.EOF && !sawAnyHeader && len(line) == 0 {
 				return nil, io.EOF
@@ -164,18 +192,29 @@ func readLSPFrame(br *bufio.Reader) ([]byte, error) {
 			break
 		}
 		sawAnyHeader = true
+		headerCount++
+		if headerCount > maxLSPHeaders {
+			return nil, fmt.Errorf("too many LSP headers (%d > %d)", headerCount, maxLSPHeaders)
+		}
 		colon := strings.IndexByte(trimmed, ':')
 		if colon < 0 {
-			continue
+			return nil, fmt.Errorf("malformed LSP header line without ':'")
 		}
 		key := strings.ToLower(strings.TrimSpace(trimmed[:colon]))
 		val := strings.TrimSpace(trimmed[colon+1:])
 		if key == "content-length" {
+			if seenContentLength {
+				return nil, fmt.Errorf("duplicate Content-Length header in LSP frame")
+			}
 			n, convErr := strconv.Atoi(val)
 			if convErr != nil || n < 0 {
 				return nil, fmt.Errorf("invalid Content-Length header: %q", val)
 			}
+			if n > maxLSPContentLength {
+				return nil, fmt.Errorf("Content-Length %d exceeds maximum allowed %d bytes", n, maxLSPContentLength)
+			}
 			contentLength = n
+			seenContentLength = true
 		}
 	}
 
@@ -263,186 +302,288 @@ func ServeLSP(in io.Reader, out io.Writer, version string) error {
 			}
 			return err
 		}
-
-		var msg lspIncomingMessage
-		if err := json.Unmarshal(payload, &msg); err != nil {
-			if lspHasID(msg.ID) {
-				_ = srv.sendError(msg.ID, -32700, "Parse error: "+err.Error())
-			}
-			continue
+		shouldExit, handleErr := srv.dispatchFrame(payload)
+		if handleErr != nil {
+			return handleErr
 		}
-
-		switch msg.Method {
-		case "initialize":
-			initResult := map[string]any{
-				"capabilities": map[string]any{
-					"textDocumentSync": 1,
-					"hoverProvider":    true,
-					"completionProvider": map[string]any{
-						"triggerCharacters": []string{"(", "@", "%", " "},
-					},
-				},
-				"serverInfo": map[string]any{
-					"name":    "alang-lsp",
-					"version": srv.version,
-				},
-			}
-			if lspHasID(msg.ID) {
-				if err := srv.sendResult(msg.ID, initResult); err != nil {
-					return err
-				}
-			}
-
-		case "initialized":
-			// 通知訊息，無須回覆
-
-		case "shutdown":
-			srv.shutdownRequested = true
-			if lspHasID(msg.ID) {
-				if err := srv.sendResult(msg.ID, nil); err != nil {
-					return err
-				}
-			}
-
-		case "exit":
+		if shouldExit {
 			return nil
-
-		case "textDocument/didOpen":
-			var params struct {
-				TextDocument lspTextDocumentItem `json:"textDocument"`
-			}
-			if err := json.Unmarshal(msg.Params, &params); err == nil {
-				if err := srv.updateAndPublish(params.TextDocument.URI, params.TextDocument.Version, params.TextDocument.Text); err != nil {
-					return err
-				}
-			}
-
-		case "textDocument/didChange":
-			var params struct {
-				TextDocument   lspVersionedTextDocumentIdentifier `json:"textDocument"`
-				ContentChanges []lspContentChangeEvent            `json:"contentChanges"`
-			}
-			if err := json.Unmarshal(msg.Params, &params); err == nil && len(params.ContentChanges) > 0 {
-				srv.mu.RLock()
-				curText := ""
-				if doc, ok := srv.docs[params.TextDocument.URI]; ok {
-					curText = doc.Text
-				}
-				srv.mu.RUnlock()
-
-				for _, ch := range params.ContentChanges {
-					if ch.Range == nil {
-						curText = ch.Text
-					} else {
-						curText = applyLSPIncrementalChange(curText, *ch.Range, ch.Text)
-					}
-				}
-				if err := srv.updateAndPublish(params.TextDocument.URI, params.TextDocument.Version, curText); err != nil {
-					return err
-				}
-			}
-
-		case "textDocument/didSave":
-			var params struct {
-				TextDocument lspTextDocumentIdentifier `json:"textDocument"`
-				Text         *string                   `json:"text,omitempty"`
-			}
-			if err := json.Unmarshal(msg.Params, &params); err == nil {
-				srv.mu.RLock()
-				curText := ""
-				curVer := 0
-				if doc, ok := srv.docs[params.TextDocument.URI]; ok {
-					curText = doc.Text
-					curVer = doc.Version
-				}
-				srv.mu.RUnlock()
-				if params.Text != nil {
-					curText = *params.Text
-				}
-				if err := srv.updateAndPublish(params.TextDocument.URI, curVer, curText); err != nil {
-					return err
-				}
-			}
-
-		case "textDocument/didClose":
-			var params struct {
-				TextDocument lspTextDocumentIdentifier `json:"textDocument"`
-			}
-			if err := json.Unmarshal(msg.Params, &params); err == nil {
-				srv.mu.Lock()
-				delete(srv.docs, params.TextDocument.URI)
-				srv.mu.Unlock()
-				if err := srv.sendNotification("textDocument/publishDiagnostics", lspPublishDiagnosticsParams{
-					URI:         params.TextDocument.URI,
-					Diagnostics: []lspDiagnostic{},
-				}); err != nil {
-					return err
-				}
-			}
-
-		case "textDocument/hover":
-			var params struct {
-				TextDocument lspTextDocumentIdentifier `json:"textDocument"`
-				Position     lspPosition               `json:"position"`
-			}
-			if err := json.Unmarshal(msg.Params, &params); err != nil {
-				if lspHasID(msg.ID) {
-					if err := srv.sendError(msg.ID, -32602, "Invalid params: "+err.Error()); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-			hover := srv.handleHover(params.TextDocument.URI, params.Position)
-			if lspHasID(msg.ID) {
-				if err := srv.sendResult(msg.ID, hover); err != nil {
-					return err
-				}
-			}
-
-		case "textDocument/completion":
-			var params struct {
-				TextDocument lspTextDocumentIdentifier `json:"textDocument"`
-				Position     lspPosition               `json:"position"`
-			}
-			if err := json.Unmarshal(msg.Params, &params); err != nil {
-				if lspHasID(msg.ID) {
-					if err := srv.sendError(msg.ID, -32602, "Invalid params: "+err.Error()); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-			comp := srv.handleCompletion(params.TextDocument.URI, params.Position)
-			if lspHasID(msg.ID) {
-				if err := srv.sendResult(msg.ID, comp); err != nil {
-					return err
-				}
-			}
-
-		default:
-			if lspHasID(msg.ID) {
-				if err := srv.sendError(msg.ID, -32601, "Method not found: "+msg.Method); err != nil {
-					return err
-				}
-			}
 		}
 	}
 }
 
-// ---------- 文件同步與即時診斷 ----------
+func (srv *lspServer) dispatchFrame(payload []byte) (shouldExit bool, retErr error) {
+	var msg lspIncomingMessage
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		// 依 JSON-RPC 2.0 §5：Parse error 一律回傳 id: null 的 -32700（修正原死碼）
+		if sendErr := srv.sendError(json.RawMessage("null"), -32700, "Parse error: "+err.Error()); sendErr != nil {
+			return false, sendErr
+		}
+		return false, nil
+	}
 
-func lspSourceNameFromURI(uri, text string) string {
-	if uri != "" {
-		if u, err := url.Parse(uri); err == nil && u.Path != "" {
-			if unesc, err2 := url.PathUnescape(u.Path); err2 == nil {
-				if base := path.Base(strings.ReplaceAll(unesc, "\\", "/")); base != "" && base != "." && base != "/" {
-					return base
+	// R2-SURF-6：最外層 panic 隔離，單筆畸形輸入絕不擊殺常駐 LSP 進程
+	defer func() {
+		if r := recover(); r != nil {
+			if lspHasID(msg.ID) {
+				if sendErr := srv.sendError(msg.ID, -32603, fmt.Sprintf("Internal error: %v", r)); sendErr != nil {
+					retErr = sendErr
 				}
 			}
 		}
-		if base := filepath.Base(uri); base != "" && base != "." {
-			return base
+	}()
+
+	// R2-SURF-6：強制執行 shutdown 狀態守衛（僅允許 exit，其餘請求回 -32600）
+	if srv.shutdownRequested && msg.Method != "exit" {
+		if lspHasID(msg.ID) {
+			if err := srv.sendError(msg.ID, -32600, "Invalid Request: server is shutting down"); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+
+	switch msg.Method {
+	case "initialize":
+		initResult := map[string]any{
+			"capabilities": map[string]any{
+				"textDocumentSync": 1,
+				"hoverProvider":    true,
+				"completionProvider": map[string]any{
+					"triggerCharacters": []string{"(", "@", "%", " "},
+				},
+			},
+			"serverInfo": map[string]any{
+				"name":    "alang-lsp",
+				"version": srv.version,
+			},
+		}
+		if lspHasID(msg.ID) {
+			if err := srv.sendResult(msg.ID, initResult); err != nil {
+				return false, err
+			}
+		}
+
+	case "initialized":
+		// 通知訊息，無須回覆
+
+	case "shutdown":
+		srv.shutdownRequested = true
+		if lspHasID(msg.ID) {
+			if err := srv.sendResult(msg.ID, nil); err != nil {
+				return false, err
+			}
+		}
+
+	case "exit":
+		return true, nil
+
+	case "textDocument/didOpen":
+		var params struct {
+			TextDocument lspTextDocumentItem `json:"textDocument"`
+		}
+		if err := json.Unmarshal(msg.Params, &params); err == nil {
+			if err := srv.updateAndPublish(params.TextDocument.URI, params.TextDocument.Version, params.TextDocument.Text); err != nil {
+				return false, err
+			}
+		}
+
+	case "textDocument/didChange":
+		var params struct {
+			TextDocument   lspVersionedTextDocumentIdentifier `json:"textDocument"`
+			ContentChanges []lspContentChangeEvent            `json:"contentChanges"`
+		}
+		if err := json.Unmarshal(msg.Params, &params); err == nil && len(params.ContentChanges) > 0 {
+			docKey := normalizeLSPURI(params.TextDocument.URI)
+			srv.mu.RLock()
+			curText := ""
+			if doc, ok := srv.docs[docKey]; ok {
+				curText = doc.Text
+			}
+			srv.mu.RUnlock()
+
+			for _, ch := range params.ContentChanges {
+				if ch.Range == nil {
+					curText = ch.Text
+				} else {
+					curText = applyLSPIncrementalChange(curText, *ch.Range, ch.Text)
+				}
+			}
+			if err := srv.updateAndPublish(params.TextDocument.URI, params.TextDocument.Version, curText); err != nil {
+				return false, err
+			}
+		}
+
+	case "textDocument/didSave":
+		var params struct {
+			TextDocument lspTextDocumentIdentifier `json:"textDocument"`
+			Text         *string                   `json:"text,omitempty"`
+		}
+		if err := json.Unmarshal(msg.Params, &params); err == nil {
+			docKey := normalizeLSPURI(params.TextDocument.URI)
+			srv.mu.RLock()
+			curText := ""
+			curVer := 0
+			if doc, ok := srv.docs[docKey]; ok {
+				curText = doc.Text
+				curVer = doc.Version
+			}
+			srv.mu.RUnlock()
+			if params.Text != nil {
+				curText = *params.Text
+			}
+			if err := srv.updateAndPublish(params.TextDocument.URI, curVer, curText); err != nil {
+				return false, err
+			}
+		}
+
+	case "textDocument/didClose":
+		var params struct {
+			TextDocument lspTextDocumentIdentifier `json:"textDocument"`
+		}
+		if err := json.Unmarshal(msg.Params, &params); err == nil {
+			docKey := normalizeLSPURI(params.TextDocument.URI)
+			srv.mu.Lock()
+			delete(srv.docs, docKey)
+			srv.mu.Unlock()
+			if err := srv.sendNotification("textDocument/publishDiagnostics", lspPublishDiagnosticsParams{
+				URI:         params.TextDocument.URI,
+				Diagnostics: []lspDiagnostic{},
+			}); err != nil {
+				return false, err
+			}
+		}
+
+	case "textDocument/hover":
+		var params struct {
+			TextDocument lspTextDocumentIdentifier `json:"textDocument"`
+			Position     lspPosition               `json:"position"`
+		}
+		if err := json.Unmarshal(msg.Params, &params); err != nil {
+			if lspHasID(msg.ID) {
+				if err := srv.sendError(msg.ID, -32602, "Invalid params: "+err.Error()); err != nil {
+					return false, err
+				}
+			}
+			return false, nil
+		}
+		hover := srv.handleHover(params.TextDocument.URI, params.Position)
+		if lspHasID(msg.ID) {
+			if err := srv.sendResult(msg.ID, hover); err != nil {
+				return false, err
+			}
+		}
+
+	case "textDocument/completion":
+		var params struct {
+			TextDocument lspTextDocumentIdentifier `json:"textDocument"`
+			Position     lspPosition               `json:"position"`
+		}
+		if err := json.Unmarshal(msg.Params, &params); err != nil {
+			if lspHasID(msg.ID) {
+				if err := srv.sendError(msg.ID, -32602, "Invalid params: "+err.Error()); err != nil {
+					return false, err
+				}
+			}
+			return false, nil
+		}
+		comp := srv.handleCompletion(params.TextDocument.URI, params.Position)
+		if lspHasID(msg.ID) {
+			if err := srv.sendResult(msg.ID, comp); err != nil {
+				return false, err
+			}
+		}
+
+	default:
+		if lspHasID(msg.ID) {
+			if err := srv.sendError(msg.ID, -32601, "Method not found: "+msg.Method); err != nil {
+				return false, err
+			}
+		}
+	}
+	return false, nil
+}
+
+// ---------- 文件同步與即時診斷 ----------
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// normalizeLSPURI 正規化 file:// URI（統一 Windows 磁碟機大小寫與 %3A 編碼），避免 VS Code 與伺服器文件表鍵值失配。
+func normalizeLSPURI(rawURI string) string {
+	trimmed := strings.TrimSpace(rawURI)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+		return trimmed
+	}
+	p := u.Path
+	if unesc, err2 := url.PathUnescape(p); err2 == nil {
+		p = unesc
+	}
+	p = strings.ReplaceAll(p, "\\", "/")
+	// 正規化 Windows 磁碟機路徑：/c:/foo -> /C:/foo
+	if len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' {
+		p = "/" + strings.ToUpper(p[1:2]) + p[2:]
+	}
+	p = path.Clean(p)
+	if u.Host != "" {
+		return "file://" + strings.ToLower(u.Host) + p
+	}
+	return "file://" + p
+}
+
+// lspBaseDirFromURI 從 file:// URI 推導真實檔案所在目錄作為 CompileOptions.BaseDir（修 SURF-12 / F15）。
+func lspBaseDirFromURI(rawURI string) string {
+	trimmed := strings.TrimSpace(rawURI)
+	if trimmed == "" {
+		return ""
+	}
+	// 容忍直接傳入 Windows 磁碟機路徑（如 C:\foo\bar.alang）
+	if len(trimmed) >= 3 && isASCIIAlpha(trimmed[0]) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/') {
+		return filepath.Dir(filepath.FromSlash(strings.ReplaceAll(trimmed, "\\", "/")))
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+		return ""
+	}
+	p := u.Path
+	if unesc, err2 := url.PathUnescape(p); err2 == nil {
+		p = unesc
+	}
+	p = strings.ReplaceAll(p, "\\", "/")
+	if p == "" {
+		return ""
+	}
+	// Windows file:///C:/dir/spec.alang -> C:/dir/spec.alang
+	if len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' {
+		p = strings.ToUpper(p[1:2]) + p[2:]
+	} else if u.Host != "" {
+		p = "//" + u.Host + p
+	}
+	return filepath.Dir(filepath.FromSlash(p))
+}
+
+func lspSourceNameFromURI(uri, text string) string {
+	if uri != "" {
+		// 優先處理原始 Windows 磁碟機路徑（避免 url.Parse 將 "C:" 誤認為 scheme）
+		if len(uri) >= 3 && isASCIIAlpha(uri[0]) && uri[1] == ':' && (uri[2] == '\\' || uri[2] == '/') {
+			if base := path.Base(strings.ReplaceAll(uri, "\\", "/")); base != "" && base != "." && base != "/" {
+				return SanitizeSourceName(base)
+			}
+		}
+		if u, err := url.Parse(uri); err == nil && u.Path != "" {
+			if unesc, err2 := url.PathUnescape(u.Path); err2 == nil {
+				if base := path.Base(strings.ReplaceAll(unesc, "\\", "/")); base != "" && base != "." && base != "/" {
+					return SanitizeSourceName(base)
+				}
+			}
+		}
+		if base := path.Base(strings.ReplaceAll(uri, "\\", "/")); base != "" && base != "." && base != "/" {
+			return SanitizeSourceName(base)
 		}
 	}
 	if IsALIRSource(text) {
@@ -453,22 +594,26 @@ func lspSourceNameFromURI(uri, text string) string {
 
 func astHasAnyDecls(ast ProgramAst) bool {
 	return len(ast.Types) > 0 || len(ast.Rules) > 0 || len(ast.Transforms) > 0 ||
-		len(ast.Memories) > 0 || len(ast.Flows) > 0 || len(ast.Protocols) > 0
+		len(ast.Memories) > 0 || len(ast.Flows) > 0 || len(ast.Protocols) > 0 || len(ast.Worlds) > 0
 }
 
 func (s *lspServer) updateAndPublish(uri string, version int, text string) error {
 	sourceName := lspSourceNameFromURI(uri, text)
+	baseDir := lspBaseDirFromURI(uri)
 	res := Compile(text, CompileOptions{
 		Z3:         true,
 		SourceName: sourceName,
+		BaseDir:    baseDir,
 	})
 
+	docKey := normalizeLSPURI(uri)
 	s.mu.Lock()
-	doc, exists := s.docs[uri]
+	doc, exists := s.docs[docKey]
 	if !exists {
 		doc = &lspDocument{URI: uri}
-		s.docs[uri] = doc
+		s.docs[docKey] = doc
 	}
+	doc.URI = uri
 	doc.Version = version
 	doc.Text = text
 	doc.Ast = res.Ast
@@ -487,6 +632,56 @@ func (s *lspServer) updateAndPublish(uri string, version int, text string) error
 	})
 }
 
+// utf16ColToUTF8ByteOffset 將 LSP 3.17 預設的 UTF-16 code unit 欄位轉換為精準的 UTF-8 位元組偏移（絕不切斷多字節字元）。
+func utf16ColToUTF8ByteOffset(line string, utf16Col int) int {
+	if utf16Col <= 0 {
+		return 0
+	}
+	curUnits := 0
+	byteIdx := 0
+	for byteIdx < len(line) {
+		if curUnits >= utf16Col {
+			return byteIdx
+		}
+		r, size := utf8.DecodeRuneInString(line[byteIdx:])
+		units := 1
+		if r > 0xFFFF {
+			units = 2
+		}
+		if curUnits+units > utf16Col {
+			return byteIdx
+		}
+		curUnits += units
+		byteIdx += size
+	}
+	return len(line)
+}
+
+// utf8ByteOffsetToUTF16Col 將 Go 詞法分析器回報的 UTF-8 位元組偏移轉為 LSP UTF-16 code unit 欄位。
+func utf8ByteOffsetToUTF16Col(line string, byteOff int) int {
+	if byteOff <= 0 {
+		return 0
+	}
+	if byteOff > len(line) {
+		byteOff = len(line)
+	}
+	col := 0
+	idx := 0
+	for idx < byteOff {
+		r, size := utf8.DecodeRuneInString(line[idx:])
+		if idx+size > byteOff {
+			break
+		}
+		if r > 0xFFFF {
+			col += 2
+		} else {
+			col++
+		}
+		idx += size
+	}
+	return col
+}
+
 func mapDiagnosticsToLSP(text string, diags []Diagnostic) []lspDiagnostic {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	out := make([]lspDiagnostic, 0, len(diags))
@@ -495,23 +690,34 @@ func mapDiagnosticsToLSP(text string, diags []Diagnostic) []lspDiagnostic {
 		if startLine < 0 {
 			startLine = 0
 		}
-		startCol := d.Col - 1
-		if startCol < 0 {
-			startCol = 0
+		startByte := d.Col - 1
+		if startByte < 0 {
+			startByte = 0
 		}
-		endCol := startCol + 1
+		startCol := startByte
+		endCol := startByte + 1
 		if startLine < len(lines) {
 			lineStr := lines[startLine]
-			if startCol > len(lineStr) {
-				startCol = len(lineStr)
+			if startByte > len(lineStr) {
+				startByte = len(lineStr)
 			}
-			endCol = startCol
-			for endCol < len(lineStr) && !isLSPWordBoundary(lineStr[endCol]) {
-				endCol++
+			endByte := startByte
+			for endByte < len(lineStr) && !isLSPWordBoundary(lineStr[endByte]) {
+				_, sz := utf8.DecodeRuneInString(lineStr[endByte:])
+				if sz <= 0 {
+					sz = 1
+				}
+				endByte += sz
 			}
-			if endCol == startCol && startCol < len(lineStr) {
-				endCol = startCol + 1
+			if endByte == startByte && startByte < len(lineStr) {
+				_, sz := utf8.DecodeRuneInString(lineStr[startByte:])
+				if sz <= 0 {
+					sz = 1
+				}
+				endByte = startByte + sz
 			}
+			startCol = utf8ByteOffsetToUTF16Col(lineStr, startByte)
+			endCol = utf8ByteOffsetToUTF16Col(lineStr, endByte)
 		}
 
 		sev := 1
@@ -564,22 +770,13 @@ func applyLSPIncrementalChange(text string, rng lspRange, replacement string) st
 }
 
 func lspPosToOffset(normText string, pos lspPosition) int {
-	if pos.Line <= 0 {
-		if pos.Character < 0 {
-			return 0
-		}
-		if pos.Character > len(normText) {
-			return len(normText)
-		}
-		nl := strings.IndexByte(normText, '\n')
-		if nl >= 0 && pos.Character > nl {
-			return nl
-		}
-		return pos.Character
+	targetLine := pos.Line
+	if targetLine < 0 {
+		targetLine = 0
 	}
 	line := 0
 	off := 0
-	for off < len(normText) && line < pos.Line {
+	for off < len(normText) && line < targetLine {
 		if normText[off] == '\n' {
 			line++
 		}
@@ -590,14 +787,12 @@ func lspPosToOffset(normText string, pos lspPosition) int {
 	for lineEnd < len(normText) && normText[lineEnd] != '\n' {
 		lineEnd++
 	}
-	ch := pos.Character
-	if ch < 0 {
-		ch = 0
+	if line < targetLine {
+		return len(normText)
 	}
-	if lineStart+ch > lineEnd {
-		return lineEnd
-	}
-	return lineStart + ch
+	lineStr := normText[lineStart:lineEnd]
+	byteInLine := utf16ColToUTF8ByteOffset(lineStr, pos.Character)
+	return lineStart + byteInLine
 }
 
 func lspPrefixUpToPosition(text string, pos lspPosition) string {
@@ -624,10 +819,7 @@ func extractWordAtPosition(text string, pos lspPosition) (string, int, int) {
 	if len(line) == 0 {
 		return "", 0, 0
 	}
-	col := pos.Character
-	if col < 0 {
-		col = 0
-	}
+	col := utf16ColToUTF8ByteOffset(line, pos.Character)
 	if col >= len(line) {
 		col = len(line) - 1
 	}
@@ -644,7 +836,7 @@ func extractWordAtPosition(text string, pos lspPosition) (string, int, int) {
 		for end < len(line) && isLSPIdentChar(line[end]) {
 			end++
 		}
-		return line[start:end], start, end
+		return line[start:end], utf8ByteOffsetToUTF16Col(line, start), utf8ByteOffsetToUTF16Col(line, end)
 	}
 	// 檢查雙字元或單字元算子（<=, >=, !=, =, <, >, +, -）
 	isOpCh := func(b byte) bool {
@@ -659,7 +851,7 @@ func extractWordAtPosition(text string, pos lspPosition) (string, int, int) {
 		for end < len(line) && isOpCh(line[end]) {
 			end++
 		}
-		return line[start:end], start, end
+		return line[start:end], utf8ByteOffsetToUTF16Col(line, start), utf8ByteOffsetToUTF16Col(line, end)
 	}
 	return "", 0, 0
 }
@@ -703,7 +895,7 @@ func findEnclosingUnitName(text string, lineZeroBased int) (kind, name string) {
 			}
 		}
 		// .alang 頂層區塊
-		for _, k := range []string{"rule", "transform", "memory", "flow", "protocol"} {
+		for _, k := range []string{"rule", "transform", "memory", "flow", "protocol", "world"} {
 			prefix := "(" + k + " "
 			if strings.HasPrefix(tr, prefix) {
 				rest := strings.TrimSpace(tr[len(prefix):])
@@ -812,8 +1004,9 @@ func collectClauseProvenance(clauses []RequireClause) []string {
 }
 
 func (s *lspServer) handleHover(uri string, pos lspPosition) *lspHover {
+	docKey := normalizeLSPURI(uri)
 	s.mu.RLock()
-	doc, ok := s.docs[uri]
+	doc, ok := s.docs[docKey]
 	if !ok {
 		s.mu.RUnlock()
 		return nil
@@ -977,6 +1170,76 @@ func (s *lspServer) handleHover(uri string, pos lspPosition) *lspHover {
 		}
 	}
 
+	// 6b. 查詢 World 及其 Entity / Fact / Thread / Handoff / Rel（F15）
+	for _, w := range ast.Worlds {
+		if w.Name == sym {
+			md := fmt.Sprintf("### World `%s`\n\n- **Epoch**: `%d`\n- **Parent**: `%s`\n- **Entities**: %d, **Facts**: %d, **Threads**: %d, **Handoffs**: %d",
+				w.Name, w.Epoch, w.ParentHash, len(w.Entities), len(w.Facts), len(w.Threads), len(w.Handoffs))
+			return &lspHover{Contents: lspMarkupContent{Kind: "markdown", Value: md}, Range: rng}
+		}
+		for _, ent := range w.Entities {
+			if ent.ID == sym {
+				var sb strings.Builder
+				fmt.Fprintf(&sb, "### Entity `%s` (in world `%s`)\n\n", ent.ID, w.Name)
+				if ent.Kind != "" {
+					fmt.Fprintf(&sb, "- **Kind**: `%s`\n", ent.Kind)
+				}
+				for _, a := range ent.Attrs {
+					fmt.Fprintf(&sb, "- **Attr `%s`**: `%s`\n", a.Key, a.Value)
+				}
+				for _, ln := range w.Lenses {
+					if ln.Entity == ent.ID {
+						if len(ln.Knows) > 0 {
+							fmt.Fprintf(&sb, "- **Knows**: `%s`\n", strings.Join(ln.Knows, ", "))
+						}
+						if len(ln.BlindTo) > 0 {
+							fmt.Fprintf(&sb, "- **Blind To**: `%s`\n", strings.Join(ln.BlindTo, ", "))
+						}
+					}
+				}
+				return &lspHover{Contents: lspMarkupContent{Kind: "markdown", Value: strings.TrimSpace(sb.String())}, Range: rng}
+			}
+		}
+		for _, f := range w.Facts {
+			if f.ID == sym {
+				md := fmt.Sprintf("### Fact `%s` (in world `%s`)\n\n- **Summary**: %s", f.ID, w.Name, f.Summary)
+				if len(f.Keywords) > 0 {
+					md += fmt.Sprintf("\n- **Keywords**: `%s`", strings.Join(f.Keywords, ", "))
+				}
+				return &lspHover{Contents: lspMarkupContent{Kind: "markdown", Value: md}, Range: rng}
+			}
+		}
+		for _, th := range w.Threads {
+			if th.ID == sym {
+				var sb strings.Builder
+				fmt.Fprintf(&sb, "### Thread `%s` (in world `%s`)\n\n- **Status**: `%s`\n", th.ID, w.Name, th.Status)
+				if th.HasDeadline {
+					fmt.Fprintf(&sb, "- **Must Resolve By**: epoch `%d`\n", th.MustResolveBy)
+				}
+				if th.Owner != "" {
+					fmt.Fprintf(&sb, "- **Owner**: `%s`\n", th.Owner)
+				}
+				if th.Note != "" {
+					fmt.Fprintf(&sb, "- **Note**: %s\n", th.Note)
+				}
+				return &lspHover{Contents: lspMarkupContent{Kind: "markdown", Value: strings.TrimSpace(sb.String())}, Range: rng}
+			}
+		}
+		for _, ho := range w.Handoffs {
+			if ho.ID == sym {
+				md := fmt.Sprintf("### Handoff `%s` (in world `%s`)\n\n- **Target**: `%s`\n- **Goal**: %s",
+					ho.ID, w.Name, ho.Target, ho.Goal)
+				return &lspHover{Contents: lspMarkupContent{Kind: "markdown", Value: md}, Range: rng}
+			}
+		}
+		for _, rel := range w.Rels {
+			if rel.Kind == sym {
+				md := fmt.Sprintf("### Relation `%s` (in world `%s`)\n\n- **Edge**: `%s` → `%s`", rel.Kind, w.Name, rel.From, rel.To)
+				return &lspHover{Contents: lspMarkupContent{Kind: "markdown", Value: md}, Range: rng}
+			}
+		}
+	}
+
 	// 7. 內建算子說明
 	if docText, okOp := alangBuiltinDocs[sym]; okOp {
 		md := fmt.Sprintf("### Built-in `%s`\n\n%s", sym, docText)
@@ -1056,8 +1319,9 @@ func findProofSummary(proofs []RuleProof, unit string) string {
 // ---------- Completion（.alir 自動機詞元補全 & .alang 語法／作用域補全） ----------
 
 func (s *lspServer) handleCompletion(uri string, pos lspPosition) lspCompletionList {
+	docKey := normalizeLSPURI(uri)
 	s.mu.RLock()
-	doc, ok := s.docs[uri]
+	doc, ok := s.docs[docKey]
 	if !ok {
 		s.mu.RUnlock()
 		return lspCompletionList{IsIncomplete: false, Items: []lspCompletionItem{}}
@@ -1215,9 +1479,21 @@ func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst)
 		}
 	}
 
-	// 2. 已宣告的具名型別
+	// 2. 已宣告的具名型別與 World 符號
 	for _, td := range ast.Types {
 		addItem(td.Name, 22, "type "+formatTypeRefSExpr(td.Ref), "1")
+	}
+	for _, w := range ast.Worlds {
+		addItem(w.Name, 22, fmt.Sprintf("world %s (epoch=%d)", w.Name, w.Epoch), "1")
+		for _, ent := range w.Entities {
+			addItem(ent.ID, 6, fmt.Sprintf("entity %s (%s) [world %s]", ent.ID, ent.Kind, w.Name), "1")
+		}
+		for _, f := range w.Facts {
+			addItem(f.ID, 6, fmt.Sprintf("fact %s [world %s]", f.ID, w.Name), "1")
+		}
+		for _, th := range w.Threads {
+			addItem(th.ID, 6, fmt.Sprintf("thread %s (%s) [world %s]", th.ID, th.Status, w.Name), "1")
+		}
 	}
 
 	// 3. 頂層宣告形式
@@ -1226,6 +1502,7 @@ func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst)
 		detail string
 	}{
 		{"module", "Top-level module declaration"},
+		{"import", "Modular DAG file import with optional SHA-256 pin"},
 		{"skill", "Top-level Dual-Brain Agent Skill declaration"},
 		{"type", "Named bounded type declaration"},
 		{"rule", "Formal verification rule unit"},
@@ -1233,6 +1510,7 @@ func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst)
 		{"memory", "Crystallized memory ledger unit with Merkle provenance"},
 		{"flow", "Principal-bound product automaton workflow"},
 		{"protocol", "Multiparty Session Type (MPST) A2A protocol"},
+		{"world", "Non-numeric semantic state graph, epistemic lens & handoff contract"},
 	}
 	for _, tf := range topForms {
 		addItem(tf.name, 14, tf.detail, "2")
@@ -1255,11 +1533,16 @@ func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst)
 	// 5. 區塊子句、型別與認知安全格關鍵字
 	clauseKws := []string{
 		"inputs", "outputs", "require", "emit", "ensures", "invariant",
-		"epoch", "parent_hash", "evolution", "epistemic", "note", "author",
+		"epoch", "parent_hash", "parent", "evolution", "epistemic", "note", "author", "sha256",
 		"states", "start", "ends", "effects", "gates", "budget",
 		"require_gate", "require_rule", "edge", "action", "passes",
 		"clears_gates", "clears_rules", "requires_rule", "uses_budget", "max_loops",
 		"roles", "deadline_ms", "step", "choice", "branch", "loop_to",
+		"entity", "kind", "attr", "since", "fact", "keywords", "rel",
+		"lens", "knows", "suspects", "blind_to", "thread", "status",
+		"planted", "active", "advanced", "resolved", "abandoned",
+		"planted_at", "must_resolve_by", "owner", "handoff", "target",
+		"goal", "must_advance", "must_keep", "forbid", "forbid_leak", "sticky",
 		"int", "decimal", "str", "bool", "date", "enum", "record", "vec", "opinion",
 		"axiom", "verified", "grounded", "claim", "untrusted",
 		"tighten", "relax", "round_floor", "round_ceil", "round_half_even",

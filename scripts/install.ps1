@@ -26,7 +26,68 @@ foreach ($sk in $SkillList) {
   }
 }
 
+function Assert-NotSymlink {
+  param([string]$TargetPath)
+  if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
+  if (Test-Path -LiteralPath $TargetPath) {
+    $item = Get-Item -LiteralPath $TargetPath -Force
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+      Write-Error "Refusing to operate on symlink/reparse point: $TargetPath"
+      exit 1
+    }
+  }
+}
+
+function Write-FileAtomicUtf8NoBom {
+  param([string]$DestPath, [string]$Content)
+  Assert-NotSymlink -TargetPath $DestPath
+  $parentDir = Split-Path -Parent $DestPath
+  if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
+    Assert-NotSymlink -TargetPath $parentDir
+    New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+  }
+  $tmpPath = "$DestPath.tmp.$PID.$([System.Guid]::NewGuid().ToString('N'))"
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  try {
+    [System.IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
+    if (Test-Path -LiteralPath $DestPath) {
+      [System.IO.File]::Replace($tmpPath, $DestPath, $null, $true)
+    } else {
+      Move-Item -LiteralPath $tmpPath -Destination $DestPath -Force
+    }
+  } finally {
+    if (Test-Path -LiteralPath $tmpPath) {
+      Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+function Copy-FileSafeNoSymlink {
+  param([string]$SrcPath, [string]$DestPath)
+  Assert-NotSymlink -TargetPath $DestPath
+  $parentDir = Split-Path -Parent $DestPath
+  if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
+    Assert-NotSymlink -TargetPath $parentDir
+    New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+  }
+  $tmpPath = "$DestPath.tmp.$PID.$([System.Guid]::NewGuid().ToString('N'))"
+  try {
+    Copy-Item -LiteralPath $SrcPath -Destination $tmpPath -Force
+    if (Test-Path -LiteralPath $DestPath) {
+      [System.IO.File]::Replace($tmpPath, $DestPath, $null, $true)
+    } else {
+      Move-Item -LiteralPath $tmpPath -Destination $DestPath -Force
+    }
+  } finally {
+    if (Test-Path -LiteralPath $tmpPath) {
+      Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+Assert-NotSymlink -TargetPath $BinDir
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+Assert-NotSymlink -TargetPath $ExePath
 
 # 1. Build alang.exe from go/ if requested and Go toolchain is available
 if (-not $SkipBuild) {
@@ -47,17 +108,31 @@ if (-not $SkipBuild) {
   }
 
   if (-not $GoCmd) {
-    Write-Warning "Go toolchain not found; skipping binary build. Use prebuilt binary or install Go 1.27+."
-  } elseif (Test-Path (Join-Path $GoDir "cmd\alang\main.go")) {
-    Write-Host "Building alang.exe -> $ExePath ..."
-    Push-Location $GoDir
-    try {
-      & $GoCmd build -trimpath -ldflags="-s -w" -o $ExePath ./cmd/alang
-      if ($LASTEXITCODE -ne 0) {
-        throw "go build failed with exit code $LASTEXITCODE"
-      }
-    } finally {
-      Pop-Location
+    Write-Error "Go toolchain not found. Install Go 1.24+ or re-run with -SkipBuild to use an explicit prebuilt binary."
+    exit 1
+  }
+  if (-not (Test-Path (Join-Path $GoDir "cmd\alang\main.go"))) {
+    Write-Error "Go source entry not found at $(Join-Path $GoDir 'cmd\alang\main.go')."
+    exit 1
+  }
+  Write-Host "Building alang.exe -> $ExePath ..."
+  $tmpExe = "$ExePath.tmp.$PID.$([System.Guid]::NewGuid().ToString('N'))"
+  Push-Location $GoDir
+  try {
+    & $GoCmd build -trimpath -ldflags="-s -w" -o $tmpExe ./cmd/alang
+    if ($LASTEXITCODE -ne 0) {
+      throw "go build failed with exit code $LASTEXITCODE"
+    }
+    Assert-NotSymlink -TargetPath $ExePath
+    if (Test-Path -LiteralPath $ExePath) {
+      [System.IO.File]::Replace($tmpExe, $ExePath, $null, $true)
+    } else {
+      Move-Item -LiteralPath $tmpExe -Destination $ExePath -Force
+    }
+  } finally {
+    Pop-Location
+    if (Test-Path -LiteralPath $tmpExe) {
+      Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue
     }
   }
 }
@@ -108,21 +183,26 @@ foreach ($t in $Targets) {
     if ($key -eq "agy") { $HasAgy = $true }
     foreach ($sk in $SkillList) {
       $destDir = Join-Path $cfg.SkillRoot $sk.Name
+      Assert-NotSymlink -TargetPath $cfg.SkillRoot
+      Assert-NotSymlink -TargetPath $destDir
       New-Item -ItemType Directory -Force -Path $destDir | Out-Null
       $Dest = Join-Path $destDir "SKILL.md"
-      Copy-Item -Path $sk.Src -Destination $Dest -Force
+      Copy-FileSafeNoSymlink -SrcPath $sk.Src -DestPath $Dest
       $Synced += $Dest
     }
   }
 }
 
-# 3b. Idempotently register global Antigravity MCP server (UTF-8 without BOM)
+# 3b. Idempotently register global Antigravity MCP server (atomic UTF-8 without BOM, Depth 64)
 $McpRegistered = $null
-if ($HasAgy -and (Test-Path $ExePath)) {
+if ($HasAgy -and (Test-Path -LiteralPath $ExePath)) {
+  Assert-NotSymlink -TargetPath $ExePath
   $McpPath = Join-Path $env:USERPROFILE ".gemini\config\mcp_config.json"
+  Assert-NotSymlink -TargetPath (Split-Path -Parent $McpPath)
+  Assert-NotSymlink -TargetPath $McpPath
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $McpPath) | Out-Null
   $RootObj = [ordered]@{ mcpServers = [ordered]@{} }
-  if (Test-Path $McpPath) {
+  if (Test-Path -LiteralPath $McpPath) {
     $rawMcp = [System.IO.File]::ReadAllText($McpPath, [System.Text.Encoding]::UTF8)
     if (-not [string]::IsNullOrWhiteSpace($rawMcp)) {
       $parsed = $rawMcp | ConvertFrom-Json
@@ -143,16 +223,16 @@ if ($HasAgy -and (Test-Path $ExePath)) {
     command = $ExePath
     args    = @("mcp")
   }
-  $jsonText = ($RootObj | ConvertTo-Json -Depth 10) + "`n"
-  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-  [System.IO.File]::WriteAllText($McpPath, $jsonText, $utf8NoBom)
+  $jsonText = ($RootObj | ConvertTo-Json -Depth 64) + "`n"
+  Write-FileAtomicUtf8NoBom -DestPath $McpPath -Content $jsonText
   $McpRegistered = $McpPath
 }
 
 # 4. Summary
 Write-Host ""
 Write-Host "=== A-Lang install summary ==="
-if (Test-Path $ExePath) {
+if (Test-Path -LiteralPath $ExePath) {
+  Assert-NotSymlink -TargetPath $ExePath
   $ver = & $ExePath version
   Write-Host "Binary  : $ExePath ($ver)"
 } else {

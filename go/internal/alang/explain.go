@@ -9,9 +9,31 @@ import (
 	"strings"
 )
 
+// explainEscapeFences 跳脫 Markdown 程式碼圍欄（``` 與 ~~~），防止規格字串逃逸並注入頂層指令（EMIT-8）。
+func explainEscapeFences(s string) string {
+	for strings.Contains(s, "```") {
+		s = strings.ReplaceAll(s, "```", "\\`\\`\\`")
+	}
+	for strings.Contains(s, "~~~") {
+		s = strings.ReplaceAll(s, "~~~", "\\~\\~\\~")
+	}
+	return s
+}
+
+// explainSanitizeInline 淨化單行 Markdown 動態欄位，移除換行並跳脫圍欄。
+func explainSanitizeInline(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\u2028", " ")
+	s = strings.ReplaceAll(s, "\u2029", " ")
+	return explainEscapeFences(s)
+}
+
 func explainEscCell(s string) string {
+	s = explainSanitizeInline(s)
 	s = strings.ReplaceAll(s, "|", `\|`)
-	return strings.ReplaceAll(s, "\n", " ")
+	return s
 }
 
 func explainFormatType(ty RType) string {
@@ -311,12 +333,12 @@ func explainFormatProperty(p string) string {
 }
 
 func explainClauseLine(req RequireClause) string {
-	line := "- " + explainFormatExpr(req.Expr, false) + "（違反時回報 `" + req.Code + "`）"
+	line := "- " + explainSanitizeInline(explainFormatExpr(req.Expr, false)) + "（違反時回報 `" + explainSanitizeInline(req.Code) + "`）"
 	if req.Note != "" {
-		line += " — " + req.Note
+		line += " — " + explainSanitizeInline(req.Note)
 	}
 	if req.Author != "" {
-		line += "〔溯源授權：`" + req.Author + "`〕"
+		line += "〔溯源授權：`" + explainSanitizeInline(req.Author) + "`〕"
 	}
 	return line
 }
@@ -411,10 +433,10 @@ func explainUnitSection(
 
 func explainMemorySection(mem MemoryDecl, proof *RuleProof, out *[]string) {
 	*out = append(*out,
-		"### 記憶 `"+mem.Name+"`", "",
+		"### 記憶 `"+explainSanitizeInline(mem.Name)+"`", "",
 		fmt.Sprintf("- **紀元（epoch）**：`%d`", mem.Epoch),
-		"- **父層雜湊（parent_hash）**：`"+mem.ParentHash+"`",
-		"- **演化策略（evolution）**：`"+mem.Evolution+"`",
+		"- **父層雜湊（parent_hash）**：`"+explainSanitizeInline(mem.ParentHash)+"`",
+		"- **演化策略（evolution）**：`"+explainSanitizeInline(mem.Evolution)+"`",
 		"",
 		"**輸入欄位**", "",
 	)
@@ -569,7 +591,7 @@ func explainFlowSection(flow FlowDecl, out *[]string) {
 	}
 	*out = append(*out, "")
 
-	mmd := strings.TrimSpace(EmitMermaid(ProgramAst{Flows: []FlowDecl{flow}}))
+	mmd := explainEscapeFences(strings.TrimSpace(EmitMermaid(ProgramAst{Flows: []FlowDecl{flow}})))
 	if mmd != "" {
 		*out = append(*out, "```mermaid", mmd, "```", "")
 	}
@@ -648,7 +670,7 @@ func explainProtocolSection(proto ProtocolDecl, out *[]string) {
 		"- **安全保證**：✅ 已通過 MPST 因果可實現性檢查（無分散式死鎖）與有界迴圈驗證。",
 		"",
 		"```mermaid",
-		EmitProtocolMermaid(proto),
+		explainEscapeFences(EmitProtocolMermaid(proto)),
 		"```",
 		"",
 	)
@@ -657,9 +679,11 @@ func explainProtocolSection(proto ProtocolDecl, out *[]string) {
 // EmitExplain 把通過編譯驗證的 AST 與 Z3 證明轉譯為人類可讀的 Markdown 驗收說明書。
 func EmitExplain(res CompileResult, sourceName string) string {
 	ast := res.Ast
-	title := sourceName
-	if ast.Module != "" {
-		title = ast.Module
+	safeSource := explainSanitizeInline(sourceName)
+	safeModule := explainSanitizeInline(ast.Module)
+	title := safeSource
+	if safeModule != "" {
+		title = safeModule
 	}
 	proofMap := make(map[string]*RuleProof, len(res.Proofs))
 	for i := range res.Proofs {
@@ -672,8 +696,8 @@ func EmitExplain(res CompileResult, sourceName string) string {
 		z3Badge = "✅ 已通過 Z3 數學驗證（含自動實例表）"
 	}
 	modNote := ""
-	if ast.Module != "" {
-		modNote = "（模組 `" + ast.Module + "`）"
+	if safeModule != "" {
+		modNote = "（模組 `" + safeModule + "`）"
 	}
 
 	stats := fmt.Sprintf("%d 條檢核規則、%d 條資料轉換、%d 條狀態流程", len(ast.Rules), len(ast.Transforms), len(ast.Flows))
@@ -686,17 +710,18 @@ func EmitExplain(res CompileResult, sourceName string) string {
 
 	out := []string{
 		"# 規格驗收說明：" + title, "",
-		"- **規格來源**：`" + sourceName + "`" + modNote,
+		"- **規格來源**：`" + safeSource + "`" + modNote,
 		"- **單元統計**：" + stats,
 		"- **驗證狀態**：" + z3Badge,
 	}
 	if len(ast.Imports) > 0 {
 		impParts := make([]string, len(ast.Imports))
 		for i, imp := range ast.Imports {
+			safeImpPath := explainSanitizeInline(imp.Path)
 			if imp.PinSHA256 != "" {
-				impParts[i] = fmt.Sprintf("`%s`（SHA-256: `%s…`）", imp.Path, imp.PinSHA256[:min(12, len(imp.PinSHA256))])
+				impParts[i] = fmt.Sprintf("`%s`（SHA-256: `%s…`）", safeImpPath, explainSanitizeInline(imp.PinSHA256[:min(12, len(imp.PinSHA256))]))
 			} else {
-				impParts[i] = "`" + imp.Path + "`"
+				impParts[i] = "`" + safeImpPath + "`"
 			}
 		}
 		out = append(out, "- **匯入模組**："+strings.Join(impParts, "、"))
