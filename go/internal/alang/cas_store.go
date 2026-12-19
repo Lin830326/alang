@@ -1621,3 +1621,244 @@ func VerifyMerkleConsistency(proof MerkleConsistencyProof) bool {
 
 	return sn == 0 && bytes.Equal(fr[:], firstHash[:]) && bytes.Equal(sr[:], secondHash[:])
 }
+
+// BoundCASMemoryRef 描述與 A2A MPST 協商會話綁定之具名 CAS 結晶記憶中繼資訊（Phase C4）。
+type BoundCASMemoryRef struct {
+	Unit       string `json:"unit"`
+	Module     string `json:"module,omitempty"`
+	Epoch      int64  `json:"epoch"`
+	HeadHash   string `json:"head_hash"`
+	ParentHash string `json:"parent_hash,omitempty"`
+}
+
+// BoundCASMemory 包含經 SHA-256 / ALBC 內容定址完整驗真之 CAS 記憶參考與已解析 AST。
+type BoundCASMemory struct {
+	Ref BoundCASMemoryRef
+	Ast ProgramAst
+}
+
+// LoadCommittedMemories 從 CAS 儲存庫（refs/memories/*.json）讀取並以內容定址雜湊驗真已提交之結晶記憶。
+// 若 units 為空則載入全部已提交記憶（若儲存庫尚無任何已提交記憶則 fail-closed 回報 E_CAS_MEMORY_NOT_FOUND）；
+// 若 units 非空則嚴格確認每一個指定名稱皆存在，並僅載入該子集。
+func (s *CASStore) LoadCommittedMemories(units []string) ([]BoundCASMemory, error) {
+	if s == nil {
+		return nil, errors.New("E_CAS_STORE_UNAVAILABLE: CAS store is nil")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	refsDir := filepath.Join(s.dir, "refs", "memories")
+	entries, err := os.ReadDir(refsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if len(units) > 0 {
+				return nil, fmt.Errorf("E_CAS_MEMORY_NOT_FOUND: committed CAS memory %q not found", strings.TrimSpace(units[0]))
+			}
+			return nil, errors.New("E_CAS_MEMORY_NOT_FOUND: no committed memories found in CAS store")
+		}
+		return nil, fmt.Errorf("E_CAS_IO: read memory refs: %w", err)
+	}
+
+	wantSet := make(map[string]bool)
+	var wantList []string
+	for _, rawU := range units {
+		for _, part := range strings.Split(rawU, ",") {
+			u := strings.TrimSpace(part)
+			if u != "" && !wantSet[u] {
+				wantSet[u] = true
+				wantList = append(wantList, u)
+			}
+		}
+	}
+
+	refsByUnit := make(map[string]MemoryRef)
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+			continue
+		}
+		rawRef, rErr := os.ReadFile(filepath.Join(refsDir, ent.Name()))
+		if rErr != nil {
+			return nil, fmt.Errorf("E_CAS_IO: read memory ref %s: %w", ent.Name(), rErr)
+		}
+		var ref MemoryRef
+		if uErr := json.Unmarshal(rawRef, &ref); uErr != nil {
+			return nil, fmt.Errorf("E_CAS_CORRUPT_REF: unmarshal memory ref %s: %w", ent.Name(), uErr)
+		}
+		if strings.TrimSpace(ref.Unit) == "" || strings.TrimSpace(ref.HeadHash) == "" {
+			return nil, fmt.Errorf("E_CAS_CORRUPT_REF: memory ref %s missing unit or head_hash", ent.Name())
+		}
+		refsByUnit[ref.Unit] = ref
+	}
+
+	var targetRefs []MemoryRef
+	if len(wantList) > 0 {
+		for _, u := range wantList {
+			ref, ok := refsByUnit[u]
+			if !ok {
+				return nil, fmt.Errorf("E_CAS_MEMORY_NOT_FOUND: committed CAS memory %q not found", u)
+			}
+			targetRefs = append(targetRefs, ref)
+		}
+	} else {
+		for _, ref := range refsByUnit {
+			targetRefs = append(targetRefs, ref)
+		}
+	}
+	if len(targetRefs) == 0 {
+		return nil, errors.New("E_CAS_MEMORY_NOT_FOUND: no committed memories found in CAS store")
+	}
+
+	slices.SortFunc(targetRefs, func(a, b MemoryRef) int {
+		return strings.Compare(a.Unit, b.Unit)
+	})
+
+	out := make([]BoundCASMemory, 0, len(targetRefs))
+	for _, ref := range targetRefs {
+		bm, lErr := s.loadSingleVerifiedMemoryLocked(BoundCASMemoryRef{
+			Unit:       ref.Unit,
+			Module:     ref.Module,
+			Epoch:      ref.Epoch,
+			HeadHash:   ref.HeadHash,
+			ParentHash: ref.ParentHash,
+		})
+		if lErr != nil {
+			return nil, lErr
+		}
+		out = append(out, bm)
+	}
+	return out, nil
+}
+
+// LoadPinnedMemories 依既有會話已釘選之 HeadHash 清單重新讀取並驗證 CAS 記憶（防工作區重新啟動後遭置換或篡改）。
+func (s *CASStore) LoadPinnedMemories(refs []BoundCASMemoryRef) ([]BoundCASMemory, error) {
+	if s == nil {
+		return nil, errors.New("E_CAS_STORE_UNAVAILABLE: CAS store is nil")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]BoundCASMemory, 0, len(refs))
+	for _, ref := range refs {
+		bm, err := s.loadSingleVerifiedMemoryLocked(ref)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, bm)
+	}
+	return out, nil
+}
+
+func (s *CASStore) loadSingleVerifiedMemoryLocked(ref BoundCASMemoryRef) (BoundCASMemory, error) {
+	srcText, err := s.readVerifiedSourceLocked(ref.HeadHash)
+	if err != nil {
+		if strings.Contains(err.Error(), "E_CAS_SOURCE_TAMPERED") || strings.Contains(err.Error(), "E_CAS_INVALID_HASH") {
+			return BoundCASMemory{}, err
+		}
+		return BoundCASMemory{}, fmt.Errorf("E_CAS_MISSING_PARENT: load pinned memory %s (%s): %w", ref.Unit, ref.HeadHash, err)
+	}
+	comp := Compile(srcText, CompileOptions{Z3: false, Strict: false})
+	if !comp.Ok {
+		return BoundCASMemory{}, fmt.Errorf("E_CAS_SOURCE_TAMPERED: pinned memory %s (%s) failed compile verification", ref.Unit, ref.HeadHash)
+	}
+	foundUnit := false
+	for _, m := range comp.Ast.Memories {
+		if m.Name == ref.Unit {
+			foundUnit = true
+			if ref.Epoch != 0 && m.Epoch != ref.Epoch {
+				return BoundCASMemory{}, fmt.Errorf("E_CAS_CORRUPT_REF: memory %s epoch mismatch (ref=%d, source=%d)", ref.Unit, ref.Epoch, m.Epoch)
+			}
+			break
+		}
+	}
+	if !foundUnit {
+		return BoundCASMemory{}, fmt.Errorf("E_CAS_CORRUPT_REF: pinned source %s does not declare memory %q", ref.HeadHash, ref.Unit)
+	}
+	return BoundCASMemory{Ref: ref, Ast: comp.Ast}, nil
+}
+
+func canonicalTypeDeclSignature(t TypeDecl) string {
+	t.Span = Span{}
+	t.SourceFile = ""
+	b, _ := json.Marshal(t)
+	return string(b)
+}
+
+// MergeBoundCASMemoriesIntoAst 將 CAS 驗真之結晶記憶及其依賴型別／輔助規則安全併入協商協定 AST：
+// 若協定內原存在同名 (memory ...)，一律以具權威性之 CAS 提交版本覆寫；型別衝突則回報 E_CAS_MEMORY_CONFLICT。
+func MergeBoundCASMemoriesIntoAst(dst *ProgramAst, bound []BoundCASMemory) error {
+	if dst == nil || len(bound) == 0 {
+		return nil
+	}
+	typeByName := make(map[string]TypeDecl, len(dst.Types))
+	for _, t := range dst.Types {
+		typeByName[t.Name] = t
+	}
+	ruleByName := make(map[string]RuleDecl, len(dst.Rules))
+	for _, r := range dst.Rules {
+		ruleByName[r.Name] = r
+	}
+	transformByName := make(map[string]TransformDecl, len(dst.Transforms))
+	for _, tr := range dst.Transforms {
+		transformByName[tr.Name] = tr
+	}
+	memIndexByName := make(map[string]int, len(dst.Memories))
+	for i, m := range dst.Memories {
+		memIndexByName[m.Name] = i
+	}
+
+	for _, bm := range bound {
+		for _, t := range bm.Ast.Types {
+			if existing, exists := typeByName[t.Name]; exists {
+				if canonicalTypeDeclSignature(existing) != canonicalTypeDeclSignature(t) {
+					return fmt.Errorf("E_CAS_MEMORY_CONFLICT: type %q in CAS memory %q conflicts with protocol declaration", t.Name, bm.Ref.Unit)
+				}
+				continue
+			}
+			tCopy := t
+			if tCopy.SourceFile == "" {
+				tCopy.SourceFile = "cas:" + bm.Ref.Unit
+			}
+			typeByName[tCopy.Name] = tCopy
+			dst.Types = append(dst.Types, tCopy)
+		}
+		for _, r := range bm.Ast.Rules {
+			if _, exists := ruleByName[r.Name]; exists {
+				continue
+			}
+			rCopy := r
+			if rCopy.SourceFile == "" {
+				rCopy.SourceFile = "cas:" + bm.Ref.Unit
+			}
+			ruleByName[rCopy.Name] = rCopy
+			dst.Rules = append(dst.Rules, rCopy)
+		}
+		for _, tr := range bm.Ast.Transforms {
+			if _, exists := transformByName[tr.Name]; exists {
+				continue
+			}
+			trCopy := tr
+			if trCopy.SourceFile == "" {
+				trCopy.SourceFile = "cas:" + bm.Ref.Unit
+			}
+			transformByName[trCopy.Name] = trCopy
+			dst.Transforms = append(dst.Transforms, trCopy)
+		}
+		for _, m := range bm.Ast.Memories {
+			if m.Name != bm.Ref.Unit {
+				continue
+			}
+			mCopy := m
+			if mCopy.SourceFile == "" {
+				mCopy.SourceFile = "cas:" + bm.Ref.Unit + "@" + bm.Ref.HeadHash
+			}
+			if idx, exists := memIndexByName[mCopy.Name]; exists {
+				dst.Memories[idx] = mCopy
+			} else {
+				memIndexByName[mCopy.Name] = len(dst.Memories)
+				dst.Memories = append(dst.Memories, mCopy)
+			}
+			break
+		}
+	}
+	return nil
+}

@@ -76,6 +76,9 @@ type mpstSession struct {
 	protocol          ProtocolDecl
 	protocolHash      [32]byte
 	requireSignedAL2A bool
+	boundCASMemories  []BoundCASMemoryRef
+	tamperedErrCode   string
+	tamperedErrMsg    string
 	knownRoles        map[string]bool
 	roleKeys          map[string]string // role -> lowercase 64-hex Ed25519 pubkey
 	stack             []protoFrame
@@ -1501,27 +1504,86 @@ type a2aSessionOpenRequest struct {
 	ProtocolName      string            `json:"protocol_name"`
 	RequireSignedAL2A bool              `json:"require_signed_al2a,omitempty"`
 	RolePubKeys       map[string]string `json:"role_pub_keys,omitempty"`
+	BindCASMemory     bool              `json:"bind_cas_memory,omitempty"`
+	BindCASUnits      []string          `json:"bind_cas_units,omitempty"`
 }
 
 type a2aSessionOpenResponse struct {
-	Ok                bool              `json:"ok"`
-	SessionID         string            `json:"session_id,omitempty"`
-	Protocol          string            `json:"protocol,omitempty"`
-	ProtocolName      string            `json:"protocol_name,omitempty"`
-	ProtocolHash      string            `json:"protocol_hash,omitempty"`
-	RequireSignedAL2A bool              `json:"require_signed_al2a"`
-	BoundRoles        map[string]string `json:"bound_roles,omitempty"`
-	ExpectedRole      string            `json:"expected_role,omitempty"`
-	CurrentStepID     string            `json:"current_step_id,omitempty"`
-	AvailableBranches []string          `json:"available_branches,omitempty"`
-	RemainingBudgets  map[string]int64  `json:"remaining_budgets,omitempty"`
-	DeadlineUnixMicro int64             `json:"deadline_unix_micro,omitempty"`
-	Completed         bool              `json:"completed,omitempty"`
-	State             MPSTSessionState  `json:"state,omitempty"`
-	Code              string            `json:"code,omitempty"`
-	ErrorCode         string            `json:"error_code,omitempty"`
-	Error             string            `json:"error,omitempty"`
-	Message           string            `json:"message,omitempty"`
+	Ok                bool                `json:"ok"`
+	SessionID         string              `json:"session_id,omitempty"`
+	Protocol          string              `json:"protocol,omitempty"`
+	ProtocolName      string              `json:"protocol_name,omitempty"`
+	ProtocolHash      string              `json:"protocol_hash,omitempty"`
+	RequireSignedAL2A bool                `json:"require_signed_al2a"`
+	BoundRoles        map[string]string   `json:"bound_roles,omitempty"`
+	BoundCASMemories  []BoundCASMemoryRef `json:"bound_cas_memories,omitempty"`
+	ExpectedRole      string              `json:"expected_role,omitempty"`
+	CurrentStepID     string              `json:"current_step_id,omitempty"`
+	AvailableBranches []string            `json:"available_branches,omitempty"`
+	RemainingBudgets  map[string]int64    `json:"remaining_budgets,omitempty"`
+	DeadlineUnixMicro int64               `json:"deadline_unix_micro,omitempty"`
+	Completed         bool                `json:"completed,omitempty"`
+	State             MPSTSessionState    `json:"state,omitempty"`
+	Code              string              `json:"code,omitempty"`
+	ErrorCode         string              `json:"error_code,omitempty"`
+	Error             string              `json:"error,omitempty"`
+	Message           string              `json:"message,omitempty"`
+}
+
+func extractErrorCodePrefix(err error, fallback string) string {
+	if err == nil {
+		return fallback
+	}
+	s := strings.TrimSpace(err.Error())
+	if idx := strings.IndexByte(s, ':'); idx > 0 {
+		prefix := strings.TrimSpace(s[:idx])
+		if strings.HasPrefix(prefix, "E_") {
+			return prefix
+		}
+	}
+	return fallback
+}
+
+func compileSessionSourceWithCAS(src, baseDir string, boundCAS []BoundCASMemory) CompileResult {
+	if len(boundCAS) == 0 {
+		return Compile(src, CompileOptions{
+			Z3:      false,
+			Strict:  false,
+			BaseDir: baseDir,
+		})
+	}
+	clean := strings.TrimPrefix(src, "\uFEFF")
+	var ast ProgramAst
+	var diags []Diagnostic
+	if IsALIRSource(clean) {
+		ast, _, diags = ParseALIR(clean)
+	} else {
+		ast, diags = ParseProgram(clean)
+	}
+	if len(ast.Imports) > 0 {
+		diags = append(diags, ResolveImportsWithRoot(&ast, baseDir, "")...)
+	}
+	if !HasError(diags) {
+		if mErr := MergeBoundCASMemoriesIntoAst(&ast, boundCAS); mErr != nil {
+			code := extractErrorCodePrefix(mErr, "E_CAS_MEMORY_CONFLICT")
+			diags = append(diags, makeDiag(code, "cas", Span{Line: 1, Col: 1}, mErr.Error(), "確認協定宣告與 CAS 已提交記憶之型別定義一致", "error", nil))
+		}
+	}
+	diags = append(diags, CheckProgram(&ast)...)
+	if !HasError(diags) {
+		diags = append(diags, VerifyFlows(ast)...)
+	}
+	errCnt := 0
+	for _, d := range diags {
+		if d.Severity == "error" {
+			errCnt++
+		}
+	}
+	return CompileResult{
+		Ok:          errCnt == 0,
+		Ast:         ast,
+		Diagnostics: diags,
+	}
 }
 
 func writeOpenError(w http.ResponseWriter, status int, code, msg string) {
@@ -1555,12 +1617,35 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 靜態編譯、匯入模組展開（僅限受信任 base_dir）與 MPST 因果／有界迴圈驗證
-	compRes := Compile(req.Source, CompileOptions{
-		Z3:      false,
-		Strict:  false,
-		BaseDir: baseDir,
-	})
+	var boundCAS []BoundCASMemory
+	var boundRefs []BoundCASMemoryRef
+	if req.BindCASMemory || len(req.BindCASUnits) > 0 {
+		if d.store == nil {
+			writeOpenError(w, http.StatusBadRequest, "E_CAS_STORE_UNAVAILABLE", "CAS store is not configured on this bus daemon")
+			return
+		}
+		loaded, cErr := d.store.LoadCommittedMemories(req.BindCASUnits)
+		if cErr != nil {
+			code := extractErrorCodePrefix(cErr, "E_CAS_MEMORY_LOAD_FAILED")
+			status := http.StatusUnprocessableEntity
+			switch code {
+			case "E_CAS_MEMORY_NOT_FOUND":
+				status = http.StatusNotFound
+			case "E_CAS_STORE_UNAVAILABLE":
+				status = http.StatusBadRequest
+			}
+			writeOpenError(w, status, code, cErr.Error())
+			return
+		}
+		boundCAS = loaded
+		boundRefs = make([]BoundCASMemoryRef, len(loaded))
+		for i, bm := range loaded {
+			boundRefs[i] = bm.Ref
+		}
+	}
+
+	// 靜態編譯、匯入模組展開（僅限受信任 base_dir）、CAS 記憶綁定與 MPST 因果／有界迴圈驗證
+	compRes := compileSessionSourceWithCAS(req.Source, baseDir, boundCAS)
 	if !compRes.Ok {
 		errCode := "E_PROTOCOL_INVALID"
 		msg := "protocol validation failed"
@@ -1651,6 +1736,7 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 		protocol:          *proto,
 		protocolHash:      protoHash,
 		requireSignedAL2A: req.RequireSignedAL2A,
+		boundCASMemories:  slices.Clone(boundRefs),
 		knownRoles:        knownRoles,
 		roleKeys:          roleKeys,
 		stack:             initStack,
@@ -1684,6 +1770,7 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 		ProtocolHash:      protoHashHex,
 		RequireSignedAL2A: sess.requireSignedAL2A,
 		BoundRoles:        boundRoles,
+		BoundCASMemories:  slices.Clone(boundRefs),
 		ExpectedRole:      state.ExpectedRole,
 		CurrentStepID:     state.CurrentStepID,
 		AvailableBranches: state.AvailableBranches,
@@ -1756,6 +1843,11 @@ func (d *OmegaDaemon) handleA2ASessionJoin(w http.ResponseWriter, r *http.Reques
 
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
+
+	if sess.tamperedErrCode != "" {
+		writeJoinError(w, http.StatusUnprocessableEntity, sess.id, sess.tamperedErrCode, sess.tamperedErrMsg)
+		return
+	}
 
 	if !sess.knownRoles[role] {
 		writeJoinError(w, http.StatusBadRequest, sess.id, "E_PROTOCOL_UNKNOWN_ROLE", fmt.Sprintf("role %q is not declared in protocol %q", role, sess.protocol.Name))
@@ -1943,6 +2035,11 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 	defer sess.mu.Unlock()
 
 	curState := sess.snapshotLocked()
+
+	if sess.tamperedErrCode != "" {
+		writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, sess.tamperedErrCode, sess.tamperedErrMsg, nil)
+		return
+	}
 
 	// 1. 檢查會話是否已終止
 	if curState.Completed {
@@ -2765,6 +2862,12 @@ func (d *OmegaDaemon) handleA2ASessionInbox(w http.ResponseWriter, r *http.Reque
 
 	for {
 		sess.mu.Lock()
+		if sess.tamperedErrCode != "" {
+			code, msg := sess.tamperedErrCode, sess.tamperedErrMsg
+			sess.mu.Unlock()
+			writeInboxError(w, http.StatusUnprocessableEntity, sess.id, code, msg)
+			return
+		}
 		state := sess.snapshotLocked()
 		msgs := sess.filterInboxLocked(role, sinceSeq)
 		latestSeq := len(sess.mailbox)
@@ -2850,6 +2953,7 @@ type a2aSessionTranscriptResponse struct {
 	ProtocolHash         string              `json:"protocol_hash,omitempty"`
 	RequireSignedAL2A    bool                `json:"require_signed_al2a"`
 	BoundRoles           map[string]string   `json:"bound_roles"`
+	BoundCASMemories     []BoundCASMemoryRef `json:"bound_cas_memories,omitempty"`
 	State                MPSTSessionState    `json:"state,omitempty"`
 	TotalTurns           int                 `json:"total_turns"`
 	TotalWireBytes       int                 `json:"total_wire_bytes"`
@@ -2895,12 +2999,19 @@ func (d *OmegaDaemon) handleA2ASessionTranscript(w http.ResponseWriter, r *http.
 	}
 
 	sess.mu.Lock()
+	if sess.tamperedErrCode != "" {
+		code, msg := sess.tamperedErrCode, sess.tamperedErrMsg
+		sess.mu.Unlock()
+		writeTranscriptError(w, http.StatusUnprocessableEntity, sess.id, code, msg)
+		return
+	}
 	state := sess.snapshotLocked()
 	msgs := slices.Clone(sess.mailbox)
 	if msgs == nil {
 		msgs = []A2AMailboxMessage{}
 	}
 	boundRoles := sess.boundRolesCopyLocked()
+	boundCAS := slices.Clone(sess.boundCASMemories)
 	protoHashHex := hex.EncodeToString(sess.protocolHash[:])
 	reqSigned := sess.requireSignedAL2A
 	totalTurns := sess.turnCount
@@ -2926,6 +3037,7 @@ func (d *OmegaDaemon) handleA2ASessionTranscript(w http.ResponseWriter, r *http.
 		ProtocolHash:         protoHashHex,
 		RequireSignedAL2A:    reqSigned,
 		BoundRoles:           boundRoles,
+		BoundCASMemories:     boundCAS,
 		State:                state,
 		TotalTurns:           totalTurns,
 		TotalWireBytes:       totalWireBytes,
@@ -2943,6 +3055,7 @@ type persistedMPSTSession struct {
 	ProtocolName      string              `json:"protocol_name"`
 	ProtocolHashHex   string              `json:"protocol_hash_hex"`
 	RequireSignedAL2A bool                `json:"require_signed_al2a"`
+	BoundCASMemories  []BoundCASMemoryRef `json:"bound_cas_memories,omitempty"`
 	RoleKeys          map[string]string   `json:"role_keys"`
 	RemainingBudgets  map[string]int64    `json:"remaining_budgets"`
 	DeadlineUnixMicro int64               `json:"deadline_unix_micro"`
@@ -2978,6 +3091,7 @@ func (d *OmegaDaemon) saveSessionLocked(sess *mpstSession) error {
 		ProtocolName:      sess.protocol.Name,
 		ProtocolHashHex:   hex.EncodeToString(sess.protocolHash[:]),
 		RequireSignedAL2A: sess.requireSignedAL2A,
+		BoundCASMemories:  slices.Clone(sess.boundCASMemories),
 		RoleKeys:          sess.boundRolesCopyLocked(),
 		RemainingBudgets:  budgetsCopy,
 		DeadlineUnixMicro: sess.deadlineUnixMicro,
@@ -3063,11 +3177,31 @@ func (d *OmegaDaemon) loadPersistedSessions() error {
 		if err := json.Unmarshal(raw, &rec); err != nil || rec.ID == "" || strings.TrimSpace(rec.Source) == "" {
 			continue
 		}
-		compRes := Compile(rec.Source, CompileOptions{
-			Z3:      false,
-			Strict:  false,
-			BaseDir: rec.BaseDir,
-		})
+		var boundCAS []BoundCASMemory
+		var tamperedCode, tamperedMsg string
+		if len(rec.BoundCASMemories) > 0 {
+			loaded, cErr := d.store.LoadPinnedMemories(rec.BoundCASMemories)
+			if cErr != nil {
+				tamperedCode = extractErrorCodePrefix(cErr, "E_CAS_SOURCE_TAMPERED")
+				tamperedMsg = cErr.Error()
+			} else {
+				boundCAS = loaded
+			}
+		}
+		var compRes CompileResult
+		if tamperedCode == "" {
+			compRes = compileSessionSourceWithCAS(rec.Source, rec.BaseDir, boundCAS)
+		} else {
+			// 已偵測 CAS 記憶遭篡改／遺失時仍保留 fail-closed 會話佔位，確保後續呼叫明確回報 422 E_CAS_SOURCE_TAMPERED
+			cleanSrc := strings.TrimPrefix(rec.Source, "\uFEFF")
+			var rawAst ProgramAst
+			if IsALIRSource(cleanSrc) {
+				rawAst, _, _ = ParseALIR(cleanSrc)
+			} else {
+				rawAst, _ = ParseProgram(cleanSrc)
+			}
+			compRes = CompileResult{Ok: true, Ast: rawAst}
+		}
 		if !compRes.Ok {
 			continue
 		}
@@ -3111,6 +3245,9 @@ func (d *OmegaDaemon) loadPersistedSessions() error {
 			protocol:          *proto,
 			protocolHash:      protoHash,
 			requireSignedAL2A: rec.RequireSignedAL2A,
+			boundCASMemories:  slices.Clone(rec.BoundCASMemories),
+			tamperedErrCode:   tamperedCode,
+			tamperedErrMsg:    tamperedMsg,
 			knownRoles:        knownRoles,
 			roleKeys:          roleKeys,
 			stack:             stack,
