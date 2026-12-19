@@ -7,9 +7,13 @@ import (
 	"strings"
 )
 
+func sanitizeCodeIdent(name string) string {
+	return strings.ReplaceAll(name, ".", "__")
+}
+
 func pascal(name string) string {
 	var sb strings.Builder
-	for _, p := range strings.Split(name, "_") {
+	for _, p := range strings.FieldsFunc(name, func(r rune) bool { return r == '_' || r == '.' }) {
 		if p != "" {
 			sb.WriteString(strings.ToUpper(p[:1]) + p[1:])
 		}
@@ -960,7 +964,7 @@ func tsType(ty RType) string {
 		return strings.Join(parts, " | ")
 	case TyRecord:
 		if ty.Name != "" {
-			return ty.Name
+			return sanitizeCodeIdent(ty.Name)
 		}
 		parts := make([]string, len(ty.Fields))
 		for i, f := range ty.Fields {
@@ -1705,7 +1709,7 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 
 	if typed {
 		for _, rec := range resolveAstRecordTypes(ast) {
-			out = append(out, "", "export interface "+rec.Name+" {")
+			out = append(out, "", "export interface "+sanitizeCodeIdent(rec.Name)+" {")
 			for _, f := range rec.Fields {
 				out = append(out, "  "+f.Name+": "+tsType(f.Ty)+";")
 			}
@@ -1719,15 +1723,16 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 
 	emitCheckUnit := func(kind, name string, resolved []ResolvedField, clauses []RequireClause) {
 		P := pascal(name)
+		safeName := sanitizeCodeIdent(name)
 		out = append(out, "", "// ---------- "+kind+" "+name+" ----------")
 		if typed {
 			out = append(out, "export interface "+P+"Input {")
 			for _, f := range resolved {
 				out = append(out, "  "+f.Name+": "+tsType(f.Ty)+";")
 			}
-			out = append(out, "}", "", "export function check_"+name+"(input: "+P+"Input): RuleResult {", "  const errors: string[] = [];")
+			out = append(out, "}", "", "export function check_"+safeName+"(input: "+P+"Input): RuleResult {", "  const errors: string[] = [];")
 		} else {
-			out = append(out, "export function check_"+name+"(input) {", "  const errors = [];")
+			out = append(out, "export function check_"+safeName+"(input) {", "  const errors = [];")
 		}
 		for _, f := range resolved {
 			if f.Ty.Kind == TyDecimal {
@@ -1799,9 +1804,9 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 			}
 			out = append(out, "}", "",
 				"export type "+P+"Result = { ok: true; value: "+P+"Output } | { ok: false; errors: string[] };", "",
-				"export function transform_"+tr.Name+"(input: "+P+"Input): "+P+"Result {", "  const errors: string[] = [];")
+				"export function transform_"+sanitizeCodeIdent(tr.Name)+"(input: "+P+"Input): "+P+"Result {", "  const errors: string[] = [];")
 		} else {
-			out = append(out, "export function transform_"+tr.Name+"(input) {", "  const errors = [];")
+			out = append(out, "export function transform_"+sanitizeCodeIdent(tr.Name)+"(input) {", "  const errors = [];")
 		}
 		for _, f := range tr.ResolvedInputs {
 			if f.Ty.Kind == TyDecimal {
@@ -1948,18 +1953,19 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 
 	fnByRule := map[string]string{}
 	for _, r := range ast.Rules {
-		fnByRule[r.Name] = "check_" + r.Name
+		fnByRule[r.Name] = "check_" + sanitizeCodeIdent(r.Name)
 	}
 	for _, m := range ast.Memories {
-		fnByRule[m.Name] = "check_" + m.Name
+		fnByRule[m.Name] = "check_" + sanitizeCodeIdent(m.Name)
 	}
 	for _, t := range ast.Transforms {
-		fnByRule[t.Name] = "transform_" + t.Name
+		fnByRule[t.Name] = "transform_" + sanitizeCodeIdent(t.Name)
 	}
 
 	for _, flow := range ast.Flows {
 		P := pascal(flow.Name)
-		U := strings.ToUpper(flow.Name)
+		safeFlow := sanitizeCodeIdent(flow.Name)
+		U := strings.ToUpper(safeFlow)
 		usedSet := map[string]bool{}
 		var usedRules []string
 		addUsed := func(rn string) {
@@ -2061,10 +2067,10 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 				"  authorizeGate?: (gate: string, requiredPrincipal: string) => boolean;",
 				"}", "",
 				"export type "+P+"Step = { ok: true; ctx: "+P+"Context; effects: string[] } | { ok: false; error: string; ruleErrors?: string[] };", "",
-				"export function create_"+flow.Name+"(): "+P+"Context {",
+				"export function create_"+safeFlow+"(): "+P+"Context {",
 				"  return { state: "+jsonQ(flow.Start)+", passedGates: [], passedRules: [], loopCounts: {}, history: [] };",
 				"}", "",
-				"export function step_"+flow.Name+"(ctx: "+P+"Context, action: string, ruleInputs?: Record<string, unknown>, opts?: "+P+"StepOptions): "+P+"Step {")
+				"export function step_"+safeFlow+"(ctx: "+P+"Context, action: string, ruleInputs?: Record<string, unknown>, opts?: "+P+"StepOptions): "+P+"Step {")
 		} else {
 			out = append(out, "];", "",
 				"const "+U+"_BUDGETS = "+jsonQ(budgetLimits)+";",
@@ -2078,10 +2084,10 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 				}
 			}
 			out = append(out, "};", "",
-				"export function create_"+flow.Name+"() {",
+				"export function create_"+safeFlow+"() {",
 				"  return { state: "+jsonQ(flow.Start)+", passedGates: [], passedRules: [], loopCounts: {}, history: [] };",
 				"}", "",
-				"export function step_"+flow.Name+"(ctx, action, ruleInputs, opts) {")
+				"export function step_"+safeFlow+"(ctx, action, ruleInputs, opts) {")
 		}
 		rawCall := "fn(raw as never)"
 		nextLoopsDecl := "  const nextLoops: Record<string, number> = { ...ctx.loopCounts, [key]: used + 1 };"

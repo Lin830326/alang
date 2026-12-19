@@ -2855,7 +2855,7 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 
 		fb.localGet(promoOk)
 		okIdx := mod.addFunc(paramTypes, []byte{wasmValI32}, fb.finish())
-		mod.addExport("transform_"+tr.Name+"__ok", okIdx)
+		mod.addExport("transform_"+sanitizeCodeIdent(tr.Name)+"__ok", okIdx)
 	}
 
 	// 2. 為每個輸出葉節點匯出 transform_<name>__<field>(...i64) -> i64
@@ -2911,7 +2911,7 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 			}
 		}
 		fnIdx := mod.addFunc(paramTypes, []byte{wasmValI64}, fb.finish())
-		mod.addExport("transform_"+tr.Name+"__"+lf.exportSuffix, fnIdx)
+		mod.addExport("transform_"+sanitizeCodeIdent(tr.Name)+"__"+lf.exportSuffix, fnIdx)
 	}
 	return nil
 }
@@ -2924,19 +2924,19 @@ func InspectWasmExports(ast ProgramAst) []string {
 	var names []string
 	for _, r := range ast.Rules {
 		if wasmRuleExportable(r) {
-			names = append(names, namer.claim("check_"+r.Name))
+			names = append(names, namer.claim("check_"+sanitizeCodeIdent(r.Name)))
 		}
 	}
 	for _, m := range ast.Memories {
 		if wasmMemoryExportable(m) {
-			names = append(names, namer.claim("check_"+m.Name))
+			names = append(names, namer.claim("check_"+sanitizeCodeIdent(m.Name)))
 		}
 	}
 	for _, t := range ast.Transforms {
 		if wasmTransformExportable(t) {
-			names = append(names, namer.claim("transform_"+t.Name+"__ok"))
+			names = append(names, namer.claim("transform_"+sanitizeCodeIdent(t.Name)+"__ok"))
 			for _, lf := range collectTransformOutputLeaves(t.ResolvedOutputs) {
-				names = append(names, namer.claim("transform_"+t.Name+"__"+lf.exportSuffix))
+				names = append(names, namer.claim("transform_"+sanitizeCodeIdent(t.Name)+"__"+lf.exportSuffix))
 			}
 		}
 	}
@@ -2973,7 +2973,7 @@ func EmitWasmBinary(ast ProgramAst) ([]byte, error) {
 		if !wasmRuleExportable(r) {
 			continue
 		}
-		if err := compileCheckUnit(mod, "check_"+r.Name, r.Resolved, r.Requires); err != nil {
+		if err := compileCheckUnit(mod, "check_"+sanitizeCodeIdent(r.Name), r.Resolved, r.Requires); err != nil {
 			return nil, err
 		}
 	}
@@ -2981,7 +2981,7 @@ func EmitWasmBinary(ast ProgramAst) ([]byte, error) {
 		if !wasmMemoryExportable(m) {
 			continue
 		}
-		if err := compileCheckUnit(mod, "check_"+m.Name, m.Resolved, m.Invariants); err != nil {
+		if err := compileCheckUnit(mod, "check_"+sanitizeCodeIdent(m.Name), m.Resolved, m.Invariants); err != nil {
 			return nil, err
 		}
 	}

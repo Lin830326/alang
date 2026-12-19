@@ -367,22 +367,24 @@ type ProtocolDecl struct {
 	SourceFile string
 }
 
-// ImportDecl 記錄頂層模組匯入宣告：(import "path.alang") 或 (import "path.alang" (sha256 "..."))。
+// ImportDecl 記錄頂層模組匯入宣告：(import "path.alang")、(import "path.alang" (sha256 "...")) 或 (import "path.alang" (as alias))。
 type ImportDecl struct {
 	Path      string
 	PinSHA256 string
+	Alias     string
 	Span      Span
 }
 
 type ProgramAst struct {
-	Module     string
-	Imports    []ImportDecl
-	Skill      *SkillDecl
-	Types      []TypeDecl
-	Rules      []RuleDecl
-	Transforms []TransformDecl
-	Memories   []MemoryDecl
-	Flows      []FlowDecl
-	Protocols  []ProtocolDecl
-	Worlds     []WorldDecl
+	Module        string
+	Imports       []ImportDecl
+	ImportAliases map[string]bool `json:"-"`
+	Skill         *SkillDecl
+	Types         []TypeDecl
+	Rules         []RuleDecl
+	Transforms    []TransformDecl
+	Memories      []MemoryDecl
+	Flows         []FlowDecl
+	Protocols     []ProtocolDecl
+	Worlds        []WorldDecl
 }

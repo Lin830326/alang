@@ -876,7 +876,7 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 		P := pascal(name)
 		out = append(out, "", "# ---------- "+kind+" "+name+" ----------")
 		attrMap := emitPyDataclass(P+"Input", resolved, &out)
-		out = append(out, "def check_"+name+"(data: "+P+"Input | dict[str, Any]) -> dict[str, Any]:", "    errors: list[str] = []")
+		out = append(out, "def check_"+sanitizeCodeIdent(name)+"(data: "+P+"Input | dict[str, Any]) -> dict[str, Any]:", "    errors: list[str] = []")
 		for _, f := range resolved {
 			if attr := attrMap[f.Name]; attr != f.Name {
 				out = append(out, fmt.Sprintf("    _in_%s = _get(data, %s, %s)", f.Name, jsonQ(f.Name), jsonQ(attr)))
@@ -942,7 +942,7 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 		out = append(out, "", "# ---------- transform "+tr.Name+" ----------")
 		inAttrMap := emitPyDataclass(P+"Input", tr.ResolvedInputs, &out)
 		emitPyDataclass(P+"Output", tr.ResolvedOutputs, &out)
-		out = append(out, "def transform_"+tr.Name+"(data: "+P+"Input | dict[str, Any]) -> dict[str, Any]:", "    errors: list[str] = []")
+		out = append(out, "def transform_"+sanitizeCodeIdent(tr.Name)+"(data: "+P+"Input | dict[str, Any]) -> dict[str, Any]:", "    errors: list[str] = []")
 		for _, f := range tr.ResolvedInputs {
 			if attr := inAttrMap[f.Name]; attr != f.Name {
 				out = append(out, fmt.Sprintf("    _in_%s = _get(data, %s, %s)", f.Name, jsonQ(f.Name), jsonQ(attr)))
@@ -1076,18 +1076,19 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 
 	fnByRule := map[string]string{}
 	for _, r := range ast.Rules {
-		fnByRule[r.Name] = "check_" + r.Name
+		fnByRule[r.Name] = "check_" + sanitizeCodeIdent(r.Name)
 	}
 	for _, m := range ast.Memories {
-		fnByRule[m.Name] = "check_" + m.Name
+		fnByRule[m.Name] = "check_" + sanitizeCodeIdent(m.Name)
 	}
 	for _, t := range ast.Transforms {
-		fnByRule[t.Name] = "transform_" + t.Name
+		fnByRule[t.Name] = "transform_" + sanitizeCodeIdent(t.Name)
 	}
 
 	for _, flow := range ast.Flows {
 		P := pascal(flow.Name)
-		U := strings.ToUpper(flow.Name)
+		safeFlow := sanitizeCodeIdent(flow.Name)
+		U := strings.ToUpper(safeFlow)
 		usedSet := map[string]bool{}
 		var usedRules []string
 		addUsed := func(rn string) {
@@ -1159,9 +1160,9 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 			}
 		}
 		out = append(out, "}", "",
-			"def create_"+flow.Name+"() -> "+P+"Context:",
+			"def create_"+safeFlow+"() -> "+P+"Context:",
 			"    return "+P+"Context(state="+jsonQ(flow.Start)+")", "",
-			"def step_"+flow.Name+"(",
+			"def step_"+safeFlow+"(",
 			"    ctx: "+P+"Context,",
 			"    action: str,",
 			"    rule_inputs: dict[str, Any] | None = None,",

@@ -1400,7 +1400,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			out = append(out, fmt.Sprintf("    pub %s: %s,", inFields[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "",
-			"pub fn check_"+name+"(input: &"+P+"Input) -> RuleResult {",
+			"pub fn check_"+sanitizeCodeIdent(name)+"(input: &"+P+"Input) -> RuleResult {",
 			"    let mut errors: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();")
 		for _, f := range resolved {
 			if f.Ty.Kind == TyDecimal {
@@ -1485,7 +1485,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"    pub value: ::std::option::Option<"+P+"Output>,",
 			"    pub errors: ::std::vec::Vec<::std::string::String>,",
 			"}", "",
-			"pub fn transform_"+tr.Name+"(input: &"+P+"Input) -> "+P+"Result {",
+			"pub fn transform_"+sanitizeCodeIdent(tr.Name)+"(input: &"+P+"Input) -> "+P+"Result {",
 			"    let mut errors: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();")
 		for _, f := range tr.ResolvedInputs {
 			if f.Ty.Kind == TyDecimal {
@@ -1672,7 +1672,8 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 
 	for _, flow := range ast.Flows {
 		P := unitPrefix[flow.Name]
-		U := strings.ToUpper(flow.Name)
+		safeFlow := sanitizeCodeIdent(flow.Name)
+		U := strings.ToUpper(safeFlow)
 		usedSet := map[string]bool{}
 		var usedRules []string
 		addUsed := func(rn string) {
@@ -1750,13 +1751,13 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		// Budgets helper
 		if len(flow.Budgets) == 0 {
 			out = append(out,
-				"fn alang_"+flow.Name+"_budget(_name: &str) -> ::std::option::Option<i64> {",
+				"fn alang_"+safeFlow+"_budget(_name: &str) -> ::std::option::Option<i64> {",
 				"    ::std::option::Option::None",
 				"}", "",
 			)
 		} else {
 			out = append(out,
-				"fn alang_"+flow.Name+"_budget(name: &str) -> ::std::option::Option<i64> {",
+				"fn alang_"+safeFlow+"_budget(name: &str) -> ::std::option::Option<i64> {",
 				"    match name {")
 			for _, b := range flow.Budgets {
 				out = append(out, fmt.Sprintf("        %s => ::std::option::Option::Some(%d),", rustStrLit(b.Name), b.Limit))
@@ -1767,7 +1768,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		// Gate principals helper（鍵排序以確保輸出完全決定性）
 		if len(flow.GatePrincipals) == 0 {
 			out = append(out,
-				"fn alang_"+flow.Name+"_gate_principal(_gate: &str) -> &'static str {",
+				"fn alang_"+safeFlow+"_gate_principal(_gate: &str) -> &'static str {",
 				"    \"any\"",
 				"}", "",
 			)
@@ -1778,7 +1779,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			}
 			sort.Strings(gpKeys)
 			out = append(out,
-				"fn alang_"+flow.Name+"_gate_principal(gate: &str) -> &'static str {",
+				"fn alang_"+safeFlow+"_gate_principal(gate: &str) -> &'static str {",
 				"    match gate {")
 			for _, g := range gpKeys {
 				out = append(out, fmt.Sprintf("        %s => %s,", rustStrLit(g), rustStrLit(flow.GatePrincipals[g])))
@@ -1793,7 +1794,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		}
 		if len(gatesByEff) == 0 {
 			out = append(out,
-				"fn alang_"+flow.Name+"_effect_gates(_eff: &str) -> &'static [&'static str] {",
+				"fn alang_"+safeFlow+"_effect_gates(_eff: &str) -> &'static [&'static str] {",
 				"    &[]",
 				"}", "",
 			)
@@ -1804,7 +1805,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			}
 			sort.Strings(effKeys)
 			out = append(out,
-				"fn alang_"+flow.Name+"_effect_gates(eff: &str) -> &'static [&'static str] {",
+				"fn alang_"+safeFlow+"_effect_gates(eff: &str) -> &'static [&'static str] {",
 				"    match eff {")
 			for _, k := range effKeys {
 				out = append(out, fmt.Sprintf("        %s => %s,", rustStrLit(k), rustStaticStrSlice(gatesByEff[k])))
@@ -1819,7 +1820,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		}
 		if len(rulesByEff) == 0 {
 			out = append(out,
-				"fn alang_"+flow.Name+"_effect_rules(_eff: &str) -> &'static [&'static str] {",
+				"fn alang_"+safeFlow+"_effect_rules(_eff: &str) -> &'static [&'static str] {",
 				"    &[]",
 				"}", "",
 			)
@@ -1830,7 +1831,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			}
 			sort.Strings(effKeys)
 			out = append(out,
-				"fn alang_"+flow.Name+"_effect_rules(eff: &str) -> &'static [&'static str] {",
+				"fn alang_"+safeFlow+"_effect_rules(eff: &str) -> &'static [&'static str] {",
 				"    match eff {")
 			for _, k := range effKeys {
 				out = append(out, fmt.Sprintf("        %s => %s,", rustStrLit(k), rustStaticStrSlice(rulesByEff[k])))
@@ -1841,28 +1842,29 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		// Rule dispatcher helper
 		if len(usedRules) == 0 {
 			out = append(out,
-				"fn alang_"+flow.Name+"_check_rule(_rn: &str, _raw: &"+P+"RuleInput) -> (bool, ::std::vec::Vec<::std::string::String>) {",
+				"fn alang_"+safeFlow+"_check_rule(_rn: &str, _raw: &"+P+"RuleInput) -> (bool, ::std::vec::Vec<::std::string::String>) {",
 				"    (false, ::std::vec![::std::string::String::from(\"missing_rule_input\")])",
 				"}", "",
 			)
 		} else {
 			out = append(out,
-				"fn alang_"+flow.Name+"_check_rule(rn: &str, raw: &"+P+"RuleInput) -> (bool, ::std::vec::Vec<::std::string::String>) {",
+				"fn alang_"+safeFlow+"_check_rule(rn: &str, raw: &"+P+"RuleInput) -> (bool, ::std::vec::Vec<::std::string::String>) {",
 				"    match (rn, raw) {")
 			for _, rn := range usedRules {
 				k := ruleKind[rn]
 				rt := ruleType[rn]
+				safeRn := sanitizeCodeIdent(rn)
 				if k == "rule" || k == "memory" {
 					out = append(out,
 						fmt.Sprintf("        (%s, %sRuleInput::%s(inp)) => {", rustStrLit(rn), P, rt),
-						"            let r = check_"+rn+"(inp);",
+						"            let r = check_"+safeRn+"(inp);",
 						"            (r.ok, r.errors)",
 						"        }",
 					)
 				} else if k == "transform" {
 					out = append(out,
 						fmt.Sprintf("        (%s, %sRuleInput::%s(inp)) => {", rustStrLit(rn), P, rt),
-						"            let r = transform_"+rn+"(inp);",
+						"            let r = transform_"+safeRn+"(inp);",
 						"            (r.ok, r.errors)",
 						"        }",
 					)
@@ -1877,7 +1879,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 
 		// Create & Step functions
 		out = append(out,
-			"pub fn create_"+flow.Name+"() -> "+P+"Context {",
+			"pub fn create_"+safeFlow+"() -> "+P+"Context {",
 			"    "+P+"Context {",
 			"        state: ::std::string::String::from("+rustStrLit(flow.Start)+"),",
 			"        passed_gates: ::std::vec::Vec::new(),",
@@ -1886,10 +1888,10 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"        history: ::std::vec::Vec::new(),",
 			"    }",
 			"}", "",
-			"pub fn step_"+flow.Name+"(ctx: &"+P+"Context, action: &str, rule_inputs: &::std::collections::BTreeMap<::std::string::String, "+P+"RuleInput>) -> "+P+"StepResult {",
-			"    step_"+flow.Name+"_with_principal(ctx, action, rule_inputs, \"agent\", ::std::option::Option::None)",
+			"pub fn step_"+safeFlow+"(ctx: &"+P+"Context, action: &str, rule_inputs: &::std::collections::BTreeMap<::std::string::String, "+P+"RuleInput>) -> "+P+"StepResult {",
+			"    step_"+safeFlow+"_with_principal(ctx, action, rule_inputs, \"agent\", ::std::option::Option::None)",
 			"}", "",
-			"pub fn step_"+flow.Name+"_with_principal(",
+			"pub fn step_"+safeFlow+"_with_principal(",
 			"    ctx: &"+P+"Context,",
 			"    action: &str,",
 			"    rule_inputs: &::std::collections::BTreeMap<::std::string::String, "+P+"RuleInput>,",
@@ -1910,14 +1912,14 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"    for &b in edge.uses_budgets {",
 			"        let b_key = format!(\"budget:{}\", b);",
 			"        let b_used = *ctx.loop_counts.get(&b_key).unwrap_or(&0);",
-			"        if b_used >= alang_"+flow.Name+"_budget(b).unwrap_or(0) {",
+			"        if b_used >= alang_"+safeFlow+"_budget(b).unwrap_or(0) {",
 			"            return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(::std::string::String::from(\"loop_limit_exceeded\")), rule_errors: ::std::vec::Vec::new() };",
 			"        }",
 			"    }",
 			"    let caller_principal_raw = principal.trim().to_ascii_lowercase();",
 			"    let caller_principal = if caller_principal_raw.is_empty() { \"agent\" } else { caller_principal_raw.as_str() };",
 			"    for &gate in edge.passes {",
-			"        let req_p = alang_"+flow.Name+"_gate_principal(gate);",
+			"        let req_p = alang_"+safeFlow+"_gate_principal(gate);",
 			"        if !req_p.is_empty() && req_p != \"any\" {",
 			"            let allowed = match authorize_gate {",
 			"                ::std::option::Option::Some(f) => f(gate, req_p),",
@@ -1932,7 +1934,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"        match rule_inputs.get(rn) {",
 			"            ::std::option::Option::None => return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(format!(\"rule_failed:{}\", rn)), rule_errors: ::std::vec![::std::string::String::from(\"missing_rule_input\")] },",
 			"            ::std::option::Option::Some(raw) => {",
-			"                let (r_ok, r_errs) = alang_"+flow.Name+"_check_rule(rn, raw);",
+			"                let (r_ok, r_errs) = alang_"+safeFlow+"_check_rule(rn, raw);",
 			"                if !r_ok {",
 			"                    return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(format!(\"rule_failed:{}\", rn)), rule_errors: r_errs };",
 			"                }",
@@ -1952,12 +1954,12 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"        }",
 			"    }",
 			"    for &eff in edge.effects {",
-			"        for &g in alang_"+flow.Name+"_effect_gates(eff) {",
+			"        for &g in alang_"+safeFlow+"_effect_gates(eff) {",
 			"            if !gates.iter().any(|x| x.as_str() == g) {",
 			"                return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(format!(\"gate_missing:{}\", g)), rule_errors: ::std::vec::Vec::new() };",
 			"            }",
 			"        }",
-			"        for &rn in alang_"+flow.Name+"_effect_rules(eff) {",
+			"        for &rn in alang_"+safeFlow+"_effect_rules(eff) {",
 			"            if !rules.iter().any(|x| x.as_str() == rn) {",
 			"                return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(format!(\"rule_missing:{}\", rn)), rule_errors: ::std::vec::Vec::new() };",
 			"            }",
