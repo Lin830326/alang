@@ -1586,10 +1586,16 @@ func ValidateFarkasConstraintsAgainstStep(
 		}
 		addAstUnitConstraints(lb, ast, want)
 	}
-	if residual != nil && strings.TrimSpace(residual.ResidualAlang) != "" {
-		resComp := Compile(residual.ResidualAlang, CompileOptions{Z3: false, Strict: false})
-		if resComp.Ok {
-			addAstUnitConstraints(lb, resComp.Ast, nil)
+	if residual != nil {
+		resSrc := strings.TrimSpace(residual.ResidualAlang)
+		if resSrc == "" && strings.TrimSpace(residual.ResidualAlir) != "" {
+			resSrc = residual.ResidualAlir
+		}
+		if resSrc != "" {
+			resComp := Compile(resSrc, CompileOptions{Z3: false, Strict: false})
+			if resComp.Ok {
+				addAstUnitConstraints(lb, resComp.Ast, nil)
+			}
 		}
 	}
 	if hasStep && step.ResolvedPayload != nil && len(payloadInts) > 0 {
@@ -1614,4 +1620,42 @@ func ValidateFarkasConstraintsAgainstStep(
 		}
 	}
 	return nil
+}
+
+// ValidateFarkasProofAgainstAst 驗證 ProofCertificate 內的 Farkas 證明是否確實源自指定 AST 單元的線性約束與否定目標，
+// 防止攻擊者替換成「自身數學自相矛盾但與規格無關」的玩具不等式組。
+func ValidateFarkasProofAgainstAst(ast ProgramAst, unitName string, fp FarkasProof) error {
+	expectedProofs := ExtractUnitFarkasProofs(ast, unitName)
+	if len(expectedProofs) == 0 {
+		return farkasErr("unit %q has no linearizable Farkas proof obligations in AST", unitName)
+	}
+	var matched []FarkasProof
+	for _, ep := range expectedProofs {
+		if ep.Theorem == fp.Theorem {
+			matched = append(matched, ep)
+		}
+	}
+	if len(matched) == 0 {
+		return farkasErr("farkas theorem %q does not match any obligation of AST unit %q", fp.Theorem, unitName)
+	}
+	for _, ep := range matched {
+		allowed := make(map[string]bool, len(ep.Constraints))
+		for _, c := range ep.Constraints {
+			allowed[canonicalLinearConstraintKey(c)] = true
+		}
+		allAllowed := true
+		for i, c := range fp.Constraints {
+			if i < len(fp.Multipliers) && strings.TrimSpace(fp.Multipliers[i]) == "0" {
+				continue
+			}
+			if !allowed[canonicalLinearConstraintKey(c)] {
+				allAllowed = false
+				break
+			}
+		}
+		if allAllowed {
+			return nil
+		}
+	}
+	return farkasErr("farkas constraints for theorem %q do not match AST unit %q obligations", fp.Theorem, unitName)
 }

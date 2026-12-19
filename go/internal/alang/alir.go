@@ -970,56 +970,97 @@ func parseTypeRefFlat(s string, sp Span) TypeRef {
 }
 
 func alirNodeToExpr(u AlirUnit, id uint32) *Expr {
-	if int(id) >= len(u.Nodes) {
+	return alirNodeToExprDepth(u, id, 0, map[uint32]bool{})
+}
+
+func safeStrPool(u AlirUnit, idx uint32) string {
+	if int(idx) < 0 || int(idx) >= len(u.StrPool) {
+		return ""
+	}
+	return u.StrPool[idx]
+}
+
+func safeIntPool(u AlirUnit, idx uint32) int64 {
+	if int(idx) < 0 || int(idx) >= len(u.IntPool) {
+		return 0
+	}
+	return u.IntPool[idx]
+}
+
+func safeExtraArg(u AlirUnit, idx uint32) (uint32, bool) {
+	if int(idx) < 0 || int(idx) >= len(u.ExtraArgs) {
+		return 0, false
+	}
+	return u.ExtraArgs[idx], true
+}
+
+func alirNodeToExprDepth(u AlirUnit, id uint32, depth int, visiting map[uint32]bool) *Expr {
+	if depth > 512 || visiting[id] || int(id) >= len(u.Nodes) {
 		return &Expr{Kind: ExprBool, Bool: false}
 	}
+	visiting[id] = true
+	defer delete(visiting, id)
+
 	n := u.Nodes[id]
 	switch n.Opcode {
 	case OpInt:
-		return &Expr{Kind: ExprInt, Int: u.IntPool[n.Arg0]}
+		return &Expr{Kind: ExprInt, Int: safeIntPool(u, n.Arg0)}
 	case OpDec:
-		return &Expr{Kind: ExprDec, Str: u.StrPool[n.Arg0]}
+		return &Expr{Kind: ExprDec, Str: safeStrPool(u, n.Arg0)}
 	case OpStr:
-		return &Expr{Kind: ExprStr, Str: u.StrPool[n.Arg0]}
+		return &Expr{Kind: ExprStr, Str: safeStrPool(u, n.Arg0)}
 	case OpBool:
 		return &Expr{Kind: ExprBool, Bool: n.Flags == 1}
 	case OpVar:
-		return &Expr{Kind: ExprVar, Name: u.StrPool[n.Arg0]}
+		return &Expr{Kind: ExprVar, Name: safeStrPool(u, n.Arg0)}
 	case OpGet, OpVecMapSum:
-		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Name: u.StrPool[n.Arg2], Args: []*Expr{alirNodeToExpr(u, n.Arg0)}}
+		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Name: safeStrPool(u, n.Arg2), Args: []*Expr{alirNodeToExprDepth(u, n.Arg0, depth+1, visiting)}}
 	case OpVecLit:
-		elemRef := parseTypeRefFlat(u.StrPool[n.Arg2], Span{})
-		args := make([]*Expr, n.Arg1)
+		elemRef := parseTypeRefFlat(safeStrPool(u, n.Arg2), Span{})
+		args := make([]*Expr, 0, n.Arg1)
 		for i := uint32(0); i < n.Arg1; i++ {
-			args[i] = alirNodeToExpr(u, u.ExtraArgs[n.Arg0+i])
+			ref, ok := safeExtraArg(u, n.Arg0+i)
+			if !ok {
+				break
+			}
+			args = append(args, alirNodeToExprDepth(u, ref, depth+1, visiting))
 		}
 		return &Expr{Kind: ExprCall, Op: "vec_lit", VecElemRef: &elemRef, Args: args}
 	case OpForallVec, OpExistsVec:
-		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Name: u.StrPool[n.Arg2], Args: []*Expr{alirNodeToExpr(u, n.Arg0), alirNodeToExpr(u, n.Arg1)}}
+		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Name: safeStrPool(u, n.Arg2), Args: []*Expr{alirNodeToExprDepth(u, n.Arg0, depth+1, visiting), alirNodeToExprDepth(u, n.Arg1, depth+1, visiting)}}
 	case OpScaleMul:
 		return &Expr{Kind: ExprCall, Op: "scale_mul", RoundMode: flagToRoundMode(n.Flags), Args: []*Expr{
-			alirNodeToExpr(u, n.Arg0), alirNodeToExpr(u, n.Arg1), alirNodeToExpr(u, n.Arg2),
+			alirNodeToExprDepth(u, n.Arg0, depth+1, visiting), alirNodeToExprDepth(u, n.Arg1, depth+1, visiting), alirNodeToExprDepth(u, n.Arg2, depth+1, visiting),
 		}}
 	case OpRecordLit:
 		var fnames []string
 		var args []*Expr
 		for i := uint32(0); i < n.Arg1; i++ {
-			fnames = append(fnames, u.StrPool[u.ExtraArgs[n.Arg0+i*2]])
-			args = append(args, alirNodeToExpr(u, u.ExtraArgs[n.Arg0+i*2+1]))
+			fnIdx, ok1 := safeExtraArg(u, n.Arg0+i*2)
+			valIdx, ok2 := safeExtraArg(u, n.Arg0+i*2+1)
+			if !ok1 || !ok2 {
+				break
+			}
+			fnames = append(fnames, safeStrPool(u, fnIdx))
+			args = append(args, alirNodeToExprDepth(u, valIdx, depth+1, visiting))
 		}
-		return &Expr{Kind: ExprCall, Op: "record_lit", Name: u.StrPool[n.Arg2], FieldNames: fnames, Args: args}
+		return &Expr{Kind: ExprCall, Op: "record_lit", Name: safeStrPool(u, n.Arg2), FieldNames: fnames, Args: args}
 	case OpAnd, OpOr, OpIn, OpOpinion, OpPromoteQuorum:
-		args := make([]*Expr, n.Arg1)
+		args := make([]*Expr, 0, n.Arg1)
 		for i := uint32(0); i < n.Arg1; i++ {
-			args[i] = alirNodeToExpr(u, u.ExtraArgs[n.Arg0+i])
+			ref, ok := safeExtraArg(u, n.Arg0+i)
+			if !ok {
+				break
+			}
+			args = append(args, alirNodeToExprDepth(u, ref, depth+1, visiting))
 		}
 		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Args: args}
 	case OpLen, OpNot, OpDate, OpTrim, OpUpper, OpLower, OpAbs, OpBelief, OpDisbelief, OpUncertainty, OpExpectedProb, OpVecSum:
-		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Args: []*Expr{alirNodeToExpr(u, n.Arg0)}}
+		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Args: []*Expr{alirNodeToExprDepth(u, n.Arg0, depth+1, visiting)}}
 	case OpIf:
-		return &Expr{Kind: ExprCall, Op: "if", Args: []*Expr{alirNodeToExpr(u, n.Arg0), alirNodeToExpr(u, n.Arg1), alirNodeToExpr(u, n.Arg2)}}
+		return &Expr{Kind: ExprCall, Op: "if", Args: []*Expr{alirNodeToExprDepth(u, n.Arg0, depth+1, visiting), alirNodeToExprDepth(u, n.Arg1, depth+1, visiting), alirNodeToExprDepth(u, n.Arg2, depth+1, visiting)}}
 	default:
-		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Args: []*Expr{alirNodeToExpr(u, n.Arg0), alirNodeToExpr(u, n.Arg1)}}
+		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Args: []*Expr{alirNodeToExprDepth(u, n.Arg0, depth+1, visiting), alirNodeToExprDepth(u, n.Arg1, depth+1, visiting)}}
 	}
 }
 
@@ -1189,6 +1230,10 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 				vn := strings.TrimPrefix(f[2], "%")
 				node.Arg0 = curUnit.internStr(vn)
 			case OpGet, OpVecMapSum:
+				if len(f) < 4 {
+					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR "+f[1]+" 缺少欄位名稱參數", "", "error", nil))
+					continue
+				}
 				node.Arg0 = parseRefID(f[2], sp)
 				node.Arg2 = curUnit.internStr(f[3])
 			case OpVecLit:
@@ -1200,10 +1245,18 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 				node.Arg0 = off
 				node.Arg1 = uint32(len(f[3:]))
 			case OpForallVec, OpExistsVec:
+				if len(f) < 5 {
+					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR "+f[1]+" 缺少運算元參數", "", "error", nil))
+					continue
+				}
 				node.Arg2 = curUnit.internStr(strings.TrimPrefix(f[2], "%"))
 				node.Arg0 = parseRefID(f[3], sp)
 				node.Arg1 = parseRefID(f[4], sp)
 			case OpScaleMul:
+				if len(f) < 6 {
+					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR scale_mul 缺少參數", "", "error", nil))
+					continue
+				}
 				node.Arg0 = parseRefID(f[2], sp)
 				node.Arg1 = parseRefID(f[3], sp)
 				node.Arg2 = parseRefID(f[4], sp)
@@ -1227,6 +1280,10 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			case OpLen, OpNot, OpDate, OpTrim, OpUpper, OpLower, OpAbs, OpBelief, OpDisbelief, OpUncertainty, OpExpectedProb, OpVecSum:
 				node.Arg0 = parseRefID(f[2], sp)
 			case OpIf:
+				if len(f) < 5 {
+					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR if 缺少分支參數", "", "error", nil))
+					continue
+				}
 				node.Arg0 = parseRefID(f[2], sp)
 				node.Arg1 = parseRefID(f[3], sp)
 				node.Arg2 = parseRefID(f[4], sp)
@@ -1267,6 +1324,10 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 					curFlow.StateSpans[s] = sp
 				}
 			case "START":
+				if len(f) < 2 {
+					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR START 缺少起始狀態", "", "error", nil))
+					continue
+				}
 				curFlow.Start = f[1]
 			case "ENDS":
 				curFlow.Ends = append(curFlow.Ends, f[1:]...)
@@ -1282,13 +1343,29 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 					curFlow.GatePrincipals[gn] = pr
 				}
 			case "BUDGET":
+				if len(f) < 3 {
+					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR BUDGET 缺少名稱或上限", "", "error", nil))
+					continue
+				}
 				lim, _ := strconv.ParseInt(f[2], 10, 64)
 				curFlow.Budgets = append(curFlow.Budgets, BudgetDecl{Name: f[1], Limit: lim, Span: sp})
 			case "REQ_GATE":
+				if len(f) < 3 {
+					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR REQ_GATE 缺少參數", "", "error", nil))
+					continue
+				}
 				curFlow.RequireGates = append(curFlow.RequireGates, RequireGate{Effect: f[1], Gate: f[2], Span: sp})
 			case "REQ_RULE":
+				if len(f) < 3 {
+					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR REQ_RULE 缺少參數", "", "error", nil))
+					continue
+				}
 				curFlow.RequireRules = append(curFlow.RequireRules, RequireRule{Effect: f[1], Rule: f[2], Span: sp})
 			case "EDGE":
+				if len(f) < 4 {
+					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR EDGE 缺少起點/終點/動作參數", "", "error", nil))
+					continue
+				}
 				e := EdgeDecl{From: f[1], To: f[2], Action: unquoteALIR(f[3]), Span: sp}
 				for j := 4; j+1 < len(f); j += 2 {
 					switch f[j] {
@@ -1326,11 +1403,23 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			case "ROLES":
 				curProto.Roles = append(curProto.Roles, f[1:]...)
 			case "BUDGET":
+				if len(f) < 3 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR BUDGET 缺少名稱或上限", "", "error", nil))
+					continue
+				}
 				lim, _ := strconv.ParseInt(f[2], 10, 64)
 				curProto.Budgets = append(curProto.Budgets, BudgetDecl{Name: f[1], Limit: lim, Span: sp})
 			case "DEADLINE":
+				if len(f) < 2 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR DEADLINE 缺少數值", "", "error", nil))
+					continue
+				}
 				curProto.DeadlineMs, _ = strconv.ParseInt(f[1], 10, 64)
 			case "STEP":
+				if len(f) < 6 || len(protoStack) == 0 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR STEP 參數不足或協定堆疊無效", "", "error", nil))
+					continue
+				}
 				n := ProtoNode{Kind: "step", ID: f[1], From: f[2], To: f[3], MsgName: f[4], PayloadType: parseTypeRefFlat(f[5], sp), Span: sp}
 				if len(f) >= 8 && f[6] == "REQ_R" {
 					n.RequiresRules = strings.Split(f[7], ",")
@@ -1338,20 +1427,40 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 				curList := protoStack[len(protoStack)-1]
 				*curList = append(*curList, n)
 			case "CHOICE":
+				if len(f) < 2 || len(protoStack) == 0 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR CHOICE 缺少角色參數或堆疊無效", "", "error", nil))
+					continue
+				}
 				curList := protoStack[len(protoStack)-1]
 				*curList = append(*curList, ProtoNode{Kind: "choice", AtRole: f[1], Span: sp})
 				ch := &(*curList)[len(*curList)-1]
 				choiceStack = append(choiceStack, ch)
 			case "BRANCH":
+				if len(f) < 2 || len(choiceStack) == 0 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR BRANCH 缺少名稱或不在 CHOICE 內", "", "error", nil))
+					continue
+				}
 				ch := choiceStack[len(choiceStack)-1]
 				ch.Branches = append(ch.Branches, ProtoBranch{Name: f[1], Span: sp})
 				br := &ch.Branches[len(ch.Branches)-1]
 				protoStack = append(protoStack, &br.Nodes)
 			case "ENDBRANCH":
+				if len(protoStack) <= 1 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "多餘的 ALIR ENDBRANCH（無對應 BRANCH）", "", "error", nil))
+					continue
+				}
 				protoStack = protoStack[:len(protoStack)-1]
 			case "ENDCHOICE":
+				if len(choiceStack) == 0 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "多餘的 ALIR ENDCHOICE（無對應 CHOICE）", "", "error", nil))
+					continue
+				}
 				choiceStack = choiceStack[:len(choiceStack)-1]
 			case "LOOP":
+				if len(f) < 3 || len(protoStack) == 0 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR LOOP 缺少目標或預算參數", "", "error", nil))
+					continue
+				}
 				n := ProtoNode{Kind: "loop_to", LoopTarget: f[1], UsesBudgets: strings.Split(f[2], ","), Span: sp}
 				curList := protoStack[len(protoStack)-1]
 				*curList = append(*curList, n)

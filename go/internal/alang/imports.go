@@ -10,15 +10,46 @@ import (
 	"strings"
 )
 
-// canonicalImportPath 將相對或絕對匯入路徑正規化為實體路徑與去重鍵值。
-func canonicalImportPath(baseDir, relPath string) (string, string, error) {
-	joined := relPath
-	if !filepath.IsAbs(relPath) {
-		if baseDir == "" {
-			baseDir = "."
-		}
-		joined = filepath.Join(baseDir, relPath)
+var errImportPathEscape = fmt.Errorf("import path escapes base directory")
+
+func isPathInsideDir(baseCanon, targetCanon string) bool {
+	b := baseCanon
+	t := targetCanon
+	if runtime.GOOS == "windows" {
+		b = strings.ToLower(b)
+		t = strings.ToLower(t)
 	}
+	rel, err := filepath.Rel(b, t)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+// canonicalImportPath 將相對匯入路徑正規化為實體路徑與去重鍵值，並強制限制不得透過絕對路徑、.. 或 symlink 逸出 baseDir。
+func canonicalImportPath(baseDir, relPath string) (string, string, error) {
+	if baseDir == "" {
+		baseDir = "."
+	}
+	if filepath.IsAbs(relPath) {
+		return "", "", fmt.Errorf("%w: absolute import path %q is forbidden", errImportPathEscape, relPath)
+	}
+	baseAbs, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", "", err
+	}
+	baseCanon := filepath.Clean(baseAbs)
+	if resolvedBase, err := filepath.EvalSymlinks(baseCanon); err == nil {
+		baseCanon = filepath.Clean(resolvedBase)
+	}
+
+	joined := filepath.Join(baseCanon, relPath)
 	absPath, err := filepath.Abs(joined)
 	if err != nil {
 		return "", "", err
@@ -26,6 +57,11 @@ func canonicalImportPath(baseDir, relPath string) (string, string, error) {
 	canon := filepath.Clean(absPath)
 	if resolved, err := filepath.EvalSymlinks(canon); err == nil {
 		canon = filepath.Clean(resolved)
+	} else if resolvedParent, pErr := filepath.EvalSymlinks(filepath.Dir(canon)); pErr == nil {
+		canon = filepath.Clean(filepath.Join(resolvedParent, filepath.Base(canon)))
+	}
+	if !isPathInsideDir(baseCanon, canon) {
+		return "", "", fmt.Errorf("%w: %q resolves outside base directory", errImportPathEscape, relPath)
 	}
 	key := canon
 	if runtime.GOOS == "windows" {
@@ -67,10 +103,16 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 	loadImport = func(imp ImportDecl, curDir string) {
 		canon, key, err := canonicalImportPath(curDir, imp.Path)
 		if err != nil {
+			code := "E_IMPORT_NOT_FOUND"
+			hint := "確認匯入路徑格式正確且目標檔案存在"
+			if strings.Contains(err.Error(), errImportPathEscape.Error()) {
+				code = "E_IMPORT_PATH_ESCAPE"
+				hint = "匯入路徑必須位於模組基準目錄內（禁止絕對路徑、.. 跳脫或外部 symlink）"
+			}
 			diags = append(diags, makeDiag(
-				"E_IMPORT_NOT_FOUND", "import", imp.Span,
+				code, "import", imp.Span,
 				fmt.Sprintf("無法解析匯入路徑 %q：%v", imp.Path, err),
-				"確認匯入路徑格式正確且目標檔案存在", "error", nil,
+				hint, "error", nil,
 			))
 			return
 		}

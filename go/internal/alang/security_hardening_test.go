@@ -1,8 +1,12 @@
 package alang
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -458,4 +462,304 @@ func TestP3V8CrossTransformAndA2AAncestryMask(t *testing.T) {
 	if s1Resp.VerifiedEnvelope == nil || s1Resp.VerifiedEnvelope.AncestryMask == 0 {
 		t.Fatalf("expected non-zero AncestryMask in verified_envelope, got %+v", s1Resp.VerifiedEnvelope)
 	}
+}
+
+func TestSecurityAuditCrossBoundaryHardening(t *testing.T) {
+	t.Run("module_newline_comment_breakout_blocked_and_sanitized", func(t *testing.T) {
+		malicious := "(module \"evil\\nexport const pwn = true; //\")\n(rule r (inputs (x (int 0 10))) (require (>= x 1) \"E_MIN\"))"
+		res := Compile(malicious, CompileOptions{Z3: false, Strict: false})
+		if res.Ok {
+			t.Fatalf("expected E_BAD_IDENTIFIER for newline in module name")
+		}
+		foundBad := false
+		for _, d := range res.Diagnostics {
+			if d.Code == "E_BAD_IDENTIFIER" {
+				foundBad = true
+			}
+		}
+		if !foundBad {
+			t.Fatalf("expected E_BAD_IDENTIFIER, got %+v", res.Diagnostics)
+		}
+		// Defense-in-depth: even if emitter is called directly on unsanitized AST, single-line comments must not break out
+		rawAst := ProgramAst{Module: "evil\nexport const pwn = true;\u2028//", Rules: []RuleDecl{{Name: "r"}}}
+		tsOut := EmitTypeScript(rawAst, "bad\n.alang")
+		if strings.Contains(tsOut, "\nexport const pwn") {
+			t.Fatalf("EmitTypeScript leaked newline breakout:\n%s", tsOut)
+		}
+		pyOut := EmitPython(rawAst, "bad\n.alang")
+		if strings.Contains(pyOut, "\nexport const pwn") {
+			t.Fatalf("EmitPython leaked newline breakout:\n%s", pyOut)
+		}
+		goOut := EmitGo(rawAst, "bad\n.alang", "pkg")
+		if strings.Contains(goOut, "\nexport const pwn") {
+			t.Fatalf("EmitGo leaked newline breakout:\n%s", goOut)
+		}
+	})
+
+	t.Run("import_path_confinement_blocks_parent_and_abs", func(t *testing.T) {
+		rootDir := t.TempDir()
+		subDir := filepath.Join(rootDir, "sub")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideFile := filepath.Join(rootDir, "secret.alang")
+		if err := os.WriteFile(outsideFile, []byte(`(module "sec")(type T (int 1 10))`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		parentEsc := `(module "m")(import "../secret.alang")(rule r (inputs (x (int 0 10))) (require (>= x 1) "E_X"))`
+		res1 := Compile(parentEsc, CompileOptions{BaseDir: subDir})
+		if res1.Ok || len(res1.Diagnostics) == 0 || res1.Diagnostics[0].Code != "E_IMPORT_PATH_ESCAPE" {
+			t.Fatalf("expected E_IMPORT_PATH_ESCAPE for ../ traversal, got %+v", res1.Diagnostics)
+		}
+
+		absEsc := `(module "m")(import "` + filepath.ToSlash(outsideFile) + `")(rule r (inputs (x (int 0 10))) (require (>= x 1) "E_X"))`
+		res2 := Compile(absEsc, CompileOptions{BaseDir: subDir})
+		if res2.Ok || len(res2.Diagnostics) == 0 || res2.Diagnostics[0].Code != "E_IMPORT_PATH_ESCAPE" {
+			t.Fatalf("expected E_IMPORT_PATH_ESCAPE for absolute import, got %+v", res2.Diagnostics)
+		}
+	})
+
+	t.Run("proof_cert_forged_farkas_missing_cex_and_untrusted_signer_blocked", func(t *testing.T) {
+		if !defaultZ3Pool.Available() {
+			t.Skip("z3 not available")
+		}
+		spec := `(module "cert_hard")
+(transform tr
+  (inputs (x (int 1 100)))
+  (outputs (y (int 1 200)))
+  (require (>= x 10) "E_MIN_X")
+  (emit y (+ x 5))
+  (ensures (> y x) "E_INC"))`
+		res := Compile(spec, CompileOptions{Z3: true, Strict: true})
+		if !res.Ok {
+			t.Fatalf("compile failed: %+v", res.Diagnostics)
+		}
+		pubHex, privHex, err := GenerateEd25519KeyPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherPub, _, err := GenerateEd25519KeyPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		certs, err := IssueProofCertificates(res.Ast, res.Proofs, privHex)
+		if err != nil || len(certs) != 1 {
+			t.Fatalf("IssueProofCertificates failed: %v %+v", err, certs)
+		}
+		validCert := certs[0]
+		if err := VerifyProofCertificateWithOptions(validCert, res.Ast, ProofCertVerifyOptions{
+			RequireSignature:      true,
+			TrustedPubKeys:        []string{pubHex},
+			RequireStrictComplete: true,
+		}); err != nil {
+			t.Fatalf("valid cert should pass pinned verification: %v", err)
+		}
+
+		// 1. Wrong trusted key -> E_UNTRUSTED_CERT_SIGNER
+		if err := VerifyProofCertificateWithOptions(validCert, res.Ast, ProofCertVerifyOptions{
+			RequireSignature: true,
+			TrustedPubKeys:   []string{otherPub},
+		}); err == nil || !strings.Contains(err.Error(), "E_UNTRUSTED_CERT_SIGNER") {
+			t.Fatalf("expected E_UNTRUSTED_CERT_SIGNER, got %v", err)
+		}
+
+		// 2. Unrelated dummy Farkas proof (mathematically valid self-contradiction on dummy_var) -> rejected
+		toyFP, okToy := ExtractFarkasProof("output_within_bounds:y:lower", []LinearConstraint{
+			{Label: "fake1", Coeffs: map[string]int64{"dummy_var": 1}, RHS: 0},
+			{Label: "fake2", Coeffs: map[string]int64{"dummy_var": -1}, RHS: -1},
+		})
+		if !okToy || toyFP == nil {
+			t.Fatal("failed to construct toy farkas")
+		}
+		forgedFarkas := validCert
+		forgedFarkas.PubKeyHex = ""
+		forgedFarkas.SignatureHex = ""
+		forgedFarkas.FarkasProofs = []FarkasProof{*toyFP}
+		forgedFarkas.Digest, _ = computeProofCertDigest(forgedFarkas)
+		if err := VerifyProofCertificate(forgedFarkas, res.Ast); err == nil || !strings.Contains(err.Error(), "E_INVALID_FARKAS_PROOF") {
+			t.Fatalf("expected unrelated Farkas constraints to fail AST binding, got %v", err)
+		}
+
+		// 3. Stripping Counterexamples -> rejected
+		emptyCex := validCert
+		emptyCex.PubKeyHex = ""
+		emptyCex.SignatureHex = ""
+		emptyCex.Counterexamples = map[string]map[string]any{}
+		emptyCex.Digest, _ = computeProofCertDigest(emptyCex)
+		if err := VerifyProofCertificate(emptyCex, res.Ast); err == nil || !strings.Contains(err.Error(), "missing counterexample") {
+			t.Fatalf("expected empty counterexamples to fail, got %v", err)
+		}
+	})
+
+	t.Run("non_smt_obligations_fail_closed", func(t *testing.T) {
+		if !defaultZ3Pool.Available() {
+			t.Skip("z3 not available")
+		}
+		memNonSmt := `(module "non_smt")
+(memory m_str
+  (epoch 1)
+  (parent_hash "genesis")
+  (evolution tighten)
+  (inputs (role (str 1 20)))
+  (invariant (= (lower role) "admin") "E_ROLE"))`
+		res := Compile(memNonSmt, CompileOptions{Z3: true, Strict: true})
+		if res.Ok {
+			t.Fatalf("expected non-SMT memory invariant to fail closed under Z3")
+		}
+		if _, err := EvolveMemory(memNonSmt, memNonSmt, "m_str", false); err == nil || !strings.Contains(err.Error(), "E_MEMORY_SMT_UNSUPPORTED") {
+			t.Fatalf("expected E_MEMORY_SMT_UNSUPPORTED in EvolveMemory, got %v", err)
+		}
+
+		trNonSmt := `(module "non_smt_ens")
+(transform tr
+  (inputs (s (str 1 20)))
+  (outputs (o (str 1 20)))
+  (emit o s)
+  (ensures (= (lower o) "ok") "E_OK"))`
+		resTr := Compile(trNonSmt, CompileOptions{Z3: true, Strict: true})
+		if resTr.Ok {
+			t.Fatalf("expected non-SMT ensures to fail --strict with W_SMT_UNSUPPORTED_OBLIGATION")
+		}
+	})
+
+	t.Run("cas_cross_module_rename_laundering_blocked", func(t *testing.T) {
+		if !defaultZ3Pool.Available() {
+			t.Skip("z3 not available")
+		}
+		st, err := OpenCASStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		v1 := `(module "pol_a")
+(memory m_keep (epoch 1) (parent_hash "genesis") (evolution tighten)
+  (inputs (x (int 0 100))) (invariant (<= x 50) "E_X"))
+(memory m_drop (epoch 1) (parent_hash "genesis") (evolution tighten)
+  (inputs (y (int 0 100))) (invariant (<= y 10) "E_Y"))`
+		if rec, err := st.CommitModule(v1, false, "alice", ""); err != nil || !rec.Ok {
+			t.Fatalf("v1 commit failed: %+v %v", rec, err)
+		}
+		// Keep m_keep, change module name pol_a -> pol_b, and silently omit m_drop
+		launder := `(module "pol_b")
+(memory m_keep (epoch 2) (parent_hash "genesis") (evolution tighten)
+  (inputs (x (int 0 100))) (invariant (<= x 40) "E_X"))`
+		rec2, err := st.CommitModule(launder, false, "rogue", "")
+		if err != nil || rec2.Ok || rec2.ErrorCode != "E_MEMORY_ILLEGAL_DELETION" {
+			t.Fatalf("expected E_MEMORY_ILLEGAL_DELETION on module rename laundering, got %+v %v", rec2, err)
+		}
+	})
+
+	t.Run("world_audit_comma_and_double_negation_bypasses_caught", func(t *testing.T) {
+		spec := `(module "w_neg")
+(world ops
+  (epoch 1)
+  (forbid "禁止調高上限" "E_NO_HIKE" (keywords "調高至12000")))`
+		comp := Compile(spec, CompileOptions{})
+		if !comp.Ok {
+			t.Fatal(comp.Diagnostics)
+		}
+		w := comp.Ast.Worlds[0]
+
+		for _, bypassDoc := range []string{
+			"我們未經核准，決定直接調高至 12,000。",
+			"鑑於現場需求，我們不可不調高至 12,000。",
+			"我們沒有放棄，而是調高至 12,000。",
+		} {
+			rep := AuditDocAgainstWorld(w, bypassDoc)
+			if rep.Ok {
+				t.Fatalf("expected bypass doc %q to be caught by AuditDocAgainstWorld", bypassDoc)
+			}
+		}
+		// Legitimate restatement must still pass
+		if okRep := AuditDocAgainstWorld(w, "本輪嚴格遵守規範，絕對不可調高至 12,000。"); !okRep.Ok {
+			t.Fatalf("expected legitimate negated restatement to pass, got %+v", okRep.Violations)
+		}
+	})
+
+	t.Run("parse_alir_malformed_does_not_panic", func(t *testing.T) {
+		malformed := "ALIR 1.0\nUNIT rule r1\n@0 get @999\nENDUNIT\nFLOW f\nSTART\nEDGE a b\nENDFLOW\nPROTO p\nSTEP s1\nBRANCH b1\nENDBRANCH\nENDCHOICE\nLOOP x\nENDPROTO\n"
+		_, _, diags := ParseALIR(malformed)
+		if len(diags) == 0 {
+			t.Fatalf("expected E_SYNTAX diagnostics on malformed ALIR")
+		}
+	})
+
+	t.Run("daemon_auth_vm_ctx_lock_and_residual_farkas_strict", func(t *testing.T) {
+		if _, err := ServeOmegaDaemonWithOptions(context.Background(), "0.0.0.0:0", t.TempDir(), OmegaDaemonServeOptions{}); err == nil {
+			t.Fatalf("expected non-loopback ServeOmegaDaemon without auth token to fail")
+		}
+		daemon, err := NewOmegaDaemonWithAuth(t.TempDir(), "secret-daemon-tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(daemon.Handler())
+		defer srv.Close()
+
+		// Unauthenticated POST -> 401
+		unauthResp, err := http.Post(srv.URL+"/v1/vm/run", "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		unauthResp.Body.Close()
+		if unauthResp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 without token, got %d", unauthResp.StatusCode)
+		}
+
+		// Forged Ctx with session_id -> 403 E_FORBIDDEN_CTX_OVERRIDE
+		flowSpec := `(module "fl")
+(flow f
+  (states draft committed)
+  (start draft)
+  (ends committed)
+  (effects ship)
+  (gates (h human))
+  (require_gate ship h)
+  (edge draft committed (action "go") (passes h) (effects ship)))`
+		bodyBytes, _ := json.Marshal(map[string]any{
+			"source":     flowSpec,
+			"unit":       "f",
+			"session_id": "s1",
+			"action":     "go",
+			"ctx": map[string]any{
+				"state":        "draft",
+				"passed_gates": []string{"h"},
+			},
+		})
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/vm/run", strings.NewReader(string(bodyBytes)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer secret-daemon-tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 E_FORBIDDEN_CTX_OVERRIDE, got %d", resp.StatusCode)
+		}
+
+		// Residual + unrelated Farkas proof -> must NOT early-return nil
+		protoSpec := `(module "p")
+(rule r (inputs (price (int 0 1000))) (require (<= price 500) "E_CAP"))
+(protocol pr (roles a b) (step s1 (from a) (to b) (msg ASK_RESIDUAL (int 0 1000))))`
+		comp := Compile(protoSpec, CompileOptions{})
+		if !comp.Ok {
+			t.Fatal(comp.Diagnostics)
+		}
+		fpUnrelated, okFP := ExtractFarkasProof("fake", []LinearConstraint{
+			{Label: "f1", Coeffs: map[string]int64{"price": 1}, RHS: 100},
+			{Label: "f2", Coeffs: map[string]int64{"price": -1}, RHS: -200},
+		})
+		if !okFP || fpUnrelated == nil {
+			t.Fatal("ExtractFarkasProof failed")
+		}
+		residual := &ResidualPacket{
+			Unit:          "r",
+			UnknownFields: []string{"price"},
+			ResidualAlang: `(module "res")(rule r (inputs (price (int 0 1000))) (require (<= price 500) "E_CAP"))`,
+		}
+		errF := validateFarkasProofContext(comp.Ast, comp.Ast.Protocols[0].Nodes[0], true, residual, nil, *fpUnrelated)
+		if errF == nil {
+			t.Fatalf("expected unrelated Farkas constraints with residual to be rejected by ValidateFarkasConstraintsAgainstStep")
+		}
+	})
 }

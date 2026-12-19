@@ -183,7 +183,7 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 
 	sourceName := skillName + ".alang"
 	if ast.Module != "" {
-		sourceName = ast.Module + ".alang"
+		sourceName = sanitizeCommentText(ast.Module) + ".alang"
 	}
 	guardMJS := emitGuardMJS(ast, sourceName)
 

@@ -238,12 +238,13 @@ func meCheckUnitSat(u meUnitSpec) (bool, []string, error) {
 	bySym := map[string]string{}
 	var syms []string
 	for idx, c := range u.clauses {
-		if canSmt(c.Expr) {
-			sym := fmt.Sprintf("__p%d", idx)
-			bySym[sym] = c.Code
-			syms = append(syms, sym)
-			lines = append(lines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" "+smtExpr(c.Expr)+"))")
+		if !canSmt(c.Expr) {
+			return false, nil, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: clause %q in %s cannot be formally encoded for Z3", c.Code, u.name)
 		}
+		sym := fmt.Sprintf("__p%d", idx)
+		bySym[sym] = c.Code
+		syms = append(syms, sym)
+		lines = append(lines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" "+smtExpr(c.Expr)+"))")
 	}
 	assume := "()"
 	if len(syms) > 0 {
@@ -345,16 +346,18 @@ func EvolveMemory(oldSrc, newSrc, unitName string, humanAuthorized bool) (Memory
 	var oldParts []string
 	oldParts = append(oldParts, oldDom...)
 	for _, c := range oldUnit.clauses {
-		if canSmt(c.Expr) {
-			oldParts = append(oldParts, smtExpr(c.Expr))
+		if !canSmt(c.Expr) {
+			return MemoryEvolutionReport{}, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: old clause %q in %s cannot be formally encoded for Z3", c.Code, oldUnit.name)
 		}
+		oldParts = append(oldParts, smtExpr(c.Expr))
 	}
 	var newParts []string
 	newParts = append(newParts, newDom...)
 	for _, c := range newUnit.clauses {
-		if canSmt(c.Expr) {
-			newParts = append(newParts, smtExpr(c.Expr))
+		if !canSmt(c.Expr) {
+			return MemoryEvolutionReport{}, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: new clause %q in %s cannot be formally encoded for Z3", c.Code, newUnit.name)
 		}
+		newParts = append(newParts, smtExpr(c.Expr))
 	}
 
 	declNames := make([]string, 0, len(declMap))

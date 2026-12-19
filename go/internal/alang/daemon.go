@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -88,8 +89,9 @@ type mpstSession struct {
 
 // OmegaDaemon 為高併發多 Agent HTTP + 二進位 AL2A 執行期與 MPST 會話常駐服務。
 type OmegaDaemon struct {
-	store   *CASStore
-	fencing *FencingTracker
+	store     *CASStore
+	fencing   *FencingTracker
+	authToken string
 
 	mu       sync.RWMutex
 	sessions map[string]*mpstSession
@@ -99,39 +101,106 @@ type OmegaDaemon struct {
 // NewOmegaDaemon 建立具備持久化 CASStore、FencingTracker、MPST 會話註冊表與 Flow 狀態註冊表的 OmegaDaemon，
 // 並自動從 <storeDir>/bus/sessions/ 還原既有未過期與歷史 MPST 會話（支援崩潰復原與免 Server 本地匯流排）。
 func NewOmegaDaemon(storeDir string) (*OmegaDaemon, error) {
+	return NewOmegaDaemonWithAuth(storeDir, strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN")))
+}
+
+// NewOmegaDaemonWithAuth 建立帶有可選 Bearer 驗證權杖的 OmegaDaemon。
+func NewOmegaDaemonWithAuth(storeDir, authToken string) (*OmegaDaemon, error) {
 	store, err := OpenCASStore(storeDir)
 	if err != nil {
 		return nil, err
 	}
 	d := &OmegaDaemon{
-		store:    store,
-		fencing:  NewFencingTracker(),
-		sessions: make(map[string]*mpstSession),
-		flows:    make(map[string]FlowRuntimeCtx),
+		store:     store,
+		fencing:   NewFencingTracker(),
+		authToken: strings.TrimSpace(authToken),
+		sessions:  make(map[string]*mpstSession),
+		flows:     make(map[string]FlowRuntimeCtx),
 	}
 	_ = d.loadPersistedSessions()
 	return d, nil
 }
 
-// Store 回傳 Daemon 持有的持久化 CASStore。
-func (d *OmegaDaemon) Store() *CASStore {
-	return d.store
+// SetAuthToken 設定或更新 HTTP API Bearer 驗證權杖（空字串表示關閉驗證）。
+func (d *OmegaDaemon) SetAuthToken(tok string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.authToken = strings.TrimSpace(tok)
 }
 
-// Fencing 回傳 Daemon 持有的單調遞增 FencingTracker。
-func (d *OmegaDaemon) Fencing() *FencingTracker {
-	return d.fencing
+func (d *OmegaDaemon) currentAuthToken() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.authToken
+}
+
+func (d *OmegaDaemon) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		expected := d.currentAuthToken()
+		if expected == "" {
+			next(w, r)
+			return
+		}
+		got := ""
+		authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+		if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+			got = strings.TrimSpace(authHdr[7:])
+		} else if alt := strings.TrimSpace(r.Header.Get("X-Alang-Token")); alt != "" {
+			got = alt
+		}
+		if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"ok":         false,
+				"code":       "E_UNAUTHORIZED",
+				"error_code": "E_UNAUTHORIZED",
+				"error":      "missing or invalid daemon bearer token",
+				"message":    "missing or invalid daemon bearer token",
+			})
+			return
+		}
+		next(w, r)
+	}
+}
+
+// OmegaDaemonServeOptions 控制 ServeOmegaDaemonWithOptions 的監聽安全選項。
+type OmegaDaemonServeOptions struct {
+	AuthToken           string
+	AllowInsecureNoAuth bool
+}
+
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		host = strings.TrimSpace(addr)
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // ServeOmegaDaemon 綁定監聽位址並在背景提供 HTTP 服務直到 ctx.Done()，立即回傳實際綁定的 listener.Addr().String()。
 func ServeOmegaDaemon(ctx context.Context, addr, storeDir string) (string, error) {
+	return ServeOmegaDaemonWithOptions(ctx, addr, storeDir, OmegaDaemonServeOptions{
+		AuthToken: strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN")),
+	})
+}
+
+// ServeOmegaDaemonWithOptions 綁定監聽位址並強制非迴環位址須設定 AuthToken（除非顯式允許）。
+func ServeOmegaDaemonWithOptions(ctx context.Context, addr, storeDir string, opts OmegaDaemonServeOptions) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	daemon, err := NewOmegaDaemon(storeDir)
+	tok := strings.TrimSpace(opts.AuthToken)
+	if !isLoopbackListenAddr(addr) && tok == "" && !opts.AllowInsecureNoAuth {
+		return "", fmt.Errorf("E_DAEMON_AUTH_REQUIRED: refusing to bind non-loopback address %q without --auth-token / ALANG_DAEMON_TOKEN", addr)
+	}
+	daemon, err := NewOmegaDaemonWithAuth(storeDir, tok)
 	if err != nil {
 		return "", err
 	}
@@ -158,18 +227,28 @@ func ServeOmegaDaemon(ctx context.Context, addr, storeDir string) (string, error
 	return ln.Addr().String(), nil
 }
 
+// Store 回傳 Daemon 持有的持久化 CASStore。
+func (d *OmegaDaemon) Store() *CASStore {
+	return d.store
+}
+
+// Fencing 回傳 Daemon 持有的單調遞增 FencingTracker。
+func (d *OmegaDaemon) Fencing() *FencingTracker {
+	return d.fencing
+}
+
 // Handler 回傳 OmegaDaemon 的完整 HTTP 路由處理器。
 func (d *OmegaDaemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", d.handleHealthz)
-	mux.HandleFunc("/v1/cas/commit", d.handleCASCommit)
-	mux.HandleFunc("/v1/cas/audit", d.handleCASAudit)
-	mux.HandleFunc("/v1/vm/run", d.handleVMRun)
-	mux.HandleFunc("/v1/a2a/session/open", d.handleA2ASessionOpen)
-	mux.HandleFunc("/v1/a2a/session/join", d.handleA2ASessionJoin)
-	mux.HandleFunc("/v1/a2a/session/step", d.handleA2ASessionStep)
-	mux.HandleFunc("/v1/a2a/session/inbox", d.handleA2ASessionInbox)
-	mux.HandleFunc("/v1/a2a/session/transcript", d.handleA2ASessionTranscript)
+	mux.HandleFunc("/v1/cas/commit", d.requireAuth(d.handleCASCommit))
+	mux.HandleFunc("/v1/cas/audit", d.requireAuth(d.handleCASAudit))
+	mux.HandleFunc("/v1/vm/run", d.requireAuth(d.handleVMRun))
+	mux.HandleFunc("/v1/a2a/session/open", d.requireAuth(d.handleA2ASessionOpen))
+	mux.HandleFunc("/v1/a2a/session/join", d.requireAuth(d.handleA2ASessionJoin))
+	mux.HandleFunc("/v1/a2a/session/step", d.requireAuth(d.handleA2ASessionStep))
+	mux.HandleFunc("/v1/a2a/session/inbox", d.requireAuth(d.handleA2ASessionInbox))
+	mux.HandleFunc("/v1/a2a/session/transcript", d.requireAuth(d.handleA2ASessionTranscript))
 	return mux
 }
 
@@ -217,11 +296,12 @@ func (d *OmegaDaemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // ---------- 2. POST /v1/cas/commit ----------
 
 type casCommitRequest struct {
-	Source          string `json:"source"`
-	BaseDir         string `json:"base_dir,omitempty"`
-	HumanAuthorized bool   `json:"human_authorized"`
-	Author          string `json:"author"`
-	PrivHex         string `json:"priv_hex"`
+	Source          string           `json:"source"`
+	BaseDir         string           `json:"base_dir,omitempty"`
+	HumanAuthorized bool             `json:"human_authorized"`
+	CapToken        *CapabilityToken `json:"cap_token,omitempty"`
+	Author          string           `json:"author"`
+	PrivHex         string           `json:"priv_hex"`
 }
 
 func (d *OmegaDaemon) handleCASCommit(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +319,7 @@ func (d *OmegaDaemon) handleCASCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	receipt, err := d.store.CommitModuleWithBaseDir(req.Source, req.BaseDir, req.HumanAuthorized, req.Author, req.PrivHex)
+	receipt, err := d.store.CommitModuleWithAuth(req.Source, req.BaseDir, req.HumanAuthorized, req.CapToken, req.Author, req.PrivHex)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, receipt)
 		return
@@ -247,7 +327,9 @@ func (d *OmegaDaemon) handleCASCommit(w http.ResponseWriter, r *http.Request) {
 	if !receipt.Ok {
 		status := http.StatusUnprocessableEntity
 		switch receipt.ErrorCode {
-		case "E_MEMORY_ILLEGAL_RELAXATION", "E_MEMORY_SELF_UNSAT":
+		case "E_CAPABILITY_TOKEN_REQUIRED":
+			status = http.StatusForbidden
+		case "E_MEMORY_ILLEGAL_RELAXATION", "E_MEMORY_ILLEGAL_DELETION", "E_MEMORY_SELF_UNSAT":
 			status = http.StatusConflict
 		case "E_EMPTY_SOURCE":
 			status = http.StatusBadRequest
@@ -488,6 +570,33 @@ func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
 		if ast.Flows[i].Name == unit {
 			var flowCtx FlowRuntimeCtx
 			if req.Ctx != nil {
+				if strings.TrimSpace(req.SessionID) != "" {
+					writeJSON(w, http.StatusForbidden, vmRunResponse{
+						Ok:    false,
+						Kind:  "flow",
+						Unit:  unit,
+						Error: "E_FORBIDDEN_CTX_OVERRIDE: server-managed session_id forbids client-supplied ctx",
+					})
+					return
+				}
+				if len(req.Ctx.PassedGates) > 0 || len(req.Ctx.PassedRules) > 0 {
+					writeJSON(w, http.StatusForbidden, vmRunResponse{
+						Ok:    false,
+						Kind:  "flow",
+						Unit:  unit,
+						Error: "E_FORBIDDEN_CTX_OVERRIDE: client ctx cannot pre-assert passed gates or rules",
+					})
+					return
+				}
+				if !slices.Contains(ast.Flows[i].States, req.Ctx.State) {
+					writeJSON(w, http.StatusBadRequest, vmRunResponse{
+						Ok:    false,
+						Kind:  "flow",
+						Unit:  unit,
+						Error: fmt.Sprintf("E_INVALID_FLOW_CTX: undeclared state %q", req.Ctx.State),
+					})
+					return
+				}
 				flowCtx = *req.Ctx
 				if flowCtx.PassedGates == nil {
 					flowCtx.PassedGates = []string{}
@@ -1045,13 +1154,8 @@ func symbolMatchesToken(sym string, candidates map[string]bool) bool {
 		return true
 	}
 	for cand := range candidates {
-		if strings.HasSuffix(cand, "_"+sym) || strings.HasPrefix(cand, sym+"_") {
-			return true
-		}
-		if len(sym) >= 4 && strings.Contains(cand, sym) {
-			return true
-		}
-		if len(cand) >= 4 && strings.Contains(sym, cand) {
+		if strings.HasSuffix(cand, "_"+sym) || strings.HasPrefix(cand, sym+"_") ||
+			strings.HasSuffix(sym, "_"+cand) || strings.HasPrefix(sym, cand+"_") {
 			return true
 		}
 	}
@@ -1170,7 +1274,6 @@ func validateFarkasProofContext(ast ProgramAst, step ProtoNode, hasStep bool, re
 					return farkasErr("proof variable %q does not belong to residual packet fields", v)
 				}
 			}
-			return nil
 		}
 	}
 
@@ -2635,17 +2738,26 @@ func withLocalBusLock(storeDir string, fn func() error) error {
 	for {
 		err := os.Mkdir(lockDir, 0o755)
 		if err == nil {
-			defer os.Remove(lockDir)
+			ownerFile := filepath.Join(lockDir, "owner.json")
+			ownerBytes, _ := json.Marshal(map[string]any{
+				"pid":       os.Getpid(),
+				"unix_nano": time.Now().UnixNano(),
+			})
+			_ = os.WriteFile(ownerFile, ownerBytes, 0o600)
+			defer os.RemoveAll(lockDir)
 			return fn()
 		}
 		if !os.IsExist(err) {
 			return fmt.Errorf("acquire local bus lock: %w", err)
 		}
-		if info, statErr := os.Stat(lockDir); statErr == nil {
-			if time.Since(info.ModTime()) > 30*time.Second {
-				_ = os.RemoveAll(lockDir)
-				continue
-			}
+		ownerFile := filepath.Join(lockDir, "owner.json")
+		statInfo, statErr := os.Stat(ownerFile)
+		if statErr != nil {
+			statInfo, statErr = os.Stat(lockDir)
+		}
+		if statErr == nil && time.Since(statInfo.ModTime()) > 120*time.Second {
+			_ = os.RemoveAll(lockDir)
+			continue
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timeout acquiring local bus lock at %s", lockDir)

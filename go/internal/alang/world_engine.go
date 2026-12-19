@@ -1168,8 +1168,20 @@ var docAuditNegations = []string{
 	"never", "not ", "no ", "don't", "do not", "cannot", "forbid", "prohibit",
 }
 
+var docAuditDoubleNegations = []string{
+	"不可不", "不得已不", "不得不", "不能不", "不會不", "並非不", "並非沒有", "並非沒",
+	"不是不", "並非未", "並非無", "豈能不", "必須不",
+	"cannot not", "not fail to", "never not", "not refuse to",
+}
+
+var docAuditClauseBreakers = []string{
+	"但", "但是", "不過", "然而", "卻", "而是", "反而是", "改為", "決定", "直接",
+	"but ", "however", "instead", "yet ", "still ", "nevertheless",
+}
+
 // hasAffirmativeMatch 判斷關鍵字在文稿中是否至少出現一次「非否定語境」的命中，
-// 避免「現場嚴格遵守規範，不可啟動 C1 塔吊吊掛」這類重申禁令的句子被誤報違規。
+// 避免「現場嚴格遵守規範，不可啟動 C1 塔吊吊掛」這類重申禁令的句子被誤報違規，
+// 同時截斷逗號／冒號／轉折詞並識別雙重否定，防止藉語境包裝繞過禁令。
 func hasAffirmativeMatch(lowerDoc, lowerKw string) bool {
 	if lowerKw == "" {
 		return false
@@ -1181,7 +1193,7 @@ func hasAffirmativeMatch(lowerDoc, lowerKw string) bool {
 			return false
 		}
 		idx := offset + rel
-		// 往前取最多 10 個 rune，遇到換行或句讀即截斷（僅看同一子句）
+		// 往前取最多 10 個 rune，遇到換行、句讀或逗號/冒號即截斷（僅看最小直接修飾子句）
 		runes := []rune(lowerDoc[:idx])
 		start := len(runes) - 10
 		if start < 0 {
@@ -1190,17 +1202,31 @@ func hasAffirmativeMatch(lowerDoc, lowerKw string) bool {
 		window := runes[start:]
 		for i := len(window) - 1; i >= 0; i-- {
 			switch window[i] {
-			case '\n', '\r', '。', '！', '？', '；', '.', '!', '?':
+			case '\n', '', '。', '！', '？', '；', '.', '!', '?', ',', '，', '、', ':', '：':
 				window = window[i+1:]
 				i = 0
 			}
 		}
 		left := string(window)
-		negated := false
-		for _, neg := range docAuditNegations {
-			if strings.Contains(left, neg) {
-				negated = true
+		for _, brk := range docAuditClauseBreakers {
+			if pos := strings.LastIndex(left, brk); pos >= 0 {
+				left = left[pos+len(brk):]
+			}
+		}
+		doubleNeg := false
+		for _, dn := range docAuditDoubleNegations {
+			if strings.Contains(left, dn) {
+				doubleNeg = true
 				break
+			}
+		}
+		negated := false
+		if !doubleNeg {
+			for _, neg := range docAuditNegations {
+				if strings.Contains(left, neg) {
+					negated = true
+					break
+				}
 			}
 		}
 		if !negated {

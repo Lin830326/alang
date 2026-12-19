@@ -212,6 +212,40 @@ func singleReport(file string, res alang.CompileResult, z3 bool, extra map[strin
 		"summary":     res.Summary,
 		"diagnostics": res.Diagnostics,
 	}
+	if res.Ok {
+		rules := make([]string, 0, len(res.Ast.Rules))
+		for _, r := range res.Ast.Rules {
+			rules = append(rules, r.Name)
+		}
+		memories := make([]string, 0, len(res.Ast.Memories))
+		for _, mem := range res.Ast.Memories {
+			memories = append(memories, mem.Name)
+		}
+		transforms := make([]string, 0, len(res.Ast.Transforms))
+		for _, tr := range res.Ast.Transforms {
+			transforms = append(transforms, tr.Name)
+		}
+		flows := make([]string, 0, len(res.Ast.Flows))
+		for _, fl := range res.Ast.Flows {
+			flows = append(flows, fl.Name)
+		}
+		protocols := make([]string, 0, len(res.Ast.Protocols))
+		for _, pr := range res.Ast.Protocols {
+			protocols = append(protocols, pr.Name)
+		}
+		worlds := make([]string, 0, len(res.Ast.Worlds))
+		for _, w := range res.Ast.Worlds {
+			worlds = append(worlds, w.Name)
+		}
+		m["catalog"] = map[string]any{
+			"rules":      rules,
+			"memories":   memories,
+			"transforms": transforms,
+			"flows":      flows,
+			"protocols":  protocols,
+			"worlds":     worlds,
+		}
+	}
 	if z3 && res.Ok && len(res.Proofs) > 0 {
 		m["proofs"] = res.Proofs
 	}
@@ -1048,6 +1082,9 @@ func busDoHTTP(method, fullURL string, reqBody any, timeout time.Duration) (int,
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	if tok := strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN")); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1747,7 +1784,7 @@ func runCertCmd(args []string) {
 		printJSON(rep)
 
 	case "verify":
-		valFlags := map[string]bool{"--cert": true, "--file": true}
+		valFlags := map[string]bool{"--cert": true, "--file": true, "--trust-pub": true}
 		pos := positionalArgs(rest, valFlags)
 		specFile := argVal(rest, "--file")
 		certRaw := argVal(rest, "--cert")
@@ -1758,8 +1795,18 @@ func runCertCmd(args []string) {
 			certRaw = pos[1]
 		}
 		if specFile == "" || certRaw == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cert verify <spec_file> --cert <cert.json>"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cert verify <spec_file> --cert <cert.json> [--require-sig] [--trust-pub <64-hex>]"})
 			os.Exit(2)
+		}
+		requireSig := hasFlag(rest, "--require-sig")
+		requireComplete := hasFlag(rest, "--strict-complete")
+		var trustedPubs []string
+		for _, tp := range argVals(rest, "--trust-pub") {
+			for _, part := range strings.Split(tp, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					trustedPubs = append(trustedPubs, p)
+				}
+			}
 		}
 		src, isAlbc, err := readSpecSource(specFile)
 		if err != nil {
@@ -1790,6 +1837,11 @@ func runCertCmd(args []string) {
 			printJSON(map[string]any{"ok": false, "error": "invalid_cert_json", "message": err.Error()})
 			os.Exit(2)
 		}
+		verifyOpts := alang.ProofCertVerifyOptions{
+			RequireSignature:      requireSig,
+			TrustedPubKeys:        trustedPubs,
+			RequireStrictComplete: requireComplete,
+		}
 		allOk := len(certs) > 0
 		results := make([]map[string]any, 0, len(certs))
 		for _, c := range certs {
@@ -1799,7 +1851,7 @@ func runCertCmd(args []string) {
 				"farkas_proofs": len(c.FarkasProofs),
 				"ok":            true,
 			}
-			if vErr := alang.VerifyProofCertificate(c, res.Ast); vErr != nil {
+			if vErr := alang.VerifyProofCertificateWithOptions(c, res.Ast, verifyOpts); vErr != nil {
 				allOk = false
 				item["ok"] = false
 				item["error"] = vErr.Error()
@@ -2174,11 +2226,19 @@ func runServeCmd(args []string) {
 	if storeDir == "" {
 		storeDir = "./.alang-cas"
 	}
+	authToken := strings.TrimSpace(argVal(args, "--auth-token"))
+	if authToken == "" {
+		authToken = strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN"))
+	}
+	allowInsecureNoAuth := hasFlag(args, "--allow-insecure-no-auth")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	boundAddr, err := alang.ServeOmegaDaemon(ctx, addr, storeDir)
+	boundAddr, err := alang.ServeOmegaDaemonWithOptions(ctx, addr, storeDir, alang.OmegaDaemonServeOptions{
+		AuthToken:           authToken,
+		AllowInsecureNoAuth: allowInsecureNoAuth,
+	})
 	if err != nil {
 		printJSON(map[string]any{"ok": false, "error": "serve_failed", "addr": addr, "store": storeDir, "message": err.Error()})
 		os.Exit(1)

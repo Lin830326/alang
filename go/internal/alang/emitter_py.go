@@ -362,11 +362,11 @@ func emitPyDataclass(className string, fields []ResolvedField, out *[]string) {
 func EmitPython(ast ProgramAst, sourceName string) string {
 	modNote := ""
 	if ast.Module != "" {
-		modNote = "（module " + ast.Module + "）"
+		modNote = "（module " + sanitizeCommentText(ast.Module) + "）"
 	}
 	out := []string{
 		"# 由 alang 自動產生，請勿手動修改。",
-		"# 來源：" + sourceName + modNote,
+		"# 來源：" + sanitizeCommentText(sourceName) + modNote,
 		"# 此檔已通過 alang 靜態檢查與形式化驗證；零外部依賴。",
 		"from __future__ import annotations",
 		"",

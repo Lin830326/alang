@@ -1617,13 +1617,15 @@ func mcpParseProofCerts(raw json.RawMessage) ([]ProofCertificate, error) {
 
 func mcpRunCert(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
-		Op       string          `json:"op"`
-		Source   string          `json:"source"`
-		Path     string          `json:"path"`
-		PrivHex  string          `json:"priv_hex"`
-		Priv     string          `json:"priv"`
-		CertJSON json.RawMessage `json:"cert_json"`
-		Cert     json.RawMessage `json:"cert"`
+		Op               string          `json:"op"`
+		Source           string          `json:"source"`
+		Path             string          `json:"path"`
+		PrivHex          string          `json:"priv_hex"`
+		Priv             string          `json:"priv"`
+		CertJSON         json.RawMessage `json:"cert_json"`
+		Cert             json.RawMessage `json:"cert"`
+		RequireSignature bool            `json:"require_signature"`
+		TrustedPubKeys   []string        `json:"trusted_pub_keys"`
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
@@ -1674,6 +1676,11 @@ func mcpRunCert(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult("cert_json 解析失敗：" + err.Error())
 		}
+		verifyOpts := ProofCertVerifyOptions{
+			RequireSignature:      in.RequireSignature,
+			TrustedPubKeys:        in.TrustedPubKeys,
+			RequireStrictComplete: in.RequireSignature || len(in.TrustedPubKeys) > 0,
+		}
 		allOk := len(certs) > 0
 		results := make([]map[string]any, 0, len(certs))
 		for _, c := range certs {
@@ -1683,7 +1690,7 @@ func mcpRunCert(rawArgs json.RawMessage) mcpCallResult {
 				"farkas_proofs": len(c.FarkasProofs),
 				"ok":            true,
 			}
-			if vErr := VerifyProofCertificate(c, res.Ast); vErr != nil {
+			if vErr := VerifyProofCertificateWithOptions(c, res.Ast, verifyOpts); vErr != nil {
 				allOk = false
 				item["ok"] = false
 				item["error"] = vErr.Error()

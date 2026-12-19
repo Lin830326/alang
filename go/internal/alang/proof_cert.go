@@ -228,9 +228,21 @@ func issueProofCertificatesInternal(ast ProgramAst, proofs []RuleProof, privHex 
 	return certs, nil
 }
 
+// ProofCertVerifyOptions 控制 ProofCertificate 零信任驗真選項。
+type ProofCertVerifyOptions struct {
+	RequireSignature        bool
+	TrustedPubKeys          []string
+	RequireStrictComplete   bool
+}
+
 // VerifyProofCertificate 獨立驗證 ProofCertificate 的 ALIR 模組雜湊、規範摘要、Ed25519 簽章，
 // 並透過直譯 VM 實際回放正例 Witness（須 Ok==true）與每條反例 Counterexamples[code]（須 Ok==false 且包含 code）。
 func VerifyProofCertificate(cert ProofCertificate, ast ProgramAst) error {
+	return VerifyProofCertificateWithOptions(cert, ast, ProofCertVerifyOptions{})
+}
+
+// VerifyProofCertificateWithOptions 在 VerifyProofCertificate 基礎上額外強制簽章、受信任公鑰釘選與完整義務覆蓋檢查。
+func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, opts ProofCertVerifyOptions) error {
 	alirProg, err := CompileToALIR(ast)
 	if err != nil {
 		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: failed to compile ALIR: %w", err)
@@ -248,12 +260,14 @@ func VerifyProofCertificate(cert ProofCertificate, ast ProgramAst) error {
 		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: digest mismatch (got %q, expected %q)", cert.Digest, expectedDigest)
 	}
 
-	if strings.TrimSpace(cert.PubKeyHex) != "" || strings.TrimSpace(cert.SignatureHex) != "" {
+	pubHexNorm := strings.ToLower(strings.TrimSpace(cert.PubKeyHex))
+	sigHexNorm := strings.TrimSpace(cert.SignatureHex)
+	if pubHexNorm != "" || sigHexNorm != "" {
 		pub, err := parseEd25519PublicKey(cert.PubKeyHex)
 		if err != nil {
 			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: %w", err)
 		}
-		sig, err := hex.DecodeString(strings.TrimSpace(cert.SignatureHex))
+		sig, err := hex.DecodeString(sigHexNorm)
 		if err != nil || len(sig) != ed25519.SignatureSize {
 			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: invalid Ed25519 signature encoding")
 		}
@@ -262,10 +276,34 @@ func VerifyProofCertificate(cert ProofCertificate, ast ProgramAst) error {
 		}
 	}
 
-	// 驗證所有零 Z3 信任之 Farkas 引理代數 UNSAT 對偶證明
+	// 驗證所有零 Z3 信任之 Farkas 引理代數 UNSAT 對偶證明，並綁定回 AST 單元義務（防替換成無關玩具證明）
 	for i, fp := range cert.FarkasProofs {
 		if err := VerifyFarkasProof(fp); err != nil {
-			return fmt.Errorf("farkas_proofs[%d] (%s): %w", i, fp.Theorem, err)
+			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: farkas_proofs[%d] (%s): %w", i, fp.Theorem, err)
+		}
+		if cert.Kind == "rule" || cert.Kind == "memory" || cert.Kind == "transform" {
+			if err := ValidateFarkasProofAgainstAst(ast, cert.Unit, fp); err != nil {
+				return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: farkas_proofs[%d] (%s): %w", i, fp.Theorem, err)
+			}
+		}
+	}
+
+	if opts.RequireSignature && (pubHexNorm == "" || sigHexNorm == "") {
+		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: missing required Ed25519 signature")
+	}
+	if len(opts.TrustedPubKeys) > 0 {
+		if pubHexNorm == "" || sigHexNorm == "" {
+			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_UNTRUSTED_CERT_SIGNER: signed certificate required for trusted key verification")
+		}
+		trusted := false
+		for _, tk := range opts.TrustedPubKeys {
+			if strings.ToLower(strings.TrimSpace(tk)) == pubHexNorm {
+				trusted = true
+				break
+			}
+		}
+		if !trusted {
+			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_UNTRUSTED_CERT_SIGNER: signer %q is not in trusted public keys", pubHexNorm)
 		}
 	}
 
@@ -302,6 +340,40 @@ func VerifyProofCertificate(cert ProofCertificate, ast ProgramAst) error {
 		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: world %q not found in AST", cert.Unit)
 	}
 
+	var unitRequires []RequireClause
+	var foundUnit bool
+	switch cert.Kind {
+	case "rule":
+		for _, r := range ast.Rules {
+			if r.Name == cert.Unit {
+				foundUnit = true
+				unitRequires = r.Requires
+				break
+			}
+		}
+	case "memory":
+		for _, m := range ast.Memories {
+			if m.Name == cert.Unit {
+				foundUnit = true
+				unitRequires = m.Invariants
+				break
+			}
+		}
+	case "transform":
+		for _, tr := range ast.Transforms {
+			if tr.Name == cert.Unit {
+				foundUnit = true
+				unitRequires = tr.Requires
+				break
+			}
+		}
+	default:
+		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: unknown certificate kind %q", cert.Kind)
+	}
+	if !foundUnit {
+		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: %s %q not found in AST", cert.Kind, cert.Unit)
+	}
+
 	evalUnit := func(inp map[string]any) (bool, []string) {
 		switch cert.Kind {
 		case "rule":
@@ -323,6 +395,35 @@ func VerifyProofCertificate(cert ProofCertificate, ast ProgramAst) error {
 		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: witness replay failed for %s %q: %v", cert.Kind, cert.Unit, errs)
 	}
 
+	// 反例見證完整性：若單元含可 SMT 驗證之 require/invariant，不可透過留空 Counterexamples 逃避覆蓋檢核
+	var smtReqCodes []string
+	for _, req := range unitRequires {
+		if canSmt(req.Expr) {
+			smtReqCodes = append(smtReqCodes, req.Code)
+		}
+	}
+	if len(smtReqCodes) > 0 && (opts.RequireStrictComplete || slices.Contains(cert.ProvenProperties, "no_dead_requires") || len(cert.Counterexamples) == 0) {
+		for _, reqCode := range smtReqCodes {
+			if _, hasCex := cert.Counterexamples[reqCode]; !hasCex {
+				return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: missing counterexample for requirement %q in %s %q", reqCode, cert.Kind, cert.Unit)
+			}
+		}
+	}
+
+	// 若 AST 單元有可線性證明之 Farkas 義務且憑證宣稱了對應性質（或啟用嚴格完整性檢查），不可留空 farkas_proofs
+	expectedFarkas := ExtractUnitFarkasProofs(ast, cert.Unit)
+	if len(expectedFarkas) > 0 && (opts.RequireStrictComplete || len(cert.FarkasProofs) > 0 || hasLinearProofClaim(cert.ProvenProperties)) {
+		haveTheorem := make(map[string]bool, len(cert.FarkasProofs))
+		for _, fp := range cert.FarkasProofs {
+			haveTheorem[fp.Theorem] = true
+		}
+		for _, ep := range expectedFarkas {
+			if !haveTheorem[ep.Theorem] {
+				return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: missing required farkas proof %q for %s %q", ep.Theorem, cert.Kind, cert.Unit)
+			}
+		}
+	}
+
 	// 依序回放每條反例見證（Counterexamples[code]）
 	codes := make([]string, 0, len(cert.Counterexamples))
 	for code := range cert.Counterexamples {
@@ -341,4 +442,15 @@ func VerifyProofCertificate(cert ProofCertificate, ast ProgramAst) error {
 	}
 
 	return nil
+}
+
+func hasLinearProofClaim(props []string) bool {
+	for _, p := range props {
+		if strings.HasPrefix(p, "output_within_bounds:") ||
+			strings.HasPrefix(p, "postcondition_proven:") ||
+			strings.HasPrefix(p, "epistemic_promotion_proven:") {
+			return true
+		}
+	}
+	return false
 }
