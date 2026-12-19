@@ -14,6 +14,11 @@ const pascal = (name: string): string =>
 
 const q = (s: string): string => JSON.stringify(s);
 
+/** 淨化單行註解文字，移除控制字元與 Unicode 行分隔符（EMIT-2 縱深防禦）。 */
+function sanitizeCommentText(s: string): string {
+  return s.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, ' ');
+}
+
 function pyExpr(e: Expr): string {
   switch (e.kind) {
     case 'int':
@@ -160,7 +165,7 @@ function emitPyRule(rule: RuleDecl, out: string[]): void {
   const P = pascal(rule.name);
   const inputs = rule.resolved ?? [];
   out.push('');
-  out.push('# ---------- rule ' + rule.name + ' ----------');
+  out.push('# ---------- rule ' + sanitizeCommentText(rule.name) + ' ----------');
   emitPyDataclass(P + 'Input', inputs, out);
   out.push('def check_' + rule.name + '(data: ' + P + 'Input | dict[str, Any]) -> dict[str, Any]:');
   out.push('    errors: list[str] = []');
@@ -183,7 +188,7 @@ function emitPyTransform(tr: TransformDecl, out: string[]): void {
   const inputs = tr.resolvedInputs ?? [];
   const outputs = tr.resolvedOutputs ?? [];
   out.push('');
-  out.push('# ---------- transform ' + tr.name + ' ----------');
+  out.push('# ---------- transform ' + sanitizeCommentText(tr.name) + ' ----------');
   emitPyDataclass(P + 'Input', inputs, out);
   emitPyDataclass(P + 'Output', outputs, out);
   out.push('def transform_' + tr.name + '(data: ' + P + 'Input | dict[str, Any]) -> dict[str, Any]:');
@@ -224,7 +229,7 @@ function emitPyFlow(flow: FlowDecl, ast: ProgramAst, out: string[]): void {
   const usedRules = [...new Set([...flow.edges.flatMap((e) => e.requiresRules), ...flow.requireRules.map((rr) => rr.rule)])];
 
   out.push('');
-  out.push('# ---------- flow ' + flow.name + ' ----------');
+  out.push('# ---------- flow ' + sanitizeCommentText(flow.name) + ' ----------');
   out.push('@dataclass(frozen=True)');
   out.push('class ' + P + 'Context:');
   out.push('    state: str');
@@ -327,7 +332,7 @@ function usesDecimalAst(ast: ProgramAst): boolean {
 export function emitPython(ast: ProgramAst, sourceName: string): string {
   const out: string[] = [];
   out.push('# 由 alang 自動產生，請勿手動修改。');
-  out.push('# 來源：' + sourceName + (ast.module ? '（module ' + ast.module + '）' : ''));
+  out.push('# 來源：' + sanitizeCommentText(sourceName) + (ast.module ? '（module ' + sanitizeCommentText(ast.module) + '）' : ''));
   out.push('# 此檔已通過 alang 靜態檢查與形式化驗證；零外部依賴。');
   out.push('from __future__ import annotations');
   out.push('');

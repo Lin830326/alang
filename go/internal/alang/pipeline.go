@@ -82,6 +82,7 @@ type CompileOptions struct {
 	SourceName         string
 	GoPackage          string
 	BaseDir            string
+	ProjectRoot        string // R3：選配專案根目錄，供 post-merge 串接 ResolveImportsWithRoot(ast, BaseDir, ProjectRoot)
 }
 
 type CompileSummary struct {
@@ -125,7 +126,12 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		ast, diags = ParseProgram(clean)
 	}
 	if len(ast.Imports) > 0 {
-		diags = append(diags, ResolveImports(&ast, opts.BaseDir)...)
+		// TODO(phase-b-integrate): 合併 W1 後改呼叫 ResolveImportsWithRoot(&ast, opts.BaseDir, opts.ProjectRoot)
+		impBase := opts.BaseDir
+		if impBase == "" && strings.TrimSpace(opts.ProjectRoot) != "" {
+			impBase = strings.TrimSpace(opts.ProjectRoot)
+		}
+		diags = append(diags, ResolveImports(&ast, impBase)...)
 	}
 	diags = append(diags, CheckProgram(&ast)...)
 

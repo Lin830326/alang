@@ -1281,9 +1281,9 @@ func TestPhaseA_Integration_MCPBusMultiTurnAndRemoteTurnCounter(t *testing.T) {
 			t.Fatalf("[%s] open failed: %s", label, openTxt)
 		}
 
-		for _, jp := range []struct{ role, pub string }{{"buyer", buyerPub}, {"seller", sellerPub}} {
+		for _, jp := range []struct{ role, pub, priv string }{{"buyer", buyerPub, buyerPriv}, {"seller", sellerPub, sellerPriv}} {
 			_, jTxt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
-				"op": "join", "session_id": openResp.SessionID, "role": jp.role, "pub_key_hex": jp.pub,
+				"op": "join", "session_id": openResp.SessionID, "role": jp.role, "pub_key_hex": jp.pub, "priv_key_hex": jp.priv,
 			}))
 			if !strings.Contains(jTxt, `"ok": true`) {
 				t.Fatalf("[%s] join %s failed: %s", label, jp.role, jTxt)
