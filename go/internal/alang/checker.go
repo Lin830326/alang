@@ -30,6 +30,11 @@ var reservedWords = map[string]bool{
 	"forall_vec": true, "exists_vec": true,
 }
 
+const (
+	// MaxTypeSmtLeaves 為單一型別或單元輸入展平為 SMT 葉節點之上限，阻斷 Billion Laughs（T0..T25）與 32^5 巢狀 vec DoS，同時輕鬆容納百欄 ERP（R2-CORE-6 / CORE-10）。
+	MaxTypeSmtLeaves int64 = 8192
+)
+
 type typeCtx struct {
 	decls    map[string]TypeDecl
 	cache    map[string]*RType
@@ -38,14 +43,16 @@ type typeCtx struct {
 }
 
 type checkEnv struct {
-	types       map[string]RType
-	bad         map[string]bool
-	ctx         *typeCtx
-	promotions  *[]PromotionObligation
-	indexBounds *[]IndexBoundObligation
-	scope       string // "require" | "emit" | "ensures"
-	requireIdx  int
-	pathGuards  []PathGuard
+	types             map[string]RType
+	bad               map[string]bool
+	varSources        map[string][]string
+	ctx               *typeCtx
+	promotions        *[]PromotionObligation
+	indexBounds       *[]IndexBoundObligation
+	scaleMulOverflows *[]ScaleMulOverflowObligation
+	scope             string // "require" | "emit" | "ensures"
+	requireIdx        int
+	pathGuards        []PathGuard
 }
 
 func (e *checkEnv) withGuards(guards []PathGuard) *checkEnv {
@@ -142,7 +149,7 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(int %d %d) 最小值大於最大值", spec.Min, spec.Max), "", "error", nil))
 			return nil
 		}
-		return &RType{Kind: TyInt, Min: spec.Min, Max: spec.Max, Epistemic: EpGrounded}
+		return &RType{Kind: TyInt, Min: spec.Min, Max: spec.Max, Epistemic: EpGrounded, smtLeaves: 1}
 	case TyDecimal:
 		if spec.Scale < 1 || spec.Scale > 6 {
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, "(decimal ...) 小數位數 scale 必須是 1 到 6 的整數", "整數請改用 (int 最小值 最大值)；decimal 的小數位數 scale 必須為 1..6", "error", nil))
@@ -165,19 +172,19 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(decimal %s %s %d) 最小值大於最大值", spec.MinRaw, spec.MaxRaw, spec.Scale), "", "error", nil))
 			return nil
 		}
-		return &RType{Kind: TyDecimal, Min: minVal, Max: maxVal, Scale: spec.Scale, Epistemic: EpGrounded}
+		return &RType{Kind: TyDecimal, Min: minVal, Max: maxVal, Scale: spec.Scale, Epistemic: EpGrounded, smtLeaves: 1}
 	case TyStr:
 		if spec.Min < 0 || spec.Min > spec.Max {
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(str %d %d) 長度範圍不合法（需 0 <= 最小 <= 最大）", spec.Min, spec.Max), "", "error", nil))
 			return nil
 		}
-		return &RType{Kind: TyStr, Min: spec.Min, Max: spec.Max, Epistemic: EpGrounded}
+		return &RType{Kind: TyStr, Min: spec.Min, Max: spec.Max, Epistemic: EpGrounded, smtLeaves: 1}
 	case TyBool:
-		return &RType{Kind: TyBool, Epistemic: EpGrounded}
+		return &RType{Kind: TyBool, Epistemic: EpGrounded, smtLeaves: 1}
 	case TyDate:
-		return &RType{Kind: TyDate, Epistemic: EpGrounded}
+		return &RType{Kind: TyDate, Epistemic: EpGrounded, smtLeaves: 1}
 	case TyOpinion:
-		return &RType{Kind: TyOpinion, Epistemic: EpGrounded}
+		return &RType{Kind: TyOpinion, Epistemic: EpGrounded, smtLeaves: 4}
 	case TyEnum:
 		if len(spec.Values) == 0 {
 			*diags = append(*diags, makeDiag("E_TYPE_ENUM", unit, span, "enum 不能是空的", "", "error", nil))
@@ -191,7 +198,7 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 			}
 			seen[v] = true
 		}
-		return &RType{Kind: TyEnum, Values: spec.Values, Name: name, Epistemic: EpGrounded}
+		return &RType{Kind: TyEnum, Values: spec.Values, Name: name, Epistemic: EpGrounded, smtLeaves: 1}
 	case TyRecord:
 		if len(spec.Fields) == 0 {
 			*diags = append(*diags, makeDiag("E_SYNTAX", unit, span, "record 不可沒有欄位", "", "error", nil))
@@ -199,6 +206,7 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 		}
 		seen := map[string]bool{}
 		var resolved []ResolvedField
+		var totalLeaves int64
 		for _, f := range spec.Fields {
 			if !reIdent.MatchString(f.Name) {
 				*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, f.Span, "record 欄位名 "+f.Name+" 不合法（小寫英數底線）", "", "error", nil))
@@ -213,9 +221,18 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 			if ft == nil {
 				return nil
 			}
+			fl := typeLeafCount(*ft)
+			if fl > MaxTypeSmtLeaves || totalLeaves+fl > MaxTypeSmtLeaves {
+				*diags = append(*diags, makeDiag("E_TYPE_EXPANSION_LIMIT", unit, span,
+					fmt.Sprintf("record 型別展平後 SMT 葉節點數超過上限 %d（防止型別 DAG 指數爆炸）", MaxTypeSmtLeaves),
+					"減少深層巢狀 record/vec 重複展開或拆分為較小單元", "error",
+					map[string]any{"max_leaves": MaxTypeSmtLeaves}))
+				return nil
+			}
+			totalLeaves += fl
 			resolved = append(resolved, ResolvedField{Name: f.Name, Ty: *ft})
 		}
-		return &RType{Kind: TyRecord, Name: name, Fields: resolved, Epistemic: EpGrounded}
+		return &RType{Kind: TyRecord, Name: name, Fields: resolved, Epistemic: EpGrounded, smtLeaves: totalLeaves}
 	case TyVec:
 		if spec.Min < 0 || spec.Min > spec.Max || spec.Max > 1024 {
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(vec ...) 長度範圍不合法（需 0 <= 最小 <= 最大 <= 1024），實際 %d..%d", spec.Min, spec.Max), "", "error", nil))
@@ -229,7 +246,26 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 		if elemTy == nil {
 			return nil
 		}
-		return &RType{Kind: TyVec, Min: spec.Min, Max: spec.Max, Elem: elemTy, Epistemic: EpGrounded}
+		elemLeaves := typeLeafCount(*elemTy)
+		if elemLeaves > MaxTypeSmtLeaves {
+			*diags = append(*diags, makeDiag("E_TYPE_EXPANSION_LIMIT", unit, span,
+				fmt.Sprintf("vec 元素型別展平後 SMT 葉節點數超過上限 %d", MaxTypeSmtLeaves),
+				"簡化巢狀元素型別結構", "error",
+				map[string]any{"max_leaves": MaxTypeSmtLeaves}))
+			return nil
+		}
+		vecLeaves := int64(1) // vec.len 本身佔 1 個 SMT 葉節點
+		if spec.Max <= maxVecUnroll {
+			if spec.Max > 0 && (elemLeaves > MaxTypeSmtLeaves || 1+spec.Max*elemLeaves > MaxTypeSmtLeaves) {
+				*diags = append(*diags, makeDiag("E_TYPE_EXPANSION_LIMIT", unit, span,
+					fmt.Sprintf("巢狀 vec 展平後 SMT 葉節點數（1 + %d * %d）超過上限 %d（防止指數展開攻擊）", spec.Max, elemLeaves, MaxTypeSmtLeaves),
+					"降低巢狀 vec 層數或縮小每層最大長度", "error",
+					map[string]any{"max_leaves": MaxTypeSmtLeaves, "vec_max": spec.Max, "elem_leaves": elemLeaves}))
+				return nil
+			}
+			vecLeaves = 1 + spec.Max*elemLeaves
+		}
+		return &RType{Kind: TyVec, Min: spec.Min, Max: spec.Max, Elem: elemTy, Epistemic: EpGrounded, smtLeaves: vecLeaves}
 	}
 	return nil
 }
@@ -262,6 +298,159 @@ func resolveNamed(name string, span Span, unit string, ctx *typeCtx) *RType {
 	return &cp
 }
 
+func typeLeafCount(t RType) int64 {
+	if t.smtLeaves > 0 {
+		return t.smtLeaves
+	}
+	switch t.Kind {
+	case TyOpinion:
+		return 4
+	case TyRecord:
+		var sum int64
+		for _, f := range t.Fields {
+			fl := typeLeafCount(f.Ty)
+			if fl > MaxTypeSmtLeaves || sum+fl > MaxTypeSmtLeaves {
+				return MaxTypeSmtLeaves + 1
+			}
+			sum += fl
+		}
+		if sum == 0 {
+			return 1
+		}
+		return sum
+	case TyVec:
+		if t.Elem == nil {
+			return 1
+		}
+		el := typeLeafCount(*t.Elem)
+		if el > MaxTypeSmtLeaves {
+			return MaxTypeSmtLeaves + 1
+		}
+		if t.Max <= maxVecUnroll {
+			if t.Max > 0 && (el > MaxTypeSmtLeaves || 1+t.Max*el > MaxTypeSmtLeaves) {
+				return MaxTypeSmtLeaves + 1
+			}
+			return 1 + t.Max*el
+		}
+		return 1
+	default:
+		return 1
+	}
+}
+
+// deepEpistemic 遞迴計算複合型別（record / vec）及其所有內部欄位／元素的最高（最不可信）認知污點等級。
+func deepEpistemic(t RType) EpistemicLevel {
+	ep := t.Epistemic
+	switch t.Kind {
+	case TyRecord:
+		for _, f := range t.Fields {
+			ep = EpistemicJoin(ep, deepEpistemic(f.Ty))
+		}
+	case TyVec:
+		if t.Elem != nil {
+			ep = EpistemicJoin(ep, deepEpistemic(*t.Elem))
+		}
+	}
+	return ep
+}
+
+// cloneRTypeDeep 深拷貝 RType（避免改寫快取的 Fields / Elem 指標）。
+func cloneRTypeDeep(t RType) RType {
+	cp := t
+	if len(t.Fields) > 0 {
+		cp.Fields = make([]ResolvedField, len(t.Fields))
+		for i, f := range t.Fields {
+			cp.Fields[i] = ResolvedField{Name: f.Name, Ty: cloneRTypeDeep(f.Ty)}
+		}
+	}
+	if t.Elem != nil {
+		ec := cloneRTypeDeep(*t.Elem)
+		cp.Elem = &ec
+	}
+	return cp
+}
+
+// taintRTypeDownward 將外層較不可信的認知污點向下單調傳播至複合型別內部（不降低既有更不可信之欄位）。
+func taintRTypeDownward(t RType, outer EpistemicLevel) RType {
+	cp := cloneRTypeDeep(t)
+	cp.Epistemic = EpistemicJoin(cp.Epistemic, outer)
+	switch cp.Kind {
+	case TyRecord:
+		for i := range cp.Fields {
+			cp.Fields[i].Ty = taintRTypeDownward(cp.Fields[i].Ty, cp.Epistemic)
+		}
+	case TyVec:
+		if cp.Elem != nil {
+			ec := taintRTypeDownward(*cp.Elem, cp.Epistemic)
+			cp.Elem = &ec
+		}
+	}
+	return cp
+}
+
+// promoteRTypeEpistemic 在通過 promote_quorum / promote_verified 閘門後，將型別（含內部欄位／元素）晉升至不低於 targetLevel。
+func promoteRTypeEpistemic(t RType, targetLevel EpistemicLevel) RType {
+	cp := cloneRTypeDeep(t)
+	if cp.Epistemic > targetLevel {
+		cp.Epistemic = targetLevel
+	}
+	switch cp.Kind {
+	case TyRecord:
+		for i := range cp.Fields {
+			cp.Fields[i].Ty = promoteRTypeEpistemic(cp.Fields[i].Ty, targetLevel)
+		}
+	case TyVec:
+		if cp.Elem != nil {
+			ec := promoteRTypeEpistemic(*cp.Elem, targetLevel)
+			cp.Elem = &ec
+		}
+	}
+	return cp
+}
+
+// joinRTypeEpistemic 遞迴合併 if 兩個分支的型別與所有內部 record 欄位 / vec 元素認知等級（確保兩分支污點皆不遺失）。
+func joinRTypeEpistemic(a, b RType, condEp EpistemicLevel) RType {
+	outEp := EpistemicJoin(condEp, EpistemicJoin(a.Epistemic, b.Epistemic))
+	switch a.Kind {
+	case TyRecord:
+		fields := make([]ResolvedField, len(a.Fields))
+		for i := range a.Fields {
+			fa := taintRTypeDownward(a.Fields[i].Ty, a.Epistemic)
+			fb := taintRTypeDownward(b.Fields[i].Ty, b.Epistemic)
+			fields[i] = ResolvedField{
+				Name: a.Fields[i].Name,
+				Ty:   joinRTypeEpistemic(fa, fb, condEp),
+			}
+		}
+		cp := a
+		cp.Fields = fields
+		cp.Epistemic = outEp
+		return cp
+	case TyVec:
+		cp := a
+		cp.Min = min(a.Min, b.Min)
+		cp.Max = max(a.Max, b.Max)
+		cp.Epistemic = outEp
+		if a.Elem != nil && b.Elem != nil {
+			ea := taintRTypeDownward(*a.Elem, a.Epistemic)
+			eb := taintRTypeDownward(*b.Elem, b.Epistemic)
+			je := joinRTypeEpistemic(ea, eb, condEp)
+			cp.Elem = &je
+		}
+		return cp
+	case TyInt, TyDecimal, TyStr:
+		cp := a
+		cp.Min = min(a.Min, b.Min)
+		cp.Max = max(a.Max, b.Max)
+		cp.Epistemic = outEp
+		return cp
+	default:
+		cp := a
+		cp.Epistemic = outEp
+		return cp
+	}
+}
+
 func resolveRef(ref TypeRef, typeName, unit string, ctx *typeCtx) *RType {
 	var res *RType
 	if ref.IsNamed {
@@ -270,8 +459,10 @@ func resolveRef(ref TypeRef, typeName, unit string, ctx *typeCtx) *RType {
 		res = resolveSpec(ref.Spec, typeName, ref.Span, unit, ctx)
 	}
 	if res != nil && ref.ExplicitEpistemic {
-		res.Epistemic = ref.Epistemic
-		res.ExplicitEpistemic = true
+		cp := cloneRTypeDeep(*res)
+		cp.Epistemic = ref.Epistemic
+		cp.ExplicitEpistemic = true
+		return &cp
 	}
 	return res
 }
@@ -432,6 +623,402 @@ func unifyDecimalPair(e0 *Expr, t0 RType, e1 *Expr, t1 RType, unit string, span 
 	return r0, r1, true
 }
 
+func clampBigInt64(v *big.Int) int64 {
+	if v.IsInt64() {
+		return v.Int64()
+	}
+	if v.Sign() < 0 {
+		return math.MinInt64
+	}
+	return math.MaxInt64
+}
+
+func intAddSubBounds(op string, aMin, aMax, bMin, bMax int64) (int64, int64) {
+	baMin, baMax := big.NewInt(aMin), big.NewInt(aMax)
+	bbMin, bbMax := big.NewInt(bMin), big.NewInt(bMax)
+	var lo, hi *big.Int
+	if op == "+" {
+		lo = new(big.Int).Add(baMin, bbMin)
+		hi = new(big.Int).Add(baMax, bbMax)
+	} else {
+		lo = new(big.Int).Sub(baMin, bbMax)
+		hi = new(big.Int).Sub(baMax, bbMin)
+	}
+	return clampBigInt64(lo), clampBigInt64(hi)
+}
+
+func exprHasVar(e *Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case ExprVar:
+		return true
+	case ExprCall:
+		for _, a := range e.Args {
+			if exprHasVar(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func exprHasNonUntrustedBoolVar(e *Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case ExprVar:
+		if e.Ty == nil {
+			return false
+		}
+		if e.Ty.Kind == TyBool && e.Epistemic > EpGrounded {
+			return false
+		}
+		return true
+	case ExprCall:
+		if e.Op == "get" || e.Op == "at" {
+			if e.Ty != nil && e.Ty.Kind == TyBool && e.Epistemic > EpGrounded {
+				return false
+			}
+			if e.Ty != nil && e.Ty.Kind != TyBool {
+				return true
+			}
+		}
+		for _, a := range e.Args {
+			if exprHasNonUntrustedBoolVar(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsLiteralOpinion(e *Expr) bool {
+	if e == nil {
+		return false
+	}
+	if e.Kind != ExprCall {
+		return false
+	}
+	if e.Op == "opinion" {
+		return true
+	}
+	switch e.Op {
+	case "decay", "consensus", "if", "promote_quorum", "promote_verified":
+		start := 0
+		if e.Op == "if" {
+			start = 1
+		}
+		for i := start; i < len(e.Args); i++ {
+			if containsLiteralOpinion(e.Args[i]) {
+				return true
+			}
+		}
+	case "get":
+		if e.Args[0].Kind == ExprCall && e.Args[0].Op == "record_lit" {
+			for i, fn := range e.Args[0].FieldNames {
+				if fn == e.Name && i < len(e.Args[0].Args) {
+					return containsLiteralOpinion(e.Args[0].Args[i])
+				}
+			}
+		}
+		return containsLiteralOpinion(e.Args[0])
+	case "at":
+		if e.Args[0].Kind == ExprCall && e.Args[0].Op == "vec_lit" {
+			if e.Args[1].Kind == ExprInt && e.Args[1].Int >= 0 && int(e.Args[1].Int) < len(e.Args[0].Args) {
+				return containsLiteralOpinion(e.Args[0].Args[e.Args[1].Int])
+			}
+			for _, a := range e.Args[0].Args {
+				if containsLiteralOpinion(a) {
+					return true
+				}
+			}
+			return false
+		}
+		return containsLiteralOpinion(e.Args[0])
+	}
+	return false
+}
+
+// checkVerifiedGuardReason 檢查 promote_verified 的布林守衛是否為偽造／無效守衛，
+// 回傳空字串代表合法；非空字串為拒絕原因代碼。
+func checkVerifiedGuardReason(g *Expr) string {
+	if g == nil {
+		return "empty_guard"
+	}
+	switch g.Kind {
+	case ExprBool:
+		return "literal_bool_guard"
+	case ExprVar:
+		if g.Epistemic > EpGrounded {
+			return "untrusted_bool_guard"
+		}
+		return ""
+	case ExprCall:
+		if !exprHasVar(g) {
+			return "constant_guard"
+		}
+		switch g.Op {
+		case "get", "at":
+			if g.Epistemic > EpGrounded {
+				return "untrusted_bool_guard"
+			}
+			return ""
+		case "not":
+			return checkVerifiedGuardReason(g.Args[0])
+		case "and", "or":
+			for _, arg := range g.Args {
+				if r := checkVerifiedGuardReason(arg); r != "" {
+					return r
+				}
+			}
+			return ""
+		case "implies":
+			if g.Args[0].Kind == ExprBool && !g.Args[0].Bool {
+				return "literal_bool_guard"
+			}
+			return checkVerifiedGuardReason(g.Args[1])
+		case "if":
+			if g.Args[0].Kind == ExprBool {
+				return "literal_bool_guard"
+			}
+			if r := checkVerifiedGuardReason(g.Args[1]); r != "" {
+				return r
+			}
+			return checkVerifiedGuardReason(g.Args[2])
+		case "promote_verified", "promote_quorum":
+			return checkVerifiedGuardReason(g.Args[0])
+		case "forall_vec", "exists_vec":
+			return checkVerifiedGuardReason(g.Args[1])
+		case "=", "!=", "in":
+			// 禁止對 untrusted/claim 布林值做 (= u_bool true) / (!= u_bool false) 變形偽造守衛
+			if g.Args[0].Ty != nil && g.Args[0].Ty.Kind == TyBool {
+				for _, arg := range g.Args {
+					if arg.Epistemic > EpGrounded {
+						return "untrusted_bool_guard"
+					}
+				}
+			}
+			if !exprHasNonUntrustedBoolVar(g) {
+				return "untrusted_bool_guard"
+			}
+			if g.Op == "=" && len(g.Args) == 2 && FormatExprSExpr(g.Args[0]) == FormatExprSExpr(g.Args[1]) {
+				return "tautological_guard"
+			}
+			return ""
+		case "<", "<=", ">", ">=":
+			if !exprHasNonUntrustedBoolVar(g) {
+				return "untrusted_bool_guard"
+			}
+			if (g.Op == "<=" || g.Op == ">=") && len(g.Args) == 2 && FormatExprSExpr(g.Args[0]) == FormatExprSExpr(g.Args[1]) {
+				return "tautological_guard"
+			}
+			return ""
+		default:
+			if !exprHasNonUntrustedBoolVar(g) {
+				return "untrusted_bool_guard"
+			}
+			return ""
+		}
+	}
+	return "constant_guard"
+}
+
+// canonicalSourcePaths 追蹤任意巢狀 var / get / at / record_lit / vec_lit / if / decay / consensus / forall_vec 之主觀邏輯證據來源路徑。
+func canonicalSourcePaths(e *Expr, env *checkEnv) []string {
+	if e == nil {
+		return nil
+	}
+	switch e.Kind {
+	case ExprVar:
+		if env != nil && env.varSources != nil {
+			if src, ok := env.varSources[e.Name]; ok && len(src) > 0 {
+				return slices.Clone(src)
+			}
+		}
+		return []string{"var:" + e.Name}
+	case ExprCall:
+		switch e.Op {
+		case "opinion":
+			return nil
+		case "decay", "promote_quorum", "promote_verified":
+			if len(e.Args[0].OpinionSources) > 0 {
+				return slices.Clone(e.Args[0].OpinionSources)
+			}
+			return canonicalSourcePaths(e.Args[0], env)
+		case "consensus":
+			return unionSources(e.Args[0].OpinionSources, e.Args[1].OpinionSources)
+		case "if":
+			s1 := e.Args[1].OpinionSources
+			if len(s1) == 0 {
+				s1 = canonicalSourcePaths(e.Args[1], env)
+			}
+			s2 := e.Args[2].OpinionSources
+			if len(s2) == 0 {
+				s2 = canonicalSourcePaths(e.Args[2], env)
+			}
+			return unionSources(s1, s2)
+		case "get":
+			rec := e.Args[0]
+			if rec.Kind == ExprCall && rec.Op == "record_lit" {
+				for i, fn := range rec.FieldNames {
+					if fn == e.Name && i < len(rec.Args) {
+						if len(rec.Args[i].OpinionSources) > 0 {
+							return slices.Clone(rec.Args[i].OpinionSources)
+						}
+						return canonicalSourcePaths(rec.Args[i], env)
+					}
+				}
+				return nil
+			}
+			if rec.Kind == ExprCall && rec.Op == "if" {
+				f1 := &Expr{Kind: ExprCall, Op: "get", Name: e.Name, Args: []*Expr{rec.Args[1]}}
+				f2 := &Expr{Kind: ExprCall, Op: "get", Name: e.Name, Args: []*Expr{rec.Args[2]}}
+				return unionSources(canonicalSourcePaths(f1, env), canonicalSourcePaths(f2, env))
+			}
+			if rec.Kind == ExprCall && (rec.Op == "promote_quorum" || rec.Op == "promote_verified") {
+				fInner := &Expr{Kind: ExprCall, Op: "get", Name: e.Name, Args: []*Expr{rec.Args[0]}}
+				return canonicalSourcePaths(fInner, env)
+			}
+			base := canonicalSourcePaths(rec, env)
+			if len(base) == 0 {
+				return nil
+			}
+			out := make([]string, len(base))
+			for i, b := range base {
+				out[i] = b + "." + e.Name
+			}
+			return out
+		case "at":
+			vec := e.Args[0]
+			idx := e.Args[1]
+			if vec.Kind == ExprCall && vec.Op == "vec_lit" {
+				if idx.Kind == ExprInt && idx.Int >= 0 && int(idx.Int) < len(vec.Args) {
+					arg := vec.Args[idx.Int]
+					if len(arg.OpinionSources) > 0 {
+						return slices.Clone(arg.OpinionSources)
+					}
+					return canonicalSourcePaths(arg, env)
+				}
+				var all []string
+				for _, arg := range vec.Args {
+					s := arg.OpinionSources
+					if len(s) == 0 {
+						s = canonicalSourcePaths(arg, env)
+					}
+					all = unionSources(all, s)
+				}
+				return all
+			}
+			if vec.Kind == ExprCall && vec.Op == "if" {
+				a1 := &Expr{Kind: ExprCall, Op: "at", Args: []*Expr{vec.Args[1], idx}}
+				a2 := &Expr{Kind: ExprCall, Op: "at", Args: []*Expr{vec.Args[2], idx}}
+				return unionSources(canonicalSourcePaths(a1, env), canonicalSourcePaths(a2, env))
+			}
+			if vec.Kind == ExprCall && (vec.Op == "promote_quorum" || vec.Op == "promote_verified") {
+				aInner := &Expr{Kind: ExprCall, Op: "at", Args: []*Expr{vec.Args[0], idx}}
+				return canonicalSourcePaths(aInner, env)
+			}
+			base := canonicalSourcePaths(vec, env)
+			if len(base) == 0 {
+				return nil
+			}
+			suffix := "[*]"
+			if idx.Kind == ExprInt {
+				suffix = fmt.Sprintf("[%d]", idx.Int)
+			}
+			out := make([]string, len(base))
+			for i, b := range base {
+				out[i] = b + suffix
+			}
+			return out
+		}
+	}
+	return slices.Clone(e.OpinionSources)
+}
+
+func emitTaintDiag(field string, actualEp, targetEp EpistemicLevel, span Span, unit string, diags *[]Diagnostic) {
+	taintHint := "先使用 (promote_quorum 值 意見 最小信任 最大無知) 或 (promote_verified 值 條件) 晉升，或將輸出標記為 (epistemic claim)"
+	if actualEp == EpGrounded {
+		taintHint = fmt.Sprintf("promote_quorum 僅能將資料晉升至 grounded（低於輸出欄位要求的 %s）；請將輸出欄位標記改為 (epistemic grounded)，或改用 (promote_verified 值 條件) 晉升至 verified", targetEp.String())
+	}
+	*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, span,
+		fmt.Sprintf("emit %s 的認知等級為 %s，違反目標輸出欄位要求（上限 %s）", field, actualEp.String(), targetEp.String()),
+		taintHint, "error",
+		map[string]any{"field": field, "actual_epistemic": actualEp.String(), "allowed_max": targetEp.String()}))
+}
+
+func effectiveTargetFieldEpistemic(parentTarget, childTarget RType) EpistemicLevel {
+	if childTarget.ExplicitEpistemic {
+		if parentTarget.ExplicitEpistemic && parentTarget.Epistemic < childTarget.Epistemic {
+			return parentTarget.Epistemic
+		}
+		return childTarget.Epistemic
+	}
+	return parentTarget.Epistemic
+}
+
+// checkStructuralEpistemic 遞迴檢核實際運算式／複合型別（record / vec）之所有層級認知等級不得超過目標欄位宣告上限，
+// 徹底封堵透過 record / vec 包裝夾帶未晉升 untrusted / claim 欄位之洗白路徑（CORE-4）。
+func checkStructuralEpistemic(actualEp EpistemicLevel, actual, target RType, span Span, field, unit string, diags *[]Diagnostic) {
+	effActual := EpistemicJoin(actualEp, actual.Epistemic)
+	switch target.Kind {
+	case TyRecord:
+		if actual.Kind == TyRecord && len(actual.Fields) == len(target.Fields) {
+			if effActual > target.Epistemic && !recordHasLooserExplicitField(target) {
+				emitTaintDiag(field, effActual, target.Epistemic, span, unit, diags)
+				return
+			}
+			for i := range target.Fields {
+				wantEp := effectiveTargetFieldEpistemic(target, target.Fields[i].Ty)
+				tf := target.Fields[i].Ty
+				tf.Epistemic = wantEp
+				tf.ExplicitEpistemic = true
+				af := actual.Fields[i].Ty
+				checkStructuralEpistemic(EpistemicJoin(effActual, af.Epistemic), af, tf, span, field+"."+target.Fields[i].Name, unit, diags)
+			}
+			return
+		}
+	case TyVec:
+		if actual.Kind == TyVec && actual.Elem != nil && target.Elem != nil {
+			if effActual > target.Epistemic && !target.Elem.ExplicitEpistemic {
+				emitTaintDiag(field, effActual, target.Epistemic, span, unit, diags)
+				return
+			}
+			wantEp := effectiveTargetFieldEpistemic(target, *target.Elem)
+			te := *target.Elem
+			te.Epistemic = wantEp
+			te.ExplicitEpistemic = true
+			ae := *actual.Elem
+			checkStructuralEpistemic(EpistemicJoin(effActual, ae.Epistemic), ae, te, span, field+"[*]", unit, diags)
+			return
+		}
+	}
+	if effActual > target.Epistemic {
+		emitTaintDiag(field, effActual, target.Epistemic, span, unit, diags)
+	}
+}
+
+func recordHasLooserExplicitField(rec RType) bool {
+	if rec.Kind != TyRecord {
+		return false
+	}
+	for _, f := range rec.Fields {
+		if f.Ty.ExplicitEpistemic && f.Ty.Epistemic > rec.Epistemic {
+			return true
+		}
+		if f.Ty.Kind == TyRecord && recordHasLooserExplicitField(f.Ty) {
+			return true
+		}
+		if f.Ty.Kind == TyVec && f.Ty.Elem != nil && f.Ty.Elem.ExplicitEpistemic && f.Ty.Elem.Epistemic > rec.Epistemic {
+			return true
+		}
+	}
+	return false
+}
+
 func infer(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType {
 	set := func(t *RType) *RType {
 		if t != nil {
@@ -454,10 +1041,10 @@ func infer(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType {
 		return set(&RType{Kind: TyBool, Epistemic: EpAxiom})
 	case ExprVar:
 		if t, ok := env.types[e.Name]; ok {
-			cp := t
+			cp := cloneRTypeDeep(t)
 			e.Epistemic = cp.Epistemic
 			if cp.Kind == TyOpinion {
-				e.OpinionSources = []string{"var:" + e.Name}
+				e.OpinionSources = canonicalSourcePaths(e, env)
 			}
 			return set(&cp)
 		}
@@ -503,23 +1090,43 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		for k, v := range env.types {
 			innerTypes[k] = v
 		}
-		elemTy := *vecTy.Elem
-		elemTy.Epistemic = EpistemicJoin(vecExpr.Epistemic, elemTy.Epistemic)
+		elemTy := taintRTypeDownward(*vecTy.Elem, EpistemicJoin(vecExpr.Epistemic, vecTy.Epistemic))
 		innerTypes[e.Name] = elemTy
 		innerBad := make(map[string]bool, len(env.bad))
 		for k, v := range env.bad {
 			innerBad[k] = v
 		}
 		delete(innerBad, e.Name)
+		innerSources := make(map[string][]string, len(env.varSources)+1)
+		for k, v := range env.varSources {
+			innerSources[k] = v
+		}
+		var elemSources []string
+		if vecExpr.Kind == ExprCall && vecExpr.Op == "vec_lit" {
+			for _, arg := range vecExpr.Args {
+				s := arg.OpinionSources
+				if len(s) == 0 {
+					s = canonicalSourcePaths(arg, env)
+				}
+				elemSources = unionSources(elemSources, s)
+			}
+		} else {
+			for _, bp := range canonicalSourcePaths(vecExpr, env) {
+				elemSources = append(elemSources, bp+"[*]")
+			}
+		}
+		innerSources[e.Name] = elemSources
 		innerEnv := &checkEnv{
-			types:       innerTypes,
-			bad:         innerBad,
-			ctx:         env.ctx,
-			promotions:  env.promotions,
-			indexBounds: env.indexBounds,
-			scope:       env.scope,
-			requireIdx:  env.requireIdx,
-			pathGuards:  env.pathGuards,
+			types:             innerTypes,
+			bad:               innerBad,
+			varSources:        innerSources,
+			ctx:               env.ctx,
+			promotions:        env.promotions,
+			indexBounds:       env.indexBounds,
+			scaleMulOverflows: env.scaleMulOverflows,
+			scope:             env.scope,
+			requireIdx:        env.requireIdx,
+			pathGuards:        env.pathGuards,
 		}
 		bodyExpr := e.Args[1]
 		bodyTy := infer(bodyExpr, innerEnv, unit, diags)
@@ -593,11 +1200,36 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, e.Span, fmt.Sprintf("vec_lit 元素個數 %d 超出上限 1024", len(e.Args)), "", "error", nil))
 			return nil
 		}
+		actualElemTy := cloneRTypeDeep(*elemTy)
+		actualElemEp := EpAxiom
 		for i, arg := range e.Args {
 			checkEmitExpr(arg, *tys[i], *elemTy, arg.Span, fmt.Sprintf("vec_lit[%d]", i), unit, diags)
+			if elemTy.ExplicitEpistemic {
+				checkStructuralEpistemic(arg.Epistemic, *tys[i], *elemTy, arg.Span, fmt.Sprintf("vec_lit[%d]", i), unit, diags)
+			}
+			actualElemEp = EpistemicJoin(actualElemEp, EpistemicJoin(arg.Epistemic, deepEpistemic(*tys[i])))
+			if i == 0 {
+				actualElemTy = taintRTypeDownward(*tys[i], arg.Epistemic)
+			} else if actualElemTy.Kind == tys[i].Kind {
+				actualElemTy = joinRTypeEpistemic(actualElemTy, taintRTypeDownward(*tys[i], arg.Epistemic), EpAxiom)
+			}
+		}
+		// 保留元素宣告型別（供 strlit/declit 正規化後保持一致），但將實際最高元素污點回寫至 Elem
+		outElem := cloneRTypeDeep(*elemTy)
+		if len(e.Args) > 0 {
+			if actualElemTy.Kind == outElem.Kind {
+				outElem = joinRTypeEpistemic(outElem, actualElemTy, EpAxiom)
+				outElem.Epistemic = EpistemicJoin(outElem.Epistemic, actualElemEp)
+			} else {
+				outElem = taintRTypeDownward(outElem, actualElemEp)
+			}
 		}
 		n := int64(len(e.Args))
-		return &RType{Kind: TyVec, Min: n, Max: n, Elem: elemTy, Epistemic: joinedEp}
+		e.Epistemic = EpAxiom
+		if len(e.Args) > 0 && !elemTy.ExplicitEpistemic {
+			e.Epistemic = EpistemicJoin(joinedEp, actualElemEp)
+		}
+		return &RType{Kind: TyVec, Min: n, Max: n, Elem: &outElem, Epistemic: e.Epistemic}
 	}
 
 	if e.Op == "record_lit" {
@@ -613,6 +1245,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		for _, rf := range recTy.Fields {
 			fieldMap[rf.Name] = rf.Ty
 		}
+		actualFields := map[string]RType{}
 		seen := map[string]bool{}
 		for i, fn := range e.FieldNames {
 			target, ok := fieldMap[fn]
@@ -626,6 +1259,17 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			}
 			seen[fn] = true
 			checkEmitExpr(e.Args[i], *tys[i], target, e.Args[i].Span, fn, unit, diags)
+			if target.ExplicitEpistemic {
+				checkStructuralEpistemic(e.Args[i].Epistemic, *tys[i], target, e.Args[i].Span, e.Name+"."+fn, unit, diags)
+			}
+			ft := cloneRTypeDeep(target)
+			if tys[i].Kind == target.Kind {
+				ft = taintRTypeDownward(*tys[i], e.Args[i].Epistemic)
+				ft.ExplicitEpistemic = target.ExplicitEpistemic
+			} else {
+				ft = taintRTypeDownward(ft, e.Args[i].Epistemic)
+			}
+			actualFields[fn] = ft
 		}
 		for _, rf := range recTy.Fields {
 			if !seen[rf.Name] {
@@ -633,8 +1277,20 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				return nil
 			}
 		}
-		cp := *recTy
-		cp.Epistemic = joinedEp
+		cp := cloneRTypeDeep(*recTy)
+		for i := range cp.Fields {
+			if af, ok := actualFields[cp.Fields[i].Name]; ok {
+				cp.Fields[i].Ty = af
+			}
+		}
+		// 若 record 型別本身允許較寬鬆欄位（Mixed），外層維持 Grounded 並由各欄位精確攜帶各自污點；否則整體繼承 joinedEp
+		if recordHasLooserExplicitField(*recTy) {
+			cp.Epistemic = EpGrounded
+			e.Epistemic = EpGrounded
+		} else {
+			cp.Epistemic = EpistemicJoin(joinedEp, deepEpistemic(cp))
+			e.Epistemic = cp.Epistemic
+		}
 		return &cp
 	}
 
@@ -662,16 +1318,18 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				PathGuards: slices.Clone(env.pathGuards),
 			})
 		}
-		cp := *a.Elem
-		cp.Epistemic = EpistemicJoin(joinedEp, cp.Epistemic)
+		cp := taintRTypeDownward(*a.Elem, EpistemicJoin(joinedEp, a.Epistemic))
 		e.Epistemic = cp.Epistemic
+		if cp.Kind == TyOpinion {
+			e.OpinionSources = canonicalSourcePaths(e, env)
+		}
 		return &cp
 
 	case "vec_sum":
 		if a.Kind != TyVec || a.Elem == nil {
 			return castErr("vec_sum 只能用在 vec，但這是 "+typeLabel(a), "")
 		}
-		ep := EpistemicJoin(joinedEp, a.Elem.Epistemic)
+		ep := EpistemicJoin(joinedEp, deepEpistemic(a))
 		e.Epistemic = ep
 		if a.Elem.Kind == TyInt {
 			cp := wideInt
@@ -689,7 +1347,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		}
 		for _, f := range a.Elem.Fields {
 			if f.Name == e.Name {
-				ep := EpistemicJoin(joinedEp, EpistemicJoin(a.Elem.Epistemic, f.Ty.Epistemic))
+				ep := EpistemicJoin(joinedEp, EpistemicJoin(a.Epistemic, EpistemicJoin(a.Elem.Epistemic, deepEpistemic(f.Ty))))
 				e.Epistemic = ep
 				if f.Ty.Kind == TyInt {
 					cp := wideInt
@@ -711,11 +1369,10 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		}
 		for _, f := range a.Fields {
 			if f.Name == e.Name {
-				cp := f.Ty
-				cp.Epistemic = EpistemicJoin(e.Args[0].Epistemic, f.Ty.Epistemic)
+				cp := taintRTypeDownward(f.Ty, EpistemicJoin(e.Args[0].Epistemic, a.Epistemic))
 				e.Epistemic = cp.Epistemic
-				if cp.Kind == TyOpinion && e.Args[0].Kind == ExprVar {
-					e.OpinionSources = []string{"var:" + e.Args[0].Name + "." + e.Name}
+				if cp.Kind == TyOpinion {
+					e.OpinionSources = canonicalSourcePaths(e, env)
 				}
 				return &cp
 			}
@@ -737,13 +1394,31 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, e.Args[2].Span, "scale_mul 分母必須是正整數 (> 0)", "", "error", nil))
 			return nil
 		}
+		lo, errLo := ScaleMulExactChecked(a.Min, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
+		hi, errHi := ScaleMulExactChecked(a.Max, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
+		if errLo != nil || errHi != nil {
+			if a.Min == a.Max {
+				*diags = append(*diags, makeDiag("E_INT64_OVERFLOW", unit, e.Span,
+					fmt.Sprintf("scale_mul 常數計算結果超出 64 位元整數範圍（%d * %d / %d）", a.Min, e.Args[1].Int, e.Args[2].Int),
+					"縮小乘數或調整輸入範圍避免 64 位元溢位", "error", nil))
+				return nil
+			}
+			// 符號運算式若端點可能溢位 int64，先以飽和界限繼續推導並登記 Z3 溢位證明義務（於前置條件下精確驗證）
+			lo = ScaleMulExact(a.Min, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
+			hi = ScaleMulExact(a.Max, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
+			if env.scaleMulOverflows != nil {
+				*env.scaleMulOverflows = append(*env.scaleMulOverflows, ScaleMulOverflowObligation{
+					Expr:       e,
+					Span:       e.Span,
+					Scope:      env.scope,
+					RequireIdx: env.requireIdx,
+					PathGuards: slices.Clone(env.pathGuards),
+				})
+			}
+		}
 		if a.Kind == TyInt {
-			lo := ScaleMulExact(a.Min, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
-			hi := ScaleMulExact(a.Max, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
 			return &RType{Kind: TyInt, Min: min(lo, hi), Max: max(lo, hi), Epistemic: joinedEp}
 		}
-		lo := ScaleMulExact(a.Min, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
-		hi := ScaleMulExact(a.Max, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
 		return &RType{Kind: TyDecimal, Min: min(lo, hi), Max: max(lo, hi), Scale: a.Scale, Epistemic: joinedEp}
 
 	case "opinion":
@@ -762,6 +1437,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				return nil
 			}
 		}
+		e.OpinionSources = nil
 		return &RType{Kind: TyOpinion, Epistemic: joinedEp}
 
 	case "belief", "disbelief", "uncertainty", "expected_prob":
@@ -774,7 +1450,15 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if a.Kind != TyOpinion || b.Kind != TyOpinion {
 			return castErr("consensus 只能融合兩個 opinion，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "")
 		}
-		overlap := intersectSources(e.Args[0].OpinionSources, e.Args[1].OpinionSources)
+		src0 := e.Args[0].OpinionSources
+		if len(src0) == 0 {
+			src0 = canonicalSourcePaths(e.Args[0], env)
+		}
+		src1 := e.Args[1].OpinionSources
+		if len(src1) == 0 {
+			src1 = canonicalSourcePaths(e.Args[1], env)
+		}
+		overlap := sourcesOverlap(src0, src1)
 		if len(overlap) > 0 {
 			*diags = append(*diags, makeDiag("E_EPISTEMIC_ECHO_CHAMBER", unit, e.Span,
 				"禁止對具備共同證據祖先的主觀意見做累積共識融合（防女巫回音室效應）：重疊來源 "+strings.Join(overlap, ", "),
@@ -782,6 +1466,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				map[string]any{"overlapping_sources": overlap}))
 			return nil
 		}
+		e.OpinionSources = unionSources(src0, src1)
 		return &RType{Kind: TyOpinion, Epistemic: joinedEp}
 
 	case "decay":
@@ -794,6 +1479,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				"例如 (decay op 800000) 代表保留 80% 證據質量並將 20% 轉回無知度 u", "error", nil))
 			return nil
 		}
+		e.OpinionSources = canonicalSourcePaths(e.Args[0], env)
 		return &RType{Kind: TyOpinion, Epistemic: joinedEp}
 
 	case "promote_quorum":
@@ -807,6 +1493,20 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				"promote_quorum 第 3、4 參數（min_belief, max_uncertainty）必須是 0..1000000 的整數字面量", "", "error", nil))
 			return nil
 		}
+		if containsLiteralOpinion(e.Args[1]) {
+			*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, e.Args[1].Span,
+				"promote_quorum 禁止使用自造常數 (opinion ...) 作為共識證據（防止以硬編碼高信任度洗白未驗證資料）",
+				"請改用由外部輸入或獨立多方 consensus 傳入的 opinion 證據", "error",
+				map[string]any{"reason": "literal_opinion"}))
+			return nil
+		}
+		if e.Args[1].Epistemic > EpGrounded {
+			*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, e.Args[1].Span,
+				fmt.Sprintf("promote_quorum 的 opinion 證據本身認知等級為 %s，不可作為共識晉升依據", e.Args[1].Epistemic.String()),
+				"opinion 證據必須至少為 grounded 等級", "error",
+				map[string]any{"reason": "untrusted_opinion", "actual_epistemic": e.Args[1].Epistemic.String()}))
+			return nil
+		}
 		if env.promotions != nil {
 			*env.promotions = append(*env.promotions, PromotionObligation{
 				Kind:           "quorum",
@@ -816,14 +1516,23 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				Span:           e.Span,
 			})
 		}
-		cp := a
-		cp.Epistemic = EpGrounded
-		e.Epistemic = EpGrounded
+		cp := promoteRTypeEpistemic(a, EpGrounded)
+		e.Epistemic = cp.Epistemic
+		if cp.Kind == TyOpinion {
+			e.OpinionSources = canonicalSourcePaths(e.Args[0], env)
+		}
 		return &cp
 
 	case "promote_verified":
 		if b.Kind != TyBool {
 			return castErr("promote_verified 第 2 參數必須是 bool 驗證條件，但這是 "+typeLabel(b), "")
+		}
+		if reason := checkVerifiedGuardReason(e.Args[1]); reason != "" {
+			*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, e.Args[1].Span,
+				fmt.Sprintf("promote_verified 拒絕無效或偽造守衛條件（%s）：禁止使用常數 true、恆真式或裸 untrusted/claim 布林作為驗證守衛", reason),
+				"改用具體數值／範圍／邊界比較條件（例如 (and (>= x 1) (<= x 1000))）或 grounded/verified 驗證旗標", "error",
+				map[string]any{"reason": reason}))
+			return nil
 		}
 		if env.promotions != nil {
 			*env.promotions = append(*env.promotions, PromotionObligation{
@@ -832,21 +1541,25 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				Span:      e.Span,
 			})
 		}
-		cp := a
-		cp.Epistemic = EpVerified
-		e.Epistemic = EpVerified
+		cp := promoteRTypeEpistemic(a, EpVerified)
+		e.Epistemic = cp.Epistemic
+		if cp.Kind == TyOpinion {
+			e.OpinionSources = canonicalSourcePaths(e.Args[0], env)
+		}
 		return &cp
 
 	case "=", "!=":
+		cmpEp := EpistemicJoin(joinedEp, EpistemicJoin(deepEpistemic(a), deepEpistemic(b)))
+		e.Epistemic = cmpEp
 		if isDecKind(a) || isDecKind(b) {
 			if _, _, ok := unifyDecimalPair(e.Args[0], a, e.Args[1], b, unit, e.Span, diags); ok {
-				return &RType{Kind: TyBool, Epistemic: joinedEp}
+				return &RType{Kind: TyBool, Epistemic: cmpEp}
 			}
 			return nil
 		}
 		r := comparable(a, b)
 		if r == "ok" {
-			return &RType{Kind: TyBool, Epistemic: joinedEp}
+			return &RType{Kind: TyBool, Epistemic: cmpEp}
 		}
 		if r == "not_member" {
 			*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, e.Span, "字串字面量不是該 enum 的成員", "只能和 enum 宣告過的成員比較", "error", nil))
@@ -866,9 +1579,8 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		return castErr(e.Op+" 只能比較 (int, int)、(decimal, decimal) 或 (date, date)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩邊改成同為 int、同 scale 的 decimal 或同為 date")
 	case "+", "-":
 		if a.Kind == TyInt && b.Kind == TyInt {
-			cp := wideInt
-			cp.Epistemic = joinedEp
-			return &cp
+			lo, hi := intAddSubBounds(e.Op, a.Min, a.Max, b.Min, b.Max)
+			return &RType{Kind: TyInt, Min: lo, Max: hi, Epistemic: joinedEp}
 		}
 		if isDecKind(a) || isDecKind(b) {
 			r0, _, ok := unifyDecimalPair(e.Args[0], a, e.Args[1], b, unit, e.Span, diags)
@@ -901,6 +1613,11 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		}
 		return castErr("date_diff 只能用在 (date, date)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩個參數都必須是 date 型別或 (date \"YYYY-MM-DD\")")
 	case "in":
+		inEp := joinedEp
+		for _, t := range tys {
+			inEp = EpistemicJoin(inEp, deepEpistemic(*t))
+		}
+		e.Epistemic = inEp
 		if isDecKind(a) {
 			scale := 0
 			if a.Kind == TyDecimal {
@@ -934,7 +1651,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 					return nil
 				}
 			}
-			return &RType{Kind: TyBool, Epistemic: joinedEp}
+			return &RType{Kind: TyBool, Epistemic: inEp}
 		}
 		for i := 1; i < len(tys); i++ {
 			item := *tys[i]
@@ -951,7 +1668,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				return castErr("in 無法比較 "+typeLabel(a)+" 與 "+typeLabel(item)+"：本語言禁止隱式轉換", "in 的所有候選值都必須與第一個參數同型別")
 			}
 		}
-		return &RType{Kind: TyBool, Epistemic: joinedEp}
+		return &RType{Kind: TyBool, Epistemic: inEp}
 	case "min", "max":
 		if a.Kind == TyInt && b.Kind == TyInt {
 			return &RType{Kind: TyInt, Min: min(a.Min, b.Min), Max: max(a.Max, b.Max), Epistemic: joinedEp}
@@ -1068,17 +1785,27 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if th.Kind == TyEnum && !sameEnum(th, el) {
 			return castErr("if 兩個分支的 enum 型別不同", "改用同一個 enum 型別")
 		}
-		if th.Kind == TyRecord && !sameRecord(th, el) {
-			return castErr("if 兩個分支的 record 型別不同", "改用同一個 record 型別")
+		if th.Kind == TyRecord {
+			if !sameRecord(th, el) {
+				return castErr("if 兩個分支的 record 型別不同", "改用同一個 record 型別")
+			}
+			joinedRec := joinRTypeEpistemic(th, el, e.Args[0].Epistemic)
+			e.Epistemic = joinedRec.Epistemic
+			return &joinedRec
 		}
 		if th.Kind == TyVec {
 			if th.Elem == nil || el.Elem == nil || !sameStrictType(*th.Elem, *el.Elem) {
 				return castErr("if 兩個分支的 vec 元素型別不同", "改用相同元素型別的 vec")
 			}
-			return &RType{Kind: TyVec, Min: min(th.Min, el.Min), Max: max(th.Max, el.Max), Elem: th.Elem, Epistemic: joinedEp}
+			joinedVec := joinRTypeEpistemic(th, el, e.Args[0].Epistemic)
+			e.Epistemic = joinedVec.Epistemic
+			return &joinedVec
 		}
 		cp := th
 		cp.Epistemic = joinedEp
+		if cp.Kind == TyOpinion {
+			e.OpinionSources = unionSources(canonicalSourcePaths(e.Args[1], env), canonicalSourcePaths(e.Args[2], env))
+		}
 		return &cp
 	}
 	return nil
@@ -1087,6 +1814,8 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 func checkFieldList(fields []InputDecl, what, unit string, ctx *typeCtx, env *checkEnv) []ResolvedField {
 	seen := map[string]bool{}
 	var resolved []ResolvedField
+	var totalLeaves int64
+	leafLimitReported := false
 	for _, f := range fields {
 		if !reIdent.MatchString(f.Name) || reservedWords[f.Name] {
 			*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, f.Span, what+"名稱 "+f.Name+" 不合法（小寫英數底線、不可是保留字）", "", "error", nil))
@@ -1099,10 +1828,26 @@ func checkFieldList(fields []InputDecl, what, unit string, ctx *typeCtx, env *ch
 		ty := resolveRef(f.Type, "", unit, ctx)
 		if ty != nil {
 			if f.ExplicitEpistemic {
-				ty.Epistemic = f.Epistemic
-				ty.ExplicitEpistemic = true
+				cp := cloneRTypeDeep(*ty)
+				cp.Epistemic = f.Epistemic
+				cp.ExplicitEpistemic = true
+				ty = &cp
+			}
+			// 若是輸入參數，將外層較不可信的認知污點向下單調傳播至複合欄位（record / vec），避免內部欄位讀出時遺失外層污點
+			if env != nil && ty.Epistemic > EpGrounded {
+				tainted := taintRTypeDownward(*ty, ty.Epistemic)
+				ty = &tainted
 			}
 			if env != nil {
+				fl := typeLeafCount(*ty)
+				if !leafLimitReported && (fl > MaxTypeSmtLeaves || totalLeaves+fl > MaxTypeSmtLeaves) {
+					leafLimitReported = true
+					*ctx.diags = append(*ctx.diags, makeDiag("E_TYPE_EXPANSION_LIMIT", unit, f.Span,
+						fmt.Sprintf("單元 %s 的輸入展平後總 SMT 葉節點數超過上限 %d", unit, MaxTypeSmtLeaves),
+						"減少單一單元的複合輸入展開規模或拆分為多個單元", "error",
+						map[string]any{"max_leaves": MaxTypeSmtLeaves}))
+				}
+				totalLeaves += fl
 				env.types[f.Name] = *ty
 			}
 			resolved = append(resolved, ResolvedField{Name: f.Name, Ty: *ty})
@@ -1239,11 +1984,13 @@ func checkRule(rule *RuleDecl, ctx *typeCtx, seen map[string]bool) {
 	seen[rule.Name] = true
 	var proms []PromotionObligation
 	var idxBounds []IndexBoundObligation
-	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scope: "require", requireIdx: -1}
+	var scaleOvfs []ScaleMulOverflowObligation
+	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scaleMulOverflows: &scaleOvfs, scope: "require", requireIdx: -1}
 	rule.Resolved = checkFieldList(rule.Inputs, "輸入", unit, ctx, env)
 	checkRequiresList(rule.Requires, unit, env, ctx.diags, false)
 	rule.Promotions = proms
 	rule.IndexBounds = idxBounds
+	rule.ScaleMulOverflows = scaleOvfs
 }
 
 func checkMemory(mem *MemoryDecl, ctx *typeCtx, seen map[string]bool) {
@@ -1263,11 +2010,13 @@ func checkMemory(mem *MemoryDecl, ctx *typeCtx, seen map[string]bool) {
 	}
 	var proms []PromotionObligation
 	var idxBounds []IndexBoundObligation
-	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scope: "require", requireIdx: -1}
+	var scaleOvfs []ScaleMulOverflowObligation
+	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scaleMulOverflows: &scaleOvfs, scope: "require", requireIdx: -1}
 	mem.Resolved = checkFieldList(mem.Inputs, "輸入", unit, ctx, env)
 	checkRequiresList(mem.Invariants, unit, env, ctx.diags, true)
 	mem.Promotions = proms
 	mem.IndexBounds = idxBounds
+	mem.ScaleMulOverflows = scaleOvfs
 }
 
 func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
@@ -1281,7 +2030,8 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 	seen[tr.Name] = true
 	var proms []PromotionObligation
 	var idxBounds []IndexBoundObligation
-	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scope: "require", requireIdx: -1}
+	var scaleOvfs []ScaleMulOverflowObligation
+	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scaleMulOverflows: &scaleOvfs, scope: "require", requireIdx: -1}
 	tr.ResolvedInputs = checkFieldList(tr.Inputs, "輸入", unit, ctx, env)
 	tr.ResolvedOutputs = checkFieldList(tr.Outputs, "輸出", unit, ctx, nil)
 	checkRequiresList(tr.Requires, unit, env, ctx.diags, false)
@@ -1309,21 +2059,30 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 			continue
 		}
 		emitted[em.Field] = true
+		diagBefore := len(*ctx.diags)
+		var actualTy *RType
 		if target.Kind == TyEnum {
-			checkEnumEmitExpr(em.Expr, target, emitEnv, em.Field, unit, ctx.diags)
+			if checkEnumEmitExpr(em.Expr, target, emitEnv, em.Field, unit, ctx.diags) && em.Expr != nil {
+				actualTy = em.Expr.Ty
+			}
 		} else if actual := infer(em.Expr, emitEnv, unit, ctx.diags); actual != nil {
+			actualTy = actual
 			checkEmitExpr(em.Expr, *actual, target, em.Span, em.Field, unit, ctx.diags)
 		}
-		// 認知污點借用檢查：未晉升的 claim / untrusted 不可直接流入高可信輸出欄位
-		if em.Expr != nil && em.Expr.Epistemic > target.Epistemic {
-			taintHint := "先使用 (promote_quorum 值 意見 最小信任 最大無知) 或 (promote_verified 值 條件) 晉升，或將輸出標記為 (epistemic claim)"
-			if em.Expr.Epistemic == EpGrounded {
-				taintHint = fmt.Sprintf("promote_quorum 僅能將資料晉升至 grounded（低於輸出欄位要求的 %s）；請將輸出欄位標記改為 (epistemic grounded)，或改用 (promote_verified 值 條件) 晉升至 verified", target.Epistemic.String())
+		// 認知污點借用檢查（含遞迴 record / vec 結構污點檢核）：未晉升的 claim / untrusted 不可直接或透過複合結構流入高可信輸出欄位
+		alreadyTaintErr := false
+		for i := diagBefore; i < len(*ctx.diags); i++ {
+			if (*ctx.diags)[i].Code == "E_EPISTEMIC_TAINT_VIOLATION" {
+				alreadyTaintErr = true
+				break
 			}
-			*ctx.diags = append(*ctx.diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, em.Span,
-				fmt.Sprintf("emit %s 的認知等級為 %s，違反目標輸出欄位要求（上限 %s）", em.Field, em.Expr.Epistemic.String(), target.Epistemic.String()),
-				taintHint, "error",
-				map[string]any{"field": em.Field, "actual_epistemic": em.Expr.Epistemic.String(), "allowed_max": target.Epistemic.String()}))
+		}
+		if !alreadyTaintErr && em.Expr != nil {
+			if actualTy != nil {
+				checkStructuralEpistemic(em.Expr.Epistemic, *actualTy, target, em.Span, em.Field, unit, ctx.diags)
+			} else if em.Expr.Epistemic > target.Epistemic {
+				emitTaintDiag(em.Field, em.Expr.Epistemic, target.Epistemic, em.Span, unit, ctx.diags)
+			}
 		}
 	}
 	for _, o := range tr.Outputs {
@@ -1341,11 +2100,12 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 		for _, o := range tr.ResolvedOutputs {
 			ensTypes[o.Name] = o.Ty
 		}
-		ensEnv := &checkEnv{types: ensTypes, bad: env.bad, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scope: "ensures", requireIdx: -1}
+		ensEnv := &checkEnv{types: ensTypes, bad: env.bad, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scaleMulOverflows: &scaleOvfs, scope: "ensures", requireIdx: -1}
 		checkRequiresList(tr.Ensures, unit, ensEnv, ctx.diags, false)
 	}
 	tr.Promotions = proms
 	tr.IndexBounds = idxBounds
+	tr.ScaleMulOverflows = scaleOvfs
 }
 
 func checkFlow(flow FlowDecl, seen, knownRules map[string]bool, diags *[]Diagnostic) {
@@ -1718,11 +2478,15 @@ func CheckProgram(ast *ProgramAst) []Diagnostic {
 	}
 	flowNames := map[string]bool{}
 	for _, flow := range ast.Flows {
+		start := len(diags)
 		checkFlow(flow, flowNames, ruleNames, &diags)
+		tagDiagsFile(&diags, start, flow.SourceFile)
 	}
 	protoNames := map[string]bool{}
 	for i := range ast.Protocols {
+		start := len(diags)
 		checkProtocol(&ast.Protocols[i], ctx, protoNames, ruleNames)
+		tagDiagsFile(&diags, start, ast.Protocols[i].SourceFile)
 	}
 	if len(ast.Worlds) > 0 {
 		diags = append(diags, VerifyWorlds(ast)...)

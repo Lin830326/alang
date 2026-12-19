@@ -76,7 +76,7 @@ func egTypeRefKey(ref *TypeRef) string {
 
 func egIsCommutative(op string) bool {
 	switch op {
-	case "=", "!=", "+", "min", "max", "and", "or", "consensus":
+	case "=", "!=", "+", "min", "max", "consensus":
 		return true
 	}
 	return false
