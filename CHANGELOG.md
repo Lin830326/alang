@@ -1,10 +1,24 @@
 # Changelog
 
-## Unreleased (Zero-Dependency Rust Emitter)
-- **Zero-Dependency Rust Target (`--target rust`, `emitter_rust.go`, `emitter_rust_test.go`, `pipeline.go`, `main.go`, `mcp.go`, `guide.go`, `src/cli.ts`)**:
-  - Add pure-`std` Rust 2021 code generator (`EmitRust`) emitting zero-crate `.rs` modules for `rule`, `memory`, `transform`, `flow`, `record` (named & hoisted anonymous), `vec`, `date`, `enum`, and Jøsang `opinion` / `consensus`.
-  - Implement native `i128` Euclidean fixed-point `alang_scale_mul` (`round_floor` / `round_ceil` / `round_half_even`), panic-free `Result`-based `consensus` echo-chamber guard (`E_EPISTEMIC_ECHO_CHAMBER`), pure-arithmetic ISO-8601 `is_iso_date` / `date_diff`, typed `<Flow>RuleInput` enums, Rust keyword escaping (`r#...`), and deterministic output ordering.
-  - Wire `--target rust` across Go CLI (`.rs`), Node CLI auto-delegation, MCP `alang_build`, comment-breakout security tests, and live `rustc --edition=2021 -D warnings` parity tests.
+## 2.4.0 (Rust 2021 Emitter, Phase A/B Security Hardening & Phase C Ergonomics, Array Theory & Keyring)
+- **Zero-Dependency Rust 2021 Target (`--target rust`, `--rust-serde`, `.into_result()`, `emitter_rust.go`, `pipeline.go`, `main.go`, `mcp.go`)**:
+  - Add pure-`std` Rust 2021 code generator (`EmitRust` / `EmitRustWithOptions`) emitting zero-crate `.rs` modules for `rule`, `memory`, `transform`, `flow`, `record` (named & hoisted anonymous), `vec`, `date`, `enum`, and Jøsang `opinion` / `consensus`, with native `i128` Euclidean fixed-point `alang_scale_mul`, echo-chamber guard (`E_EPISTEMIC_ECHO_CHAMBER`), keyword escaping (`r#...`), and deterministic output ordering.
+  - Add `--rust-serde` (and MCP `rust_serde`) attaching `#[derive(::serde::Serialize, ::serde::Deserialize)]`, `#[serde(rename = "...")]` for escaped fields, and `#[serde(default)]` on `AlangOpinion.ancestry`.
+  - Add idiomatic `.into_result()` on `RuleResult`, `<Transform>Result`, and `<Flow>StepResult` for ergonomic `?`-operator error propagation.
+- **Language Expressiveness Across All 8 Backends (`Phase C1`, `b6dedaf`)**:
+  - Add `(let ((x e1) ...) body)` local bindings with lexical scoping, variadic addition `(+ a b c ...)`, and safe bounded multiplication `(mul_bounded a b)` with full static range proofs and parity across Z3, VM, ALIR/ALBC, TypeScript, Python 3.12, Go, Rust, and WebAssembly.
+- **Large Vector Z3 Array Theory Proofs & Namespaced Imports (`Phase C2`, `1221c06`)**:
+  - Extend Z3 rule and memory evolution verifiers to encode large vectors (`len > 32`, up to `1024`) with Z3 Array Theory (`select` + quantified `forall`/`exists`) so bounds checks, record/opinion elements, counterexample VM replay, and memory evolution are formally proved rather than downgraded.
+  - Add namespaced module imports `(import "path.alang" [(sha256 "...")] (as alias))` isolating conflicting symbols across modules with cross-backend identifier sanitization (`a.item_ok` -> `a__item_ok`) and `E_IMPORT_SYMBOL_NOT_FOUND` diagnostics.
+- **WASM Companion Artifacts, Multi-Target `--emit-tests` & Go Typed Flow Inputs (`Phase C3`, `a0c9ed8`)**:
+  - Emit sibling `.abi.json`, `.d.ts`, and zero-dependency `.wasm.mjs` runtime wrappers alongside every `.wasm` build (CLI & MCP), handling BigInt `i64` flattening, fixed-point decimal scaling, ISO dates, nested records, and 4-component `opinion` reconstruction.
+  - Extend `--emit-tests` / `--emit-tests-dir` and MCP `emit_tests` / `out_tests` beyond TypeScript to Python (`unittest`), Go (`go test`), and Rust (`rustc --test`).
+  - Add compile-time strongly typed Go Flow APIs (`<Flow>RuleInput` sealed interface, `<Flow>RuleInputs` struct, `Step<Flow>Typed`, `Step<Flow>TypedWithPrincipal`, `Step<Flow>Map`) while keeping `Step<Flow>(..., map[string]any)` backwards-compatible.
+- **CAS-Bound Bus Sessions & MCP `key_ref` Keyring (`Phase C4`, `c73b102`)**:
+  - Add `alang bus open --bind-cas-memory[=u1,u2]` (and MCP `bind_cas_memory` / `bind_cas_units`) to verify and bind committed `.alang-cas` memories (SHA-256 + ALBC) into MPST negotiation sessions with fail-closed tamper checks (`E_CAS_SOURCE_TAMPERED`) on local bus reload.
+  - Add MCP zero-leak Ed25519 keyring (`alang mcp --keyring <file.json>` / `ALANG_MCP_KEYRING`, `key_ref`, `role_key_refs`, `list_keys`, `delete_key`) across `alang_a2a`, `alang_cert`, `alang_cas`, and `alang_bus`, eliminating raw private keys from LLM tool context (`E_AMBIGUOUS_KEY_SOURCE` on mixed key sources).
+- **Phase A (`910f5ab`) & Phase B (`1ba6c73`) Comprehensive Security & Reliability Hardening (R1–R21)**:
+  - Resolve 84 security findings and 25 field defects across parser, SMT encoding (`os.OpenRoot`, fail-closed Z3, SMT namespace hygiene), crypto/CAS/Farkas (`trust` rotation, sound Farkas verification, read-only CAS queries, CJK & audience doc auditing), emitters (ULP decimals, V8 parity, checked int64, safe `at`, principal-bound gates), and CLI/MCP/LSP surfaces (multi-root isolation, strict Go binary delegation from `src/cli.ts`, authoritative `alang_run` sessions, `bus join` PoP, strict cert schema).
 
 ## 2.3.1 (Parser/Emitter, Import Confinement, Proof Cert & Daemon Auth Hardening)
 - **Security Hardening (`main.go`, `alir.go`, `cas_store.go`, `checker.go`, `daemon.go`, `emitter_*.go`, `farkas_checker.go`, `imports.go`, `mcp.go`, `memory_engine.go`, `proof_cert.go`, `verifier_rule.go`, `world_engine.go`)**:

@@ -1,13 +1,13 @@
-# A-Lang Ω 語法手冊（v2.3.1 — 給 AI 讀的）
+# A-Lang Ω 語法手冊（v2.4.0 — 給 AI 讀的）
 
-> 一頁讀完。你寫的是 **可證明規格**，不是自由度過高的程式碼。`alang` 在毫秒內完成靜態型別、DAG 模組匯入、有界向量越界、認知安全格、Z3 SMT、乘積自動機與 MPST 協定證明，通過後可直接由零 LLM 暫存器位元組碼 VM 執行（`alang run`）、編譯為零依賴 TypeScript、Python 3.12、Go、零外部 crate Rust（`--target rust`）、純數值 WebAssembly（`--target wasm`）與 Dual-Brain Agent Skill（`--target skill`），並簽發零 Z3 信任之 Farkas 證明憑證（`alang cert`）與寫入 RFC-6962 透明稽核 CAS 儲存庫（`alang cas`）。
+> 一頁讀完。你寫的是 **可證明規格**，不是自由度過高的程式碼。`alang` 在毫秒內完成靜態型別、DAG 命名空間匯入、有界向量越界（含 `>32` 大向量 Z3 Array Theory 符號證明）、認知安全格、Z3 SMT、乘積自動機與 MPST 協定證明，通過後可直接由零 LLM 暫存器位元組碼 VM 執行（`alang run`）、編譯為零依賴 TypeScript、Python 3.12、Go（含強型別 Flow `RuleInput`）、零外部 crate Rust（`--target rust`、`--rust-serde`、`.into_result()`）、純數值 WebAssembly（`--target wasm`，自動附帶 `.abi.json`/`.d.ts`/`.wasm.mjs`）與 Dual-Brain Agent Skill（`--target skill`），並簽發零 Z3 信任之 Farkas 證明憑證（`alang cert`）與寫入 RFC-6962 透明稽核 CAS 儲存庫（`alang cas`）。
 > 失敗時會回傳 JSON 診斷（錯誤碼 / 位置 / 反例 / `unsat_core` / 修法），**照 `fix_hint` 修改後重跑，直到 `ok: true`**。
 
 ## 0. 鐵則
 
 1. 只有括號、原子、`"字串"`、整數、固定精度定點小數（`(decimal 最小 最大 小數位數)`）。**沒有 quote（`'` `` ` `` `,`）、沒有巨集、沒有全域變數。**
 2. **禁止隱式轉換**：`int`、`decimal`（不同 `scale` 亦同）、`str`、`date`、`bool`、`enum`、`record`、`vec`、`opinion` 互不相通；`and/or/not/implies` 只吃 `bool`。
-3. **強局部隔離 + DAG 模組匯入**：`rule` / `transform` / `memory` 只能用自己 `(inputs ...)` 宣告的變數；跨檔共用型別／規則透過 `(import "path.alang")` 或釘選雜湊 `(import "path.alang" (sha256 "<64hex>"))` 匯入（嚴格 DAG 無環、自動菱形去重）。
+3. **強局部隔離 + DAG 命名空間匯入**：`rule` / `transform` / `memory` 只能用自己 `(inputs ...)` 與 `(let ...)` 宣告的變數；跨檔共用型別／規則透過 `(import "path.alang")`、雜湊釘選 `(import "path.alang" (sha256 "<64hex>"))` 或命名空間隔離 `(import "path.alang" (as alias))`（以 `alias.Unit` / `alias.Type` 引用）匯入（嚴格 DAG 無環、自動菱形去重）。
 4. `int` / `str` / `decimal` / `vec` / `record` 一定要寫範圍或欄位，不可裸寫。
 5. 名稱一律小寫英數底線（`work_date`），型別名可用 PascalCase（`Money`、`LineItem`）。註解用 `;`。
 
@@ -15,7 +15,7 @@
 
 ```lisp
 (module "名稱")                                                 ; 選填
-(import "shared_types.alang")                                   ; 模組匯入（DAG 無環、可選 (sha256 "<64hex>") 釘選）
+(import "shared_types.alang" (as shared))                       ; 模組匯入（DAG 無環、可選 (sha256 "<64hex>") 與 (as alias) 命名空間隔離）
 (skill "kebab-name" (when "觸發條件說明"))                      ; 選填，供 --target skill 生成 SKILL.md
 (type 名稱 型別)                                                ; 型別別名（禁止循環引用 E_TYPE_CYCLE）
 (rule 名稱 (inputs ...) (require ...) ...)                      ; 純業務檢核
@@ -44,16 +44,16 @@
 
 ## 3. 完整運算子表
 
-- **比較與邏輯**：`= != < <= > >=`、`and`（2+）、`or`（2+）、`not`、`implies`、`if`、`in`（2+）
-- **算術與 128-bit 定點縮放**：`+ -`（嚴格二元，`int` 或同 `scale` `decimal`）、`min`、`max`、`abs`
+- **區域綁定、比較與邏輯**：`(let ((x e1) (y e2)) body)`（詞法區域綁定，跨全部 8 後端一致）、`= != < <= > >=`、`and`（2+）、`or`（2+）、`not`、`implies`、`if`、`in`（2+）
+- **算術與 128-bit 定點縮放**：`+`（2+ 多元加法，`int` 或同 `scale` `decimal`）、`-`（嚴格二元）、`(mul_bounded a b)`（安全有界整數乘法，靜態驗證不溢位，跨 Z3 / VM / ALIR / TS / Py / Go / Rust / WASM）、`min`、`max`、`abs`
   - `(scale_mul val num denom round_floor|round_ceil|round_half_even)`：精準 128-bit 歐幾里得除法與銀行家捨入；`num` / `denom` **必為編譯期整數字面量**（`denom > 0`，`E_NONLINEAR_ARITH_FORBIDDEN`），於 Z3、VM、WASM、TS、Python、Go 與 Rust 100% 位元一致。
 - **字串、日期與結構**：`len`（`str` 或 `vec`）、`trim`、`upper`、`lower`、`(date "YYYY-MM-DD")`、`(date_diff d1 d2)`、`(get rec 欄位名)`、`(record_lit 型別名 (欄位1 值1) ...)`。
-- **有界向量（v2.0.0）**：
+- **有界向量（v2.0.0 / v2.4.0 大向量 Array Theory）**：
   - `(vec_lit 型別 e1 e2 ...)`：建立有界向量字面量
   - `(at vec idx)`：安全索引存取（須有前置條件由 Z3 證明 `0 <= idx < len(vec)`，產出 `index_in_bounds` 證明）
   - `(vec_sum vec)`：對 `int` / `decimal` 向量加總
   - `(vec_map_sum vec 欄位名)`：對 `record` 向量之指定數值欄位加總
-  - `(forall_vec item vec <布林條件>)` / `(exists_vec item vec <布林條件>)`：有界全稱／存在量詞（Z3 有限展開為 QF_LIA 精確證明）
+  - `(forall_vec item vec <布林條件>)` / `(exists_vec item vec <布林條件>)`：有界全稱／存在量詞（`len <= 32` 採有限展開 QF_LIA；`32 < len <= 1024` 自動切換 Z3 Array Theory 符號證明）
 - **主觀邏輯（Subjective Logic）**：
   - `(opinion b d u a)`、`belief`、`disbelief`、`uncertainty`、`expected_prob`、`(decay op factor_ppm)`
   - `(consensus op1 op2)`：Jøsang 累積共識，靜態＋執行期阻斷共享證據祖先之回音室（`E_EPISTEMIC_ECHO_CHAMBER`）。
@@ -130,12 +130,12 @@
 # 1. 驗證（支援 .alang / .alir / .albc 與跨檔 import）
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
-# 2. 編譯：TS / Python 3.12 / Go / Rust (.rs) / WebAssembly (.wasm) / Dual-Brain Skill / ALIR / ALBC（TS/Py/Go 可一鍵產出 HTTP 與 MCP 膠水層 Stub）
+# 2. 編譯：TS / Python 3.12 / Go（含強型別 Flow Step<P>Typed） / Rust（--rust-serde 與 .into_result()） / WebAssembly（自動附帶 .abi.json/.d.ts/.wasm.mjs） / Dual-Brain Skill / ALIR / ALBC（TS/Py/Go/Rust 全目標支援 --emit-tests；TS/Py/Go 支援 HTTP/MCP Stub）
 alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
 alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts --emit-mcp-stub-dir dist/ts
-alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
-alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
-alang build examples/omega_v2_fleet.alang --out dist/fleet.rs --target rust --z3 --strict
+alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-tests-dir dist/py --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
+alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-tests-dir dist/go --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
+alang build examples/omega_v2_fleet.alang --out-dir dist/rs --target rust --rust-serde --z3 --strict --emit-tests-dir dist/rs
 alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill --z3 --strict
 
 # 3. 零 Z3 信任證明憑證（含 Farkas 引理對偶證明與 Ed25519 簽章）
@@ -152,8 +152,8 @@ alang cas commit       --store .alang-cas --file examples/omega_supply_chain.ala
 alang cas audit        --store .alang-cas --index 0
 alang cas verify-proof --proof proof.json
 
-# 6. 零信任多 Agent 協商匯流排（v2.2.0：省略 --server 自動走免 Server 本地原子鎖模式，預設 --store .alang-cas）、原生 LSP、三態 IR、原生 VM、記憶引擎、A2A 與驗收單
-alang bus open       --store .alang-cas --file examples/a2a_live_arena.alang --protocol live_fleet_procurement --require-signed
+# 6. 零信任多 Agent 協商匯流排（支援 --bind-cas-memory 將已提交 CAS 記憶釘選入會話，省略 --server 自動走免 Server 本地原子鎖模式）、原生 LSP、三態 IR、原生 VM、記憶引擎、A2A 與驗收單
+alang bus open       --store .alang-cas --file examples/a2a_live_arena.alang --protocol live_fleet_procurement --require-signed --bind-cas-memory
 alang bus join       --store .alang-cas --session <sid> --role buyer_agent --key-file buyer.key.json
 alang bus send       --store .alang-cas --session <sid> --role buyer_agent --performative PROPOSE --payload @offer.json --key-file buyer.key.json --fencing 1 --proto-hash <64-hex>
 alang bus inbox      --store .alang-cas --session <sid> --role seller_agent --since 0 --wait-ms 15000
@@ -168,5 +168,5 @@ alang a2a     solve|keygen|sign-token ...
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 ```
 
-**`alang mcp`（stdio JSON-RPC 2.0，v2.3.1）暴露全部 13 支工具**：
-`alang_guide`、`alang_check`、`alang_build`、`alang_explain`、`alang_ir`、`alang_run`、`alang_memory`、`alang_a2a`、`alang_grammar`、`alang_complete`、`alang_cert`、`alang_cas`（含 `status` 喚醒摘要）、`alang_bus`（支援免 `server` 本地 `store_dir` 模式）。
+**`alang mcp`（stdio JSON-RPC 2.0，v2.4.0，支援 `--keyring <file.json>` / `ALANG_MCP_KEYRING` 零私鑰外洩 `key_ref`）暴露全部 13 支工具**：
+`alang_guide`、`alang_check`、`alang_build`（含 `rust_serde`、WASM 伴隨檔與全目標 `emit_tests`）、`alang_explain`、`alang_ir`、`alang_run`、`alang_memory`、`alang_a2a`（含 `use_keyring` / `key_ref` / `list_keys` / `delete_key`）、`alang_grammar`、`alang_complete`、`alang_cert`（支援 `key_ref`）、`alang_cas`（含 `status` 喚醒摘要與 `key_ref`）、`alang_bus`（支援免 `server` 本地 `store_dir`、`bind_cas_memory` 與 `key_ref` / `role_key_refs`）。

@@ -170,41 +170,41 @@ The installer builds the zero-dependency Go binary, syncs both `alang` and `alan
 
 [View A-Lang on Glama](https://glama.ai/mcp/servers/Lin830326/alang)
 
-### 2. Core v2.3.1 workflow
+### 2. Core v2.4.0 workflow
 
 ```bash
 # Wake up crystallized memory ledger (13 ms, RFC-6962 verified)
 alang cas status --store .alang-cas
 
-# Formally verify a spec with Z3 (modular imports, vec quantifiers, fixed-point, flow, protocol)
+# Formally verify a spec with Z3 (namespaced imports, large-vec Array Theory, let/mul_bounded, fixed-point, flow, protocol)
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
-# Compile to WASM, TypeScript, Python 3.12, Go, Rust, or Skill — with optional HTTP & MCP glue stubs
+# Compile to WASM (+ .abi.json / .d.ts / .wasm.mjs), TS, Python 3.12, Go (typed Flow RuleInput), Rust (+ --rust-serde), or Skill — with multi-target --emit-tests & HTTP/MCP stubs
 alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
-alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
+alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-tests-dir dist/py --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
 alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts
-alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
-alang build examples/omega_v2_fleet.alang --out dist/fleet.rs --target rust --z3 --strict
+alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-tests-dir dist/go --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
+alang build examples/omega_v2_fleet.alang --out-dir dist/rs --target rust --rust-serde --z3 --strict --emit-tests-dir dist/rs
 alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill --z3 --strict
 
 # Issue & verify zero-Z3-trust Proof Certificates (Ed25519 + algebraic Farkas dual proofs + VM replay)
 alang cert issue  examples/omega_v2_fleet.alang --out fleet.cert.json
 alang cert verify examples/omega_v2_fleet.alang --cert fleet.cert.json
 
-# Secret-redacted symbolic residual partial-eval (v2.2.1 default) & zero-LLM native VM execution
+# Secret-redacted symbolic residual partial-eval & zero-LLM native VM execution
 alang a2a partial-eval examples/omega_supply_chain.alang --unit seller_quote --known '{"secret_cost":6900}'
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 
-# Serverless Zero-Trust Multi-Agent Bus (omit --server to use .alang-cas atomic locks, zero daemon)
-alang bus open       --store .alang-cas --file specs/alang_cognitive_architecture.alang --protocol serverless_swarm_handoff --require-signed
+# Serverless Zero-Trust Multi-Agent Bus (bind committed CAS memories into negotiation sessions)
+alang bus open       --store .alang-cas --file specs/alang_cognitive_architecture.alang --protocol serverless_swarm_handoff --require-signed --bind-cas-memory
 alang bus join       --store .alang-cas --session <sid> --role coordinator_agent --key-file coord.key.json
 alang bus send       --store .alang-cas --session <sid> --role coordinator_agent --performative PROPOSE --payload @task.json --key-file coord.key.json --fencing 1 --proto-hash <64-hex>
 alang bus inbox      --store .alang-cas --session <sid> --role worker_agent --since 0 --wait-ms 5000
 alang bus transcript --store .alang-cas --session <sid>
 
-# Launch 13-tool stdio MCP server, native LSP, or HTTP/AL2A daemon
-alang mcp
+# Launch 13-tool stdio MCP server (with optional zero-leak key_ref keyring), native LSP, or HTTP/AL2A daemon
+alang mcp --keyring keyring.json
 alang lsp
 alang serve --addr 127.0.0.1:8080 --store .alang-cas
 ```
@@ -263,15 +263,15 @@ Explore full flagship specifications in:
 
 ## Formal guarantees at a glance
 
-| Pillar | Guarantee enforced by A-Lang Ω v2.3.1 |
+| Pillar | Guarantee enforced by A-Lang Ω v2.4.0 |
 | --- | --- |
-| **Modular DAG & Bounded Vectors** | Acyclic `(import "path" (sha256 "..."))`, Z3 finite-unrolled `forall_vec` / `exists_vec` / `vec_map_sum`, and static `at` bounds safety (`index_in_bounds`). |
-| **128-bit Fixed-Point & WASM** | Bit-exact `scale_mul` (`round_floor` / `round_ceil` / `round_half_even`), Z3-proven `(ensures ...)` postconditions, and zero-dependency W3C WebAssembly MVP emitter (`--target wasm`). |
+| **Modular DAG, Namespaces & Bounded Vectors** | Acyclic `(import "path" [(sha256 "...")] (as alias))`, `(let ...)` local bindings, variadic `+`, `(mul_bounded ...)`, Z3 finite-unrolled (`<= 32`) + **Array Theory (`> 32` up to `1024`)** `forall_vec` / `exists_vec` / `at` bounds safety. |
+| **128-bit Fixed-Point, Rust & WASM Companions** | Bit-exact `scale_mul`, Z3-proven `(ensures ...)`, zero-dep W3C WASM MVP with sibling **`.abi.json` / `.d.ts` / `.wasm.mjs`**, pure-`std` Rust 2021 (**`--rust-serde`**, **`.into_result()`**), and **strongly typed Go Flow `RuleInput`**. |
 | **Epistemic Security Lattice** | 5-level taint lattice (`axiom < verified < grounded < claim < untrusted`), Jøsang `opinion` simplex checks, anti-echo-chamber `consensus`, and Z3-proven promotion gates. |
-| **Crystallized Memory & CAS Log** | 4-state Z3 evolution (`STRICT_TIGHTENING`, `EQUIVALENT_NOOP`, `CONTROLLED_RELAXATION`, `SELF_UNSAT`), RFC-6962 Merkle transparency log, and `13 ms` recall (`alang cas status`). |
+| **Crystallized Memory & CAS Log** | 4-state Z3 evolution (`STRICT_TIGHTENING`, `EQUIVALENT_NOOP`, `CONTROLLED_RELAXATION`, `SELF_UNSAT`), RFC-6962 Merkle transparency log, `13 ms` recall (`alang cas status`), and `--bind-cas-memory` bus pinning. |
 | **Zero-Z3-Trust Proof Certificates** | Phase-I Simplex Farkas dual multipliers ($\lambda \ge 0, \lambda^T A = 0, \lambda^T b < 0$) + Ed25519 signature + VM witness replay (`alang cert`), verifiable purely with `math/big`. |
-| **Principal-Bound Flow & A2A Bus** | Bit-vector product automaton `flow` (`E_GATE_BYPASS`), MPST causal realizability (`protocol`), Ed25519 role pinning, default-redacted symbolic residuals, and serverless local atomic bus (`alang bus`). |
-| **Glue Stubs, LSP & MCP** | `--emit-http-stub` / `--emit-mcp-stub` (TS / Python / Go), `alang grammar` (GBNF / Lark / JSON Schema), prefix automaton (`alang complete`), JSON-RPC 2.0 `alang lsp`, and **13 built-in MCP tools**. |
+| **Principal-Bound Flow, A2A Bus & Keyring** | Bit-vector product automaton `flow` (`E_GATE_BYPASS`), MPST causal realizability (`protocol`), Ed25519 role pinning + PoP, default-redacted symbolic residuals, serverless atomic bus, and **MCP `key_ref` zero-leak keyring**. |
+| **Multi-Target Tests, Stubs, LSP & MCP** | **`--emit-tests` for TS / Python / Go / Rust**, `--emit-http-stub` / `--emit-mcp-stub` (TS / Python / Go), `alang grammar` (GBNF / Lark / JSON Schema), prefix automaton (`alang complete`), JSON-RPC 2.0 `alang lsp`, and **13 built-in MCP tools**. |
 
 ---
 
@@ -282,7 +282,7 @@ alang/
 ├── go/                        Pure Go 1.27 compiler, flat-register VM, Z3 pool, WASM/Stub/Farkas/CAS/Bus/LSP & 13-tool MCP
 │   ├── cmd/alang/             CLI (check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
 │   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
-├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.3.1 commands
+├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.4.0 commands
 ├── site/                      Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)
 ├── specs/                     Dogfooded crystallized memory spec (alang_cognitive_architecture.alang)
 ├── .alang-cas/                Live RFC-6962 Merkle-verified crystallized memory ledger (alang_core_memory Epoch 3)
@@ -291,8 +291,8 @@ alang/
 ├── docs/                      COGNITIVE_MEMORY.md, A2A_LIVE_TRIAL.md, INTEGRATION.md, benchmarks/, assets/, translations/
 ├── examples/                  omega_v2_fleet.alang, omega_supply_chain.alang, a2a_live_arena.alang, quote_dual_approval.alang
 ├── tests/                     Node unit, Z3 & TS/Python parity test suite
-├── AI_GUIDE.md                One-page A-Lang Ω v2.3.1 reference manual for AI coding agents
-└── CHANGELOG.md               Full release history through v2.3.1
+├── AI_GUIDE.md                One-page A-Lang Ω v2.4.0 reference manual for AI coding agents
+└── CHANGELOG.md               Full release history through v2.4.0
 ```
 
 ---

@@ -159,7 +159,7 @@ func mcpAddCanonicalRoot(dst []string, raw string) []string {
 
 func newMCPServer(version string, opts MCPServerOptions) *mcpServer {
 	if strings.TrimSpace(version) == "" {
-		version = "2.3.1"
+		version = "2.4.0"
 	}
 	allowWrite := true
 	if opts.AllowWrite != nil {
@@ -617,7 +617,7 @@ type mcpToolDef struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.3.1）
+const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.4.0）
 
 ## 觸發邊界
 - **優先使用**：業務檢核規則（rule）、結晶記憶不變量（memory）、128-bit 定點計價與認知晉升（transform）、主體綁定高風險副作用狀態機（flow）、多方會話協定（protocol）、模組化匯入（import）、有界向量量詞（vec / forall_vec / exists_vec / vec_map_sum）、純數值 WebAssembly（--target wasm）、Farkas 零信任證明憑證、CAS Merkle-DAG 透明稽核與 Dual-Brain Agent Skill 封裝。
@@ -631,7 +631,7 @@ const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.3.1）
 5. **形式化閉環與零信任證明**：一律先呼叫 alang_check（預設 z3=true, strict=true），依 diagnostics[].counterexample / unsat_core / fix_hint 修正至 ok=true；並可簽發含 Farkas 引理代數 UNSAT 對偶證明的 Proof Certificate（alang_cert）與提交至 RFC-6962 透明稽核 CAS 儲存庫（alang_cas）。
 
 ## 13 支 MCP 工具閉環
-1. **alang_guide**：取得本 v2.3.1 語法與操作鐵則速查。
+1. **alang_guide**：取得本 v2.4.0 語法與操作鐵則速查。
 2. **alang_check**：驗證 .alang / .alir / .albc 規格（語法、import DAG、型別、有界向量、認知格、Z3、乘積自動機與 MPST）。
 3. **alang_build**：編譯為零依賴 ts / py / go（可選 emit_http_stub / emit_mcp_stub）、零外部 crate Rust（rust）、純數值 WebAssembly（wasm）、Dual-Brain skill、.alir 或 .albc。
 4. **alang_explain**：產出人類與審計可讀 Markdown 驗收單（含 Z3 見證表與 Mermaid 圖）。
@@ -1166,7 +1166,7 @@ func mcpCheckReport(file string, res CompileResult, z3 bool) map[string]any {
 }
 
 func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
-	return newMCPServer("2.3.1", MCPServerOptions{}).runCheck(rawArgs)
+	return newMCPServer("2.4.0", MCPServerOptions{}).runCheck(rawArgs)
 }
 
 func (s *mcpServer) runCheck(rawArgs json.RawMessage) mcpCallResult {
