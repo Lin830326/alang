@@ -1230,7 +1230,7 @@ func smtVecLenCtx(e *Expr, ctx *smtCtx, depth int) string {
 	}
 	if v.Kind == ExprVar {
 		if ar, ok := vctx.lookupArrElem(v.Name); ok {
-			return fmt.Sprintf("(select %s %s)", ar.basePath.childVecLen().arrLeafSym(), ar.idxSmt)
+			return fmt.Sprintf("(%s %s)", ar.basePath.childVecLen().arrLeafSym(), ar.idxSmt)
 		}
 	}
 	if v.Kind == ExprCall {
@@ -1328,7 +1328,7 @@ func smtAtFieldAccessWithIdx(vecExpr *Expr, idxSmt string, fields []string, resT
 				if len(fields) >= 2 && fields[len(fields)-1] == "len" && v.Ty.Elem != nil && smtFieldChainEndsInVec(v.Ty.Elem, fields[:len(fields)-1]) {
 					ep.hasVec = true
 				}
-				elems[i] = fmt.Sprintf("(select %s %s)", ep.arrLeafSym(), ar.idxSmt)
+				elems[i] = fmt.Sprintf("(%s %s)", ep.arrLeafSym(), ar.idxSmt)
 			}
 			return smtBuildAtIteD(idxSmt, elems, resTy, depth, true)
 		}
@@ -1343,7 +1343,7 @@ func smtAtFieldAccessWithIdx(vecExpr *Expr, idxSmt string, fields []string, resT
 				if len(fields) >= 2 && fields[len(fields)-1] == "len" && v.Ty.Elem != nil && smtFieldChainEndsInVec(v.Ty.Elem, fields[:len(fields)-1]) {
 					arrPath.hasVec = true
 				}
-				return fmt.Sprintf("(select %s %s)", arrPath.arrLeafSym(), idxSmt)
+				return fmt.Sprintf("(%s %s)", arrPath.arrLeafSym(), idxSmt)
 			}
 			if v.Kind == ExprCall && v.Op == "get" && v.Args[0].Kind == ExprCall && v.Args[0].Op == "if" {
 				g1 := &Expr{Kind: ExprCall, Op: "get", Name: v.Name, Args: []*Expr{v.Args[0].Args[1]}, Ty: v.Ty}
@@ -1420,7 +1420,7 @@ func smtFieldAccessCtx(e *Expr, fields []string, resTy *RType, ctx *smtCtx, dept
 			if len(fields) >= 2 && fields[len(fields)-1] == "len" && smtFieldChainEndsInVec(&ar.ty, fields[:len(fields)-1]) {
 				fp.hasVec = true
 			}
-			return fmt.Sprintf("(select %s %s)", fp.arrLeafSym(), ar.idxSmt)
+			return fmt.Sprintf("(%s %s)", fp.arrLeafSym(), ar.idxSmt)
 		}
 		if ctx.isNamespaced() {
 			p, ok := ctx.lookupPath(e.Name)
@@ -1650,7 +1650,7 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 	}
 	if v.Kind == ExprVar {
 		if ar, ok := vctx.lookupArrElem(v.Name); ok && v.Ty.Max <= maxVecUnroll {
-			lenSmt := fmt.Sprintf("(select %s %s)", ar.basePath.childVecLen().arrLeafSym(), ar.idxSmt)
+			lenSmt := fmt.Sprintf("(%s %s)", ar.basePath.childVecLen().arrLeafSym(), ar.idxSmt)
 			maxN := int(v.Ty.Max)
 			clauses := make([]string, maxN)
 			for i := 0; i < maxN; i++ {
@@ -1756,7 +1756,7 @@ func smtOpinionCompCtxD(e *Expr, comp string, ctx *smtCtx, depth int) string {
 			return smtOpinionCompCtxD(be.e, comp, be.ctx, depth+1)
 		}
 		if ar, ok := ctx.lookupArrElem(e.Name); ok {
-			return fmt.Sprintf("(select %s %s)", ar.basePath.childField(comp).arrLeafSym(), ar.idxSmt)
+			return fmt.Sprintf("(%s %s)", ar.basePath.childField(comp).arrLeafSym(), ar.idxSmt)
 		}
 		if ctx.isNamespaced() {
 			p, ok := ctx.lookupPath(e.Name)
@@ -2085,7 +2085,7 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 			return smtExprCtxD(be.e, be.ctx, depth+1)
 		}
 		if ar, ok := ctx.lookupArrElem(e.Name); ok {
-			return fmt.Sprintf("(select %s %s)", ar.basePath.arrLeafSym(), ar.idxSmt)
+			return fmt.Sprintf("(%s %s)", ar.basePath.arrLeafSym(), ar.idxSmt)
 		}
 		if rep, ok := ctx.lookupSym(e.Name); ok {
 			return rep
@@ -2420,9 +2420,9 @@ func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, m
 			return err
 		}
 		idxVar := qVar("")
-		sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+		sel := fmt.Sprintf("(%s %s)", sym, idxVar)
 		*out = append(*out,
-			"(declare-const "+sym+" (Array Int Int))",
+			"(declare-fun "+sym+" (Int) Int)",
 			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= %s %s) (<= %s %s))))", idxVar, sel, smtInt(ty.Min), sel, smtInt(ty.Max)),
 		)
 	case TyStr:
@@ -2431,9 +2431,9 @@ func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, m
 			return err
 		}
 		idxVar := qVar("")
-		sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+		sel := fmt.Sprintf("(%s %s)", sym, idxVar)
 		*out = append(*out,
-			"(declare-const "+sym+" (Array Int String))",
+			"(declare-fun "+sym+" (Int) String)",
 			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= (str.len %s) %d) (<= (str.len %s) %d))))", idxVar, sel, ty.Min, sel, ty.Max),
 		)
 	case TyBool:
@@ -2441,16 +2441,16 @@ func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, m
 		if err := addArrLeaf(sym, ty); err != nil {
 			return err
 		}
-		*out = append(*out, "(declare-const "+sym+" (Array Int Bool))")
+		*out = append(*out, "(declare-fun "+sym+" (Int) Bool)")
 	case TyDate:
 		sym := arrPath.arrLeafSym()
 		if err := addArrLeaf(sym, ty); err != nil {
 			return err
 		}
 		idxVar := qVar("")
-		sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+		sel := fmt.Sprintf("(%s %s)", sym, idxVar)
 		*out = append(*out,
-			"(declare-const "+sym+" (Array Int Int))",
+			"(declare-fun "+sym+" (Int) Int)",
 			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= %s %d) (<= %s %d))))", idxVar, sel, dayMin, sel, dayMax),
 		)
 	case TyEnum:
@@ -2459,13 +2459,13 @@ func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, m
 			return err
 		}
 		idxVar := qVar("")
-		sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+		sel := fmt.Sprintf("(%s %s)", sym, idxVar)
 		parts := make([]string, len(ty.Values))
 		for i, v := range ty.Values {
 			parts[i] = "(= " + sel + " " + smtStr(v) + ")"
 		}
 		*out = append(*out,
-			"(declare-const "+sym+" (Array Int String))",
+			"(declare-fun "+sym+" (Int) String)",
 			fmt.Sprintf("(assert (forall ((%s Int)) (or %s)))", idxVar, strings.Join(parts, " ")),
 		)
 	case TyOpinion:
@@ -2477,8 +2477,8 @@ func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, m
 			if err := addArrLeaf(sym, RType{Kind: TyInt, Min: 0, Max: OpinionScale}); err != nil {
 				return err
 			}
-			*out = append(*out, "(declare-const "+sym+" (Array Int Int))")
-			sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+			*out = append(*out, "(declare-fun "+sym+" (Int) Int)")
+			sel := fmt.Sprintf("(%s %s)", sym, idxVar)
 			compSels[c] = sel
 			opPreds = append(opPreds, fmt.Sprintf("(and (>= %s 0) (<= %s %d))", sel, sel, OpinionScale))
 		}
@@ -2496,9 +2496,9 @@ func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, m
 			return err
 		}
 		idxVar := qVar(":len")
-		lnSel := fmt.Sprintf("(select %s %s)", lnSym, idxVar)
+		lnSel := fmt.Sprintf("(%s %s)", lnSym, idxVar)
 		*out = append(*out,
-			"(declare-const "+lnSym+" (Array Int Int))",
+			"(declare-fun "+lnSym+" (Int) Int)",
 			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= %s %d) (<= %s %d))))", idxVar, lnSel, ty.Min, lnSel, ty.Max),
 		)
 		if ty.Elem != nil && ty.Max <= maxVecUnroll {
@@ -3205,6 +3205,13 @@ func isNamespacedLeafMap(leafTypes map[string]RType) bool {
 	return false
 }
 
+func smtGetValueTerm(sym string) string {
+	if strings.HasPrefix(sym, "|a:") {
+		return "(_ as-array " + sym + ")"
+	}
+	return sym
+}
+
 func parseGetValueStructured(block string, inputs []ResolvedField, leafTypes map[string]RType) map[string]any {
 	flat := map[string]any{}
 	arrTrees := map[string]smtSx{}
@@ -3212,10 +3219,20 @@ func parseGetValueStructured(block string, inputs []ResolvedField, leafTypes map
 	if idx >= 0 {
 		if sx, ok := parseSmtSx(block[idx:]); ok && sx.isLst {
 			for _, pair := range sx.items {
-				if !pair.isLst || len(pair.items) != 2 || pair.items[0].isLst || pair.items[0].isStr {
+				if !pair.isLst || len(pair.items) != 2 {
 					continue
 				}
-				sym := pair.items[0].atom
+				var sym string
+				if !pair.items[0].isLst && !pair.items[0].isStr {
+					sym = pair.items[0].atom
+				} else if pair.items[0].isLst && len(pair.items[0].items) == 3 &&
+					!pair.items[0].items[0].isLst && pair.items[0].items[0].atom == "_" &&
+					!pair.items[0].items[1].isLst && pair.items[0].items[1].atom == "as-array" &&
+					!pair.items[0].items[2].isLst && !pair.items[0].items[2].isStr {
+					sym = pair.items[0].items[2].atom
+				} else {
+					continue
+				}
 				ty, exists := leafTypes[sym]
 				if !exists {
 					continue
@@ -3731,7 +3748,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	varNames := make([]string, len(leaves))
 	for i, lf := range leaves {
 		leafTypes[lf.smtName] = lf.ty
-		varNames[i] = lf.smtName
+		varNames[i] = smtGetValueTerm(lf.smtName)
 	}
 	varList := strings.Join(varNames, " ")
 
