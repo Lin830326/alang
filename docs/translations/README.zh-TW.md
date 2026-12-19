@@ -17,6 +17,7 @@
 <p align="center">
   <a href="#30-秒快速上手"><b>30 秒上手</b></a> ·
   <a href="#實測數據">實測數據</a> ·
+  <a href="#定位分工">定位分工</a> ·
   <a href="#三層結晶記憶架構">結晶記憶</a> ·
   <a href="#規格範例">規格範例</a> ·
   <a href="#核心形式化保證">核心保證</a> ·
@@ -123,6 +124,22 @@ A-Lang Ω 把「拍板定案的紅線」從散文中抽離並結晶，帶來三�
 ```
 
 更多跨專案整合細節與設定見 [INTEGRATION.md](../INTEGRATION.md)。
+
+---
+
+<a id="定位分工"></a>
+
+## 定位分工：與底層形式驗證語言的差異
+
+形式化通用系統語言（例如 Anthropic 的實驗性專案 **Rattle**、**Verus**、**Lean** 或 **Dafny**）與 **A-Lang Ω** 共享同一個核心前提——*當 AI 產出程式碼的速度遠超人類審查極限，規格就必須交給數學驗證*——但兩者解決的是**不同架構層級的問題**：
+
+| 架構層級 | 代表工具 | 核心任務 | 導入方式 |
+| --- | --- | --- | --- |
+| **底層形式驗證系統語言** | Rattle *（研究預覽）*、Verus、Lean、Dafny | 為**底層系統程式**證明記憶體安全、演算法正確性，乃至編譯後的機器碼安全 | 以該語言從頭撰寫或重寫系統元件 |
+| **業務規格與 Agent 治理 DSL** | **A-Lang Ω** | 鎖死既有應用的**業務紅線、128-bit 定點計價、不可自簽核准流程、跨回合防退化記憶（`.alang-cas`）與零信任 A2A 契約** | **保留現有 TS / Python / Go / WASM 專案**，直接嵌入零依賴編譯產物與 CI 閘門 |
+| **執行期狀態治理內核** | [State-Loop](https://github.com/Lin830326/state-loop)、[Phycord](https://github.com/Lin830326/phycord) | 在 A-Lang 紅線把關下，提供即時狀態 Draft / Verify / Commit / Rollback 與工具邊界治理 | 透過 SDK 或 MCP 直接接入現有 Agent 工作流 |
+
+**互補而非取代：** A-Lang Ω 無意取代 Rust、TypeScript、Python 或 Go。即使底層程式碼已經被證明完全符合規格，團隊在實務上仍必須防止 AI Agent 在跨回合或 `/compact` 後**偷偷把規格本身放寬**、忘記歷史教訓或繞過人類簽核——這正是 A-Lang Ω 專注守護的上層治理防線。
 
 ---
 
@@ -289,6 +306,7 @@ alang/
 
 | 專案 | 定位 |
 | --- | --- |
+| **[State-Loop](https://github.com/Lin830326/state-loop)** | **旗艦級 AI 執行與治理內核**——零依賴 Node.js >= 24 的 `State over Action` ＋ `Dual-Loop` 執行引擎（`0.0% ASR`、`0-Token` 結晶、`1 秒`回滾），可選配 A-Lang Ω Z3 規則閘門。 |
 | **A-Lang Ω** *（本專案）* | 形式化規格語言（`.alang`）、Z3 驗證引擎、結晶 Merkle 記憶（`.alang-cas`）與多目標編譯器（`WASM` / `TS` / `Py` / `Go`）。 |
 | **[Phycord](https://github.com/Lin830326/phycord)** | 建構於 A-Lang Ω 之上的開箱即用 Go 護欄與 15 支 MCP 工具——補齊階段切片記憶、Ed25519 人類簽核硬閘門與仿生空間導航。 |
 
