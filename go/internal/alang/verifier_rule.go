@@ -1356,6 +1356,10 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			sym := fmt.Sprintf("__p%d", idx)
 			smtReqs = append(smtReqs, smtReq{req: req, idx: idx, sym: sym})
 			allProps = append(allProps, sym)
+		} else if u.kind == "memory" {
+			*diags = append(*diags, makeDiag("E_MEMORY_SMT_UNSUPPORTED", u.unit, req.Span,
+				fmt.Sprintf("memory %s 的 invariant %q 含 Z3 不支援之運算子（或超過 vec 展開上限 %d），無法進行形式化演化驗證", u.unit, req.Code, maxVecUnroll),
+				"將條件改寫為 Z3 可驗證之線性／布林／有界向量 (<=32) 約束", "error", nil))
 		}
 	}
 
@@ -1405,6 +1409,10 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		if canSmt(ens.Expr) {
 			sym := fmt.Sprintf("__ens_viol_%d", idx)
 			ensChecks = append(ensChecks, ensCheck{ens: ens, idx: idx, sym: sym})
+		} else {
+			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, ens.Span,
+				fmt.Sprintf("後置條件 ensures %q 無法編碼為 SMT 約束，Z3 未能證明其成立", ens.Code),
+				"改寫 ensures 表達式為 Z3 可驗證形式，或補齊可驗證之中間欄位", "warning", nil))
 		}
 	}
 
@@ -1427,6 +1435,10 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			sym := fmt.Sprintf("__prom_viol_%d", idx)
 			lines = append(lines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" (not "+condSmt+")))")
 			promChecks = append(promChecks, promCheck{prom: p, idx: idx, sym: sym})
+		} else {
+			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, p.Span,
+				fmt.Sprintf("認知晉升閘門 promote_%s 條件無法編碼為 SMT 約束，Z3 未能驗證門檻守衛", p.Kind),
+				"確保 promote_* 條件僅使用 Z3 可驗證之確定性約束", "warning", nil))
 		}
 	}
 
@@ -1447,6 +1459,10 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				fmt.Sprintf("(assert (= %s (or (< %s 0) (>= %s %s))))", sym, idxSmt, idxSmt, lenSmt),
 			)
 			idxChecks = append(idxChecks, idxCheck{ib: ib, idx: idx, sym: sym})
+		} else {
+			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, ib.Span,
+				"向量索引 (at ...) 邊界無法編碼為 SMT 約束，Z3 未能證明不越界",
+				"將索引與向量長度表達式改為 Z3 可驗證形式（vec 上限 <= 32）", "warning", nil))
 		}
 	}
 

@@ -1522,8 +1522,20 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 	checkSeq(proto.Nodes, nil, "")
 }
 
+func hasUnsafeModuleOrCommentChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' {
+			return true
+		}
+	}
+	return false
+}
+
 func CheckProgram(ast *ProgramAst) []Diagnostic {
 	var diags []Diagnostic
+	if ast.Module != "" && hasUnsafeModuleOrCommentChars(ast.Module) {
+		diags = append(diags, makeDiag("E_BAD_IDENTIFIER", "module", Span{Line: 1, Col: 1}, "module 名稱不可包含換行或控制字元", "移除 module 字串中的換行與不可見控制字元", "error", nil))
+	}
 	ctx := &typeCtx{decls: map[string]TypeDecl{}, cache: map[string]*RType{}, visiting: map[string]bool{}, diags: &diags}
 
 	for _, decl := range ast.Types {

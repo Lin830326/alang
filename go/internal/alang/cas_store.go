@@ -447,7 +447,18 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 			presentParentHashes[ph] = true
 		}
 	}
-	linkedModules := map[string]bool{res.Ast.Module: true}
+	linkedModules := map[string]bool{}
+	if res.Ast.Module != "" {
+		linkedModules[res.Ast.Module] = true
+	}
+	for _, mem := range res.Ast.Memories {
+		if rawM, mErr := os.ReadFile(s.memoryRefPath(mem.Name)); mErr == nil {
+			var pm MemoryRef
+			if json.Unmarshal(rawM, &pm) == nil && pm.Module != "" {
+				linkedModules[pm.Module] = true
+			}
+		}
+	}
 	for _, w := range res.Ast.Worlds {
 		if rawW, wErr := os.ReadFile(s.worldRefPath(w.Name)); wErr == nil {
 			var pw MemoryRef

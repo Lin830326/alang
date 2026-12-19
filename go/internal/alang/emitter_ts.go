@@ -609,15 +609,28 @@ func tsTypeChecksDyn(v, labelExpr, varID string, ty RType, captureName string, t
 	return nil
 }
 
+func sanitizeCommentText(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' {
+			sb.WriteByte(' ')
+		} else {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
 func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 	var out []string
 	modNote := ""
 	if ast.Module != "" {
-		modNote = "（module " + ast.Module + "）"
+		modNote = "（module " + sanitizeCommentText(ast.Module) + "）"
 	}
 	out = append(out,
 		"// 由 alang 自動產生，請勿手動修改。",
-		"// 來源："+sourceName+modNote,
+		"// 來源："+sanitizeCommentText(sourceName)+modNote,
 		"// 此檔已通過 alang 靜態檢查與形式化驗證；零外部依賴。",
 		"",
 	)

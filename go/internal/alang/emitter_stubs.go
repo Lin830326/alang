@@ -46,7 +46,7 @@ func stubGoPrefix(ast ProgramAst, sourceName string) string {
 
 func stubModuleName(ast ProgramAst, sourceName string) string {
 	if strings.TrimSpace(ast.Module) != "" {
-		return ast.Module
+		return sanitizeCommentText(ast.Module)
 	}
 	base := filepath.Base(sourceName)
 	for _, ext := range []string{".alang", ".al", ".alir", ".albc"} {
