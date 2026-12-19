@@ -2,6 +2,7 @@ package alang
 
 import (
 	"bufio"
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -19,7 +20,9 @@ import (
 const (
 	// DefaultZ3Rlimit 為確定性 SMT 求解步數上限（取代易受 CPU 抖動影響的 wall-clock timeout）。
 	DefaultZ3Rlimit = 500000
-	z3Sentinel      = "__ALANG_OMEGA_DONE__"
+	// DefaultZ3CacheMaxEntries 為 Z3 證明 LRU 快取上限，防止長駐進程（Daemon / MCP / LSP）記憶體無限膨脹。
+	DefaultZ3CacheMaxEntries = 4096
+	z3Sentinel               = "__ALANG_OMEGA_DONE__"
 )
 
 var (
@@ -133,26 +136,92 @@ func (w *z3Worker) query(script string, timeout time.Duration) (string, error) {
 	}
 }
 
-// Z3SolverPool 管理常駐記憶體內互動 Z3 進程池與 SHA-256 內容定址證明快取。
+type z3CacheEntry struct {
+	key string
+	val string
+}
+
+// Z3SolverPool 管理常駐記憶體內互動 Z3 進程池與 SHA-256 內容定址有界 LRU 證明快取。
 type Z3SolverPool struct {
-	once      sync.Once
-	z3Path    string
-	available bool
-	workers   chan *z3Worker
-	cache     sync.Map // sha256(script) -> string stdout
-	cacheHits int64
-	mu        sync.Mutex
+	once       sync.Once
+	z3Path     string
+	available  bool
+	workers    chan *z3Worker
+	cacheMu    sync.Mutex
+	cacheMap   map[string]*list.Element
+	cacheOrder *list.List
+	cacheMax   int
+	cacheHits  int64
+	mu         sync.Mutex
 }
 
 var defaultZ3Pool = &Z3SolverPool{}
 
-// ResolveZ3Executable 依照環境變數 ALANG_Z3_PATH、PATH、執行檔同目錄與 ~/.local/bin 順序尋找 Z3 執行檔，
-// 確保由 GUI / IDE 啟動的 MCP Server 即使在精簡 PATH 下也能穩定找到 z3。
+func (p *Z3SolverPool) cacheLimit() int {
+	if p.cacheMax > 0 {
+		return p.cacheMax
+	}
+	return DefaultZ3CacheMaxEntries
+}
+
+func (p *Z3SolverPool) cacheGet(key string) (string, bool) {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+	if p.cacheMap == nil {
+		return "", false
+	}
+	el, ok := p.cacheMap[key]
+	if !ok {
+		return "", false
+	}
+	p.cacheOrder.MoveToFront(el)
+	p.cacheHits++
+	return el.Value.(*z3CacheEntry).val, true
+}
+
+func (p *Z3SolverPool) cachePut(key, val string) {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+	if p.cacheMap == nil {
+		p.cacheMap = make(map[string]*list.Element)
+		p.cacheOrder = list.New()
+	}
+	if el, ok := p.cacheMap[key]; ok {
+		el.Value.(*z3CacheEntry).val = val
+		p.cacheOrder.MoveToFront(el)
+		return
+	}
+	limit := p.cacheLimit()
+	el := p.cacheOrder.PushFront(&z3CacheEntry{key: key, val: val})
+	p.cacheMap[key] = el
+	for p.cacheOrder.Len() > limit {
+		oldest := p.cacheOrder.Back()
+		if oldest == nil {
+			break
+		}
+		p.cacheOrder.Remove(oldest)
+		delete(p.cacheMap, oldest.Value.(*z3CacheEntry).key)
+	}
+}
+
+func (p *Z3SolverPool) cacheLen() int {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+	return len(p.cacheMap)
+}
+
+// ResolveZ3Executable 依照環境變數 ALANG_Z3_PATH（必須為本機絕對路徑）、PATH、執行檔同目錄與 ~/.local/bin 順序尋找 Z3 執行檔，
+// 確保由 GUI / IDE 啟動的 MCP Server 即使在精簡 PATH 下也能穩定找到 z3，並防止相對路徑劫持。
 func ResolveZ3Executable() (string, error) {
 	if envPath := strings.TrimSpace(os.Getenv("ALANG_Z3_PATH")); envPath != "" {
-		if info, err := os.Stat(envPath); err == nil && !info.IsDir() {
-			return envPath, nil
+		if !filepath.IsAbs(envPath) || (runtime.GOOS == "windows" && (strings.HasPrefix(envPath, `\\`) || strings.HasPrefix(envPath, `//`))) {
+			return "", fmt.Errorf("%w: ALANG_Z3_PATH must be a local absolute path (got %q)", ErrZ3Unavailable, envPath)
 		}
+		cleanPath := filepath.Clean(envPath)
+		if info, err := os.Stat(cleanPath); err == nil && !info.IsDir() {
+			return cleanPath, nil
+		}
+		return "", fmt.Errorf("%w: ALANG_Z3_PATH does not point to an executable file (%q)", ErrZ3Unavailable, cleanPath)
 	}
 	if p, err := exec.LookPath("z3"); err == nil {
 		return p, nil
@@ -211,16 +280,19 @@ func (p *Z3SolverPool) Available() bool {
 	return p.available
 }
 
-// Query 透過常駐 Z3 求解池執行 SMT-LIB2 腳本，並自動套用 SHA-256 證明快取。
+// Query 透過常駐 Z3 求解池執行 SMT-LIB2 腳本，並自動套用 SHA-256 有界 LRU 證明快取。
 func (p *Z3SolverPool) Query(script string) (string, bool, error) {
+	if strings.IndexByte(script, 0x1a) >= 0 {
+		return "", false, errors.New("z3 script contains forbidden Ctrl-Z (0x1a) control byte")
+	}
 	p.init()
 	if !p.available {
 		return "", false, ErrZ3Unavailable
 	}
 	sum := sha256.Sum256([]byte(script))
 	key := hex.EncodeToString(sum[:])
-	if cached, ok := p.cache.Load(key); ok {
-		return cached.(string), true, nil
+	if cached, ok := p.cacheGet(key); ok {
+		return cached, true, nil
 	}
 
 	w := <-p.workers
@@ -251,11 +323,15 @@ func (p *Z3SolverPool) Query(script string) (string, bool, error) {
 		w = w2
 	}
 	p.workers <- w
-	p.cache.Store(key, out)
+	p.cachePut(key, out)
 	return out, false, nil
 }
 
-// ResetCache 清空記憶體證明快取（供測試或基準壓測使用）。
+// ResetCache 執行緒安全地清空記憶體證明快取（供測試或基準壓測使用）。
 func (p *Z3SolverPool) ResetCache() {
-	p.cache = sync.Map{}
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+	p.cacheMap = nil
+	p.cacheOrder = nil
+	p.cacheHits = 0
 }

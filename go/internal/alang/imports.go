@@ -80,6 +80,19 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 	if baseDir == "" {
 		baseDir = "."
 	}
+	rootBaseCanon := baseDir
+	if absBase, err := filepath.Abs(baseDir); err == nil {
+		rootBaseCanon = filepath.Clean(absBase)
+		if resolved, rErr := filepath.EvalSymlinks(rootBaseCanon); rErr == nil {
+			rootBaseCanon = filepath.Clean(resolved)
+		}
+	}
+	displayImportFile := func(canon, fallback string) string {
+		if rel, err := filepath.Rel(rootBaseCanon, canon); err == nil && rel != "" && rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
+			return filepath.ToSlash(rel)
+		}
+		return filepath.ToSlash(fallback)
+	}
 
 	var diags []Diagnostic
 
@@ -99,8 +112,14 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 	seenTransforms := map[string]bool{}
 	seenMemories := map[string]bool{}
 
-	var loadImport func(imp ImportDecl, curDir string)
-	loadImport = func(imp ImportDecl, curDir string) {
+	var loadImport func(imp ImportDecl, curDir, callerFile string)
+	loadImport = func(imp ImportDecl, curDir, callerFile string) {
+		appendImportDiag := func(d Diagnostic) {
+			if d.File == "" && callerFile != "" {
+				d.File = callerFile
+			}
+			diags = append(diags, d)
+		}
 		canon, key, err := canonicalImportPath(curDir, imp.Path)
 		if err != nil {
 			code := "E_IMPORT_NOT_FOUND"
@@ -109,7 +128,7 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 				code = "E_IMPORT_PATH_ESCAPE"
 				hint = "匯入路徑必須位於模組基準目錄內（禁止絕對路徑、.. 跳脫或外部 symlink）"
 			}
-			diags = append(diags, makeDiag(
+			appendImportDiag(makeDiag(
 				code, "import", imp.Span,
 				fmt.Sprintf("無法解析匯入路徑 %q：%v", imp.Path, err),
 				hint, "error", nil,
@@ -133,7 +152,7 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 			}
 			cycle = append(cycle, activeStack[startIdx:]...)
 			cycle = append(cycle, canon)
-			diags = append(diags, makeDiag(
+			appendImportDiag(makeDiag(
 				"E_IMPORT_CYCLE", "import", imp.Span,
 				fmt.Sprintf("偵測到循環模組匯入：%s（模組依賴必須為有向無環圖 DAG）", strings.Join(cycle, " -> ")),
 				"將共用型別或規則抽離到獨立的底層模組，打破循環依賴", "error",
@@ -148,7 +167,7 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 				expected := strings.ToLower(imp.PinSHA256)
 				actual := loadedHashes[key]
 				if actual != expected {
-					diags = append(diags, makeDiag(
+					appendImportDiag(makeDiag(
 						"E_IMPORT_HASH_MISMATCH", "import", imp.Span,
 						fmt.Sprintf("匯入檔案 %q 的 SHA-256 雜湊不符：預期 %s，實際 %s", imp.Path, expected, actual),
 						"更新 (sha256 \"...\") 釘選值或檢查檔案是否遭到篡改", "error",
@@ -162,7 +181,7 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 		// 3. 讀取原始位元組並計算 SHA-256
 		rawBytes, err := os.ReadFile(canon)
 		if err != nil {
-			diags = append(diags, makeDiag(
+			appendImportDiag(makeDiag(
 				"E_IMPORT_NOT_FOUND", "import", imp.Span,
 				fmt.Sprintf("找不到或無法讀取匯入檔案 %q（%s）：%v", imp.Path, canon, err),
 				"確認匯入路徑相對於目前模組目錄是否正確", "error", nil,
@@ -175,7 +194,7 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 		if imp.PinSHA256 != "" {
 			expected := strings.ToLower(imp.PinSHA256)
 			if actualHex != expected {
-				diags = append(diags, makeDiag(
+				appendImportDiag(makeDiag(
 					"E_IMPORT_HASH_MISMATCH", "import", imp.Span,
 					fmt.Sprintf("匯入檔案 %q 的 SHA-256 雜湊不符：預期 %s，實際 %s", imp.Path, expected, actualHex),
 					"更新 (sha256 \"...\") 釘選值或確認檔案內容完整無誤", "error",
@@ -193,6 +212,7 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 			activeStack = activeStack[:len(activeStack)-1]
 		}()
 
+		relFile := displayImportFile(canon, imp.Path)
 		clean := strings.TrimPrefix(string(rawBytes), "\uFEFF")
 		var subAst ProgramAst
 		var parseDiags []Diagnostic
@@ -201,45 +221,62 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 		} else {
 			subAst, parseDiags = ParseProgram(clean)
 		}
+		for i := range parseDiags {
+			if parseDiags[i].File == "" {
+				parseDiags[i].File = relFile
+			}
+		}
 		diags = append(diags, parseDiags...)
 
 		subDir := filepath.Dir(canon)
 		for _, subImp := range subAst.Imports {
-			loadImport(subImp, subDir)
+			loadImport(subImp, subDir, relFile)
 		}
 
 		loadedSet[key] = true
 		loadedHashes[key] = actualHex
 
-		// 5. 收集匯入的 Types / Rules / Transforms / Memories（針對菱形路徑名稱去重）
+		// 5. 收集匯入的 Types / Rules / Transforms / Memories（針對菱形路徑名稱去重並保留來源檔名）
 		for _, td := range subAst.Types {
 			if !seenTypes[td.Name] {
 				seenTypes[td.Name] = true
+				if td.SourceFile == "" {
+					td.SourceFile = relFile
+				}
 				importedTypes = append(importedTypes, td)
 			}
 		}
 		for _, r := range subAst.Rules {
 			if !seenRules[r.Name] {
 				seenRules[r.Name] = true
+				if r.SourceFile == "" {
+					r.SourceFile = relFile
+				}
 				importedRules = append(importedRules, r)
 			}
 		}
 		for _, tr := range subAst.Transforms {
 			if !seenTransforms[tr.Name] {
 				seenTransforms[tr.Name] = true
+				if tr.SourceFile == "" {
+					tr.SourceFile = relFile
+				}
 				importedTransforms = append(importedTransforms, tr)
 			}
 		}
 		for _, m := range subAst.Memories {
 			if !seenMemories[m.Name] {
 				seenMemories[m.Name] = true
+				if m.SourceFile == "" {
+					m.SourceFile = relFile
+				}
 				importedMemories = append(importedMemories, m)
 			}
 		}
 	}
 
 	for _, imp := range ast.Imports {
-		loadImport(imp, baseDir)
+		loadImport(imp, baseDir, "")
 	}
 
 	if len(importedTypes) > 0 {

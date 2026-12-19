@@ -30,6 +30,7 @@ type Diagnostic struct {
 	Severity       string `json:"severity"`
 	Code           string `json:"code"`
 	Unit           string `json:"unit"`
+	File           string `json:"file,omitempty"`
 	Line           int    `json:"line"`
 	Col            int    `json:"col"`
 	Message        string `json:"message"`
@@ -108,9 +109,10 @@ type TypeRef struct {
 }
 
 type TypeDecl struct {
-	Name string
-	Ref  TypeRef
-	Span Span
+	Name       string
+	Ref        TypeRef
+	Span       Span
+	SourceFile string
 }
 
 type RType struct {
@@ -172,11 +174,20 @@ type PromotionObligation struct {
 	Span           Span
 }
 
+// PathGuard 記錄短路控制流（and / or / implies / if）中先於目前子運算式求值的路徑守衛條件。
+type PathGuard struct {
+	Expr    *Expr
+	Negated bool
+}
+
 // IndexBoundObligation 記錄向量索引存取 (at vec idx) 的邊界證明義務（由 Z3 驗證 0 <= idx < len(vec)）。
 type IndexBoundObligation struct {
-	VecExpr *Expr
-	IdxExpr *Expr
-	Span    Span
+	VecExpr    *Expr
+	IdxExpr    *Expr
+	Span       Span
+	Scope      string      // "require" | "emit" | "ensures"
+	RequireIdx int         // 當 Scope == "require" 時為該 require/invariant 的索引（0-based），其餘為 -1
+	PathGuards []PathGuard // 同運算式內先於 (at ...) 求值的短路路徑守衛
 }
 
 // ---------- skill / rule / transform / memory / flow / protocol ----------
@@ -214,6 +225,7 @@ type RuleDecl struct {
 	Inputs      []InputDecl
 	Requires    []RequireClause
 	Span        Span
+	SourceFile  string
 	Resolved    []ResolvedField
 	Promotions  []PromotionObligation
 	IndexBounds []IndexBoundObligation
@@ -227,6 +239,7 @@ type TransformDecl struct {
 	Emits           []EmitClause
 	Ensures         []RequireClause
 	Span            Span
+	SourceFile      string
 	ResolvedInputs  []ResolvedField
 	ResolvedOutputs []ResolvedField
 	Promotions      []PromotionObligation
@@ -242,6 +255,7 @@ type MemoryDecl struct {
 	Inputs      []InputDecl
 	Invariants  []RequireClause
 	Span        Span
+	SourceFile  string
 	Resolved    []ResolvedField
 	Promotions  []PromotionObligation
 	IndexBounds []IndexBoundObligation

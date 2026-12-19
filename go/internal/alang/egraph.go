@@ -39,7 +39,39 @@ type egNode struct {
 	extra      string // 常數值、變數名、欄位名或 record_lit 型別名
 	roundMode  string // scale_mul 捨入模式
 	fieldNames []string
-	args       []int // 子 e-class canonical ID
+	vecElemRef *TypeRef // vec_lit 的元素型別參考
+	args       []int    // 子 e-class canonical ID
+}
+
+func egCloneTypeRef(ref *TypeRef) *TypeRef {
+	if ref == nil {
+		return nil
+	}
+	cp := *ref
+	if len(ref.Spec.Values) > 0 {
+		cp.Spec.Values = slices.Clone(ref.Spec.Values)
+	}
+	if len(ref.Spec.Fields) > 0 {
+		cp.Spec.Fields = make([]RecordFieldSpec, len(ref.Spec.Fields))
+		for i, f := range ref.Spec.Fields {
+			fc := f
+			if cloned := egCloneTypeRef(&f.Type); cloned != nil {
+				fc.Type = *cloned
+			}
+			cp.Spec.Fields[i] = fc
+		}
+	}
+	if ref.Spec.Elem != nil {
+		cp.Spec.Elem = egCloneTypeRef(ref.Spec.Elem)
+	}
+	return &cp
+}
+
+func egTypeRefKey(ref *TypeRef) string {
+	if ref == nil {
+		return ""
+	}
+	return formatTypeRefSExpr(*ref)
 }
 
 func egIsCommutative(op string) bool {
@@ -62,6 +94,10 @@ func (n egNode) key() string {
 	if len(n.fieldNames) > 0 {
 		sb.WriteByte('|')
 		sb.WriteString(strings.Join(n.fieldNames, ","))
+	}
+	if n.vecElemRef != nil {
+		sb.WriteString("|vec:")
+		sb.WriteString(formatTypeRefSExpr(*n.vecElemRef))
 	}
 	sb.WriteByte('(')
 	for i, a := range n.args {
@@ -93,6 +129,7 @@ type eGraph struct {
 	totalNodes int
 	maxNodes   int
 	rewrites   int
+	capped     bool
 }
 
 func newEGraph(maxNodes int) *eGraph {
@@ -107,6 +144,9 @@ func newEGraph(maxNodes int) *eGraph {
 }
 
 func (g *eGraph) find(id int) int {
+	if id < 0 || id >= len(g.uf) {
+		return -1
+	}
 	for g.uf[id] != id {
 		g.uf[id] = g.uf[g.uf[id]]
 		id = g.uf[id]
@@ -136,11 +176,12 @@ func (g *eGraph) add(n egNode) int {
 		return g.find(id)
 	}
 	if g.totalNodes >= g.maxNodes {
-		// 達節點上限時仍維持有效 ID 但不再擴張，確保有界終止
-		id := len(g.uf)
-		g.uf = append(g.uf, id)
-		g.classes[id] = &egClass{id: id, nodes: []egNode{n}}
-		return id
+		// 嚴格遵守 maxNodes 上限：絕不再擴張 g.uf 或 g.classes，標記 capped 並回傳安全既有點
+		g.capped = true
+		if len(g.uf) > 0 {
+			return g.find(0)
+		}
+		return -1
 	}
 	id := len(g.uf)
 	g.uf = append(g.uf, id)
@@ -153,6 +194,9 @@ func (g *eGraph) add(n egNode) int {
 	seenChild := map[int]bool{}
 	for _, c := range n.args {
 		rc := g.find(c)
+		if rc < 0 {
+			continue
+		}
 		if !seenChild[rc] {
 			seenChild[rc] = true
 			if childCls, ok := g.classes[rc]; ok {
@@ -165,6 +209,9 @@ func (g *eGraph) add(n egNode) int {
 
 func (g *eGraph) union(a, b int) int {
 	ra, rb := g.find(a), g.find(b)
+	if ra < 0 || rb < 0 {
+		return -1
+	}
 	if ra == rb {
 		return ra
 	}
@@ -251,6 +298,12 @@ func (g *eGraph) repair(id int) {
 }
 
 func (g *eGraph) addExpr(e *Expr) int {
+	if g.capped {
+		if len(g.uf) > 0 {
+			return g.find(0)
+		}
+		return -1
+	}
 	if e == nil {
 		return g.add(egNode{op: "bool", extra: "false"})
 	}
@@ -272,12 +325,19 @@ func (g *eGraph) addExpr(e *Expr) int {
 		args := make([]int, len(e.Args))
 		for i, a := range e.Args {
 			args[i] = g.addExpr(a)
+			if g.capped {
+				if len(g.uf) > 0 {
+					return g.find(0)
+				}
+				return -1
+			}
 		}
 		return g.add(egNode{
 			op:         e.Op,
 			extra:      e.Name,
 			roundMode:  e.RoundMode,
 			fieldNames: slices.Clone(e.FieldNames),
+			vecElemRef: egCloneTypeRef(e.VecElemRef),
 			args:       args,
 		})
 	}
@@ -494,7 +554,7 @@ func (g *eGraph) extractBestMap() map[int]egNode {
 
 func (g *eGraph) extractExpr(id int, bestNode map[int]egNode, visiting map[int]bool) *Expr {
 	rid := g.find(id)
-	if visiting[rid] {
+	if rid < 0 || visiting[rid] {
 		return &Expr{Kind: ExprBool, Bool: false}
 	}
 	n, ok := bestNode[rid]
@@ -531,6 +591,7 @@ func (g *eGraph) extractExpr(id int, bestNode map[int]egNode, visiting map[int]b
 			Name:       n.extra,
 			RoundMode:  n.roundMode,
 			FieldNames: slices.Clone(n.fieldNames),
+			VecElemRef: egCloneTypeRef(n.vecElemRef),
 			Args:       args,
 		}
 	}
@@ -586,6 +647,9 @@ func egCloneExpr(e *Expr) *Expr {
 	if len(e.FieldNames) > 0 {
 		cp.FieldNames = slices.Clone(e.FieldNames)
 	}
+	if e.VecElemRef != nil {
+		cp.VecElemRef = egCloneTypeRef(e.VecElemRef)
+	}
 	return &cp
 }
 
@@ -629,7 +693,8 @@ func egAntiUnify(a, b *Expr) *Expr {
 		if x.Kind == ExprCall && y.Kind == ExprCall &&
 			x.Op == y.Op && len(x.Args) == len(y.Args) &&
 			x.Name == y.Name && x.RoundMode == y.RoundMode &&
-			slices.Equal(x.FieldNames, y.FieldNames) {
+			slices.Equal(x.FieldNames, y.FieldNames) &&
+			egTypeRefKey(x.VecElemRef) == egTypeRefKey(y.VecElemRef) {
 			args := make([]*Expr, len(x.Args))
 			for i := range x.Args {
 				args[i] = unify(x.Args[i], y.Args[i])
@@ -640,6 +705,7 @@ func egAntiUnify(a, b *Expr) *Expr {
 				Name:       x.Name,
 				RoundMode:  x.RoundMode,
 				FieldNames: slices.Clone(x.FieldNames),
+				VecElemRef: egCloneTypeRef(x.VecElemRef),
 				Args:       args,
 			}
 		}
@@ -682,7 +748,8 @@ func egMatchPattern(pat, target *Expr, bindings map[string]string) bool {
 	case ExprCall:
 		if pat.Op != target.Op || len(pat.Args) != len(target.Args) ||
 			pat.Name != target.Name || pat.RoundMode != target.RoundMode ||
-			!slices.Equal(pat.FieldNames, target.FieldNames) {
+			!slices.Equal(pat.FieldNames, target.FieldNames) ||
+			egTypeRefKey(pat.VecElemRef) != egTypeRefKey(target.VecElemRef) {
 			return false
 		}
 		for i := range pat.Args {
@@ -699,13 +766,24 @@ func egMatchPattern(pat, target *Expr, bindings map[string]string) bool {
 // 並進行跨單元 Anti-Unification 與 Sub-DAG MDL 壓縮挖掘，回傳依 SavedTokens 降冪排序的合成原語報告。
 func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 	g := newEGraph(EGraphMaxNodes)
-	var rootIDs []int
+	type rootRef struct {
+		id     int
+		orig   *Expr
+		capped bool
+	}
+	var roots []rootRef
 
+	addRoot := func(expr *Expr) {
+		if expr == nil {
+			return
+		}
+		wasCapped := g.capped
+		id := g.addExpr(expr)
+		roots = append(roots, rootRef{id: id, orig: expr, capped: wasCapped || g.capped})
+	}
 	addClauseList := func(list []RequireClause) {
 		for _, c := range list {
-			if c.Expr != nil {
-				rootIDs = append(rootIDs, g.addExpr(c.Expr))
-			}
+			addRoot(c.Expr)
 		}
 	}
 	for _, r := range ast.Rules {
@@ -714,9 +792,7 @@ func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 	for _, tr := range ast.Transforms {
 		addClauseList(tr.Requires)
 		for _, em := range tr.Emits {
-			if em.Expr != nil {
-				rootIDs = append(rootIDs, g.addExpr(em.Expr))
-			}
+			addRoot(em.Expr)
 		}
 		addClauseList(tr.Ensures)
 	}
@@ -733,11 +809,15 @@ func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 		totalENodes += len(cls.nodes)
 	}
 
-	// 抽出等價飽和後的最精簡運算式樹
+	// 抽出等價飽和後的最精簡運算式樹（達節點上限之根節點安全保留原樹，不以截斷節點置換）
 	bestNode := g.extractBestMap()
-	simplifiedRoots := make([]*Expr, len(rootIDs))
-	for i, rid := range rootIDs {
-		simplifiedRoots[i] = g.extractExpr(rid, bestNode, map[int]bool{})
+	simplifiedRoots := make([]*Expr, len(roots))
+	for i, rr := range roots {
+		if rr.capped || rr.id < 0 {
+			simplifiedRoots[i] = rr.orig
+		} else {
+			simplifiedRoots[i] = g.extractExpr(rr.id, bestNode, map[int]bool{})
+		}
 	}
 
 	// 收集所有複合子運算式
@@ -792,7 +872,7 @@ func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 			continue
 		}
 		seenUnique[se.sexpr] = true
-		shapeKey := fmt.Sprintf("%s/%d/%s/%s", se.expr.Op, len(se.expr.Args), se.expr.Name, se.expr.RoundMode)
+		shapeKey := fmt.Sprintf("%s/%d/%s/%s/%s", se.expr.Op, len(se.expr.Args), se.expr.Name, se.expr.RoundMode, egTypeRefKey(se.expr.VecElemRef))
 		byShape[shapeKey] = append(byShape[shapeKey], se)
 	}
 
