@@ -126,12 +126,11 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		ast, diags = ParseProgram(clean)
 	}
 	if len(ast.Imports) > 0 {
-		// TODO(phase-b-integrate): 合併 W1 後改呼叫 ResolveImportsWithRoot(&ast, opts.BaseDir, opts.ProjectRoot)
 		impBase := opts.BaseDir
 		if impBase == "" && strings.TrimSpace(opts.ProjectRoot) != "" {
 			impBase = strings.TrimSpace(opts.ProjectRoot)
 		}
-		diags = append(diags, ResolveImports(&ast, impBase)...)
+		diags = append(diags, ResolveImportsWithRoot(&ast, impBase, opts.ProjectRoot)...)
 	}
 	diags = append(diags, CheckProgram(&ast)...)
 

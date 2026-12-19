@@ -1168,6 +1168,59 @@ func runA2ACmd(args []string) {
 		}
 		printJSON(signed)
 
+	case "refute":
+		valFlags := map[string]bool{"--file": true, "--peer": true, "--unit": true, "--residual": true, "--out": true}
+		pos := positionalArgs(rest, valFlags)
+		filePath := strings.TrimSpace(argVal(rest, "--file"))
+		if filePath == "" {
+			filePath = strings.TrimSpace(argVal(rest, "--peer"))
+		}
+		if filePath == "" && len(pos) >= 1 {
+			filePath = pos[0]
+		}
+		residualRaw := strings.TrimSpace(argVal(rest, "--residual"))
+		if filePath == "" || residualRaw == "" {
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang a2a refute <file> [--unit <name>] --residual <json|@file|file> [--out <farkas.json>]"})
+			os.Exit(2)
+		}
+		unit := strings.TrimSpace(argVal(rest, "--unit"))
+		outFile := strings.TrimSpace(argVal(rest, "--out"))
+		specSrc, _, err := readSpecSource(filePath)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "cannot_read_file", "file": filePath, "message": err.Error()})
+			os.Exit(2)
+		}
+		resBytes, err := readJSONOrFile(residualRaw)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "cannot_read_residual", "message": err.Error()})
+			os.Exit(2)
+		}
+		var pkt alang.ResidualPacket
+		if err := decodeNumberJSON(resBytes, &pkt); err != nil {
+			printJSON(map[string]any{"ok": false, "error": "invalid_residual_json", "message": err.Error()})
+			os.Exit(2)
+		}
+		fp, err := alang.GenerateFarkasRefutation(specSrc, unit, pkt, filepath.Dir(filePath))
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "refute_failed", "message": err.Error()})
+			os.Exit(1)
+		}
+		if outFile != "" {
+			var buf bytes.Buffer
+			enc := json.NewEncoder(&buf)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(fp); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "marshal_failed", "message": err.Error()})
+				os.Exit(1)
+			}
+			if wErr := safeWriteFileNoSymlink(outFile, buf.Bytes(), 0o600); wErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
+				os.Exit(2)
+			}
+		}
+		printJSON(fp)
+
 	default:
 		usage()
 	}
@@ -1402,8 +1455,7 @@ func runBusCmd(args []string) {
 			}
 			// R11：只要具備私鑰即自動計算並附帶 Join Proof-of-Possession 簽章（零額外參數負擔）
 			if popSigHex == "" && sessionID != "" && role != "" {
-				popMsg := []byte("ALANG_JOIN_POP_V1:" + sessionID + "|" + role + "|" + strings.ToLower(pubHex))
-				popSigHex = hex.EncodeToString(ed25519.Sign(priv, popMsg))
+				popSigHex = alang.SignJoinPoP(sessionID, role, priv)
 			}
 		}
 		if sessionID == "" || role == "" || pubHex == "" {
@@ -2275,6 +2327,160 @@ func runCASCmd(args []string) {
 		}
 		printJSON(map[string]any{"ok": true, "store_dir": filepath.ToSlash(storeDir), "pinned_human_pub": strings.ToLower(pubHex)})
 
+	case "rotate-trust":
+		storeDir := strings.TrimSpace(argVal(rest, "--store"))
+		if storeDir == "" {
+			storeDir = ".alang-cas"
+		}
+		newPubHex := strings.TrimSpace(argVal(rest, "--new-pub"))
+		newKeyFile := strings.TrimSpace(argVal(rest, "--new-key-file"))
+		if newPubHex == "" && newKeyFile != "" {
+			p, _, err := readBusKeyFile(newKeyFile)
+			if err != nil {
+				printJSON(map[string]any{"ok": false, "error": "cannot_read_new_key_file", "file": newKeyFile, "message": err.Error()})
+				os.Exit(2)
+			}
+			newPubHex = p
+		}
+		oldSigHex := strings.TrimSpace(argVal(rest, "--old-sig"))
+		if oldSigHex == "" {
+			oldSigHex = strings.TrimSpace(argVal(rest, "--sig"))
+		}
+		oldPrivHex := strings.TrimSpace(argVal(rest, "--old-priv"))
+		oldKeyFile := strings.TrimSpace(argVal(rest, "--old-key-file"))
+		if oldSigHex == "" && oldPrivHex == "" && oldKeyFile != "" {
+			_, k, err := readBusKeyFile(oldKeyFile)
+			if err != nil {
+				printJSON(map[string]any{"ok": false, "error": "cannot_read_old_key_file", "file": oldKeyFile, "message": err.Error()})
+				os.Exit(2)
+			}
+			oldPrivHex = k
+		}
+		if newPubHex == "" || (oldSigHex == "" && oldPrivHex == "") {
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cas rotate-trust [--store <dir>] (--new-pub <64-hex> | --new-key-file <json>) (--old-sig <128-hex> | --old-priv <128-hex> | --old-key-file <json>) [--author <name>]"})
+			os.Exit(2)
+		}
+		if oldSigHex == "" && oldPrivHex != "" {
+			privBytes, err := hex.DecodeString(oldPrivHex)
+			if err != nil || len(privBytes) != ed25519.PrivateKeySize {
+				printJSON(map[string]any{"ok": false, "error": "invalid_old_priv", "message": "--old-priv 必須為 128-hex (64-byte) Ed25519 私鑰"})
+				os.Exit(2)
+			}
+			oldPriv := ed25519.PrivateKey(privBytes)
+			oldPubHex := hex.EncodeToString(oldPriv.Public().(ed25519.PublicKey))
+			oldSigHex = alang.SignTrustRotation(oldPubHex, newPubHex, oldPriv)
+		}
+		if _, statErr := os.Stat(storeDir); os.IsNotExist(statErr) {
+			printJSON(map[string]any{"ok": false, "error": "rotate_trust_failed", "message": "E_TRUST_NOT_INITIALIZED: trust/human.pub is not initialized"})
+			os.Exit(1)
+		}
+		author := strings.TrimSpace(argVal(rest, "--author"))
+		store, err := alang.OpenCASStore(storeDir)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
+			os.Exit(1)
+		}
+		if err := store.RotateHumanTrust(newPubHex, oldSigHex, author); err != nil {
+			printJSON(map[string]any{"ok": false, "error": "rotate_trust_failed", "message": err.Error()})
+			os.Exit(1)
+		}
+		printJSON(map[string]any{
+			"ok":               true,
+			"store_dir":        filepath.ToSlash(storeDir),
+			"pinned_human_pub": strings.ToLower(newPubHex),
+			"merkle_root":      store.ComputeMerkleRoot(),
+		})
+
+	case "authorize-relax":
+		valFlags := map[string]bool{"--file": true, "--spec-hash": true, "--priv": true, "--key-file": true, "--id": true, "--gates": true, "--ttl-sec": true, "--out": true}
+		pos := positionalArgs(rest, valFlags)
+		filePath := strings.TrimSpace(argVal(rest, "--file"))
+		if filePath == "" && len(pos) >= 1 {
+			filePath = pos[0]
+		}
+		specHash := strings.TrimSpace(argVal(rest, "--spec-hash"))
+		privHex := strings.TrimSpace(argVal(rest, "--priv"))
+		keyFile := strings.TrimSpace(argVal(rest, "--key-file"))
+		if privHex == "" && keyFile != "" {
+			_, k, kErr := readBusKeyFile(keyFile)
+			if kErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "cannot_read_key_file", "file": keyFile, "message": kErr.Error()})
+				os.Exit(2)
+			}
+			privHex = k
+		}
+		if privHex == "" || (filePath == "" && specHash == "") {
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cas authorize-relax (--file <spec> | --spec-hash <64-hex>) (--priv <128-hex> | --key-file <json>) [--gates <g1,g2>] [--id <id>] [--ttl-sec <sec>] [--out <token.json>]"})
+			os.Exit(2)
+		}
+		privBytes, err := hex.DecodeString(privHex)
+		if err != nil || len(privBytes) != ed25519.PrivateKeySize {
+			printJSON(map[string]any{"ok": false, "error": "invalid_priv_key", "message": "priv 必須為 128-hex (64-byte) Ed25519 私鑰"})
+			os.Exit(2)
+		}
+		if filePath != "" {
+			src, isAlbc, err := readSpecSource(filePath)
+			if err != nil {
+				code, exitCode := "cannot_read_file", 2
+				if isAlbc {
+					code, exitCode = "albc_decode_failed", 1
+				}
+				printJSON(map[string]any{"ok": false, "error": code, "file": filePath, "message": err.Error()})
+				os.Exit(exitCode)
+			}
+			computedHash, err := alang.ComputeRelaxationSpecHash(src, filepath.Dir(filePath))
+			if err != nil {
+				printJSON(map[string]any{"ok": false, "error": "compute_spec_hash_failed", "file": filePath, "message": err.Error()})
+				os.Exit(1)
+			}
+			if specHash != "" && !strings.EqualFold(specHash, computedHash) {
+				printJSON(map[string]any{"ok": false, "error": "spec_hash_mismatch", "expected": computedHash, "got": specHash})
+				os.Exit(2)
+			}
+			specHash = computedHash
+		}
+		ttlSec := int64(alang.DefaultCapabilityTTLSec)
+		if ttlRaw := strings.TrimSpace(argVal(rest, "--ttl-sec")); ttlRaw != "" {
+			sec, err := strconv.ParseInt(ttlRaw, 10, 64)
+			if err != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_ttl_sec", "message": err.Error()})
+				os.Exit(2)
+			}
+			if err := alang.ValidateCapabilityTTLSec(sec); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_ttl_sec", "message": err.Error()})
+				os.Exit(2)
+			}
+			ttlSec = sec
+		}
+		var gates []string
+		for _, g := range strings.Split(argVal(rest, "--gates"), ",") {
+			if t := strings.TrimSpace(g); t != "" {
+				gates = append(gates, t)
+			}
+		}
+		tokID := strings.TrimSpace(argVal(rest, "--id"))
+		signed, err := alang.SignRelaxationCapToken(ed25519.PrivateKey(privBytes), tokID, specHash, gates, ttlSec)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "authorize_relax_failed", "message": err.Error()})
+			os.Exit(1)
+		}
+		outFile := strings.TrimSpace(argVal(rest, "--out"))
+		if outFile != "" {
+			var buf bytes.Buffer
+			enc := json.NewEncoder(&buf)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(signed); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "marshal_failed", "message": err.Error()})
+				os.Exit(1)
+			}
+			if wErr := safeWriteFileNoSymlink(outFile, buf.Bytes(), 0o600); wErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
+				os.Exit(2)
+			}
+		}
+		printJSON(signed)
+
 	case "history":
 		storeDir := strings.TrimSpace(argVal(rest, "--store"))
 		if storeDir == "" {
@@ -2282,7 +2488,7 @@ func runCASCmd(args []string) {
 		}
 		unitFilter := strings.TrimSpace(argVal(rest, "--unit"))
 		compact := hasFlag(rest, "--compact")
-		store, _, err := alang.InspectCASStoreReadOnly(storeDir)
+		store, err := alang.OpenCASStoreReadOnly(storeDir)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
 			os.Exit(1)
@@ -2305,7 +2511,7 @@ func runCASCmd(args []string) {
 		if storeDir == "" {
 			storeDir = ".alang-cas"
 		}
-		store, _, err := alang.InspectCASStoreReadOnly(storeDir)
+		store, err := alang.OpenCASStoreReadOnly(storeDir)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
 			os.Exit(1)
@@ -2358,7 +2564,7 @@ func runCASCmd(args []string) {
 		if storeDir == "" {
 			storeDir = ".alang-cas"
 		}
-		store, _, err := alang.InspectCASStoreReadOnly(storeDir)
+		store, err := alang.OpenCASStoreReadOnly(storeDir)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
 			os.Exit(1)
@@ -2504,8 +2710,7 @@ func runLensCmd(args []string) {
 			printJSON(map[string]any{"ok": false, "error": "cannot_read_doc", "doc": auditDoc, "message": err.Error()})
 			os.Exit(2)
 		}
-		// TODO(phase-b-integrate): 合併 W2 後將 audience 傳入 AuditDocAgainstWorldWithOptions
-		rep := alang.AuditDocAgainstWorld(targetWorld, string(docBytes))
+		rep := alang.AuditDocAgainstWorldWithOptions(targetWorld, string(docBytes), alang.AuditDocOptions{Audience: audience})
 		if audience != "" {
 			type cliDocAuditWithAudience struct {
 				alang.WorldDocAuditReport

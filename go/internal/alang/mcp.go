@@ -336,33 +336,12 @@ func cloneMCPFlowCtx(c FlowRuntimeCtx) FlowRuntimeCtx {
 
 // InspectCASStoreReadOnly 唯讀檢查既有 CAS 儲存庫，絕不於磁碟靜默建立 .alang-cas/ 目錄（F18）。
 func InspectCASStoreReadOnly(storeDir string) (*CASStore, bool, error) {
-	return mcpOpenCASStoreReadOnly(storeDir)
-}
-
-// mcpOpenCASStoreReadOnly 唯讀檢查既有 CAS 儲存庫，絕不於磁碟靜默建立 .alang-cas/ 目錄（F18）。
-func mcpOpenCASStoreReadOnly(storeDir string) (*CASStore, bool, error) {
-	cleanDir := filepath.Clean(strings.TrimSpace(storeDir))
-	if cleanDir == "" || (cleanDir == "." && strings.TrimSpace(storeDir) == "") {
-		return nil, false, errors.New("CAS store directory must not be empty")
+	store, err := OpenCASStoreReadOnly(storeDir)
+	if err != nil {
+		return nil, false, err
 	}
-	if _, dirErr := os.Stat(cleanDir); dirErr != nil {
-		if os.IsNotExist(dirErr) {
-			return &CASStore{dir: cleanDir}, false, nil
-		}
-		return nil, false, dirErr
-	}
-	auditLogPath := filepath.Join(cleanDir, "audit", "log.jsonl")
-	s := &CASStore{dir: cleanDir}
-	if _, logErr := os.Stat(auditLogPath); logErr == nil {
-		if err := s.loadAuditLogLocked(); err != nil {
-			return nil, true, err
-		}
-		return s, true, nil
-	} else if !os.IsNotExist(logErr) {
-		return nil, false, logErr
-	}
-	// audit/log.jsonl 尚未建立時直接回傳唯讀 CASStore，不呼叫 OpenCASStore（零 MkdirAll 副作用）
-	return s, false, nil
+	_, logErr := os.Stat(store.auditLogPath())
+	return store, logErr == nil, nil
 }
 
 // VerifyProofCertificateStatus 獨立區分證明憑證之數學完整性（integrityOk）與 Ed25519 簽章／信任公鑰驗證狀態（sigVerified）（R15 / SURF-10）。
@@ -404,8 +383,7 @@ func VerifyProofCertificateStatus(cert ProofCertificate, ast ProgramAst, opts Pr
 func mcpSignJoinPoP(sessionID, role string, privKey ed25519.PrivateKey) (pubHex, popSigHex string) {
 	pub := privKey.Public().(ed25519.PublicKey)
 	pubHex = hex.EncodeToString(pub)
-	msg := []byte("ALANG_JOIN_POP_V1:" + sessionID + "|" + role + "|" + strings.ToLower(pubHex))
-	popSigHex = hex.EncodeToString(ed25519.Sign(privKey, msg))
+	popSigHex = SignJoinPoP(sessionID, role, privKey)
 	return pubHex, popSigHex
 }
 
@@ -2205,8 +2183,7 @@ func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 			}
 			doc = string(b)
 		}
-		// TODO(phase-b-integrate): 合併 W2 後將 audience 傳入 AuditDocAgainstWorldWithOptions
-		rep := AuditDocAgainstWorld(w, doc)
+		rep := AuditDocAgainstWorldWithOptions(w, doc, AuditDocOptions{Audience: audience})
 		if audience != "" {
 			type worldDocAuditWithAudience struct {
 				WorldDocAuditReport
@@ -2663,7 +2640,7 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		if vErr != nil {
 			return mcpErrResult(vErr.Error())
 		}
-		store, _, err := mcpOpenCASStoreReadOnly(canonStore)
+		store, err := OpenCASStoreReadOnly(canonStore)
 		if err != nil {
 			return mcpErrResult(sanitizeMCPError("讀取 CAS 儲存庫失敗", err))
 		}
@@ -2685,7 +2662,7 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		if vErr != nil {
 			return mcpErrResult(vErr.Error())
 		}
-		store, _, err := mcpOpenCASStoreReadOnly(canonStore)
+		store, err := OpenCASStoreReadOnly(canonStore)
 		if err != nil {
 			return mcpErrResult(sanitizeMCPError("讀取 CAS 儲存庫失敗", err))
 		}
@@ -2734,7 +2711,7 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		if vErr != nil {
 			return mcpErrResult(vErr.Error())
 		}
-		store, _, err := mcpOpenCASStoreReadOnly(canonStore)
+		store, err := OpenCASStoreReadOnly(canonStore)
 		if err != nil {
 			return mcpErrResult(sanitizeMCPError("讀取 CAS 儲存庫失敗", err))
 		}
