@@ -4,7 +4,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -295,4 +297,76 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		}
 	}
 	return res
+}
+
+func canonicalDirCheckKey(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = filepath.Clean(resolved)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+// SummarizeDirCheck 彙總目錄批次檢查結果，針對已在同批次檢查清單中的匯入檔案去重（F4），
+// 避免目錄級 summary 重複計數被其他規格 (import ...) 載入的單元與診斷。
+func SummarizeDirCheck(files []string, results []CompileResult, z3 bool) CompileSummary {
+	checkedSet := make(map[string]bool, len(files))
+	for _, f := range files {
+		checkedSet[canonicalDirCheckKey(f)] = true
+	}
+	z3Stat := "off"
+	if z3 {
+		z3Stat = "ok"
+	}
+	sum := CompileSummary{Z3: z3Stat}
+	n := len(files)
+	if len(results) < n {
+		n = len(results)
+	}
+	for i := 0; i < n; i++ {
+		baseDir := filepath.Dir(files[i])
+		res := results[i]
+		isCheckedImport := func(relFile string) bool {
+			if relFile == "" {
+				return false
+			}
+			cand := filepath.Join(baseDir, filepath.FromSlash(relFile))
+			return checkedSet[canonicalDirCheckKey(cand)]
+		}
+		for _, r := range res.Ast.Rules {
+			if !isCheckedImport(r.SourceFile) {
+				sum.Rules++
+			}
+		}
+		for _, tr := range res.Ast.Transforms {
+			if !isCheckedImport(tr.SourceFile) {
+				sum.Transforms++
+			}
+		}
+		for _, m := range res.Ast.Memories {
+			if !isCheckedImport(m.SourceFile) {
+				sum.Memories++
+			}
+		}
+		sum.Flows += len(res.Ast.Flows)
+		sum.Protocols += len(res.Ast.Protocols)
+		sum.Worlds += len(res.Ast.Worlds)
+		for _, d := range res.Diagnostics {
+			if isCheckedImport(d.File) {
+				continue
+			}
+			if d.Severity == "error" {
+				sum.Errors++
+			} else if d.Severity == "warning" {
+				sum.Warnings++
+			}
+		}
+	}
+	return sum
 }
