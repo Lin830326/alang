@@ -110,7 +110,7 @@ var alirOpToSexpr = func() map[AlirOpcode]string {
 
 func isCommutativeOp(op AlirOpcode) bool {
 	switch op {
-	case OpEq, OpNe, OpAdd, OpMin, OpMax, OpAnd, OpOr, OpConsensus:
+	case OpEq, OpNe, OpAdd, OpMin, OpMax, OpConsensus:
 		return true
 	}
 	return false

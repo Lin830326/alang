@@ -27,14 +27,14 @@ func TestOmegaTriModalAndACCanonicalization(t *testing.T) {
 (rule ac_rule
   (inputs (a (int 0 1000)) (b (int 0 1000)) (c (int 0 1000)))
   (require (> (+ a b) 10) "sum_gt_10")
-  (require (and (= a 100) (= b 200)) "pair_match")
+  (require (= a b) "eq_ab")
   (require (>= (min a c) 5) "min_ge_5"))`
 
 		srcB := `(module "ac_demo")
 (rule ac_rule
   (inputs (a (int 0 1000)) (b (int 0 1000)) (c (int 0 1000)))
   (require (> (+ b a) 10) "sum_gt_10")
-  (require (and (= b 200) (= a 100)) "pair_match")
+  (require (= b a) "eq_ab")
   (require (>= (min c a) 5) "min_ge_5"))`
 
 		resA := Compile(srcA, CompileOptions{Z3: true})
@@ -77,6 +77,15 @@ func TestOmegaTriModalAndACCanonicalization(t *testing.T) {
 		}
 		if !bytes.Equal(albcA, albcB) {
 			t.Fatalf("AC-canonical ALBC byte payloads differ")
+		}
+
+		// R21: and / or 必須保留左到右短路求值順序，不可被視為可交換運算子而重排
+		scA := Compile(`(module "sc")(rule r (inputs (a (int 0 10)) (b (int 0 10))) (require (and (= a 1) (= b 2)) "c"))`, CompileOptions{})
+		scB := Compile(`(module "sc")(rule r (inputs (a (int 0 10)) (b (int 0 10))) (require (and (= b 2) (= a 1)) "c"))`, CompileOptions{})
+		alScA, _ := CompileToALIR(scA.Ast)
+		alScB, _ := CompileToALIR(scB.Ast)
+		if FormatALIR(alScA) == FormatALIR(alScB) {
+			t.Fatalf("expected non-commutative short-circuit order preservation for OpAnd")
 		}
 	})
 
@@ -1375,8 +1384,11 @@ func TestEmitGoParity(t *testing.T) {
 	{
 		ctx := p2.CreateOrderExecution()
 		s1 := p2.StepOrderExecution(ctx, "submit_quote", map[string]any{"procurement_invariants": smGood})
-		s2 := p2.StepOrderExecution(s1.Ctx, "verify_finance", nil)
-		s3 := p2.StepOrderExecution(s2.Ctx, "cfo_approve", nil)
+		if deny := p2.StepOrderExecution(s1.Ctx, "verify_finance", nil); deny.Ok || deny.Error != "principal_forbidden:fin_verify:requires_verifier" {
+			t.Fatalf("expected default StepOrderExecution to fail closed on verifier gate, got %+v", deny)
+		}
+		s2 := p2.StepOrderExecutionWithPrincipal(s1.Ctx, "verify_finance", nil, "verifier", nil)
+		s3 := p2.StepOrderExecutionWithPrincipal(s2.Ctx, "cfo_approve", nil, "human", nil)
 		s4 := p2.StepOrderExecution(s3.Ctx, "commit_erp", nil)
 		for _, s := range []p2.OrderExecutionStepResult{s1, s2, s3, s4} {
 			out.SupplyFl = append(out.SupplyFl, flOut{Ok: s.Ok, State: s.Ctx.State, Effects: s.Effects, Error: s.Error})
@@ -1454,8 +1466,12 @@ const pf3 = p1.step_parity_flow((pf2 as any).ctx, 'ship');
 
 const sf0 = p2.create_order_execution();
 const sf1 = p2.step_order_execution(sf0, 'submit_quote', { procurement_invariants: smGood });
-const sf2 = p2.step_order_execution((sf1 as any).ctx, 'verify_finance');
-const sf3 = p2.step_order_execution((sf2 as any).ctx, 'cfo_approve');
+const sfDeny = p2.step_order_execution((sf1 as any).ctx, 'verify_finance');
+if (sfDeny.ok || sfDeny.error !== 'principal_forbidden:fin_verify:requires_verifier') {
+  throw new Error('expected TS step_order_execution fail-closed on verifier gate: ' + JSON.stringify(sfDeny));
+}
+const sf2 = p2.step_order_execution((sf1 as any).ctx, 'verify_finance', undefined, { principal: 'verifier' });
+const sf3 = p2.step_order_execution((sf2 as any).ctx, 'cfo_approve', undefined, { principal: 'human' });
 const sf4 = p2.step_order_execution((sf3 as any).ctx, 'commit_erp');
 
 const out = {
@@ -1530,8 +1546,10 @@ pf3 = p1.step_parity_flow(pf2["ctx"], "ship")
 
 sf0 = p2.create_order_execution()
 sf1 = p2.step_order_execution(sf0, "submit_quote", {"procurement_invariants": sm_good})
-sf2 = p2.step_order_execution(sf1["ctx"], "verify_finance")
-sf3 = p2.step_order_execution(sf2["ctx"], "cfo_approve")
+sf_deny = p2.step_order_execution(sf1["ctx"], "verify_finance")
+assert not sf_deny["ok"] and sf_deny["error"] == "principal_forbidden:fin_verify:requires_verifier", sf_deny
+sf2 = p2.step_order_execution(sf1["ctx"], "verify_finance", principal="verifier")
+sf3 = p2.step_order_execution(sf2["ctx"], "cfo_approve", principal="human")
 sf4 = p2.step_order_execution(sf3["ctx"], "commit_erp")
 
 out = {
@@ -1706,9 +1724,61 @@ print(json.dumps(out))
 			skillOut.SupplyTr = append(skillOut.SupplyTr, tr)
 		}
 
+		pubHex, privHex, err := GenerateEd25519KeyPair()
+		if err != nil {
+			t.Fatalf("GenerateEd25519KeyPair: %v", err)
+		}
+		verTok, err := SignCapabilityToken(CapabilityToken{
+			PrincipalKind:    "verifier",
+			PrincipalID:      "fin-bot-1",
+			AllowedGates:     []string{"fin_verify"},
+			FencingToken:     1,
+			ExpiresUnixMicro: time.Now().Add(time.Hour).UnixMicro(),
+		}, privHex)
+		if err != nil {
+			t.Fatalf("SignCapabilityToken(verifier): %v", err)
+		}
+		humTok, err := SignCapabilityToken(CapabilityToken{
+			PrincipalKind:    "human",
+			PrincipalID:      "cfo-1",
+			AllowedGates:     []string{"cfo_sign"},
+			FencingToken:     2,
+			ExpiresUnixMicro: time.Now().Add(time.Hour).UnixMicro(),
+		}, privHex)
+		if err != nil {
+			t.Fatalf("SignCapabilityToken(human): %v", err)
+		}
+		verTokPath := filepath.Join(tmp, "ver_tok.json")
+		humTokPath := filepath.Join(tmp, "hum_tok.json")
+		_ = os.WriteFile(verTokPath, []byte(mustJSON(verTok)), 0o644)
+		_ = os.WriteFile(humTokPath, []byte(mustJSON(humTok)), 0o644)
+
+		stepGuardWithArgs := func(dir, flow, ctxArg, action, ruleInp string, extra ...string) (rawStep, string) {
+			args := []string{"step", flow, ctxArg, action}
+			if ruleInp != "" {
+				args = append(args, ruleInp)
+			}
+			args = append(args, extra...)
+			raw, code := runGuard(dir, args...)
+			if code != 0 {
+				t.Fatalf("guard.mjs step %s %s failed (exit %d): %s", flow, action, code, raw)
+			}
+			var rs rawStep
+			if err := json.Unmarshal(raw, &rs); err != nil {
+				t.Fatalf("unmarshal guard.mjs step: %v\nraw=%s", err, raw)
+			}
+			var cs ctxState
+			_ = json.Unmarshal(rs.Ctx, &cs)
+			return rs, cs.State
+		}
+
 		ss1, sst1 := stepGuard(sSkillDir, "order_execution", "init", "submit_quote", mustJSON(map[string]any{"procurement_invariants": supplyMemGood}))
-		ss2, sst2 := stepGuard(sSkillDir, "order_execution", string(ss1.Ctx), "verify_finance", "")
-		ss3, sst3 := stepGuard(sSkillDir, "order_execution", string(ss2.Ctx), "cfo_approve", "")
+		// R14: 無簽章憑證時 guard.mjs step 必須 fail-closed
+		if denyRaw, denyCode := runGuard(sSkillDir, "step", "order_execution", string(ss1.Ctx), "verify_finance"); denyCode == 0 || !strings.Contains(string(denyRaw), "principal_forbidden:fin_verify:requires_verifier") {
+			t.Fatalf("expected guard.mjs fail-closed without token, got exit=%d raw=%s", denyCode, denyRaw)
+		}
+		ss2, sst2 := stepGuardWithArgs(sSkillDir, "order_execution", string(ss1.Ctx), "verify_finance", "", "--token-file", verTokPath, "--trust-pub", pubHex)
+		ss3, sst3 := stepGuardWithArgs(sSkillDir, "order_execution", string(ss2.Ctx), "cfo_approve", "", "--token-file", humTokPath, "--trust-pub", pubHex)
 		ss4, sst4 := stepGuard(sSkillDir, "order_execution", string(ss3.Ctx), "commit_erp", "")
 		skillOut.SupplyFl = []parityFlowStepOut{
 			{Ok: ss1.Ok, State: sst1, Effects: ss1.Effects, Error: ss1.Error},

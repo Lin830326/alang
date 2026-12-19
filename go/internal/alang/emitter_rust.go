@@ -128,13 +128,110 @@ func rustTypeSig(ty RType) string {
 	}
 }
 
+// rustFieldIdentMap 為 Rust struct 欄位分配無碰撞的識別字（解決 self 與 self_ 同時存在等碰撞）。
+func rustFieldIdentMap(fields []ResolvedField) map[string]string {
+	used := make(map[string]bool, len(fields))
+	res := make(map[string]string, len(fields))
+	for _, f := range fields {
+		base := rustIdent(f.Name)
+		cand := base
+		if used[cand] {
+			for i := 2; ; i++ {
+				cand = fmt.Sprintf("%s_%d", base, i)
+				if !used[cand] {
+					break
+				}
+			}
+		}
+		used[cand] = true
+		res[f.Name] = cand
+	}
+	return res
+}
+
 type rustAnonRegistry struct {
-	bySig map[string]string
-	order []RType
+	bySig        map[string]string
+	order        []RType
+	usedTypes    map[string]bool
+	recordNames  map[string]string
+	recordFields map[string]map[string]string
+	anonFields   map[string]map[string]string
 }
 
 func newRustAnonRegistry() *rustAnonRegistry {
-	return &rustAnonRegistry{bySig: map[string]string{}}
+	return &rustAnonRegistry{
+		bySig:        map[string]string{},
+		usedTypes:    map[string]bool{},
+		recordNames:  map[string]string{},
+		recordFields: map[string]map[string]string{},
+		anonFields:   map[string]map[string]string{},
+	}
+}
+
+func (reg *rustAnonRegistry) allocUniqueType(base, suffix string) string {
+	if base == "" {
+		base = "AlangType"
+	}
+	cand := base
+	if reg.usedTypes[cand] {
+		cand = base + suffix
+		if reg.usedTypes[cand] {
+			for i := 2; ; i++ {
+				cand = fmt.Sprintf("%s%s%d", base, suffix, i)
+				if !reg.usedTypes[cand] {
+					break
+				}
+			}
+		}
+	}
+	reg.usedTypes[cand] = true
+	return cand
+}
+
+func (reg *rustAnonRegistry) registerNamedRecord(rec RType) {
+	if rec.Name == "" {
+		return
+	}
+	if _, ok := reg.recordNames[rec.Name]; ok {
+		return
+	}
+	name := reg.allocUniqueType(rustTypeIdent(rec.Name), "Record")
+	reg.recordNames[rec.Name] = name
+	reg.recordFields[rec.Name] = rustFieldIdentMap(rec.Fields)
+}
+
+func (reg *rustAnonRegistry) recordRustName(rawName string) string {
+	if reg != nil {
+		if n, ok := reg.recordNames[rawName]; ok {
+			return n
+		}
+	}
+	return rustTypeIdent(rawName)
+}
+
+func (reg *rustAnonRegistry) fieldRustIdent(recTy *RType, fieldName string) string {
+	if recTy != nil && recTy.Kind == TyRecord {
+		if reg != nil {
+			if recTy.Name != "" {
+				if fm, ok := reg.recordFields[recTy.Name]; ok {
+					if rn, ok2 := fm[fieldName]; ok2 {
+						return rn
+					}
+				}
+			} else if name, ok := reg.bySig[rustRecordSig(*recTy)]; ok {
+				if fm, ok2 := reg.anonFields[name]; ok2 {
+					if rn, ok3 := fm[fieldName]; ok3 {
+						return rn
+					}
+				}
+			}
+		}
+		fm := rustFieldIdentMap(recTy.Fields)
+		if rn, ok := fm[fieldName]; ok {
+			return rn
+		}
+	}
+	return rustIdent(fieldName)
 }
 
 func (reg *rustAnonRegistry) collectType(ty RType) {
@@ -150,11 +247,12 @@ func (reg *rustAnonRegistry) collectType(ty RType) {
 		if ty.Name == "" {
 			sig := rustRecordSig(ty)
 			if _, exists := reg.bySig[sig]; !exists {
-				name := fmt.Sprintf("AlangAnonRecord%d", len(reg.order)+1)
+				name := reg.allocUniqueType(fmt.Sprintf("AlangAnonRecord%d", len(reg.order)+1), "Type")
 				reg.bySig[sig] = name
 				named := ty
 				named.Name = name
 				reg.order = append(reg.order, named)
+				reg.anonFields[name] = rustFieldIdentMap(ty.Fields)
 			}
 		}
 	}
@@ -182,7 +280,7 @@ func (reg *rustAnonRegistry) rustType(ty RType) string {
 		return "bool"
 	case TyRecord:
 		if ty.Name != "" {
-			return rustTypeIdent(ty.Name)
+			return reg.recordRustName(ty.Name)
 		}
 		if name, ok := reg.bySig[rustRecordSig(ty)]; ok {
 			return name
@@ -190,13 +288,13 @@ func (reg *rustAnonRegistry) rustType(ty RType) string {
 		return "AlangAnonRecord"
 	case TyVec:
 		if ty.Elem == nil {
-			return "Vec<String>"
+			return "::std::vec::Vec<::std::string::String>"
 		}
-		return "Vec<" + reg.rustType(*ty.Elem) + ">"
+		return "::std::vec::Vec<" + reg.rustType(*ty.Elem) + ">"
 	case TyOpinion:
 		return "AlangOpinion"
 	default:
-		return "String"
+		return "::std::string::String"
 	}
 }
 
@@ -207,21 +305,60 @@ func isRustStrLike(ty *RType) bool {
 	return ty.Kind == TyStr || ty.Kind == TyEnum || ty.Kind == TyDate
 }
 
-func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *rustAnonRegistry) string {
-	return rustExprModeCtx(e, bound, nil, seq, inTry, reg, false)
+// rustNormAncestryExpr 為輸入中的 AlangOpinion 遞迴補齊 V8 預設 ancestry 位元遮罩（非破壞性複製，對齊 VM）。
+func rustNormAncestryExpr(valRef string, ty RType, reg *rustAnonRegistry, seq *int) string {
+	if !typeHasKind(ty, TyOpinion) {
+		if rustTypeIsCopy(&ty) {
+			return "(*" + valRef + ")"
+		}
+		return "(" + valRef + ").clone()"
+	}
+	switch ty.Kind {
+	case TyOpinion:
+		return "alang_with_default_ancestry(*" + valRef + ", &mut _op_slot)"
+	case TyRecord:
+		*seq++
+		rVar := fmt.Sprintf("_nr%d", *seq)
+		var stmts []string
+		for _, f := range ty.Fields {
+			if typeHasKind(f.Ty, TyOpinion) {
+				fn := reg.fieldRustIdent(&ty, f.Name)
+				stmts = append(stmts, fmt.Sprintf("%s.%s = %s;", rVar, fn, rustNormAncestryExpr("(&"+rVar+"."+fn+")", f.Ty, reg, seq)))
+			}
+		}
+		return fmt.Sprintf("{ let mut %s = (%s).clone(); %s %s }", rVar, valRef, strings.Join(stmts, " "), rVar)
+	case TyVec:
+		if ty.Elem == nil {
+			return "(" + valRef + ").clone()"
+		}
+		*seq++
+		elVar := fmt.Sprintf("_nv%d", *seq)
+		elNorm := rustNormAncestryExpr(elVar, *ty.Elem, reg, seq)
+		return fmt.Sprintf("(%s).iter().map(|%s| %s).collect::<::std::vec::Vec<_>>()", valRef, elVar, elNorm)
+	default:
+		return "(" + valRef + ").clone()"
+	}
 }
 
-func rustStrRefCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry bool, reg *rustAnonRegistry) string {
+func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *rustAnonRegistry) string {
+	return rustExprModeCtx(e, bound, nil, nil, seq, inTry, reg, false)
+}
+
+func rustStrRefCtx(e *Expr, bound, boundRef, inFields map[string]string, seq *int, inTry bool, reg *rustAnonRegistry) string {
 	if e != nil && e.Kind == ExprStr {
 		return rustStrLit(e.Str)
 	}
 	if e != nil && e.Kind == ExprCall && e.Op == "date" && len(e.Args) == 1 && e.Args[0].Kind == ExprStr {
 		return rustStrLit(e.Args[0].Str)
 	}
-	return "(" + rustExprModeCtx(e, bound, boundRef, seq, inTry, reg, true) + ").as_str()"
+	return "(" + rustExprModeCtx(e, bound, boundRef, inFields, seq, inTry, reg, true) + ").as_str()"
 }
 
-func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry bool, reg *rustAnonRegistry, borrow bool) string {
+func rustExprModeCtx(e *Expr, bound, boundRef, inFields map[string]string, seq *int, inTry bool, reg *rustAnonRegistry, borrow bool) string {
+	trySuffix := ".unwrap()"
+	if inTry {
+		trySuffix = "?"
+	}
 	switch e.Kind {
 	case ExprInt:
 		return rustI64Lit(e.Int)
@@ -232,7 +369,7 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 		}
 		return rustI64Lit(v)
 	case ExprStr:
-		return rustStrLit(e.Str) + ".to_string()"
+		return "::std::string::String::from(" + rustStrLit(e.Str) + ")"
 	case ExprBool:
 		if e.Bool {
 			return "true"
@@ -252,14 +389,20 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 		if e.Ty != nil && e.Ty.Kind == TyDecimal {
 			return "_dec_" + e.Name
 		}
-		field := "input." + rustIdent(e.Name)
+		fld := rustIdent(e.Name)
+		if inFields != nil {
+			if mapped, ok := inFields[e.Name]; ok {
+				fld = mapped
+			}
+		}
+		field := "input." + fld
 		if borrow || rustTypeIsCopy(e.Ty) {
 			return field
 		}
 		return field + ".clone()"
 	case ExprCall:
 		if e.Op == "forall_vec" || e.Op == "exists_vec" {
-			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
+			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg, true)
 			*seq++
 			iterVar := fmt.Sprintf("_q%d_%s", *seq, e.Name)
 			var elemTy *RType
@@ -294,12 +437,12 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 				nextBound[e.Name] = iterVar + ".clone()"
 				nextBoundRef[e.Name] = iterVar
 			}
-			bodyRs := rustExprModeCtx(e.Args[1], nextBound, nextBoundRef, seq, inTry, reg, false)
+			bodyRs := rustExprModeCtx(e.Args[1], nextBound, nextBoundRef, inFields, seq, inTry, reg, false)
 			if inTry {
 				if e.Op == "forall_vec" {
-					return fmt.Sprintf("(%s).iter().try_fold(true, |_acc, %s| -> Result<bool, &'static str> { if !_acc { Ok(false) } else { %sOk(%s) } })?", vecRs, param, prefix, bodyRs)
+					return fmt.Sprintf("(%s).iter().try_fold(true, |_acc, %s| -> ::std::result::Result<bool, &'static str> { if !_acc { ::std::result::Result::Ok(false) } else { %s::std::result::Result::Ok(%s) } })?", vecRs, param, prefix, bodyRs)
 				}
-				return fmt.Sprintf("(%s).iter().try_fold(false, |_acc, %s| -> Result<bool, &'static str> { if _acc { Ok(true) } else { %sOk(%s) } })?", vecRs, param, prefix, bodyRs)
+				return fmt.Sprintf("(%s).iter().try_fold(false, |_acc, %s| -> ::std::result::Result<bool, &'static str> { if _acc { ::std::result::Result::Ok(true) } else { %s::std::result::Result::Ok(%s) } })?", vecRs, param, prefix, bodyRs)
 			}
 			if e.Op == "forall_vec" {
 				return fmt.Sprintf("(%s).iter().all(|%s| { %s%s })", vecRs, param, prefix, bodyRs)
@@ -311,28 +454,28 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 		switch e.Op {
 		case "=", "!=", "<", "<=", ">", ">=":
 			if len(e.Args) == 2 && isRustStrLike(e.Args[0].Ty) {
-				lhs := rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg)
-				rhs := rustStrRefCtx(e.Args[1], bound, boundRef, seq, inTry, reg)
+				lhs := rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg)
+				rhs := rustStrRefCtx(e.Args[1], bound, boundRef, inFields, seq, inTry, reg)
 				return "(" + lhs + " " + e.Op + " " + rhs + ")"
 			}
 		case "len":
 			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
-				return "((" + rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true) + ").len() as i64)"
+				return "((" + rustExprModeCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg, true) + ").len() as i64)"
 			}
-			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ").chars().count() as i64)"
+			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ").chars().count() as i64)"
 		case "trim":
-			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ").trim().to_string())"
+			return "(::std::string::String::from((" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ").trim()))"
 		case "upper":
-			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ").to_uppercase())"
+			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ").to_uppercase())"
 		case "lower":
-			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ").to_lowercase())"
+			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ").to_lowercase())"
 		case "date_diff":
-			return "date_diff(" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ", " + rustStrRefCtx(e.Args[1], bound, boundRef, seq, inTry, reg) + ")"
+			return "date_diff(" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ", " + rustStrRefCtx(e.Args[1], bound, boundRef, inFields, seq, inTry, reg) + ")"
 		case "in":
 			if len(e.Args) >= 2 && isRustStrLike(e.Args[0].Ty) {
-				subj := rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg)
+				subj := rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg)
 				if len(e.Args) == 2 {
-					rhs := rustStrRefCtx(e.Args[1], bound, boundRef, seq, inTry, reg)
+					rhs := rustStrRefCtx(e.Args[1], bound, boundRef, inFields, seq, inTry, reg)
 					return "(" + subj + " == " + rhs + ")"
 				}
 				allStrLit := true
@@ -354,13 +497,17 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 				vName := fmt.Sprintf("_in%d", *seq)
 				checks := make([]string, len(e.Args)-1)
 				for i := 1; i < len(e.Args); i++ {
-					checks[i-1] = "(" + vName + " == " + rustStrRefCtx(e.Args[i], bound, boundRef, seq, inTry, reg) + ")"
+					checks[i-1] = "(" + vName + " == " + rustStrRefCtx(e.Args[i], bound, boundRef, inFields, seq, inTry, reg) + ")"
 				}
 				return fmt.Sprintf("(match %s { %s => %s })", subj, vName, strings.Join(checks, " || "))
 			}
 		case "get":
-			recRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
-			base := "(" + recRs + ")." + rustIdent(e.Name)
+			recRs := rustExprModeCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg, true)
+			var recTy *RType
+			if len(e.Args) >= 1 {
+				recTy = e.Args[0].Ty
+			}
+			base := "(" + recRs + ")." + reg.fieldRustIdent(recTy, e.Name)
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
 				return fmt.Sprintf("(((%s) * %s).round() as i64)", base, rustPow10Float(e.Ty.Scale))
 			}
@@ -369,49 +516,57 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 			}
 			return "((" + base + ").clone())"
 		case "at":
-			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
-			idxRs := rustExprModeCtx(e.Args[1], bound, boundRef, seq, inTry, reg, false)
-			idx := "(" + idxRs + ") as usize"
+			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg, true)
+			idxRs := rustExprModeCtx(e.Args[1], bound, boundRef, inFields, seq, inTry, reg, false)
+			atCall := fmt.Sprintf("alang_at((%s).as_slice(), %s)%s", vecRs, idxRs, trySuffix)
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("((((%s)[%s]) * %s).round() as i64)", vecRs, idx, rustPow10Float(e.Ty.Scale))
+				return fmt.Sprintf("(((*(%s)) * %s).round() as i64)", atCall, rustPow10Float(e.Ty.Scale))
 			}
 			if borrow {
-				return fmt.Sprintf("(&(%s)[%s])", vecRs, idx)
+				return "(" + atCall + ")"
 			}
 			if rustTypeIsCopy(e.Ty) {
-				return fmt.Sprintf("((%s)[%s])", vecRs, idx)
+				return "(*(" + atCall + "))"
 			}
-			return fmt.Sprintf("((%s)[%s].clone())", vecRs, idx)
+			return "((" + atCall + ").clone())"
 		case "vec_sum":
-			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
+			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg, true)
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("alang_vec_sum_dec((%s).as_slice(), %s)", vecRs, rustPow10Float(e.Ty.Scale))
+				return fmt.Sprintf("alang_vec_sum_dec((%s).as_slice(), %s)%s", vecRs, rustPow10Float(e.Ty.Scale), trySuffix)
 			}
-			return "alang_vec_sum_int((" + vecRs + ").as_slice())"
+			return "alang_vec_sum_int((" + vecRs + ").as_slice())" + trySuffix
 		case "vec_map_sum":
-			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
+			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg, true)
 			*seq++
 			elVar := fmt.Sprintf("_el%d", *seq)
-			fld := rustIdent(e.Name)
-			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("((%s).iter().map(|%s| ((%s.%s) * %s).round() as i64).sum::<i64>())",
-					vecRs, elVar, elVar, fld, rustPow10Float(e.Ty.Scale))
+			var elemTy *RType
+			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
+				elemTy = e.Args[0].Ty.Elem
 			}
-			return fmt.Sprintf("((%s).iter().map(|%s| %s.%s).sum::<i64>())",
-				vecRs, elVar, elVar, fld)
+			fld := reg.fieldRustIdent(elemTy, e.Name)
+			if e.Ty != nil && e.Ty.Kind == TyDecimal {
+				return fmt.Sprintf("((%s).iter().try_fold(0i64, |_acc, %s| -> ::std::result::Result<i64, &'static str> { _acc.checked_add(((%s.%s) * %s).round() as i64).ok_or(\"E_INT64_OVERFLOW\") })%s)",
+					vecRs, elVar, elVar, fld, rustPow10Float(e.Ty.Scale), trySuffix)
+			}
+			return fmt.Sprintf("((%s).iter().try_fold(0i64, |_acc, %s| -> ::std::result::Result<i64, &'static str> { _acc.checked_add(%s.%s).ok_or(\"E_INT64_OVERFLOW\") })%s)",
+				vecRs, elVar, elVar, fld, trySuffix)
 		}
 
 		a := make([]string, len(e.Args))
 		for i, arg := range e.Args {
-			a[i] = rustExprModeCtx(arg, bound, boundRef, seq, inTry, reg, false)
+			a[i] = rustExprModeCtx(arg, bound, boundRef, inFields, seq, inTry, reg, false)
 		}
 		switch e.Op {
 		case "=":
 			return "(" + a[0] + " == " + a[1] + ")"
 		case "!=":
 			return "(" + a[0] + " != " + a[1] + ")"
-		case "<", "<=", ">", ">=", "+", "-":
+		case "<", "<=", ">", ">=":
 			return "(" + a[0] + " " + e.Op + " " + a[1] + ")"
+		case "+":
+			return "alang_add(" + a[0] + ", " + a[1] + ")" + trySuffix
+		case "-":
+			return "alang_sub(" + a[0] + ", " + a[1] + ")" + trySuffix
 		case "if":
 			return fmt.Sprintf("(if %s { %s } else { %s })", a[0], a[1], a[2])
 		case "and":
@@ -440,7 +595,7 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 		case "max":
 			return "((" + a[0] + ").max(" + a[1] + "))"
 		case "abs":
-			return "alang_abs(" + a[0] + ")"
+			return "alang_abs(" + a[0] + ")" + trySuffix
 		case "record_lit":
 			fieldTypes := map[string]RType{}
 			if e.Ty != nil {
@@ -448,7 +603,7 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 					fieldTypes[rf.Name] = rf.Ty
 				}
 			}
-			recType := rustTypeIdent(e.Name)
+			recType := reg.recordRustName(e.Name)
 			if e.Name == "" && e.Ty != nil {
 				recType = reg.rustType(*e.Ty)
 			}
@@ -458,7 +613,7 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 				if ft, ok := fieldTypes[fn]; ok && ft.Kind == TyDecimal {
 					val = fmt.Sprintf("from_decimal(%s, %d)", val, ft.Scale)
 				}
-				parts[i] = rustIdent(fn) + ": " + val
+				parts[i] = reg.fieldRustIdent(e.Ty, fn) + ": " + val
 			}
 			return recType + " { " + strings.Join(parts, ", ") + " }"
 		case "vec_lit":
@@ -468,11 +623,11 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 				elemScale = e.Ty.Elem.Scale
 			}
 			if len(a) == 0 {
-				elemType := "String"
+				elemType := "::std::string::String"
 				if e.Ty != nil && e.Ty.Kind == TyVec && e.Ty.Elem != nil {
 					elemType = reg.rustType(*e.Ty.Elem)
 				}
-				return "Vec::<" + elemType + ">::new()"
+				return "::std::vec::Vec::<" + elemType + ">::new()"
 			}
 			parts := make([]string, len(a))
 			for i, val := range a {
@@ -482,11 +637,11 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 					parts[i] = val
 				}
 			}
-			return "vec![" + strings.Join(parts, ", ") + "]"
+			return "::std::vec![" + strings.Join(parts, ", ") + "]"
 		case "scale_mul":
-			return fmt.Sprintf("alang_scale_mul(%s, %s, %s, %s)", a[0], a[1], a[2], rustStrLit(e.RoundMode))
+			return fmt.Sprintf("alang_scale_mul(%s, %s, %s, %s)%s", a[0], a[1], a[2], rustStrLit(e.RoundMode), trySuffix)
 		case "opinion":
-			return fmt.Sprintf("AlangOpinion { b: %s, d: %s, u: %s, a: %s, ancestry: 0 }", a[0], a[1], a[2], a[3])
+			return fmt.Sprintf("alang_make_opinion(%s, %s, %s, %s)%s", a[0], a[1], a[2], a[3], trySuffix)
 		case "belief":
 			return "(" + a[0] + ".b)"
 		case "disbelief":
@@ -498,22 +653,21 @@ func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry
 		case "decay":
 			return "alang_opinion_decay(" + a[0] + ", " + a[1] + ")"
 		case "consensus":
-			if inTry {
-				return "alang_opinion_consensus(" + a[0] + ", " + a[1] + ")?"
-			}
-			return "alang_opinion_consensus(" + a[0] + ", " + a[1] + ").unwrap()"
-		case "promote_quorum", "promote_verified":
-			return a[0]
+			return "alang_opinion_consensus(" + a[0] + ", " + a[1] + ")" + trySuffix
+		case "promote_quorum":
+			return fmt.Sprintf("({ alang_check_quorum(%s, %s, %s)%s; %s })", a[1], a[2], a[3], trySuffix, a[0])
+		case "promote_verified":
+			return fmt.Sprintf("({ alang_check_verified(%s)%s; %s })", a[1], trySuffix, a[0])
 		}
 	}
 	return "false"
 }
 
 // rustTypeChecksDyn 針對指向待驗證值的參考 varRef（型別 &T）產生零借用衝突的邊界檢核程式碼。
-func rustTypeChecksDyn(varRef, label string, labelIsDyn bool, varID string, ty RType, captureName string, seq *int) []string {
+func rustTypeChecksDyn(varRef, label string, labelIsDyn bool, varID string, ty RType, captureVar string, reg *rustAnonRegistry, seq *int) []string {
 	push := func(r string) string {
 		if !labelIsDyn {
-			return "errors.push(" + rustStrLit(label+":"+r) + ".to_string());"
+			return "errors.push(::std::string::String::from(" + rustStrLit(label+":"+r) + "));"
 		}
 		return fmt.Sprintf("errors.push(format!(\"{}:{}\", %s, %s));", label, rustStrLit(r))
 	}
@@ -530,13 +684,13 @@ func rustTypeChecksDyn(varRef, label string, labelIsDyn bool, varID string, ty R
 		scVar, errVar := "_sc_"+varID, "_sc_err_"+varID
 		lines := []string{
 			fmt.Sprintf("match to_decimal(*%s, %d) {", varRef, ty.Scale),
-			fmt.Sprintf("    Err(%s) => { %s }", errVar, pushDyn(errVar)),
-			fmt.Sprintf("    Ok(%s) if %s < %s || %s > %s => { %s }", scVar, scVar, rustI64Lit(ty.Min), scVar, rustI64Lit(ty.Max), push("out_of_range")),
+			fmt.Sprintf("    ::std::result::Result::Err(%s) => { %s }", errVar, pushDyn(errVar)),
+			fmt.Sprintf("    ::std::result::Result::Ok(%s) if %s < %s || %s > %s => { %s }", scVar, scVar, rustI64Lit(ty.Min), scVar, rustI64Lit(ty.Max), push("out_of_range")),
 		}
-		if captureName != "" {
-			lines = append(lines, fmt.Sprintf("    Ok(%s) => { _dec_%s = %s; }", scVar, captureName, scVar))
+		if captureVar != "" {
+			lines = append(lines, fmt.Sprintf("    ::std::result::Result::Ok(%s) => { %s = %s; }", scVar, captureVar, scVar))
 		} else {
-			lines = append(lines, "    Ok(_) => {}")
+			lines = append(lines, "    ::std::result::Result::Ok(_) => {}")
 		}
 		lines = append(lines, "}")
 		return lines
@@ -567,8 +721,8 @@ func rustTypeChecksDyn(varRef, label string, labelIsDyn bool, varID string, ty R
 				subLabel = fmt.Sprintf("format!(\"{}.{}\", %s, %s)", label, rustStrLit(rf.Name))
 				subDyn = true
 			}
-			subRef := fmt.Sprintf("(&(%s).%s)", varRef, rustIdent(rf.Name))
-			lines = append(lines, rustTypeChecksDyn(subRef, subLabel, subDyn, subID, rf.Ty, "", seq)...)
+			subRef := fmt.Sprintf("(&(%s).%s)", varRef, reg.fieldRustIdent(&ty, rf.Name))
+			lines = append(lines, rustTypeChecksDyn(subRef, subLabel, subDyn, subID, rf.Ty, "", reg, seq)...)
 		}
 		return lines
 	case TyVec:
@@ -586,7 +740,7 @@ func rustTypeChecksDyn(varRef, label string, labelIsDyn bool, varID string, ty R
 			} else {
 				lblInit = fmt.Sprintf("let %s = format!(\"{}[{}]\", %s, %s);", lblVar, label, idxVar)
 			}
-			elemLines := rustTypeChecksDyn(elVar, lblVar, true, subID, *ty.Elem, "", seq)
+			elemLines := rustTypeChecksDyn(elVar, lblVar, true, subID, *ty.Elem, "", reg, seq)
 			if len(elemLines) > 0 {
 				lines := []string{
 					head,
@@ -654,7 +808,10 @@ func rustStaticStrSlice(items []string) string {
 func EmitRust(ast ProgramAst, sourceName string) string {
 	needDate := false
 	needDateDiff := false
+	needAdd := false
+	needSub := false
 	needAbs := false
+	needAt := false
 	needDecimal := false
 	needVecSumInt := false
 	needVecSumDec := false
@@ -662,10 +819,64 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	needExpectedProb := false
 	needDecay := false
 	needConsensus := false
+	needMakeOpinion := false
+	needPromoteVerified := false
+	needPromoteQuorum := false
+	needWithDefaultAncestry := false
 	needOpinion := usesOpinionAst(ast)
 
 	reg := newRustAnonRegistry()
+	if needOpinion {
+		reg.usedTypes["AlangOpinion"] = true
+	}
+	if len(ast.Rules) > 0 || len(ast.Memories) > 0 {
+		reg.usedTypes["RuleResult"] = true
+	}
+
+	// 先為所有單元保留無衝突型別前綴（常規 spec 保持純 PascalCase）
+	unitPrefix := map[string]string{}
+	allocUnitPrefix := func(name string, suffixes []string) string {
+		base := rustTypeIdent(name)
+		cand := base
+		conflict := func(p string) bool {
+			for _, sf := range suffixes {
+				if reg.usedTypes[p+sf] {
+					return true
+				}
+			}
+			return false
+		}
+		if conflict(cand) {
+			for i := 2; ; i++ {
+				cand = fmt.Sprintf("%s_%d", base, i)
+				if !conflict(cand) {
+					break
+				}
+			}
+		}
+		for _, sf := range suffixes {
+			reg.usedTypes[cand+sf] = true
+		}
+		unitPrefix[name] = cand
+		return cand
+	}
+	for _, r := range ast.Rules {
+		allocUnitPrefix(r.Name, []string{"Input"})
+	}
+	for _, m := range ast.Memories {
+		allocUnitPrefix(m.Name, []string{"Input"})
+	}
+	for _, tr := range ast.Transforms {
+		allocUnitPrefix(tr.Name, []string{"Input", "Output", "Result"})
+	}
+	for _, fl := range ast.Flows {
+		allocUnitPrefix(fl.Name, []string{"HistoryItem", "Context", "StepResult", "RuleInput", "Edge"})
+	}
+
 	namedRecs := resolveAstRecordTypes(ast)
+	for _, rec := range namedRecs {
+		reg.registerNamedRecord(rec)
+	}
 	for _, rec := range namedRecs {
 		for _, f := range rec.Fields {
 			reg.collectType(f.Ty)
@@ -687,8 +898,17 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			needDate = true
 			needDateDiff = true
 		}
+		if usesExprOp(e, map[string]bool{"+": true}) {
+			needAdd = true
+		}
+		if usesExprOp(e, map[string]bool{"-": true}) {
+			needSub = true
+		}
 		if usesExprOp(e, map[string]bool{"abs": true}) {
 			needAbs = true
+		}
+		if usesExprOp(e, map[string]bool{"at": true}) {
+			needAt = true
 		}
 		if usesVecSumKind(e, false) {
 			needVecSumInt = true
@@ -708,6 +928,15 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		if usesExprOp(e, map[string]bool{"consensus": true}) {
 			needConsensus = true
 		}
+		if usesExprOp(e, map[string]bool{"opinion": true}) {
+			needMakeOpinion = true
+		}
+		if usesExprOp(e, map[string]bool{"promote_verified": true}) {
+			needPromoteVerified = true
+		}
+		if usesExprOp(e, map[string]bool{"promote_quorum": true}) {
+			needPromoteQuorum = true
+		}
 		if exprHasKind(e, TyDecimal) {
 			needDecimal = true
 		}
@@ -716,6 +945,9 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	for _, r := range ast.Rules {
 		for _, f := range r.Resolved {
 			scanField(f)
+			if typeHasKind(f.Ty, TyOpinion) {
+				needWithDefaultAncestry = true
+			}
 		}
 		for _, req := range r.Requires {
 			scanExpr(req.Expr)
@@ -724,6 +956,9 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	for _, m := range ast.Memories {
 		for _, f := range m.Resolved {
 			scanField(f)
+			if typeHasKind(f.Ty, TyOpinion) {
+				needWithDefaultAncestry = true
+			}
 		}
 		for _, req := range m.Invariants {
 			scanExpr(req.Expr)
@@ -732,6 +967,9 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	for _, tr := range ast.Transforms {
 		for _, f := range tr.ResolvedInputs {
 			scanField(f)
+			if typeHasKind(f.Ty, TyOpinion) {
+				needWithDefaultAncestry = true
+			}
 		}
 		for _, f := range tr.ResolvedOutputs {
 			scanField(f)
@@ -741,6 +979,9 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		}
 		for _, em := range tr.Emits {
 			scanExpr(em.Expr)
+		}
+		for _, ens := range tr.Ensures {
+			scanExpr(ens.Expr)
 		}
 	}
 
@@ -754,49 +995,46 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		"#![allow(unused_parens, dead_code, unused_variables, unreachable_code)]",
 		"",
 	}
-	if len(ast.Flows) > 0 {
-		out = append(out, "use std::collections::BTreeMap;", "")
-	}
 
 	if needDate {
 		out = append(out,
-			"fn parse_iso_date_days(v: &str) -> Option<i64> {",
+			"fn parse_iso_date_days(v: &str) -> ::std::option::Option<i64> {",
 			"    let b = v.as_bytes();",
 			"    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {",
-			"        return None;",
+			"        return ::std::option::Option::None;",
 			"    }",
-			"    let parse_digits = |slice: &[u8]| -> Option<i64> {",
+			"    let parse_digits = |slice: &[u8]| -> ::std::option::Option<i64> {",
 			"        let mut n: i64 = 0;",
 			"        for &ch in slice {",
 			"            if !ch.is_ascii_digit() {",
-			"                return None;",
+			"                return ::std::option::Option::None;",
 			"            }",
 			"            n = n * 10 + (ch - b'0') as i64;",
 			"        }",
-			"        Some(n)",
+			"        ::std::option::Option::Some(n)",
 			"    };",
 			"    let y = parse_digits(&b[0..4])?;",
 			"    let m = parse_digits(&b[5..7])?;",
 			"    let d = parse_digits(&b[8..10])?;",
 			"    if y < 1 || !(1..=12).contains(&m) {",
-			"        return None;",
+			"        return ::std::option::Option::None;",
 			"    }",
 			"    let is_leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);",
 			"    let max_d = match m {",
 			"        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,",
 			"        4 | 6 | 9 | 11 => 30,",
 			"        2 => if is_leap { 29 } else { 28 },",
-			"        _ => return None,",
+			"        _ => return ::std::option::Option::None,",
 			"    };",
 			"    if d < 1 || d > max_d {",
-			"        return None;",
+			"        return ::std::option::Option::None;",
 			"    }",
 			"    let y_adj = if m <= 2 { y - 1 } else { y };",
 			"    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;",
 			"    let yoe = y_adj - era * 400;",
 			"    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;",
 			"    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;",
-			"    Some(era * 146097 + doe - 719468)",
+			"    ::std::option::Option::Some(era * 146097 + doe - 719468)",
 			"}",
 			"",
 			"fn is_iso_date(v: &str) -> bool {",
@@ -809,50 +1047,93 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		out = append(out,
 			"fn date_diff(a: &str, b: &str) -> i64 {",
 			"    match (parse_iso_date_days(a), parse_iso_date_days(b)) {",
-			"        (Some(da), Some(db)) => da - db,",
+			"        (::std::option::Option::Some(da), ::std::option::Option::Some(db)) => da - db,",
 			"        _ => 0,",
 			"    }",
 			"}",
 			"",
 		)
 	}
+	if needAdd {
+		out = append(out,
+			"fn alang_add(a: i64, b: i64) -> ::std::result::Result<i64, &'static str> {",
+			"    a.checked_add(b).ok_or(\"E_INT64_OVERFLOW\")",
+			"}",
+			"",
+		)
+	}
+	if needSub {
+		out = append(out,
+			"fn alang_sub(a: i64, b: i64) -> ::std::result::Result<i64, &'static str> {",
+			"    a.checked_sub(b).ok_or(\"E_INT64_OVERFLOW\")",
+			"}",
+			"",
+		)
+	}
 	if needAbs {
 		out = append(out,
-			"fn alang_abs(v: i64) -> i64 {",
-			"    if v < 0 { -v } else { v }",
+			"fn alang_abs(v: i64) -> ::std::result::Result<i64, &'static str> {",
+			"    v.checked_abs().ok_or(\"E_INT64_OVERFLOW\")",
+			"}",
+			"",
+		)
+	}
+	if needAt {
+		out = append(out,
+			"fn alang_at<T>(xs: &[T], idx: i64) -> ::std::result::Result<&T, &'static str> {",
+			"    if idx < 0 {",
+			"        return ::std::result::Result::Err(\"E_INDEX_OUT_OF_BOUNDS\");",
+			"    }",
+			"    match ::std::convert::TryInto::<usize>::try_into(idx) {",
+			"        ::std::result::Result::Ok(u) if u < xs.len() => ::std::result::Result::Ok(&xs[u]),",
+			"        _ => ::std::result::Result::Err(\"E_INDEX_OUT_OF_BOUNDS\"),",
+			"    }",
 			"}",
 			"",
 		)
 	}
 	if needVecSumInt {
 		out = append(out,
-			"fn alang_vec_sum_int(xs: &[i64]) -> i64 {",
-			"    xs.iter().copied().sum()",
+			"fn alang_vec_sum_int(xs: &[i64]) -> ::std::result::Result<i64, &'static str> {",
+			"    let mut acc: i64 = 0;",
+			"    for &v in xs {",
+			"        acc = acc.checked_add(v).ok_or(\"E_INT64_OVERFLOW\")?;",
+			"    }",
+			"    ::std::result::Result::Ok(acc)",
 			"}",
 			"",
 		)
 	}
 	if needVecSumDec {
 		out = append(out,
-			"fn alang_vec_sum_dec(xs: &[f64], mult: f64) -> i64 {",
-			"    xs.iter().map(|&v| (v * mult).round() as i64).sum()",
+			"fn alang_vec_sum_dec(xs: &[f64], mult: f64) -> ::std::result::Result<i64, &'static str> {",
+			"    let mut acc: i64 = 0;",
+			"    for &v in xs {",
+			"        let item = (v * mult).round() as i64;",
+			"        acc = acc.checked_add(item).ok_or(\"E_INT64_OVERFLOW\")?;",
+			"    }",
+			"    ::std::result::Result::Ok(acc)",
 			"}",
 			"",
 		)
 	}
 	if needDecimal {
 		out = append(out,
-			"fn to_decimal(value: f64, scale: u32) -> Result<i64, &'static str> {",
+			"fn to_decimal(value: f64, scale: u32) -> ::std::result::Result<i64, &'static str> {",
 			"    if !value.is_finite() {",
-			"        return Err(\"not_number\");",
+			"        return ::std::result::Result::Err(\"not_number\");",
 			"    }",
 			"    let mult = 10_f64.powi(scale as i32);",
 			"    let raw = value * mult;",
 			"    let rounded = raw.round();",
-			"    if !raw.is_finite() || (raw - rounded).abs() > 1e-4 {",
-			"        return Err(\"bad_precision\");",
+			"    let tol = (raw.abs() * 1e-12_f64).max(1e-9_f64);",
+			"    if !raw.is_finite() || (raw - rounded).abs() > tol {",
+			"        return ::std::result::Result::Err(\"bad_precision\");",
 			"    }",
-			"    Ok(rounded as i64)",
+			"    if rounded < -9223372036854775808.0_f64 || rounded >= 9223372036854775808.0_f64 {",
+			"        return ::std::result::Result::Err(\"out_of_range\");",
+			"    }",
+			"    ::std::result::Result::Ok(rounded as i64)",
 			"}",
 			"",
 			"fn from_decimal(scaled: i64, scale: u32) -> f64 {",
@@ -863,9 +1144,9 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	}
 	if needScaleMul {
 		out = append(out,
-			"fn alang_scale_mul(val: i64, num: i64, denom: i64, mode: &str) -> i64 {",
+			"fn alang_scale_mul(val: i64, num: i64, denom: i64, mode: &str) -> ::std::result::Result<i64, &'static str> {",
 			"    if denom <= 0 {",
-			"        return 0;",
+			"        return ::std::result::Result::Err(\"E_INT64_OVERFLOW\");",
 			"    }",
 			"    let p: i128 = (val as i128) * (num as i128);",
 			"    let d: i128 = denom as i128;",
@@ -885,14 +1166,39 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"        }",
 			"        _ => {}",
 			"    }",
-			"    q as i64",
+			"    if q < (i64::MIN as i128) || q > (i64::MAX as i128) {",
+			"        return ::std::result::Result::Err(\"E_INT64_OVERFLOW\");",
+			"    }",
+			"    ::std::result::Result::Ok(q as i64)",
+			"}",
+			"",
+		)
+	}
+	if needPromoteVerified {
+		out = append(out,
+			"fn alang_check_verified(guard: bool) -> ::std::result::Result<(), &'static str> {",
+			"    if !guard {",
+			"        return ::std::result::Result::Err(\"E_UNPROVEN_PROMOTION_GATE\");",
+			"    }",
+			"    ::std::result::Result::Ok(())",
+			"}",
+			"",
+		)
+	}
+	if needPromoteQuorum {
+		out = append(out,
+			"fn alang_check_quorum(op: AlangOpinion, min_b: i64, max_u: i64) -> ::std::result::Result<(), &'static str> {",
+			"    if op.b < min_b || op.u > max_u {",
+			"        return ::std::result::Result::Err(\"E_UNPROVEN_PROMOTION_GATE\");",
+			"    }",
+			"    ::std::result::Result::Ok(())",
 			"}",
 			"",
 		)
 	}
 	if needOpinion {
 		out = append(out,
-			"#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::marker::Copy, ::std::cmp::Eq, ::std::default::Default)]",
 			"pub struct AlangOpinion {",
 			"    pub b: i64,",
 			"    pub d: i64,",
@@ -901,11 +1207,42 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"    pub ancestry: u64,",
 			"}",
 			"",
+			"impl ::std::cmp::PartialEq for AlangOpinion {",
+			"    fn eq(&self, other: &Self) -> bool {",
+			"        self.b == other.b && self.d == other.d && self.u == other.u && self.a == other.a",
+			"    }",
+			"}",
+			"",
 			"fn is_valid_opinion(o: AlangOpinion) -> bool {",
 			"    if o.b < 0 || o.b > 1_000_000 || o.d < 0 || o.d > 1_000_000 || o.u < 0 || o.u > 1_000_000 || o.a < 0 || o.a > 1_000_000 {",
 			"        return false;",
 			"    }",
 			"    o.b + o.d + o.u == 1_000_000",
+			"}",
+			"",
+		)
+	}
+	if needWithDefaultAncestry {
+		out = append(out,
+			"fn alang_with_default_ancestry(mut o: AlangOpinion, slot: &mut usize) -> AlangOpinion {",
+			"    let idx = *slot;",
+			"    *slot = idx + 1;",
+			"    if o.ancestry == 0 {",
+			"        o.ancestry = 1u64 << (idx % 64);",
+			"    }",
+			"    o",
+			"}",
+			"",
+		)
+	}
+	if needMakeOpinion {
+		out = append(out,
+			"fn alang_make_opinion(b: i64, d: i64, u: i64, a: i64) -> ::std::result::Result<AlangOpinion, &'static str> {",
+			"    let o = AlangOpinion { b, d, u, a, ancestry: 0 };",
+			"    if !is_valid_opinion(o) {",
+			"        return ::std::result::Result::Err(\"E_OPINION_SIMPLEX\");",
+			"    }",
+			"    ::std::result::Result::Ok(o)",
 			"}",
 			"",
 		)
@@ -932,14 +1269,14 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	}
 	if needConsensus {
 		out = append(out,
-			"fn alang_opinion_consensus(w1: AlangOpinion, w2: AlangOpinion) -> Result<AlangOpinion, &'static str> {",
+			"fn alang_opinion_consensus(w1: AlangOpinion, w2: AlangOpinion) -> ::std::result::Result<AlangOpinion, &'static str> {",
 			"    if w1.ancestry != 0 && w2.ancestry != 0 && (w1.ancestry & w2.ancestry) != 0 {",
-			"        return Err(\"E_EPISTEMIC_ECHO_CHAMBER\");",
+			"        return ::std::result::Result::Err(\"E_EPISTEMIC_ECHO_CHAMBER\");",
 			"    }",
 			"    let anc = w1.ancestry | w2.ancestry;",
 			"    if w1.u == 0 && w2.u == 0 {",
 			"        let b = (w1.b + w2.b) / 2;",
-			"        return Ok(AlangOpinion { b, d: 1_000_000 - b, u: 0, a: (w1.a + w2.a) / 2, ancestry: anc });",
+			"        return ::std::result::Result::Ok(AlangOpinion { b, d: 1_000_000 - b, u: 0, a: (w1.a + w2.a) / 2, ancestry: anc });",
 			"    }",
 			"    let s: i128 = 1_000_000;",
 			"    let (u1, u2) = (w1.u as i128, w2.u as i128);",
@@ -948,7 +1285,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"    let k = u1 * s + u2 * s - u1 * u2;",
 			"    if k <= 0 {",
 			"        let b = (w1.b + w2.b) / 2;",
-			"        return Ok(AlangOpinion { b, d: 1_000_000 - b, u: 0, a: (w1.a + w2.a) / 2, ancestry: anc });",
+			"        return ::std::result::Result::Ok(AlangOpinion { b, d: 1_000_000 - b, u: 0, a: (w1.a + w2.a) / 2, ancestry: anc });",
 			"    }",
 			"    let nb = (((b1 * u2 + b2 * u1) * s) / k) as i64;",
 			"    let mut nd = (((d1 * u2 + d2 * u1) * s) / k) as i64;",
@@ -959,7 +1296,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"            nd = 1_000_000 - nb;",
 			"        }",
 			"    }",
-			"    Ok(AlangOpinion { b: nb, d: nd, u: nu, a: (w1.a + w2.a) / 2, ancestry: anc })",
+			"    ::std::result::Result::Ok(AlangOpinion { b: nb, d: nd, u: nu, a: (w1.a + w2.a) / 2, ancestry: anc })",
 			"}",
 			"",
 		)
@@ -967,43 +1304,61 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 
 	// 匿名內嵌 record（依出現順序先宣告）
 	for _, rec := range reg.order {
-		out = append(out, "#[derive(Debug, Clone, PartialEq)]", "pub struct "+rec.Name+" {")
+		fm := reg.anonFields[rec.Name]
+		out = append(out, "#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]", "pub struct "+rec.Name+" {")
 		for _, f := range rec.Fields {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", rustIdent(f.Name), reg.rustType(f.Ty)))
+			out = append(out, fmt.Sprintf("    pub %s: %s,", fm[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "")
 	}
 	// 具名 record
 	for _, rec := range namedRecs {
-		out = append(out, "#[derive(Debug, Clone, PartialEq)]", "pub struct "+rustTypeIdent(rec.Name)+" {")
+		fm := reg.recordFields[rec.Name]
+		out = append(out, "#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]", "pub struct "+reg.recordRustName(rec.Name)+" {")
 		for _, f := range rec.Fields {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", rustIdent(f.Name), reg.rustType(f.Ty)))
+			out = append(out, fmt.Sprintf("    pub %s: %s,", fm[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "")
 	}
 
 	if len(ast.Rules) > 0 || len(ast.Memories) > 0 {
 		out = append(out,
-			"#[derive(Debug, Clone, PartialEq, Eq)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]",
 			"pub struct RuleResult {",
 			"    pub ok: bool,",
-			"    pub errors: Vec<String>,",
+			"    pub errors: ::std::vec::Vec<::std::string::String>,",
 			"}",
 		)
 	}
 
+	emitRustClause := func(indent string, clause RequireClause, bound, boundRef, inFields map[string]string, seq *int) {
+		if exprCanRuntimeFail(clause.Expr) {
+			exprRs := rustExprModeCtx(clause.Expr, bound, boundRef, inFields, seq, true, reg, false)
+			out = append(out,
+				indent+"match (|| -> ::std::result::Result<bool, &'static str> { ::std::result::Result::Ok("+exprRs+") })() {",
+				indent+"    ::std::result::Result::Ok(true) => {}",
+				indent+"    ::std::result::Result::Ok(false) => { errors.push(::std::string::String::from("+rustStrLit(clause.Code)+")); }",
+				indent+"    ::std::result::Result::Err(_ec) => { errors.push(::std::string::String::from(_ec)); }",
+				indent+"}",
+			)
+		} else {
+			exprRs := rustExprModeCtx(clause.Expr, bound, boundRef, inFields, seq, false, reg, false)
+			out = append(out, indent+"if !("+exprRs+") { errors.push(::std::string::String::from("+rustStrLit(clause.Code)+")); }")
+		}
+	}
+
 	emitRustCheckUnit := func(kind, name string, resolved []ResolvedField, clauses []RequireClause) {
-		P := rustTypeIdent(name)
-		hasCons := unitUsesConsensus(clauses, nil)
+		P := unitPrefix[name]
+		inFields := rustFieldIdentMap(resolved)
 		out = append(out, "", "// ---------- "+kind+" "+sanitizeCommentText(name)+" ----------",
-			"#[derive(Debug, Clone, PartialEq)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
 			"pub struct "+P+"Input {")
 		for _, f := range resolved {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", rustIdent(f.Name), reg.rustType(f.Ty)))
+			out = append(out, fmt.Sprintf("    pub %s: %s,", inFields[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "",
 			"pub fn check_"+name+"(input: &"+P+"Input) -> RuleResult {",
-			"    let mut errors: Vec<String> = Vec::new();")
+			"    let mut errors: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();")
 		for _, f := range resolved {
 			if f.Ty.Kind == TyDecimal {
 				out = append(out, "    let mut _dec_"+f.Name+": i64 = 0;")
@@ -1011,33 +1366,41 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		}
 		seq := 0
 		for _, f := range resolved {
-			capName := ""
+			capVar := ""
 			if f.Ty.Kind == TyDecimal {
-				capName = f.Name
+				capVar = "_dec_" + f.Name
 			}
-			for _, l := range rustTypeChecksDyn("(&input."+rustIdent(f.Name)+")", f.Name, false, f.Name, f.Ty, capName, &seq) {
+			for _, l := range rustTypeChecksDyn("(&input."+inFields[f.Name]+")", f.Name, false, f.Name, f.Ty, capVar, reg, &seq) {
 				out = append(out, "    "+l)
 			}
 		}
 		out = append(out, "    if !errors.is_empty() { return RuleResult { ok: false, errors }; }")
-		if hasCons {
-			out = append(out, "    let _eval_res: Result<(), &'static str> = (|| {")
-			for _, req := range clauses {
-				out = append(out, "        if !("+rustExprCtx(req.Expr, nil, &seq, true, reg)+") { errors.push("+rustStrLit(req.Code)+".to_string()); }")
+		baseBound := map[string]string{}
+		baseBoundRef := map[string]string{}
+		hasOpInput := false
+		for _, f := range resolved {
+			if typeHasKind(f.Ty, TyOpinion) {
+				if !hasOpInput {
+					out = append(out, "    let mut _op_slot: usize = 0;")
+					hasOpInput = true
+				}
+				normVar := "_op_" + f.Name
+				out = append(out, "    let "+normVar+" = "+rustNormAncestryExpr("(&input."+inFields[f.Name]+")", f.Ty, reg, &seq)+";")
+				if rustTypeIsCopy(&f.Ty) {
+					baseBound[f.Name] = normVar
+					baseBoundRef[f.Name] = normVar
+				} else {
+					baseBound[f.Name] = normVar + ".clone()"
+					baseBoundRef[f.Name] = "(&" + normVar + ")"
+				}
 			}
-			out = append(out,
-				"        Ok(())",
-				"    })();",
-				"    if let Err(_ec) = _eval_res { return RuleResult { ok: false, errors: vec![_ec.to_string()] }; }",
-			)
-		} else {
-			for _, req := range clauses {
-				out = append(out, "    if !("+rustExprCtx(req.Expr, nil, &seq, false, reg)+") { errors.push("+rustStrLit(req.Code)+".to_string()); }")
-			}
+		}
+		for _, req := range clauses {
+			emitRustClause("    ", req, baseBound, baseBoundRef, inFields, &seq)
 		}
 		out = append(out,
 			"    if !errors.is_empty() { return RuleResult { ok: false, errors }; }",
-			"    RuleResult { ok: true, errors: Vec::new() }",
+			"    RuleResult { ok: true, errors: ::std::vec::Vec::new() }",
 			"}",
 		)
 	}
@@ -1050,29 +1413,37 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	}
 
 	for _, tr := range ast.Transforms {
-		P := rustTypeIdent(tr.Name)
-		hasCons := unitUsesConsensus(tr.Requires, tr.Emits)
+		P := unitPrefix[tr.Name]
+		inFields := rustFieldIdentMap(tr.ResolvedInputs)
+		outFields := rustFieldIdentMap(tr.ResolvedOutputs)
+		emitsCanFail := false
+		for _, em := range tr.Emits {
+			if exprCanRuntimeFail(em.Expr) {
+				emitsCanFail = true
+				break
+			}
+		}
 		out = append(out, "", "// ---------- transform "+sanitizeCommentText(tr.Name)+" ----------",
-			"#[derive(Debug, Clone, PartialEq)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
 			"pub struct "+P+"Input {")
 		for _, f := range tr.ResolvedInputs {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", rustIdent(f.Name), reg.rustType(f.Ty)))
+			out = append(out, fmt.Sprintf("    pub %s: %s,", inFields[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "",
-			"#[derive(Debug, Clone, PartialEq)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
 			"pub struct "+P+"Output {")
 		for _, f := range tr.ResolvedOutputs {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", rustIdent(f.Name), reg.rustType(f.Ty)))
+			out = append(out, fmt.Sprintf("    pub %s: %s,", outFields[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "",
-			"#[derive(Debug, Clone, PartialEq)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
 			"pub struct "+P+"Result {",
 			"    pub ok: bool,",
-			"    pub value: Option<"+P+"Output>,",
-			"    pub errors: Vec<String>,",
+			"    pub value: ::std::option::Option<"+P+"Output>,",
+			"    pub errors: ::std::vec::Vec<::std::string::String>,",
 			"}", "",
 			"pub fn transform_"+tr.Name+"(input: &"+P+"Input) -> "+P+"Result {",
-			"    let mut errors: Vec<String> = Vec::new();")
+			"    let mut errors: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();")
 		for _, f := range tr.ResolvedInputs {
 			if f.Ty.Kind == TyDecimal {
 				out = append(out, "    let mut _dec_"+f.Name+": i64 = 0;")
@@ -1080,70 +1451,97 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		}
 		seq := 0
 		for _, f := range tr.ResolvedInputs {
-			capName := ""
+			capVar := ""
 			if f.Ty.Kind == TyDecimal {
-				capName = f.Name
+				capVar = "_dec_" + f.Name
 			}
-			for _, l := range rustTypeChecksDyn("(&input."+rustIdent(f.Name)+")", f.Name, false, f.Name, f.Ty, capName, &seq) {
+			for _, l := range rustTypeChecksDyn("(&input."+inFields[f.Name]+")", f.Name, false, f.Name, f.Ty, capVar, reg, &seq) {
 				out = append(out, "    "+l)
 			}
 		}
-		out = append(out, "    if !errors.is_empty() { return "+P+"Result { ok: false, value: None, errors }; }")
+		out = append(out, "    if !errors.is_empty() { return "+P+"Result { ok: false, value: ::std::option::Option::None, errors }; }")
+
+		baseBound := map[string]string{}
+		baseBoundRef := map[string]string{}
+		hasOpInput := false
+		for _, f := range tr.ResolvedInputs {
+			if typeHasKind(f.Ty, TyOpinion) {
+				if !hasOpInput {
+					out = append(out, "    let mut _op_slot: usize = 0;")
+					hasOpInput = true
+				}
+				normVar := "_op_" + f.Name
+				out = append(out, "    let "+normVar+" = "+rustNormAncestryExpr("(&input."+inFields[f.Name]+")", f.Ty, reg, &seq)+";")
+				if rustTypeIsCopy(&f.Ty) {
+					baseBound[f.Name] = normVar
+					baseBoundRef[f.Name] = normVar
+				} else {
+					baseBound[f.Name] = normVar + ".clone()"
+					baseBoundRef[f.Name] = "(&" + normVar + ")"
+				}
+			}
+		}
+		for _, req := range tr.Requires {
+			emitRustClause("    ", req, baseBound, baseBoundRef, inFields, &seq)
+		}
+		out = append(out, "    if !errors.is_empty() { return "+P+"Result { ok: false, value: ::std::option::Option::None, errors }; }")
 
 		outTypes := map[string]RType{}
 		for _, f := range tr.ResolvedOutputs {
 			outTypes[f.Name] = f.Ty
 		}
+		hasEnsures := len(tr.Ensures) > 0
 		emittedDecFields := map[string]bool{}
-		if hasCons {
-			out = append(out, "    let _eval_res: Result<Option<"+P+"Output>, &'static str> = (|| {")
-			for _, req := range tr.Requires {
-				out = append(out, "        if !("+rustExprCtx(req.Expr, nil, &seq, true, reg)+") { errors.push("+rustStrLit(req.Code)+".to_string()); }")
+		if emitsCanFail {
+			if hasEnsures {
+				for _, f := range tr.ResolvedOutputs {
+					if f.Ty.Kind == TyDecimal {
+						out = append(out, "    let mut _ens_dec_"+f.Name+": i64 = 0;")
+					}
+				}
 			}
-			out = append(out, "        if !errors.is_empty() { return Ok(None); }")
+			out = append(out, "    let _emit_res: ::std::result::Result<"+P+"Output, &'static str> = (|| {")
 			for _, em := range tr.Emits {
 				if oTy, ok := outTypes[em.Field]; ok && oTy.Kind == TyDecimal {
 					emittedDecFields[em.Field] = true
-					body := rustExprCtx(em.Expr, nil, &seq, true, reg)
+					body := rustExprModeCtx(em.Expr, baseBound, baseBoundRef, inFields, &seq, true, reg, false)
 					out = append(out,
 						fmt.Sprintf("        let _out_dec_%s: i64 = %s;", em.Field, body),
-						fmt.Sprintf("        if _out_dec_%s < %s || _out_dec_%s > %s { errors.push(%s.to_string()); }",
+						fmt.Sprintf("        if _out_dec_%s < %s || _out_dec_%s > %s { errors.push(::std::string::String::from(%s)); }",
 							em.Field, rustI64Lit(oTy.Min), em.Field, rustI64Lit(oTy.Max), rustStrLit("output:"+em.Field+":out_of_range")),
 					)
+					if hasEnsures {
+						out = append(out, fmt.Sprintf("        _ens_dec_%s = _out_dec_%s;", em.Field, em.Field))
+					}
 				}
 			}
 			out = append(out, "        let val = "+P+"Output {")
 			for _, em := range tr.Emits {
 				if emittedDecFields[em.Field] {
 					oTy := outTypes[em.Field]
-					out = append(out, fmt.Sprintf("            %s: from_decimal(_out_dec_%s, %d),", rustIdent(em.Field), em.Field, oTy.Scale))
+					out = append(out, fmt.Sprintf("            %s: from_decimal(_out_dec_%s, %d),", outFields[em.Field], em.Field, oTy.Scale))
 					continue
 				}
-				body := rustExprCtx(em.Expr, nil, &seq, true, reg)
-				out = append(out, "            "+rustIdent(em.Field)+": "+body+",")
+				body := rustExprModeCtx(em.Expr, baseBound, baseBoundRef, inFields, &seq, true, reg, false)
+				out = append(out, "            "+outFields[em.Field]+": "+body+",")
 			}
 			out = append(out,
 				"        };",
-				"        Ok(Some(val))",
+				"        ::std::result::Result::Ok(val)",
 				"    })();",
-				"    let val = match _eval_res {",
-				"        Err(_ec) => return "+P+"Result { ok: false, value: None, errors: vec![_ec.to_string()] },",
-				"        Ok(None) => return "+P+"Result { ok: false, value: None, errors },",
-				"        Ok(Some(v)) => v,",
+				"    let val = match _emit_res {",
+				"        ::std::result::Result::Err(_ec) => return "+P+"Result { ok: false, value: ::std::option::Option::None, errors: ::std::vec![::std::string::String::from(_ec)] },",
+				"        ::std::result::Result::Ok(v) => v,",
 				"    };",
 			)
 		} else {
-			for _, req := range tr.Requires {
-				out = append(out, "    if !("+rustExprCtx(req.Expr, nil, &seq, false, reg)+") { errors.push("+rustStrLit(req.Code)+".to_string()); }")
-			}
-			out = append(out, "    if !errors.is_empty() { return "+P+"Result { ok: false, value: None, errors }; }")
 			for _, em := range tr.Emits {
 				if oTy, ok := outTypes[em.Field]; ok && oTy.Kind == TyDecimal {
 					emittedDecFields[em.Field] = true
-					body := rustExprCtx(em.Expr, nil, &seq, false, reg)
+					body := rustExprModeCtx(em.Expr, baseBound, baseBoundRef, inFields, &seq, false, reg, false)
 					out = append(out,
 						fmt.Sprintf("    let _out_dec_%s: i64 = %s;", em.Field, body),
-						fmt.Sprintf("    if _out_dec_%s < %s || _out_dec_%s > %s { errors.push(%s.to_string()); }",
+						fmt.Sprintf("    if _out_dec_%s < %s || _out_dec_%s > %s { errors.push(::std::string::String::from(%s)); }",
 							em.Field, rustI64Lit(oTy.Min), em.Field, rustI64Lit(oTy.Max), rustStrLit("output:"+em.Field+":out_of_range")),
 					)
 				}
@@ -1152,11 +1550,11 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			for _, em := range tr.Emits {
 				if emittedDecFields[em.Field] {
 					oTy := outTypes[em.Field]
-					out = append(out, fmt.Sprintf("        %s: from_decimal(_out_dec_%s, %d),", rustIdent(em.Field), em.Field, oTy.Scale))
+					out = append(out, fmt.Sprintf("        %s: from_decimal(_out_dec_%s, %d),", outFields[em.Field], em.Field, oTy.Scale))
 					continue
 				}
-				body := rustExprCtx(em.Expr, nil, &seq, false, reg)
-				out = append(out, "        "+rustIdent(em.Field)+": "+body+",")
+				body := rustExprModeCtx(em.Expr, baseBound, baseBoundRef, inFields, &seq, false, reg, false)
+				out = append(out, "        "+outFields[em.Field]+": "+body+",")
 			}
 			out = append(out, "    };")
 		}
@@ -1164,13 +1562,52 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			if emittedDecFields[f.Name] {
 				continue
 			}
-			for _, l := range rustTypeChecksDyn("(&val."+rustIdent(f.Name)+")", "output:"+f.Name, false, "out_"+f.Name, f.Ty, "", &seq) {
+			outCapVar := ""
+			if hasEnsures && f.Ty.Kind == TyDecimal {
+				if emitsCanFail {
+					outCapVar = "_ens_dec_" + f.Name
+				} else {
+					out = append(out, "    let mut _out_dec_"+f.Name+": i64 = 0;")
+					outCapVar = "_out_dec_" + f.Name
+				}
+			}
+			for _, l := range rustTypeChecksDyn("(&val."+outFields[f.Name]+")", "output:"+f.Name, false, "out_"+f.Name, f.Ty, outCapVar, reg, &seq) {
 				out = append(out, "    "+l)
 			}
 		}
+		if hasEnsures {
+			out = append(out, "    if !errors.is_empty() { return "+P+"Result { ok: false, value: ::std::option::Option::None, errors }; }")
+			ensBound := make(map[string]string, len(baseBound)+len(tr.ResolvedOutputs))
+			ensBoundRef := make(map[string]string, len(baseBoundRef)+len(tr.ResolvedOutputs))
+			for k, v := range baseBound {
+				ensBound[k] = v
+			}
+			for k, v := range baseBoundRef {
+				ensBoundRef[k] = v
+			}
+			for _, f := range tr.ResolvedOutputs {
+				if f.Ty.Kind == TyDecimal {
+					if emitsCanFail {
+						ensBound[f.Name] = "_ens_dec_" + f.Name
+					} else {
+						ensBound[f.Name] = "_out_dec_" + f.Name
+					}
+					delete(ensBoundRef, f.Name)
+				} else if rustTypeIsCopy(&f.Ty) {
+					ensBound[f.Name] = "val." + outFields[f.Name]
+					ensBoundRef[f.Name] = "val." + outFields[f.Name]
+				} else {
+					ensBound[f.Name] = "val." + outFields[f.Name] + ".clone()"
+					ensBoundRef[f.Name] = "(&val." + outFields[f.Name] + ")"
+				}
+			}
+			for _, ens := range tr.Ensures {
+				emitRustClause("    ", ens, ensBound, ensBoundRef, inFields, &seq)
+			}
+		}
 		out = append(out,
-			"    if !errors.is_empty() { return "+P+"Result { ok: false, value: None, errors }; }",
-			"    "+P+"Result { ok: true, value: Some(val), errors: Vec::new() }",
+			"    if !errors.is_empty() { return "+P+"Result { ok: false, value: ::std::option::Option::None, errors }; }",
+			"    "+P+"Result { ok: true, value: ::std::option::Option::Some(val), errors: ::std::vec::Vec::new() }",
 			"}",
 		)
 	}
@@ -1179,19 +1616,19 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	ruleType := map[string]string{}
 	for _, r := range ast.Rules {
 		ruleKind[r.Name] = "rule"
-		ruleType[r.Name] = rustTypeIdent(r.Name)
+		ruleType[r.Name] = unitPrefix[r.Name]
 	}
 	for _, m := range ast.Memories {
 		ruleKind[m.Name] = "memory"
-		ruleType[m.Name] = rustTypeIdent(m.Name)
+		ruleType[m.Name] = unitPrefix[m.Name]
 	}
 	for _, t := range ast.Transforms {
 		ruleKind[t.Name] = "transform"
-		ruleType[t.Name] = rustTypeIdent(t.Name)
+		ruleType[t.Name] = unitPrefix[t.Name]
 	}
 
 	for _, flow := range ast.Flows {
-		P := rustTypeIdent(flow.Name)
+		P := unitPrefix[flow.Name]
 		U := strings.ToUpper(flow.Name)
 		usedSet := map[string]bool{}
 		var usedRules []string
@@ -1211,30 +1648,30 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		}
 
 		out = append(out, "", "// ---------- flow "+sanitizeCommentText(flow.Name)+" ----------",
-			"#[derive(Debug, Clone, PartialEq, Eq)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]",
 			"pub struct "+P+"HistoryItem {",
-			"    pub from: String,",
-			"    pub to: String,",
-			"    pub action: String,",
-			"    pub effects: Vec<String>,",
+			"    pub from: ::std::string::String,",
+			"    pub to: ::std::string::String,",
+			"    pub action: ::std::string::String,",
+			"    pub effects: ::std::vec::Vec<::std::string::String>,",
 			"}", "",
-			"#[derive(Debug, Clone, PartialEq, Eq)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]",
 			"pub struct "+P+"Context {",
-			"    pub state: String,",
-			"    pub passed_gates: Vec<String>,",
-			"    pub passed_rules: Vec<String>,",
-			"    pub loop_counts: BTreeMap<String, i64>,",
-			"    pub history: Vec<"+P+"HistoryItem>,",
+			"    pub state: ::std::string::String,",
+			"    pub passed_gates: ::std::vec::Vec<::std::string::String>,",
+			"    pub passed_rules: ::std::vec::Vec<::std::string::String>,",
+			"    pub loop_counts: ::std::collections::BTreeMap<::std::string::String, i64>,",
+			"    pub history: ::std::vec::Vec<"+P+"HistoryItem>,",
 			"}", "",
-			"#[derive(Debug, Clone, PartialEq, Eq)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]",
 			"pub struct "+P+"StepResult {",
 			"    pub ok: bool,",
-			"    pub ctx: Option<"+P+"Context>,",
-			"    pub effects: Vec<String>,",
-			"    pub error: Option<String>,",
-			"    pub rule_errors: Vec<String>,",
+			"    pub ctx: ::std::option::Option<"+P+"Context>,",
+			"    pub effects: ::std::vec::Vec<::std::string::String>,",
+			"    pub error: ::std::option::Option<::std::string::String>,",
+			"    pub rule_errors: ::std::vec::Vec<::std::string::String>,",
 			"}", "",
-			"#[derive(Debug, Clone, PartialEq)]",
+			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
 			"pub enum "+P+"RuleInput {")
 		for _, rn := range usedRules {
 			if rt, ok := ruleType[rn]; ok {
@@ -1252,13 +1689,13 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"    effects: &'static [&'static str],",
 			"    requires_rules: &'static [&'static str],",
 			"    uses_budgets: &'static [&'static str],",
-			"    max_loops: Option<i64>,",
+			"    max_loops: ::std::option::Option<i64>,",
 			"}", "",
 			"const ALANG_"+U+"_EDGES: &["+P+"Edge] = &[")
 		for _, e := range flow.Edges {
-			maxOpt := "None"
+			maxOpt := "::std::option::Option::None"
 			if e.MaxLoops != nil {
-				maxOpt = "Some(" + strconv.FormatInt(*e.MaxLoops, 10) + ")"
+				maxOpt = "::std::option::Option::Some(" + strconv.FormatInt(*e.MaxLoops, 10) + ")"
 			}
 			out = append(out, fmt.Sprintf("    %sEdge { from: %s, to: %s, action: %s, passes: %s, clears_gates: %s, clears_rules: %s, effects: %s, requires_rules: %s, uses_budgets: %s, max_loops: %s },",
 				P, rustStrLit(e.From), rustStrLit(e.To), rustStrLit(e.Action),
@@ -1270,18 +1707,40 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		// Budgets helper
 		if len(flow.Budgets) == 0 {
 			out = append(out,
-				"fn alang_"+flow.Name+"_budget(_name: &str) -> Option<i64> {",
-				"    None",
+				"fn alang_"+flow.Name+"_budget(_name: &str) -> ::std::option::Option<i64> {",
+				"    ::std::option::Option::None",
 				"}", "",
 			)
 		} else {
 			out = append(out,
-				"fn alang_"+flow.Name+"_budget(name: &str) -> Option<i64> {",
+				"fn alang_"+flow.Name+"_budget(name: &str) -> ::std::option::Option<i64> {",
 				"    match name {")
 			for _, b := range flow.Budgets {
-				out = append(out, fmt.Sprintf("        %s => Some(%d),", rustStrLit(b.Name), b.Limit))
+				out = append(out, fmt.Sprintf("        %s => ::std::option::Option::Some(%d),", rustStrLit(b.Name), b.Limit))
 			}
-			out = append(out, "        _ => None,", "    }", "}", "")
+			out = append(out, "        _ => ::std::option::Option::None,", "    }", "}", "")
+		}
+
+		// Gate principals helper（鍵排序以確保輸出完全決定性）
+		if len(flow.GatePrincipals) == 0 {
+			out = append(out,
+				"fn alang_"+flow.Name+"_gate_principal(_gate: &str) -> &'static str {",
+				"    \"any\"",
+				"}", "",
+			)
+		} else {
+			gpKeys := make([]string, 0, len(flow.GatePrincipals))
+			for g := range flow.GatePrincipals {
+				gpKeys = append(gpKeys, g)
+			}
+			sort.Strings(gpKeys)
+			out = append(out,
+				"fn alang_"+flow.Name+"_gate_principal(gate: &str) -> &'static str {",
+				"    match gate {")
+			for _, g := range gpKeys {
+				out = append(out, fmt.Sprintf("        %s => %s,", rustStrLit(g), rustStrLit(flow.GatePrincipals[g])))
+			}
+			out = append(out, "        _ => \"any\",", "    }", "}", "")
 		}
 
 		// Effect gates helper（鍵排序以確保輸出完全決定性）
@@ -1339,13 +1798,13 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		// Rule dispatcher helper
 		if len(usedRules) == 0 {
 			out = append(out,
-				"fn alang_"+flow.Name+"_check_rule(_rn: &str, _raw: &"+P+"RuleInput) -> (bool, Vec<String>) {",
-				"    (false, vec![\"missing_rule_input\".to_string()])",
+				"fn alang_"+flow.Name+"_check_rule(_rn: &str, _raw: &"+P+"RuleInput) -> (bool, ::std::vec::Vec<::std::string::String>) {",
+				"    (false, ::std::vec![::std::string::String::from(\"missing_rule_input\")])",
 				"}", "",
 			)
 		} else {
 			out = append(out,
-				"fn alang_"+flow.Name+"_check_rule(rn: &str, raw: &"+P+"RuleInput) -> (bool, Vec<String>) {",
+				"fn alang_"+flow.Name+"_check_rule(rn: &str, raw: &"+P+"RuleInput) -> (bool, ::std::vec::Vec<::std::string::String>) {",
 				"    match (rn, raw) {")
 			for _, rn := range usedRules {
 				k := ruleKind[rn]
@@ -1367,7 +1826,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 				}
 			}
 			out = append(out,
-				"        _ => (false, vec![\"invalid_rule_input_type\".to_string()]),",
+				"        _ => (false, ::std::vec![::std::string::String::from(\"invalid_rule_input_type\")]),",
 				"    }",
 				"}", "",
 			)
@@ -1377,64 +1836,87 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		out = append(out,
 			"pub fn create_"+flow.Name+"() -> "+P+"Context {",
 			"    "+P+"Context {",
-			"        state: "+rustStrLit(flow.Start)+".to_string(),",
-			"        passed_gates: Vec::new(),",
-			"        passed_rules: Vec::new(),",
-			"        loop_counts: BTreeMap::new(),",
-			"        history: Vec::new(),",
+			"        state: ::std::string::String::from("+rustStrLit(flow.Start)+"),",
+			"        passed_gates: ::std::vec::Vec::new(),",
+			"        passed_rules: ::std::vec::Vec::new(),",
+			"        loop_counts: ::std::collections::BTreeMap::new(),",
+			"        history: ::std::vec::Vec::new(),",
 			"    }",
 			"}", "",
-			"pub fn step_"+flow.Name+"(ctx: &"+P+"Context, action: &str, rule_inputs: &BTreeMap<String, "+P+"RuleInput>) -> "+P+"StepResult {",
+			"pub fn step_"+flow.Name+"(ctx: &"+P+"Context, action: &str, rule_inputs: &::std::collections::BTreeMap<::std::string::String, "+P+"RuleInput>) -> "+P+"StepResult {",
+			"    step_"+flow.Name+"_with_principal(ctx, action, rule_inputs, \"agent\", ::std::option::Option::None)",
+			"}", "",
+			"pub fn step_"+flow.Name+"_with_principal(",
+			"    ctx: &"+P+"Context,",
+			"    action: &str,",
+			"    rule_inputs: &::std::collections::BTreeMap<::std::string::String, "+P+"RuleInput>,",
+			"    principal: &str,",
+			"    authorize_gate: ::std::option::Option<&dyn ::std::ops::Fn(&str, &str) -> bool>,",
+			") -> "+P+"StepResult {",
 			"    let edge = match ALANG_"+U+"_EDGES.iter().find(|e| e.from == ctx.state.as_str() && e.action == action) {",
-			"        Some(e) => e,",
-			"        None => return "+P+"StepResult { ok: false, ctx: None, effects: Vec::new(), error: Some(\"illegal_transition\".to_string()), rule_errors: Vec::new() },",
+			"        ::std::option::Option::Some(e) => e,",
+			"        ::std::option::Option::None => return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(::std::string::String::from(\"illegal_transition\")), rule_errors: ::std::vec::Vec::new() },",
 			"    };",
 			"    let key = format!(\"{}->{}:{}\", edge.from, edge.to, edge.action);",
 			"    let used = *ctx.loop_counts.get(&key).unwrap_or(&0);",
-			"    if let Some(max_loops) = edge.max_loops {",
+			"    if let ::std::option::Option::Some(max_loops) = edge.max_loops {",
 			"        if used >= max_loops {",
-			"            return "+P+"StepResult { ok: false, ctx: None, effects: Vec::new(), error: Some(\"loop_limit_exceeded\".to_string()), rule_errors: Vec::new() };",
+			"            return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(::std::string::String::from(\"loop_limit_exceeded\")), rule_errors: ::std::vec::Vec::new() };",
 			"        }",
 			"    }",
 			"    for &b in edge.uses_budgets {",
 			"        let b_key = format!(\"budget:{}\", b);",
 			"        let b_used = *ctx.loop_counts.get(&b_key).unwrap_or(&0);",
 			"        if b_used >= alang_"+flow.Name+"_budget(b).unwrap_or(0) {",
-			"            return "+P+"StepResult { ok: false, ctx: None, effects: Vec::new(), error: Some(\"loop_limit_exceeded\".to_string()), rule_errors: Vec::new() };",
+			"            return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(::std::string::String::from(\"loop_limit_exceeded\")), rule_errors: ::std::vec::Vec::new() };",
+			"        }",
+			"    }",
+			"    let caller_principal_raw = principal.trim().to_ascii_lowercase();",
+			"    let caller_principal = if caller_principal_raw.is_empty() { \"agent\" } else { caller_principal_raw.as_str() };",
+			"    for &gate in edge.passes {",
+			"        let req_p = alang_"+flow.Name+"_gate_principal(gate);",
+			"        if !req_p.is_empty() && req_p != \"any\" {",
+			"            let allowed = match authorize_gate {",
+			"                ::std::option::Option::Some(f) => f(gate, req_p),",
+			"                ::std::option::Option::None => caller_principal == req_p,",
+			"            };",
+			"            if !allowed {",
+			"                return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(format!(\"principal_forbidden:{}:requires_{}\", gate, req_p)), rule_errors: ::std::vec::Vec::new() };",
+			"            }",
 			"        }",
 			"    }",
 			"    for &rn in edge.requires_rules {",
 			"        match rule_inputs.get(rn) {",
-			"            None => return "+P+"StepResult { ok: false, ctx: None, effects: Vec::new(), error: Some(format!(\"rule_failed:{}\", rn)), rule_errors: vec![\"missing_rule_input\".to_string()] },",
-			"            Some(raw) => {",
+			"            ::std::option::Option::None => return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(format!(\"rule_failed:{}\", rn)), rule_errors: ::std::vec![::std::string::String::from(\"missing_rule_input\")] },",
+			"            ::std::option::Option::Some(raw) => {",
 			"                let (r_ok, r_errs) = alang_"+flow.Name+"_check_rule(rn, raw);",
 			"                if !r_ok {",
-			"                    return "+P+"StepResult { ok: false, ctx: None, effects: Vec::new(), error: Some(format!(\"rule_failed:{}\", rn)), rule_errors: r_errs };",
+			"                    return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(format!(\"rule_failed:{}\", rn)), rule_errors: r_errs };",
 			"                }",
 			"            }",
 			"        }",
 			"    }",
-			"    let mut gates: Vec<String> = ctx.passed_gates.iter().filter(|g| !edge.clears_gates.iter().any(|&c| c == g.as_str())).cloned().collect();",
+			"    let mut gates: ::std::vec::Vec<::std::string::String> = ctx.passed_gates.iter().filter(|g| !edge.clears_gates.iter().any(|&c| c == g.as_str())).cloned().collect();",
 			"    for &g in edge.passes {",
 			"        if !gates.iter().any(|x| x.as_str() == g) {",
-			"            gates.push(g.to_string());",
+			"            gates.push(::std::string::String::from(g));",
 			"        }",
 			"    }",
-			"    let mut rules: Vec<String> = ctx.passed_rules.iter().filter(|rn| !edge.clears_rules.iter().any(|&c| c == rn.as_str())).cloned().collect();",
+			"    let mut rules: ::std::vec::Vec<::std::string::String> = ctx.passed_rules.iter().filter(|rn| !edge.clears_rules.iter().any(|&c| c == rn.as_str())).cloned().collect();",
 			"    for &rn in edge.requires_rules {",
 			"        if !rules.iter().any(|x| x.as_str() == rn) {",
-			"            rules.push(rn.to_string());",
+			"            rules.push(::std::string::String::from(rn));",
 			"        }",
 			"    }",
 			"    for &eff in edge.effects {",
 			"        for &g in alang_"+flow.Name+"_effect_gates(eff) {",
 			"            if !gates.iter().any(|x| x.as_str() == g) {",
-			"                return "+P+"StepResult { ok: false, ctx: None, effects: Vec::new(), error: Some(format!(\"gate_missing:{}\", g)), rule_errors: Vec::new() };",
+			"                return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(format!(\"gate_missing:{}\", g)), rule_errors: ::std::vec::Vec::new() };",
 			"            }",
 			"        }",
 			"        for &rn in alang_"+flow.Name+"_effect_rules(eff) {",
 			"            if !rules.iter().any(|x| x.as_str() == rn) {",
-			"                return "+P+"StepResult { ok: false, ctx: None, effects: Vec::new(), error: Some(format!(\"rule_missing:{}\", rn)), rule_errors: Vec::new() };",
+			"                return "+P+"StepResult { ok: false, ctx: ::std::option::Option::None, effects: ::std::vec::Vec::new(), error: ::std::option::Option::Some(format!(\"rule_missing:{}\", rn)), rule_errors: ::std::vec::Vec::new() };",
 			"            }",
 			"        }",
 			"    }",
@@ -1447,18 +1929,18 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"    }",
 			"    let mut hist = ctx.history.clone();",
 			"    hist.push("+P+"HistoryItem {",
-			"        from: edge.from.to_string(),",
-			"        to: edge.to.to_string(),",
-			"        action: edge.action.to_string(),",
-			"        effects: edge.effects.iter().map(|s| (*s).to_string()).collect(),",
+			"        from: ::std::string::String::from(edge.from),",
+			"        to: ::std::string::String::from(edge.to),",
+			"        action: ::std::string::String::from(edge.action),",
+			"        effects: edge.effects.iter().map(|s| ::std::string::String::from(*s)).collect(),",
 			"    });",
-			"    let effects_out: Vec<String> = edge.effects.iter().map(|s| (*s).to_string()).collect();",
+			"    let effects_out: ::std::vec::Vec<::std::string::String> = edge.effects.iter().map(|s| ::std::string::String::from(*s)).collect();",
 			"    "+P+"StepResult {",
 			"        ok: true,",
-			"        ctx: Some("+P+"Context { state: edge.to.to_string(), passed_gates: gates, passed_rules: rules, loop_counts: next_loops, history: hist }),",
+			"        ctx: ::std::option::Option::Some("+P+"Context { state: ::std::string::String::from(edge.to), passed_gates: gates, passed_rules: rules, loop_counts: next_loops, history: hist }),",
 			"        effects: effects_out,",
-			"        error: None,",
-			"        rule_errors: Vec::new(),",
+			"        error: ::std::option::Option::None,",
+			"        rule_errors: ::std::vec::Vec::new(),",
 			"    }",
 			"}",
 		)
