@@ -127,6 +127,7 @@ type RType struct {
 	Elem              *RType
 	Epistemic         EpistemicLevel
 	ExplicitEpistemic bool
+	smtLeaves         int64
 }
 
 type ResolvedField struct {
@@ -190,6 +191,15 @@ type IndexBoundObligation struct {
 	PathGuards []PathGuard // 同運算式內先於 (at ...) 求值的短路路徑守衛
 }
 
+// ScaleMulOverflowObligation 記錄靜態端點可能溢位 int64 之 scale_mul 證明義務（由 Z3 在前置條件下驗證不溢位）。
+type ScaleMulOverflowObligation struct {
+	Expr       *Expr
+	Span       Span
+	Scope      string      // "require" | "emit" | "ensures"
+	RequireIdx int         // 當 Scope == "require" 時為該 require/invariant 的索引（0-based），其餘為 -1
+	PathGuards []PathGuard // 短路路徑守衛
+}
+
 // ---------- skill / rule / transform / memory / flow / protocol ----------
 
 type SkillDecl struct {
@@ -221,44 +231,47 @@ type EmitClause struct {
 }
 
 type RuleDecl struct {
-	Name        string
-	Inputs      []InputDecl
-	Requires    []RequireClause
-	Span        Span
-	SourceFile  string
-	Resolved    []ResolvedField
-	Promotions  []PromotionObligation
-	IndexBounds []IndexBoundObligation
+	Name              string
+	Inputs            []InputDecl
+	Requires          []RequireClause
+	Span              Span
+	SourceFile        string
+	Resolved          []ResolvedField
+	Promotions        []PromotionObligation
+	IndexBounds       []IndexBoundObligation
+	ScaleMulOverflows []ScaleMulOverflowObligation
 }
 
 type TransformDecl struct {
-	Name            string
-	Inputs          []InputDecl
-	Outputs         []InputDecl
-	Requires        []RequireClause
-	Emits           []EmitClause
-	Ensures         []RequireClause
-	Span            Span
-	SourceFile      string
-	ResolvedInputs  []ResolvedField
-	ResolvedOutputs []ResolvedField
-	Promotions      []PromotionObligation
-	IndexBounds     []IndexBoundObligation
+	Name              string
+	Inputs            []InputDecl
+	Outputs           []InputDecl
+	Requires          []RequireClause
+	Emits             []EmitClause
+	Ensures           []RequireClause
+	Span              Span
+	SourceFile        string
+	ResolvedInputs    []ResolvedField
+	ResolvedOutputs   []ResolvedField
+	Promotions        []PromotionObligation
+	IndexBounds       []IndexBoundObligation
+	ScaleMulOverflows []ScaleMulOverflowObligation
 }
 
 // MemoryDecl 為結晶記憶帳本原語：支援 epoch、Merkle parent_hash、演化策略與帶溯源的不變量。
 type MemoryDecl struct {
-	Name        string
-	Epoch       int64
-	ParentHash  string
-	Evolution   string // "tighten" | "relax" | "invariant"
-	Inputs      []InputDecl
-	Invariants  []RequireClause
-	Span        Span
-	SourceFile  string
-	Resolved    []ResolvedField
-	Promotions  []PromotionObligation
-	IndexBounds []IndexBoundObligation
+	Name              string
+	Epoch             int64
+	ParentHash        string
+	Evolution         string // "tighten" | "relax" | "invariant"
+	Inputs            []InputDecl
+	Invariants        []RequireClause
+	Span              Span
+	SourceFile        string
+	Resolved          []ResolvedField
+	Promotions        []PromotionObligation
+	IndexBounds       []IndexBoundObligation
+	ScaleMulOverflows []ScaleMulOverflowObligation
 }
 
 type RuleProof struct {
@@ -267,6 +280,7 @@ type RuleProof struct {
 	Witness                map[string]any            `json:"witness,omitempty"`
 	RequireCounterexamples map[string]map[string]any `json:"require_counterexamples"`
 	ProvenProperties       []string                  `json:"proven_properties"`
+	RuntimeEnforced        []string                  `json:"runtime_enforced,omitempty"`
 }
 
 type EdgeDecl struct {
@@ -315,6 +329,7 @@ type FlowDecl struct {
 	RequireRules   []RequireRule
 	Edges          []EdgeDecl
 	Span           Span
+	SourceFile     string
 }
 
 // ProtocolDecl 為 Agent-to-Agent 多方會話型別（Multiparty Session Types, MPST）原語。
@@ -347,6 +362,7 @@ type ProtocolDecl struct {
 	DeadlineMs int64
 	Nodes      []ProtoNode
 	Span       Span
+	SourceFile string
 }
 
 // ImportDecl 記錄頂層模組匯入宣告：(import "path.alang") 或 (import "path.alang" (sha256 "..."))。

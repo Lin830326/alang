@@ -194,10 +194,16 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 	return tokens
 }
 
+const (
+	// MaxParseNestingDepth 為 S-expression 括號最大巢狀深度上限，防止惡意深度括號造成堆疊溢位（CORE-10）。
+	MaxParseNestingDepth = 512
+)
+
 func parseSExprs(tokens []token, diags *[]Diagnostic) []SExpr {
 	pos := 0
-	var parseOne func() (SExpr, bool)
-	parseOne = func() (SExpr, bool) {
+	depthExceeded := false
+	var parseOne func(depth int) (SExpr, bool)
+	parseOne = func(depth int) (SExpr, bool) {
 		tok := tokens[pos]
 		pos++
 		span := Span{Line: tok.line, Col: tok.col}
@@ -214,10 +220,36 @@ func parseSExprs(tokens []token, diags *[]Diagnostic) []SExpr {
 			*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "多餘的右括號 )", "刪除多餘的 )", "error", nil))
 			return SExpr{}, false
 		default:
+			nextDepth := depth + 1
+			if nextDepth > MaxParseNestingDepth {
+				if !depthExceeded {
+					depthExceeded = true
+					*diags = append(*diags, makeDiag("E_PARSE_DEPTH_EXCEEDED", "top", span,
+						fmt.Sprintf("S-expression 括號巢狀深度超過上限 %d", MaxParseNestingDepth),
+						"簡化過深之巢狀運算式或將規格拆分為多個較小單元", "error",
+						map[string]any{"max_depth": MaxParseNestingDepth}))
+				}
+				// 以純迭代跳過過深括號區塊（零遞迴堆疊消耗）
+				bal := 1
+				for pos < len(tokens) && bal > 0 {
+					if tokens[pos].k == tokLP {
+						bal++
+					} else if tokens[pos].k == tokRP {
+						bal--
+					}
+					pos++
+				}
+				return SExpr{}, false
+			}
 			var items []SExpr
 			for pos < len(tokens) && tokens[pos].k != tokRP {
-				if it, ok := parseOne(); ok {
+				if it, ok := parseOne(nextDepth); ok {
 					items = append(items, it)
+				}
+				if depthExceeded {
+					// 跳出剩餘未解析內容避免產生連鎖誤報
+					pos = len(tokens)
+					return SExpr{}, false
 				}
 			}
 			if pos >= len(tokens) {
@@ -230,8 +262,8 @@ func parseSExprs(tokens []token, diags *[]Diagnostic) []SExpr {
 	}
 
 	var out []SExpr
-	for pos < len(tokens) {
-		if sx, ok := parseOne(); ok {
+	for pos < len(tokens) && !depthExceeded {
+		if sx, ok := parseOne(0); ok {
 			out = append(out, sx)
 		}
 	}

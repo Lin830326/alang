@@ -1,11 +1,16 @@
 package alang
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"slices"
 	"strings"
 )
+
+// ErrInt64Overflow 表示定點或整數精確計算結果超出 int64 範圍（禁止靜默截斷）。
+var ErrInt64Overflow = errors.New("E_INT64_OVERFLOW: integer result overflows int64")
 
 // EpistemicLevel 表示五階認知安全格（Epistemic Security Lattice）：
 // EpAxiom (0) < EpVerified (1) < EpGrounded (2) < EpClaim (3) < EpUntrusted (4)
@@ -151,11 +156,10 @@ func OpinionConsensus(w1, w2 OpinionVal) (OpinionVal, error) {
 	return OpinionVal{B: nb, D: nd, U: nu, A: na, Ancestry: anc}, nil
 }
 
-// ScaleMulExact 以任意精度 big.Int 執行歐幾里得除法與確定性捨入，
-// 保證與 Z3 SMT-LIB2 (div/mod)、TypeScript BigInt 及 Python // % 在正負數與 .5 銀行家捨入上 100% 位元一致。
-func ScaleMulExact(val, num, denom int64, mode string) int64 {
+// ScaleMulBig 以任意精度 big.Int 執行歐幾里得除法與確定性捨入，回傳未截斷的精確整數結果。
+func ScaleMulBig(val, num, denom int64, mode string) (*big.Int, error) {
 	if denom <= 0 {
-		return 0
+		return nil, fmt.Errorf("scale_mul denom must be > 0, got %d", denom)
 	}
 	p := new(big.Int).Mul(big.NewInt(val), big.NewInt(num))
 	d := big.NewInt(denom)
@@ -164,12 +168,12 @@ func ScaleMulExact(val, num, denom int64, mode string) int64 {
 	q.DivMod(p, d, r)
 	switch mode {
 	case "round_floor":
-		return q.Int64()
+		return q, nil
 	case "round_ceil":
 		if r.Sign() != 0 {
 			q.Add(q, big.NewInt(1))
 		}
-		return q.Int64()
+		return q, nil
 	case "round_half_even":
 		twoR := new(big.Int).Lsh(r, 1)
 		cmp := twoR.Cmp(d)
@@ -181,10 +185,39 @@ func ScaleMulExact(val, num, denom int64, mode string) int64 {
 				q.Add(q, big.NewInt(1))
 			}
 		}
-		return q.Int64()
+		return q, nil
 	default:
-		return q.Int64()
+		return q, nil
 	}
+}
+
+// ScaleMulExactChecked 執行任意精度定點乘法並嚴格檢查結果是否超出 int64 範圍，若溢位則回傳 ErrInt64Overflow。
+func ScaleMulExactChecked(val, num, denom int64, mode string) (int64, error) {
+	q, err := ScaleMulBig(val, num, denom, mode)
+	if err != nil {
+		return 0, err
+	}
+	if !q.IsInt64() {
+		return 0, fmt.Errorf("%w: scale_mul(%d, %d, %d, %s) = %s", ErrInt64Overflow, val, num, denom, mode, q.String())
+	}
+	return q.Int64(), nil
+}
+
+// ScaleMulExact 以任意精度 big.Int 執行歐幾里得除法與確定性捨入，
+// 保證與 Z3 SMT-LIB2 (div/mod)、TypeScript BigInt 及 Python // % 在正負數與 .5 銀行家捨入上 100% 位元一致；
+// 若最終商超出 int64 範圍則飽和至 MaxInt64/MinInt64（絕不靜默位元截斷或變號），精確錯誤偵測請使用 ScaleMulExactChecked。
+func ScaleMulExact(val, num, denom int64, mode string) int64 {
+	q, err := ScaleMulBig(val, num, denom, mode)
+	if err != nil {
+		return 0
+	}
+	if !q.IsInt64() {
+		if q.Sign() < 0 {
+			return math.MinInt64
+		}
+		return math.MaxInt64
+	}
+	return q.Int64()
 }
 
 func unionSources(a, b []string) []string {
@@ -221,6 +254,78 @@ func intersectSources(a, b []string) []string {
 	for _, s := range b {
 		if setA[s] && !slices.Contains(out, s) {
 			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func splitSourcePathTokens(p string) []string {
+	var toks []string
+	start := 0
+	for i := 0; i < len(p); i++ {
+		if p[i] == '.' || p[i] == '[' {
+			if i > start {
+				toks = append(toks, p[start:i])
+			}
+			if p[i] == '[' {
+				start = i
+			} else {
+				start = i + 1
+			}
+		}
+	}
+	if start < len(p) {
+		toks = append(toks, p[start:])
+	}
+	return toks
+}
+
+func sourcePathsOverlap(p1, p2 string) bool {
+	if p1 == p2 {
+		return true
+	}
+	t1 := splitSourcePathTokens(p1)
+	t2 := splitSourcePathTokens(p2)
+	if len(t1) != len(t2) {
+		return false
+	}
+	for i := range t1 {
+		if t1[i] == t2[i] {
+			continue
+		}
+		if (t1[i] == "[*]" && strings.HasPrefix(t2[i], "[")) ||
+			(t2[i] == "[*]" && strings.HasPrefix(t1[i], "[")) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// sourcesOverlap 檢查兩組主觀邏輯證據來源是否存在相同或可能別名（如 vec[*] 與 vec[0]）之祖先。
+func sourcesOverlap(a, b []string) []string {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, sa := range a {
+		for _, sb := range b {
+			if sourcePathsOverlap(sa, sb) {
+				label := sa
+				if sa != sb {
+					if strings.Contains(sa, "[*]") {
+						label = sa
+					} else {
+						label = sb
+					}
+				}
+				if !seen[label] {
+					seen[label] = true
+					out = append(out, label)
+				}
+			}
 		}
 	}
 	slices.Sort(out)
