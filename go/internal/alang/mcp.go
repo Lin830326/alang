@@ -737,8 +737,9 @@ func mcpToolDefs() []mcpToolDef {
 					"keep_known":          map[string]any{"type": "boolean", "description": "Explicitly retain known fields in the outgoing residual packet. Defaults to false."},
 					"farkas_proof":        map[string]any{"description": "Optional FarkasProof JSON for send."},
 					"rule_inputs":         map[string]any{"description": "Inputs for rules and memories required by the step, keyed by name, e.g. {\"ruleName\": {...}}."},
-					"fencing_token":       map[string]any{"type": "integer", "description": "Monotonically increasing fencing token for send. Defaults to 1."},
-					"protocol_hash":       map[string]any{"type": "string", "description": "Protocol hash for the AL2A header as 64 hexadecimal characters to prevent cross-session replay."},
+					"fencing_token":       map[string]any{"type": "integer", "description": "Monotonically increasing fencing token for send. Auto-populated from local/loopback inbox when omitted, otherwise defaults to 1."},
+					"turn_counter":        map[string]any{"type": "integer", "description": "Optional expected protocol turn counter for signed AL2A envelopes. Auto-populated from local/loopback inbox when omitted."},
+					"protocol_hash":       map[string]any{"type": "string", "description": "Protocol hash for the AL2A header as 64 hexadecimal characters to prevent cross-session replay. Auto-populated from local/loopback inbox when omitted."},
 					"kind":                map[string]any{"type": "integer", "description": "Payload type code from 0 to 3. Defaults to 1 with a residual packet and 0 otherwise."},
 					"since_seq":           map[string]any{"type": "integer", "description": "Only return inbox messages with a sequence number greater than this value. Defaults to 0."},
 					"wait_ms":             map[string]any{"type": "integer", "description": "Inbox long-poll timeout in milliseconds, up to 30000."},
@@ -813,8 +814,8 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 	}
 
 	var results []map[string]any
+	compileResults := make([]CompileResult, 0, len(files))
 	allOk := true
-	var sumRules, sumTr, sumMem, sumFlows, sumProto, sumErr, sumWarn int
 	var totalMs float64
 	for _, f := range files {
 		src, err := mcpReadSpecFile(f)
@@ -826,18 +827,8 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 			allOk = false
 		}
 		totalMs += res.ElapsedMs
-		sumRules += res.Summary.Rules
-		sumTr += res.Summary.Transforms
-		sumMem += res.Summary.Memories
-		sumFlows += res.Summary.Flows
-		sumProto += res.Summary.Protocols
-		sumErr += res.Summary.Errors
-		sumWarn += res.Summary.Warnings
+		compileResults = append(compileResults, res)
 		results = append(results, mcpCheckReport(f, res, z3))
-	}
-	z3Stat := "off"
-	if z3 {
-		z3Stat = "ok"
 	}
 	report := map[string]any{
 		"ok":               allOk,
@@ -845,11 +836,8 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 		"strict":           strict,
 		"files_checked":    len(results),
 		"total_elapsed_ms": math.Round(totalMs*100) / 100,
-		"summary": CompileSummary{
-			Rules: sumRules, Transforms: sumTr, Memories: sumMem, Flows: sumFlows, Protocols: sumProto,
-			Errors: sumErr, Warnings: sumWarn, Z3: z3Stat,
-		},
-		"results": results,
+		"summary":          SummarizeDirCheck(files, compileResults, z3),
+		"results":          results,
 	}
 	return mcpJSONResult(report)
 }
@@ -1436,7 +1424,15 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult("new 來源錯誤：" + err.Error())
 		}
-		rep, err := EvolveMemory(oldSrc, newSrc, in.Unit, in.HumanAuthorized)
+		oldBaseDir := ""
+		if p := strings.TrimSpace(in.OldPath); p != "" {
+			oldBaseDir = filepath.Dir(p)
+		}
+		newBaseDir := ""
+		if p := strings.TrimSpace(in.NewPath); p != "" {
+			newBaseDir = filepath.Dir(p)
+		}
+		rep, err := EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, in.Unit, in.HumanAuthorized)
 		if err != nil {
 			return mcpErrResult("演化驗證失敗：" + err.Error())
 		}
@@ -1465,7 +1461,15 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult("分支 B 來源錯誤：" + err.Error())
 		}
-		rep, err := MergeMemoriesSemilattice(srcA, srcB, in.Unit)
+		baseDirA := ""
+		if p := strings.TrimSpace(pathAArg); p != "" {
+			baseDirA = filepath.Dir(p)
+		}
+		baseDirB := ""
+		if p := strings.TrimSpace(pathBArg); p != "" {
+			baseDirB = filepath.Dir(p)
+		}
+		rep, err := MergeMemoriesSemilatticeWithBaseDir(srcA, baseDirA, srcB, baseDirB, in.Unit)
 		if err != nil {
 			return mcpErrResult("半格合併失敗：" + err.Error())
 		}
@@ -1639,7 +1643,11 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		if in.RedactKnown != nil {
 			keepKnown = !*in.RedactKnown
 		}
-		pkt, err := PartialEvalResidualWithOptions(src, in.Unit, known, PartialEvalOptions{KeepKnown: keepKnown})
+		baseDir := ""
+		if p := strings.TrimSpace(in.Path); p != "" {
+			baseDir = filepath.Dir(p)
+		}
+		pkt, err := PartialEvalResidualWithOptions(src, in.Unit, known, PartialEvalOptions{KeepKnown: keepKnown, BaseDir: baseDir})
 		if err != nil {
 			return mcpErrResult("部分求值失敗：" + err.Error())
 		}
@@ -1691,7 +1699,11 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		if unit == "" {
 			unit = in.PeerUnit
 		}
-		sol, err := SolveResidualA2AWithKnown(peerSrc, unit, peerKnown, pkt, obj, prio)
+		peerBaseDir := ""
+		if p := strings.TrimSpace(peerPathArg); p != "" {
+			peerBaseDir = filepath.Dir(p)
+		}
+		sol, err := SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, unit, peerKnown, pkt, obj, prio)
 		if err != nil {
 			return mcpErrResult("A2A 求解失敗：" + err.Error())
 		}
@@ -2184,36 +2196,21 @@ func mcpBusFormatResponse(statusCode int, respBytes []byte) mcpCallResult {
 	})
 }
 
-func mcpBusDispatch(server, storeDir, method, pathAndQuery string, reqBody any, waitMs int, timeout time.Duration) mcpCallResult {
-	if server == "" {
-		status, raw, err := ExecuteLocalBus(storeDir, method, pathAndQuery, reqBody, waitMs)
-		if err != nil {
-			return mcpErrResult(sanitizeMCPError("執行本地 Serverless A2A Bus 失敗", err))
-		}
-		return mcpBusFormatResponse(status, raw)
-	}
-	parsedServer, err := ValidateBusServerURL(server)
-	if err != nil {
-		return mcpErrResult(err.Error())
-	}
-	return mcpBusHTTP(method, parsedServer, pathAndQuery, reqBody, timeout)
-}
-
-func mcpBusHTTP(method string, baseURL *url.URL, pathAndQuery string, reqBody any, timeout time.Duration) mcpCallResult {
+func mcpBusHTTPRaw(method string, baseURL *url.URL, pathAndQuery string, reqBody any, timeout time.Duration) (int, []byte, error) {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(reqBody); err != nil {
-			return mcpErrResult("序列化請求失敗：" + err.Error())
+			return 0, nil, fmt.Errorf("序列化請求失敗：%w", err)
 		}
 		bodyReader = &buf
 	}
 	fullURL := baseURL.String() + pathAndQuery
 	req, err := http.NewRequest(method, fullURL, bodyReader)
 	if err != nil {
-		return mcpErrResult(sanitizeMCPError("建立 HTTP 請求失敗", err))
+		return 0, nil, err
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -2230,14 +2227,44 @@ func mcpBusHTTP(method string, baseURL *url.URL, pathAndQuery string, reqBody an
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return mcpErrResult(sanitizeMCPError("呼叫 A2A Bus 失敗", err))
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
 	if err != nil {
-		return mcpErrResult(sanitizeMCPError("讀取 A2A Bus 回應失敗", err))
+		return resp.StatusCode, nil, err
 	}
-	return mcpBusFormatResponse(resp.StatusCode, respBytes)
+	return resp.StatusCode, respBytes, nil
+}
+
+func mcpBusRawDispatch(parsedServer *url.URL, storeDir, method, pathAndQuery string, reqBody any, waitMs int, timeout time.Duration) (int, []byte, error) {
+	if parsedServer == nil {
+		return ExecuteLocalBus(storeDir, method, pathAndQuery, reqBody, waitMs)
+	}
+	return mcpBusHTTPRaw(method, parsedServer, pathAndQuery, reqBody, timeout)
+}
+
+func mcpBusDispatch(server, storeDir, method, pathAndQuery string, reqBody any, waitMs int, timeout time.Duration) mcpCallResult {
+	if server == "" {
+		status, raw, err := ExecuteLocalBus(storeDir, method, pathAndQuery, reqBody, waitMs)
+		if err != nil {
+			return mcpErrResult(sanitizeMCPError("執行本地 Serverless A2A Bus 失敗", err))
+		}
+		return mcpBusFormatResponse(status, raw)
+	}
+	parsedServer, err := ValidateBusServerURL(server)
+	if err != nil {
+		return mcpErrResult(err.Error())
+	}
+	return mcpBusHTTP(method, parsedServer, pathAndQuery, reqBody, timeout)
+}
+
+func mcpBusHTTP(method string, baseURL *url.URL, pathAndQuery string, reqBody any, timeout time.Duration) mcpCallResult {
+	statusCode, respBytes, err := mcpBusHTTPRaw(method, baseURL, pathAndQuery, reqBody, timeout)
+	if err != nil {
+		return mcpErrResult(sanitizeMCPError("呼叫 A2A Bus 失敗", err))
+	}
+	return mcpBusFormatResponse(statusCode, respBytes)
 }
 
 func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
@@ -2420,12 +2447,106 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 				return mcpErrResult("priv_key_hex 必須為 128-hex (64-byte) Ed25519 私鑰")
 			}
 			fencing := in.FencingToken
-			if fencing == 0 {
+			hasExplicitFencing := fencing > 0
+			if !hasExplicitFencing {
 				fencing = 1
 			}
+			protoHashHex := strings.TrimSpace(in.ProtocolHash)
+			turnCounter := in.TurnCounter
+			hasExplicitTurn := turnCounter > 0
+
+			// 僅於本地 store_dir 或受信任回環匯流排查詢 inbox 自動補齊省略之 protocol_hash、fencing_token、turn_counter 與 state_id；
+			// 非回環遠端伺服器未顯式指定 turn_counter 時保留 0，避免第 2 輪起誤觸 E_TURN_MISMATCH 且防遠端篡改簽章標頭。
+			isTrustedBus := parsedServer == nil || IsLoopbackHost(parsedServer.Host)
+			var stateID uint16
+			var deadlineMicros uint32
+			usedInboxState := false
+			needInboxAutoFill := protoHashHex == "" || !hasExplicitFencing || !hasExplicitTurn
+			if isTrustedBus && sessID != "" && needInboxAutoFill {
+				q := "/v1/a2a/session/inbox?session_id=" + url.QueryEscape(sessID) + "&since_seq=0"
+				if stCode, stBytes, stErr := mcpBusRawDispatch(parsedServer, storeDir, http.MethodGet, q, nil, 0, 10*time.Second); stErr == nil && stCode < 400 {
+					var snap struct {
+						ProtocolHash      string            `json:"protocol_hash"`
+						NextFencingByRole map[string]uint64 `json:"next_fencing_by_role"`
+						State             *struct {
+							TurnCount         int      `json:"turn_count"`
+							DeadlineUnixMicro int64    `json:"deadline_unix_micro"`
+							History           []string `json:"history"`
+						} `json:"state"`
+						Messages []struct {
+							FromRole         string `json:"from_role"`
+							VerifiedEnvelope *struct {
+								FencingToken uint64 `json:"fencing_token"`
+								ProtocolHash string `json:"protocol_hash"`
+							} `json:"verified_envelope"`
+						} `json:"messages"`
+					}
+					if json.Unmarshal(stBytes, &snap) == nil {
+						if protoHashHex == "" {
+							if strings.TrimSpace(snap.ProtocolHash) != "" {
+								protoHashHex = strings.TrimSpace(snap.ProtocolHash)
+							} else {
+								for i := len(snap.Messages) - 1; i >= 0; i-- {
+									if snap.Messages[i].VerifiedEnvelope != nil && strings.TrimSpace(snap.Messages[i].VerifiedEnvelope.ProtocolHash) != "" {
+										protoHashHex = strings.TrimSpace(snap.Messages[i].VerifiedEnvelope.ProtocolHash)
+										break
+									}
+								}
+							}
+						}
+						if !hasExplicitFencing {
+							if nf, ok := snap.NextFencingByRole[role]; ok && nf > 0 {
+								fencing = nf
+							} else {
+								var maxRoleFencing uint64
+								for _, m := range snap.Messages {
+									if m.FromRole == role && m.VerifiedEnvelope != nil && m.VerifiedEnvelope.FencingToken > maxRoleFencing {
+										maxRoleFencing = m.VerifiedEnvelope.FencingToken
+									}
+								}
+								if maxRoleFencing > 0 {
+									fencing = maxRoleFencing + 1
+								}
+							}
+						}
+						if snap.State != nil {
+							if len(snap.State.History) >= 0 && len(snap.State.History) <= math.MaxUint16 &&
+								snap.State.TurnCount >= 0 && snap.State.TurnCount+1 <= math.MaxUint16 {
+								stateID = uint16(len(snap.State.History))
+								if !hasExplicitTurn {
+									turnCounter = uint16(snap.State.TurnCount + 1)
+								}
+								usedInboxState = true
+							}
+							if snap.State.DeadlineUnixMicro > 0 {
+								rem := snap.State.DeadlineUnixMicro - time.Now().UnixMicro()
+								if rem < 0 {
+									rem = 0
+								}
+								if rem > math.MaxUint32 {
+									rem = math.MaxUint32
+								}
+								deadlineMicros = uint32(rem)
+							}
+						}
+					}
+				}
+				if protoHashHex == "" {
+					tq := "/v1/a2a/session/transcript?session_id=" + url.QueryEscape(sessID)
+					if trCode, trBytes, trErr := mcpBusRawDispatch(parsedServer, storeDir, http.MethodGet, tq, nil, 0, 10*time.Second); trErr == nil && trCode < 400 {
+						var trSnap struct {
+							ProtocolHash string `json:"protocol_hash"`
+						}
+						if json.Unmarshal(trBytes, &trSnap) == nil && strings.TrimSpace(trSnap.ProtocolHash) != "" {
+							protoHashHex = strings.TrimSpace(trSnap.ProtocolHash)
+						}
+					}
+				}
+			}
+
 			var protoHash [32]byte
-			if ph := strings.TrimSpace(in.ProtocolHash); ph != "" {
-				hb, err := hex.DecodeString(ph)
+			if protoHashHex != "" {
+				hb, err := hex.DecodeString(protoHashHex)
 				if err != nil || len(hb) != 32 {
 					return mcpErrResult("protocol_hash 必須為 64-hex (32-byte) SHA-256")
 				}
@@ -2440,6 +2561,9 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 					return mcpErrResult("kind 必須為 0..3")
 				}
 				kind = *in.Kind
+			}
+			if !usedInboxState {
+				stateID = kind
 			}
 			bundle := map[string]any{
 				"_al2a_bundle":         true,
@@ -2474,17 +2598,15 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 			if err := bEnc.Encode(bundle); err != nil {
 				return mcpErrResult("序列化 AL2A bundle 失敗：" + err.Error())
 			}
-			turnCounter := in.TurnCounter
-			if turnCounter == 0 {
-				turnCounter = 1
-			}
 			env := A2AEnvelope{
-				FencingToken: fencing,
-				ProtocolHash: protoHash,
-				StateID:      kind,
-				TurnCounter:  turnCounter,
-				AncestryMask: ExtractJSONAncestryMask(payloadVal),
-				Payload:      bytes.TrimSpace(bundleBuf.Bytes()),
+				FencingToken:   fencing,
+				ProtocolHash:   protoHash,
+				StateID:        stateID,
+				TurnCounter:    turnCounter,
+				DeadlineMicros: deadlineMicros,
+				AncestryMask:   ExtractJSONAncestryMask(payloadVal),
+				SessionHash:    ComputeSessionHash16(sessID),
+				Payload:        bytes.TrimSpace(bundleBuf.Bytes()),
 			}
 			wire, err := EncodeA2AEnvelope(env, ed25519.PrivateKey(privBytes))
 			if err != nil {

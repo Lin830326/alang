@@ -766,7 +766,7 @@ func runMemoryCmd(args []string) {
 			printJSON(map[string]any{"ok": false, "error": "cannot_read_new", "file": newFile, "message": err.Error()})
 			os.Exit(2)
 		}
-		rep, err := alang.EvolveMemory(oldSrc, newSrc, unit, humanAuth)
+		rep, err := alang.EvolveMemoryWithBaseDir(oldSrc, filepath.Dir(oldFile), newSrc, filepath.Dir(newFile), unit, humanAuth)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "evolve_failed", "message": err.Error()})
 			os.Exit(1)
@@ -804,7 +804,7 @@ func runMemoryCmd(args []string) {
 			printJSON(map[string]any{"ok": false, "error": "cannot_read_b", "file": fileB, "message": err.Error()})
 			os.Exit(2)
 		}
-		rep, err := alang.MergeMemoriesSemilattice(srcA, srcB, unit)
+		rep, err := alang.MergeMemoriesSemilatticeWithBaseDir(srcA, filepath.Dir(fileA), srcB, filepath.Dir(fileB), unit)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "merge_failed", "message": err.Error()})
 			os.Exit(1)
@@ -952,7 +952,7 @@ func runA2ACmd(args []string) {
 				os.Exit(2)
 			}
 		}
-		pkt, err := alang.PartialEvalResidualWithOptions(src, unit, known, alang.PartialEvalOptions{KeepKnown: keepKnown})
+		pkt, err := alang.PartialEvalResidualWithOptions(src, unit, known, alang.PartialEvalOptions{KeepKnown: keepKnown, BaseDir: filepath.Dir(filePath)})
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "partial_eval_failed", "message": err.Error()})
 			os.Exit(1)
@@ -1036,7 +1036,7 @@ func runA2ACmd(args []string) {
 				priority = append(priority, t)
 			}
 		}
-		sol, err := alang.SolveResidualA2AWithKnown(peerSrc, unit, peerKnown, pkt, obj, priority)
+		sol, err := alang.SolveResidualA2AWithBaseDir(peerSrc, filepath.Dir(peerFile), unit, peerKnown, pkt, obj, priority)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "solve_failed", "message": err.Error()})
 			os.Exit(1)
@@ -1419,11 +1419,12 @@ func runBusCmd(args []string) {
 		privHex := strings.TrimSpace(argVal(rest, "--priv"))
 		keyFile := strings.TrimSpace(argVal(rest, "--key-file"))
 		fencingRaw := strings.TrimSpace(argVal(rest, "--fencing"))
+		turnRaw := strings.TrimSpace(argVal(rest, "--turn"))
 		protoHashHex := strings.TrimSpace(argVal(rest, "--proto-hash"))
 		kindRaw := strings.TrimSpace(argVal(rest, "--kind"))
 
 		if sessionID == "" || role == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus send --server <url> --session <id> --role <role> [--branch <bname>] [--performative <p>] [--payload <json|@file>] [--residual <json|@file>] [--farkas <json|@file>] [--rule-inputs <json|@file>] [--priv <128-hex> | --key-file <json>] [--fencing <uint64>] [--proto-hash <64-hex>] [--kind <0..3>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus send --server <url> --session <id> --role <role> [--branch <bname>] [--performative <p>] [--payload <json|@file>] [--residual <json|@file>] [--farkas <json|@file>] [--rule-inputs <json|@file>] [--priv <128-hex> | --key-file <json>] [--fencing <uint64>] [--turn <uint16>] [--proto-hash <64-hex>] [--kind <0..3>]"})
 			os.Exit(2)
 		}
 
@@ -1535,19 +1536,29 @@ func runBusCmd(args []string) {
 				fencing = v
 			}
 
-			// F21 + R2-SURF-2：僅於本機／受信任回環匯流排查詢 inbox 自動補齊省略之 proto_hash 與 next_fencing，
-			// 且絕不信任非回環遠端伺服器標頭篡改簽章內容，並嚴檢 uint16 邊界防止溢位捲繞。
+			// F21 + R2-SURF-2：僅於本機／受信任回環匯流排查詢 inbox 自動補齊省略之 proto_hash、next_fencing、turn_counter 與 state_id；
+			// 非回環遠端未顯式指定 --turn 時將 turnCounter 維持 0（避免第 2 輪起觸發 E_TURN_MISMATCH），絕不信任遠端標頭篡改簽章內容。
 			var stateID uint16
-			var turnCounter uint16 = 1
+			var turnCounter uint16
+			hasExplicitTurn := turnRaw != ""
+			if hasExplicitTurn {
+				tv, err := strconv.ParseUint(turnRaw, 10, 16)
+				if err != nil {
+					printJSON(map[string]any{"ok": false, "error": "invalid_turn", "message": err.Error()})
+					os.Exit(2)
+				}
+				turnCounter = uint16(tv)
+			}
 			var deadlineMicros uint32
 			usedInboxState := false
-			if isTrustedBus && sessionID != "" {
+			needInboxAutoFill := protoHashHex == "" || !hasExplicitFencing || !hasExplicitTurn
+			if isTrustedBus && sessionID != "" && needInboxAutoFill {
 				q := "/v1/a2a/session/inbox?session_id=" + url.QueryEscape(sessionID) + "&since_seq=0"
 				if stCode, stBytes, stErr := busDispatch(http.MethodGet, q, nil, 0, 10*time.Second); stErr == nil && stCode < 400 {
 					var snap struct {
 						ProtocolHash      string            `json:"protocol_hash"`
 						NextFencingByRole map[string]uint64 `json:"next_fencing_by_role"`
-						State             struct {
+						State             *struct {
 							TurnCount         int      `json:"turn_count"`
 							DeadlineUnixMicro int64    `json:"deadline_unix_micro"`
 							History           []string `json:"history"`
@@ -1588,21 +1599,25 @@ func runBusCmd(args []string) {
 								}
 							}
 						}
-						if len(snap.State.History) >= 0 && len(snap.State.History) <= math.MaxUint16 &&
-							snap.State.TurnCount >= 0 && snap.State.TurnCount+1 <= math.MaxUint16 {
-							stateID = uint16(len(snap.State.History))
-							turnCounter = uint16(snap.State.TurnCount + 1)
-							usedInboxState = true
-						}
-						if snap.State.DeadlineUnixMicro > 0 {
-							rem := snap.State.DeadlineUnixMicro - time.Now().UnixMicro()
-							if rem < 0 {
-								rem = 0
+						if snap.State != nil {
+							if len(snap.State.History) >= 0 && len(snap.State.History) <= math.MaxUint16 &&
+								snap.State.TurnCount >= 0 && snap.State.TurnCount+1 <= math.MaxUint16 {
+								stateID = uint16(len(snap.State.History))
+								if !hasExplicitTurn {
+									turnCounter = uint16(snap.State.TurnCount + 1)
+								}
+								usedInboxState = true
 							}
-							if rem > math.MaxUint32 {
-								rem = math.MaxUint32
+							if snap.State.DeadlineUnixMicro > 0 {
+								rem := snap.State.DeadlineUnixMicro - time.Now().UnixMicro()
+								if rem < 0 {
+									rem = 0
+								}
+								if rem > math.MaxUint32 {
+									rem = math.MaxUint32
+								}
+								deadlineMicros = uint32(rem)
 							}
-							deadlineMicros = uint32(rem)
 						}
 					}
 				}
@@ -1686,6 +1701,7 @@ func runBusCmd(args []string) {
 				TurnCounter:    turnCounter,
 				DeadlineMicros: deadlineMicros,
 				AncestryMask:   alang.ExtractJSONAncestryMask(payloadVal),
+				SessionHash:    alang.ComputeSessionHash16(sessionID),
 				Payload:        bytes.TrimSpace(bundleBuf.Bytes()),
 			}
 			wire, err := alang.EncodeA2AEnvelope(env, ed25519.PrivateKey(privBytes))
@@ -2644,8 +2660,8 @@ func main() {
 			return
 		}
 		var results []map[string]any
+		compileResults := make([]alang.CompileResult, 0, len(files))
 		allOk := true
-		var sumRules, sumTr, sumMem, sumFlows, sumProto, sumErr, sumWarn int
 		var totalMs float64
 		for _, f := range files {
 			src, isAlbc, err := readSpecSource(f)
@@ -2662,18 +2678,8 @@ func main() {
 				allOk = false
 			}
 			totalMs += res.ElapsedMs
-			sumRules += res.Summary.Rules
-			sumTr += res.Summary.Transforms
-			sumMem += res.Summary.Memories
-			sumFlows += res.Summary.Flows
-			sumProto += res.Summary.Protocols
-			sumErr += res.Summary.Errors
-			sumWarn += res.Summary.Warnings
+			compileResults = append(compileResults, res)
 			results = append(results, singleReport(f, res, z3, nil))
-		}
-		z3Stat := "off"
-		if z3 {
-			z3Stat = "ok"
 		}
 		printJSON(map[string]any{
 			"ok":               allOk,
@@ -2681,11 +2687,8 @@ func main() {
 			"strict":           strict,
 			"files_checked":    len(results),
 			"total_elapsed_ms": math.Round(totalMs*100) / 100,
-			"summary": alang.CompileSummary{
-				Rules: sumRules, Transforms: sumTr, Memories: sumMem, Flows: sumFlows, Protocols: sumProto,
-				Errors: sumErr, Warnings: sumWarn, Z3: z3Stat,
-			},
-			"results": results,
+			"summary":          alang.SummarizeDirCheck(files, compileResults, z3),
+			"results":          results,
 		})
 		if !allOk {
 			os.Exit(1)

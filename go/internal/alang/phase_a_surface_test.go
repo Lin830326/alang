@@ -825,8 +825,10 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 		t.Fatalf("expected transcript written at %s: %v", trOut, err)
 	}
 
-	// CRYPTO-7 跨工區同步驗證：CLI bus send 簽章 _al2a_bundle 須包含 session_id 與 branch（非空時）
+	// CRYPTO-7 跨工區同步驗證：CLI bus send 簽章 _al2a_bundle 須包含 session_id 與 branch（非空時），
+	// 且當 inbox 無 state 並省略 --turn 時 TurnCounter 維持 0，顯式指定 --turn 時帶入該值。
 	var cliBundle map[string]any
+	var cliEnv A2AEnvelope
 	cliBusSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "protocol_hash": strings.Repeat("22", 32)})
@@ -840,6 +842,7 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		cliEnv = env
 		_ = json.Unmarshal(env.Payload, &cliBundle)
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
@@ -850,21 +853,46 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 	if cliBundle["session_id"] != "sess_cli_7" || cliBundle["branch"] != "counter" || cliBundle["step_id"] != "s2" {
 		t.Fatalf("expected session_id, branch & step_id inside CLI signed bundle, got %+v", cliBundle)
 	}
+	if cliEnv.TurnCounter != 0 {
+		t.Fatalf("expected CLI TurnCounter=0 when inbox omits state and --turn omitted, got %d", cliEnv.TurnCounter)
+	}
+	if rc, out := runCLI("bus", "send", "--server", cliBusSrv.URL, "--session", "sess_cli_7", "--role", "buyer", "--performative", "PROPOSE", "--payload", `{"price":3000}`, "--key-file", buyerKeyFile, "--turn", "5", "--fencing", "2", "--proto-hash", strings.Repeat("22", 32)); rc != 0 {
+		t.Fatalf("cli bus send with explicit --turn failed: rc=%d out=%s", rc, out)
+	}
+	if cliEnv.TurnCounter != 5 || cliEnv.FencingToken != 2 {
+		t.Fatalf("expected CLI explicit --turn 5 --fencing 2, got turn=%d fencing=%d", cliEnv.TurnCounter, cliEnv.FencingToken)
+	}
 }
 
 // ============================================================================
 // 7. R2-SURF-6: MCP & LSP Panic 隔離回歸測試（單筆畸形 ALIR 不得擊殺進程）
 // ============================================================================
 
+// panicOnceWriter 於第一次 Write 時強制觸發 panic（不寫入半截資料），
+// 用於確定性驗證 MCP handleMCPMessage 與 LSP dispatchFrame 的 recover() 隔離防線（R2-SURF-6）。
+type panicOnceWriter struct {
+	dst      io.Writer
+	panicked bool
+	msg      string
+}
+
+func (w *panicOnceWriter) Write(p []byte) (int, error) {
+	if !w.panicked {
+		w.panicked = true
+		panic(w.msg)
+	}
+	return w.dst.Write(p)
+}
+
 func TestPhaseA_R2SURF6_PanicIsolationInMCPAndLSP(t *testing.T) {
-	// 7a. MCP: 觸發畸形 ALIR 前綴（若底層未修 parseTypeRefFlat 會 panic）後，後續 ping 仍須正常回應
+	// 7a. MCP: 畸形 ALIR 前綴不再 panic（DUP-7）且後續 ping 正常回應
 	reqs := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"alang_complete","arguments":{"prefix":"TYPE t int:0\n"}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
 	}, "\n") + "\n"
 	var mcpOut bytes.Buffer
 	if err := ServeMCP(strings.NewReader(reqs), &mcpOut, "2.3.1"); err != nil {
-		t.Fatalf("ServeMCP crashed instead of isolating panic: %v", err)
+		t.Fatalf("ServeMCP crashed instead of handling malformed ALIR: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(mcpOut.String()), "\n")
 	if len(lines) != 2 {
@@ -875,7 +903,36 @@ func TestPhaseA_R2SURF6_PanicIsolationInMCPAndLSP(t *testing.T) {
 		t.Fatalf("expected MCP server alive for id=2 ping, got %s", lines[1])
 	}
 
-	// 7b. LSP: 觸發畸形 .alir 檔案補全後，後續 shutdown/exit 仍須正常回應
+	// 7b. MCP 確定性 recover() 驗證：id=1 派發期間發生真實 panic 時，須轉為 -32603 且 id=2 仍可正常回應
+	panicMCPReqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
+	}, "\n") + "\n"
+	var panicMCPBuf bytes.Buffer
+	pwMCP := &panicOnceWriter{dst: &panicMCPBuf, msg: "injected mcp dispatch panic"}
+	if err := ServeMCP(strings.NewReader(panicMCPReqs), pwMCP, "2.3.1"); err != nil {
+		t.Fatalf("ServeMCP failed to isolate injected panic: %v", err)
+	}
+	if !pwMCP.panicked {
+		t.Fatalf("expected MCP panicOnceWriter to trigger panic")
+	}
+	pLines := strings.Split(strings.TrimSpace(panicMCPBuf.String()), "\n")
+	if len(pLines) != 2 {
+		t.Fatalf("expected 2 MCP responses (-32603 recovered + ping), got %d:\n%s", len(pLines), panicMCPBuf.String())
+	}
+	var mcpErrResp, mcpAliveResp map[string]any
+	if err := json.Unmarshal([]byte(pLines[0]), &mcpErrResp); err != nil {
+		t.Fatalf("unmarshal recovered MCP response: %v", err)
+	}
+	rpcErr, _ := mcpErrResp["error"].(map[string]any)
+	if rpcErr == nil || int(rpcErr["code"].(float64)) != -32603 || !strings.Contains(fmt.Sprint(rpcErr["message"]), "injected mcp dispatch panic") {
+		t.Fatalf("expected MCP recover() to return -32603 with panic message, got %s", pLines[0])
+	}
+	if err := json.Unmarshal([]byte(pLines[1]), &mcpAliveResp); err != nil || int(mcpAliveResp["id"].(float64)) != 2 || mcpAliveResp["error"] != nil {
+		t.Fatalf("expected MCP server alive after recover() for id=2, got %s", pLines[1])
+	}
+
+	// 7c. LSP: 畸形 .alir 檔案（DUP-7 修復後改回傳乾淨 publishDiagnostics）以背景 goroutine 持續排空 outR 避免無緩衝 io.Pipe 死鎖，後續 shutdown/exit 正常回應
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	errCh := make(chan error, 1)
@@ -883,45 +940,463 @@ func TestPhaseA_R2SURF6_PanicIsolationInMCPAndLSP(t *testing.T) {
 		errCh <- ServeLSP(inR, outW, "2.3.1")
 		_ = outW.Close()
 	}()
-	br := bufio.NewReader(outR)
+	msgCh := make(chan map[string]any, 16)
+	readDone := make(chan error, 1)
+	go func() {
+		br := bufio.NewReader(outR)
+		for {
+			p, err := readLSPFrame(br)
+			if err != nil {
+				if err == io.EOF {
+					readDone <- nil
+				} else {
+					readDone <- err
+				}
+				close(msgCh)
+				return
+			}
+			var m map[string]any
+			if uErr := json.Unmarshal(p, &m); uErr == nil {
+				msgCh <- m
+			}
+		}
+	}()
 	send := func(v any) {
 		b, _ := json.Marshal(v)
 		_, _ = io.WriteString(inW, fmt.Sprintf("Content-Length: %d\r\n\r\n", len(b)))
 		_, _ = inW.Write(b)
 	}
-	read := func() map[string]any {
-		p, err := readLSPFrame(br)
-		if err != nil {
-			t.Fatalf("readLSPFrame: %v", err)
+	readWithTimeout := func() map[string]any {
+		t.Helper()
+		select {
+		case m, ok := <-msgCh:
+			if !ok {
+				t.Fatalf("LSP output stream closed unexpectedly")
+			}
+			return m
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timed out waiting for LSP message")
+			return nil
 		}
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		return m
 	}
 
 	send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}})
-	_ = read()
+	initMsg := readWithTimeout()
+	if idVal, ok := initMsg["id"].(float64); !ok || int(idVal) != 1 {
+		t.Fatalf("expected initialize response id=1, got %+v", initMsg)
+	}
 	send(map[string]any{
 		"jsonrpc": "2.0", "method": "textDocument/didOpen",
 		"params": map[string]any{"textDocument": map[string]any{"uri": "file:///tmp/bad.alir", "languageId": "alir", "version": 1, "text": "ALIR 1.0\nTYPE t int:0\n"}},
 	})
-	// 若 didOpen 觸發 panic 則被 recover 隔離不發通知；接著送 shutdown 驗證伺服器仍存活
 	send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": nil})
+	gotDiag := false
 	gotShutdown := false
-	for i := 0; i < 3; i++ {
-		msg := read()
+	for i := 0; i < 4; i++ {
+		msg := readWithTimeout()
+		if method, _ := msg["method"].(string); method == "textDocument/publishDiagnostics" {
+			gotDiag = true
+		}
 		if idVal, ok := msg["id"].(float64); ok && int(idVal) == 2 {
 			gotShutdown = true
 			break
 		}
 	}
-	if !gotShutdown {
-		t.Fatalf("expected LSP server to stay alive and answer shutdown after malformed .alir")
+	if !gotDiag || !gotShutdown {
+		t.Fatalf("expected LSP publishDiagnostics + shutdown after malformed .alir, gotDiag=%v gotShutdown=%v", gotDiag, gotShutdown)
 	}
 	send(map[string]any{"jsonrpc": "2.0", "method": "exit", "params": nil})
 	_ = inW.Close()
 	if err := <-errCh; err != nil {
 		t.Fatalf("ServeLSP exit err: %v", err)
+	}
+	if err := <-readDone; err != nil {
+		t.Fatalf("LSP reader err: %v", err)
+	}
+
+	// 7d. LSP 確定性 recover() 驗證：含 ID 請求與無 ID 通知於派發期間發生真實 panic 時，皆不擊殺伺服器且後續 shutdown 正常回應
+	lspFrame := func(v any) string {
+		b, _ := json.Marshal(v)
+		return fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(b), string(b))
+	}
+	// (i) 請求（有 id=1）觸發 panic -> recover() 釋放 outMu 並回傳 -32603 -> 後續 shutdown id=2 + exit 正常完成
+	lspReqIn := lspFrame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}}) +
+		lspFrame(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": nil}) +
+		lspFrame(map[string]any{"jsonrpc": "2.0", "method": "exit", "params": nil})
+	var lspPanicOut bytes.Buffer
+	pwLSP := &panicOnceWriter{dst: &lspPanicOut, msg: "injected lsp request panic"}
+	if err := ServeLSP(strings.NewReader(lspReqIn), pwLSP, "2.3.1"); err != nil {
+		t.Fatalf("ServeLSP failed to isolate request panic: %v", err)
+	}
+	if !pwLSP.panicked {
+		t.Fatalf("expected LSP request panicOnceWriter to trigger panic")
+	}
+	lspBR := bufio.NewReader(&lspPanicOut)
+	p1, err := readLSPFrame(lspBR)
+	if err != nil {
+		t.Fatalf("read recovered LSP frame 1: %v", err)
+	}
+	var lspErrMsg map[string]any
+	_ = json.Unmarshal(p1, &lspErrMsg)
+	lspRPCErr, _ := lspErrMsg["error"].(map[string]any)
+	if lspRPCErr == nil || int(lspRPCErr["code"].(float64)) != -32603 || !strings.Contains(fmt.Sprint(lspRPCErr["message"]), "injected lsp request panic") {
+		t.Fatalf("expected LSP recover() -32603 for id=1, got %s", string(p1))
+	}
+	p2, err := readLSPFrame(lspBR)
+	if err != nil {
+		t.Fatalf("read subsequent LSP shutdown frame 2: %v", err)
+	}
+	var lspShutMsg map[string]any
+	_ = json.Unmarshal(p2, &lspShutMsg)
+	if int(lspShutMsg["id"].(float64)) != 2 || lspShutMsg["error"] != nil {
+		t.Fatalf("expected LSP shutdown id=2 to succeed after panic recovery, got %s", string(p2))
+	}
+
+	// (ii) 通知（無 id：didOpen）觸發 panic -> recover() 靜默隔離不寫錯誤回應 -> 後續 shutdown id=3 + exit 正常完成
+	lspNotifIn := lspFrame(map[string]any{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": map[string]any{"textDocument": map[string]any{"uri": "file:///tmp/n.alang", "languageId": "alang", "version": 1, "text": `(module "n")`}}}) +
+		lspFrame(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": nil}) +
+		lspFrame(map[string]any{"jsonrpc": "2.0", "method": "exit", "params": nil})
+	var lspNotifOut bytes.Buffer
+	pwLSPNotif := &panicOnceWriter{dst: &lspNotifOut, msg: "injected lsp notif panic"}
+	if err := ServeLSP(strings.NewReader(lspNotifIn), pwLSPNotif, "2.3.1"); err != nil {
+		t.Fatalf("ServeLSP failed to isolate notification panic: %v", err)
+	}
+	if !pwLSPNotif.panicked {
+		t.Fatalf("expected LSP notification panicOnceWriter to trigger panic")
+	}
+	pn1, err := readLSPFrame(bufio.NewReader(&lspNotifOut))
+	if err != nil {
+		t.Fatalf("read LSP shutdown after notification panic: %v", err)
+	}
+	var lspNotifShut map[string]any
+	_ = json.Unmarshal(pn1, &lspNotifShut)
+	if int(lspNotifShut["id"].(float64)) != 3 || lspNotifShut["error"] != nil {
+		t.Fatalf("expected LSP shutdown id=3 after notification panic recovery, got %s", string(pn1))
+	}
+}
+
+// ============================================================================
+// 8. 跨工區整合回歸：F2 (BaseDir CLI/MCP) + MCP Bus 多輪簽章 + Remote TurnCounter + F4 目錄去重
+// ============================================================================
+
+func TestPhaseA_Integration_F2_BaseDirCLIAndMCP(t *testing.T) {
+	tmpDir := t.TempDir()
+	binName := "alang_f2_bin"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binPath := filepath.Join(tmpDir, binName)
+	buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/alang")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("build CLI failed: %v\n%s", err, string(out))
+	}
+	runCLI := func(args ...string) (int, string) {
+		t.Helper()
+		cmd := exec.Command(binPath, args...)
+		out, err := cmd.CombinedOutput()
+		rc := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				rc = ee.ExitCode()
+			} else {
+				rc = -1
+			}
+		}
+		return rc, string(out)
+	}
+
+	specDir := filepath.Join(tmpDir, "specs")
+	if err := os.MkdirAll(specDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	typesFile := filepath.Join(specDir, "types.alang")
+	if err := os.WriteFile(typesFile, []byte(`(module "shared_types") (type Money (int 100 50000))`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	memOldFile := filepath.Join(specDir, "mem_old.alang")
+	memNewFile := filepath.Join(specDir, "mem_new.alang")
+	if err := os.WriteFile(memOldFile, []byte(`(module "m_old") (import "./types.alang")
+(memory cap (epoch 1) (parent_hash "g") (evolution tighten) (inputs (p Money)) (invariant (<= p 20000) "E_CAP"))`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(memNewFile, []byte(`(module "m_new") (import "./types.alang")
+(memory cap (epoch 2) (parent_hash "e1") (evolution tighten) (inputs (p Money)) (invariant (<= p 15000) "E_CAP"))`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sellerFile := filepath.Join(specDir, "seller.alang")
+	buyerFile := filepath.Join(specDir, "buyer.alang")
+	if err := os.WriteFile(sellerFile, []byte(`(module "seller_m") (import "./types.alang")
+(rule s (inputs (p Money) (cost Money)) (require (>= p (+ cost 1000)) "E_MIN"))`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(buyerFile, []byte(`(module "buyer_m") (import "./types.alang")
+(rule b (inputs (p Money) (secret_cap Money)) (require (<= p secret_cap) "E_BUDGET"))`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 8a. CLI: memory evolve / memory merge / a2a partial-eval / a2a solve 皆須正確解析 (import "./types.alang")
+	if rc, out := runCLI("memory", "evolve", "--old", memOldFile, "--new", memNewFile, "--unit", "cap"); rc != 0 || !strings.Contains(out, `"ok": true`) || !strings.Contains(out, `"STRICT_TIGHTENING"`) {
+		t.Fatalf("CLI memory evolve with import failed: rc=%d out=%s", rc, out)
+	}
+	if rc, out := runCLI("memory", "merge", "--a", memOldFile, "--b", memNewFile, "--unit", "cap"); rc != 0 || !strings.Contains(out, `"ok": true`) {
+		t.Fatalf("CLI memory merge with import failed: rc=%d out=%s", rc, out)
+	}
+	resOutFile := filepath.Join(tmpDir, "residual.json")
+	if rc, out := runCLI("a2a", "partial-eval", sellerFile, "--unit", "s", "--known", `{"cost":5000}`, "--out", resOutFile); rc != 0 || !strings.Contains(out, `"residual_alang"`) {
+		t.Fatalf("CLI a2a partial-eval with import failed: rc=%d out=%s", rc, out)
+	}
+	if rc, out := runCLI("a2a", "solve", "--peer", buyerFile, "--unit", "b", "--known", `{"secret_cap":9000}`, "--residual", resOutFile, "--objective", `{"p":"minimize"}`); rc != 0 || !strings.Contains(out, `"ok": true`) || !strings.Contains(out, `"p": 6000`) {
+		t.Fatalf("CLI a2a solve with import failed: rc=%d out=%s", rc, out)
+	}
+
+	// 8b. MCP: alang_memory(evolve/merge) 與 alang_a2a(partial_eval/solve) 皆須正確解析 (import "./types.alang")
+	evRes, evTxt := mcpTestCall(t, "alang_memory", map[string]any{
+		"op": "evolve", "old_path": memOldFile, "new_path": memNewFile, "unit": "cap",
+	})
+	if evRes["isError"] == true || !strings.Contains(evTxt, `"ok": true`) || !strings.Contains(evTxt, `"STRICT_TIGHTENING"`) {
+		t.Fatalf("MCP alang_memory(evolve) with import failed: res=%v txt=%s", evRes, evTxt)
+	}
+	mgRes, mgTxt := mcpTestCall(t, "alang_memory", map[string]any{
+		"op": "merge", "a_path": memOldFile, "b_path": memNewFile, "unit": "cap",
+	})
+	if mgRes["isError"] == true || !strings.Contains(mgTxt, `"ok": true`) {
+		t.Fatalf("MCP alang_memory(merge) with import failed: res=%v txt=%s", mgRes, mgTxt)
+	}
+	peRes, peTxt := mcpTestCall(t, "alang_a2a", map[string]any{
+		"op": "partial_eval", "path": sellerFile, "unit": "s", "known": map[string]any{"cost": 5000},
+	})
+	if peRes["isError"] == true || !strings.Contains(peTxt, `"residual_alang"`) {
+		t.Fatalf("MCP alang_a2a(partial_eval) with import failed: res=%v txt=%s", peRes, peTxt)
+	}
+	solRes, solTxt := mcpTestCall(t, "alang_a2a", map[string]any{
+		"op": "solve", "peer_path": buyerFile, "unit": "b",
+		"known": map[string]any{"secret_cap": 9000}, "residual": peTxt,
+		"objective": map[string]any{"p": "minimize"},
+	})
+	if solRes["isError"] == true || !strings.Contains(solTxt, `"ok": true`) || !strings.Contains(solTxt, `"p": 6000`) {
+		t.Fatalf("MCP alang_a2a(solve) with import failed: res=%v txt=%s", solRes, solTxt)
+	}
+
+	// 8c. F4 目錄檢查去重：目錄含 lib.alang（1 rule + 1 warning）與 main.alang（import lib.alang + 1 rule），
+	// CLI 與 MCP 目錄總計 summary 皆須精確為 rules=2、warnings=1（絕不重複計數匯入檔）。
+	dedupeDir := filepath.Join(tmpDir, "f4_dedupe")
+	if err := os.MkdirAll(dedupeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	libSpec := `(module "lib")
+(rule lib_r (inputs (x (int 0 100)))
+  (require (>= x 10) "E_GE10")
+  (require (>= x 5) "E_REDUNDANT_GE5"))`
+	mainSpec := `(module "main_app")
+(import "./lib.alang")
+(rule main_r (inputs (y (int 0 100)))
+  (require (>= y 1) "E_POS"))`
+	if err := os.WriteFile(filepath.Join(dedupeDir, "lib.alang"), []byte(libSpec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dedupeDir, "main.alang"), []byte(mainSpec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rcDir, outDir := runCLI("check", "--z3", dedupeDir)
+	if rcDir != 0 {
+		t.Fatalf("CLI check dir failed: rc=%d out=%s", rcDir, outDir)
+	}
+	var cliDirRep struct {
+		Ok           bool           `json:"ok"`
+		FilesChecked int            `json:"files_checked"`
+		Summary      CompileSummary `json:"summary"`
+	}
+	if err := json.Unmarshal([]byte(outDir), &cliDirRep); err != nil {
+		t.Fatalf("unmarshal CLI dir report: %v\n%s", err, outDir)
+	}
+	if !cliDirRep.Ok || cliDirRep.FilesChecked != 2 || cliDirRep.Summary.Rules != 2 || cliDirRep.Summary.Warnings != 1 {
+		t.Fatalf("CLI F4 dir dedupe mismatch: want files=2 rules=2 warnings=1, got %+v", cliDirRep)
+	}
+
+	mcpDirRes, mcpDirTxt := mcpTestCall(t, "alang_check", map[string]any{"path": dedupeDir, "z3": true, "strict": false})
+	if mcpDirRes["isError"] == true {
+		t.Fatalf("MCP check dir error: %s", mcpDirTxt)
+	}
+	var mcpDirRep struct {
+		Ok           bool           `json:"ok"`
+		FilesChecked int            `json:"files_checked"`
+		Summary      CompileSummary `json:"summary"`
+	}
+	if err := json.Unmarshal([]byte(mcpDirTxt), &mcpDirRep); err != nil {
+		t.Fatalf("unmarshal MCP dir report: %v\n%s", err, mcpDirTxt)
+	}
+	if !mcpDirRep.Ok || mcpDirRep.FilesChecked != 2 || mcpDirRep.Summary.Rules != 2 || mcpDirRep.Summary.Warnings != 1 {
+		t.Fatalf("MCP F4 dir dedupe mismatch: want files=2 rules=2 warnings=1, got %+v", mcpDirRep)
+	}
+}
+
+func TestPhaseA_Integration_MCPBusMultiTurnAndRemoteTurnCounter(t *testing.T) {
+	spec := `(module "mcp_multiturn")
+(type Bid (record (price (int 100 10000))))
+(protocol neg
+  (roles buyer seller)
+  (budget max_turns 5)
+  (deadline_ms 60000)
+  (step s1 (from buyer) (to seller) (msg PROPOSE Bid))
+  (choice (at seller)
+    (branch counter
+      (step s2c (from seller) (to buyer) (msg PROPOSE Bid))
+      (step s3c (from buyer) (to seller) (msg ACCEPT_WITNESS Bid)))
+    (branch accept
+      (step s2a (from seller) (to buyer) (msg ACCEPT_WITNESS Bid)))))`
+
+	buyerPub, buyerPriv, err := GenerateEd25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sellerPub, sellerPriv, err := GenerateEd25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runThreeTurns := func(t *testing.T, label string, baseArgs map[string]any) {
+		t.Helper()
+		withBase := func(extra map[string]any) map[string]any {
+			out := make(map[string]any, len(baseArgs)+len(extra))
+			for k, v := range baseArgs {
+				out[k] = v
+			}
+			for k, v := range extra {
+				out[k] = v
+			}
+			return out
+		}
+
+		_, openTxt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
+			"op":                  "open",
+			"source":              spec,
+			"protocol_name":       "neg",
+			"require_signed_al2a": true,
+		}))
+		var openResp struct {
+			Ok        bool   `json:"ok"`
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal([]byte(openTxt), &openResp); err != nil || !openResp.Ok || openResp.SessionID == "" {
+			t.Fatalf("[%s] open failed: %s", label, openTxt)
+		}
+
+		for _, jp := range []struct{ role, pub string }{{"buyer", buyerPub}, {"seller", sellerPub}} {
+			_, jTxt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
+				"op": "join", "session_id": openResp.SessionID, "role": jp.role, "pub_key_hex": jp.pub,
+			}))
+			if !strings.Contains(jTxt, `"ok": true`) {
+				t.Fatalf("[%s] join %s failed: %s", label, jp.role, jTxt)
+			}
+		}
+
+		// Turn 1: buyer PROPOSE（省略 protocol_hash / fencing_token / turn_counter）
+		_, t1Txt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
+			"op": "send", "session_id": openResp.SessionID, "role": "buyer",
+			"performative": "PROPOSE", "payload": map[string]any{"price": 3000},
+			"priv_key_hex": buyerPriv,
+		}))
+		var t1Resp map[string]any
+		if err := json.Unmarshal([]byte(t1Txt), &t1Resp); err != nil || t1Resp["ok"] != true {
+			t.Fatalf("[%s] Turn 1 failed: %s", label, t1Txt)
+		}
+
+		// Turn 2: seller PROPOSE with branch="counter"（省略 turn_counter 等欄位，應自動帶 turn_counter=2，零 E_TURN_MISMATCH）
+		_, t2Txt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
+			"op": "send", "session_id": openResp.SessionID, "role": "seller",
+			"branch": "counter", "performative": "PROPOSE", "payload": map[string]any{"price": 3500},
+			"priv_key_hex": sellerPriv,
+		}))
+		var t2Resp map[string]any
+		if err := json.Unmarshal([]byte(t2Txt), &t2Resp); err != nil || t2Resp["ok"] != true {
+			t.Fatalf("[%s] Turn 2 (branch=counter) failed (E_TURN_MISMATCH regression?): %s", label, t2Txt)
+		}
+
+		// Turn 3: buyer ACCEPT_WITNESS（再次省略 fencing_token 與 turn_counter，應自動遞增 fencing=2、turn_counter=3）
+		_, t3Txt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
+			"op": "send", "session_id": openResp.SessionID, "role": "buyer",
+			"performative": "ACCEPT_WITNESS", "payload": map[string]any{"price": 3500},
+			"priv_key_hex": buyerPriv,
+		}))
+		var t3Resp map[string]any
+		if err := json.Unmarshal([]byte(t3Txt), &t3Resp); err != nil || t3Resp["ok"] != true {
+			t.Fatalf("[%s] Turn 3 failed: %s", label, t3Txt)
+		}
+
+		// 驗證 transcript 完整記錄 3 回合、正確 TurnCounter(1,2,3) 與 buyer FencingToken(1,2)
+		_, trTxt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
+			"op": "transcript", "session_id": openResp.SessionID,
+		}))
+		var tr struct {
+			Ok         bool `json:"ok"`
+			TotalTurns int  `json:"total_turns"`
+			State      struct {
+				Completed bool `json:"completed"`
+			} `json:"state"`
+			Messages []struct {
+				FromRole         string `json:"from_role"`
+				ExecutedBranch   string `json:"executed_branch"`
+				VerifiedEnvelope struct {
+					FencingToken uint64 `json:"fencing_token"`
+					TurnCounter  uint16 `json:"turn_counter"`
+				} `json:"verified_envelope"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal([]byte(trTxt), &tr); err != nil || !tr.Ok || !tr.State.Completed || tr.TotalTurns != 3 || len(tr.Messages) != 3 {
+			t.Fatalf("[%s] unexpected transcript: %s", label, trTxt)
+		}
+		if tr.Messages[0].VerifiedEnvelope.TurnCounter != 1 ||
+			tr.Messages[1].VerifiedEnvelope.TurnCounter != 2 || tr.Messages[1].ExecutedBranch != "counter" ||
+			tr.Messages[2].VerifiedEnvelope.TurnCounter != 3 || tr.Messages[2].VerifiedEnvelope.FencingToken != 2 {
+			t.Fatalf("[%s] unexpected envelope progression: %+v", label, tr.Messages)
+		}
+	}
+
+	// (a) 本地 Serverless store_dir 3 輪全閉環
+	runThreeTurns(t, "local-store", map[string]any{"store_dir": filepath.Join(t.TempDir(), "mcp_bus_store")})
+
+	// (b) 受信任回環 HTTP OmegaDaemon 3 輪全閉環
+	daemon, err := NewOmegaDaemon(filepath.Join(t.TempDir(), "mcp_daemon_store"))
+	if err != nil {
+		t.Fatalf("NewOmegaDaemon: %v", err)
+	}
+	srv := httptest.NewServer(daemon.Handler())
+	defer srv.Close()
+	runThreeTurns(t, "loopback-daemon", map[string]any{"server": srv.URL})
+
+	// (c) 當 inbox 未提供 state（等同非信任遠端／無狀態情境）且未指定 turn_counter 時，TurnCounter 須維持 0（絕不硬塞 1）
+	var capturedEnv A2AEnvelope
+	statelessSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		wire, _ := base64.StdEncoding.DecodeString(body["al2a_wire_base64"].(string))
+		env, vErr := DecodeAndVerifyA2AEnvelope(wire)
+		if vErr != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		capturedEnv = env
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer statelessSrv.Close()
+	_, stTxt := mcpTestCall(t, "alang_bus", map[string]any{
+		"op": "send", "server": statelessSrv.URL, "session_id": "remote_s1", "role": "buyer",
+		"performative": "PROPOSE", "payload": map[string]any{"price": 3000},
+		"priv_key_hex":  buyerPriv,
+		"protocol_hash": strings.Repeat("aa", 32),
+	})
+	if !strings.Contains(stTxt, `"ok": true`) {
+		t.Fatalf("stateless MCP send failed: %s", stTxt)
+	}
+	if capturedEnv.TurnCounter != 0 {
+		t.Fatalf("expected TurnCounter=0 when inbox state unavailable and turn_counter omitted, got %d", capturedEnv.TurnCounter)
+	}
+	if capturedEnv.SessionHash != ComputeSessionHash16("remote_s1") {
+		t.Fatalf("expected SessionHash to bind session_id remote_s1, got %x", capturedEnv.SessionHash)
 	}
 }
 
