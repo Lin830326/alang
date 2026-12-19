@@ -503,11 +503,140 @@ func (b *unitBuilder) canonicalize() {
 	b.u = nb.u
 }
 
+// isAstImportsInlined 偵測 ast 是否已經過 ResolveImports / CheckProgram 將匯入符號內嵌展開，
+// 避免 CompileToALIR -> FormatALIR 同時輸出 IMPORT 與已內嵌符號而在回轉 check 時觸發 E_DUPLICATE。
+func isAstImportsInlined(ast ProgramAst) bool {
+	if len(ast.Imports) == 0 {
+		return false
+	}
+	// 1. 若已通過 CheckProgram 解析 Resolved 欄位或型別標註，代表 ResolveImports 已執行完畢
+	for _, r := range ast.Rules {
+		if len(r.Resolved) > 0 {
+			return true
+		}
+		for _, req := range r.Requires {
+			if req.Expr != nil && req.Expr.Ty != nil {
+				return true
+			}
+		}
+	}
+	for _, tr := range ast.Transforms {
+		if len(tr.ResolvedInputs) > 0 || len(tr.ResolvedOutputs) > 0 {
+			return true
+		}
+		for _, em := range tr.Emits {
+			if em.Expr != nil && em.Expr.Ty != nil {
+				return true
+			}
+		}
+	}
+	for _, m := range ast.Memories {
+		if len(m.Resolved) > 0 {
+			return true
+		}
+		for _, inv := range m.Invariants {
+			if inv.Expr != nil && inv.Expr.Ty != nil {
+				return true
+			}
+		}
+	}
+	// 2. 若未跑 CheckProgram 但已直接呼叫 ResolveImports，確認所有引用的具名型別與單元皆已存在於本地 AST
+	if len(ast.Types)+len(ast.Rules)+len(ast.Transforms)+len(ast.Memories) == 0 {
+		return false
+	}
+	typeNames := make(map[string]bool, len(ast.Types))
+	for _, td := range ast.Types {
+		typeNames[td.Name] = true
+	}
+	unitNames := make(map[string]bool, len(ast.Rules)+len(ast.Transforms)+len(ast.Memories))
+	for _, r := range ast.Rules {
+		unitNames[r.Name] = true
+	}
+	for _, tr := range ast.Transforms {
+		unitNames[tr.Name] = true
+	}
+	for _, m := range ast.Memories {
+		unitNames[m.Name] = true
+	}
+	var allRefsDefined func(ref TypeRef, depth int) bool
+	allRefsDefined = func(ref TypeRef, depth int) bool {
+		if depth > 64 {
+			return false
+		}
+		if ref.IsNamed {
+			return typeNames[ref.Name]
+		}
+		switch ref.Spec.Kind {
+		case TyVec:
+			if ref.Spec.Elem != nil {
+				return allRefsDefined(*ref.Spec.Elem, depth+1)
+			}
+		case TyRecord:
+			for _, f := range ref.Spec.Fields {
+				if !allRefsDefined(f.Type, depth+1) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	for _, td := range ast.Types {
+		if !allRefsDefined(td.Ref, 0) {
+			return false
+		}
+	}
+	for _, r := range ast.Rules {
+		for _, in := range r.Inputs {
+			if !allRefsDefined(in.Type, 0) {
+				return false
+			}
+		}
+	}
+	for _, tr := range ast.Transforms {
+		for _, in := range tr.Inputs {
+			if !allRefsDefined(in.Type, 0) {
+				return false
+			}
+		}
+		for _, out := range tr.Outputs {
+			if !allRefsDefined(out.Type, 0) {
+				return false
+			}
+		}
+	}
+	for _, m := range ast.Memories {
+		for _, in := range m.Inputs {
+			if !allRefsDefined(in.Type, 0) {
+				return false
+			}
+		}
+	}
+	for _, fl := range ast.Flows {
+		for _, rr := range fl.RequireRules {
+			if !unitNames[rr.Rule] {
+				return false
+			}
+		}
+		for _, e := range fl.Edges {
+			for _, rn := range e.RequiresRules {
+				if !unitNames[rn] {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // CompileToALIR 將驗證過或已解析之 ProgramAst 轉換為正規化 Hash-Consed ALIR。
 func CompileToALIR(ast ProgramAst) (*AlirProgram, error) {
+	imports := ast.Imports
+	if isAstImportsInlined(ast) {
+		imports = nil
+	}
 	prog := &AlirProgram{
 		Module:    ast.Module,
-		Imports:   ast.Imports,
+		Imports:   imports,
 		Skill:     ast.Skill,
 		Types:     ast.Types,
 		Flows:     ast.Flows,
@@ -568,6 +697,27 @@ func CompileToALIR(ast ProgramAst) (*AlirProgram, error) {
 // ---------- 零括號 .alir 序列化 ----------
 
 func formatTypeRefFlat(ref TypeRef) string {
+	return formatTypeRefFlatDepth(ref, 0)
+}
+
+func typeRefHasNestedRecordOrEp(ref TypeRef) bool {
+	if ref.ExplicitEpistemic {
+		return true
+	}
+	if !ref.IsNamed {
+		switch ref.Spec.Kind {
+		case TyRecord:
+			return true
+		case TyVec:
+			if ref.Spec.Elem != nil {
+				return typeRefHasNestedRecordOrEp(*ref.Spec.Elem)
+			}
+		}
+	}
+	return false
+}
+
+func formatTypeRefFlatDepth(ref TypeRef, depth int) string {
 	var base string
 	if ref.IsNamed {
 		base = "ref:" + ref.Name
@@ -595,15 +745,26 @@ func formatTypeRefFlat(ref TypeRef) string {
 		case TyVec:
 			elem := "bool"
 			if s.Elem != nil {
-				elem = formatTypeRefFlat(*s.Elem)
+				elem = formatTypeRefFlatDepth(*s.Elem, depth+1)
+				if s.Elem.ExplicitEpistemic {
+					elem = "{" + elem + "}"
+				}
 			}
 			base = fmt.Sprintf("vec:%d:%d:%s", s.Min, s.Max, elem)
 		case TyRecord:
+			needBraces := depth > 0
 			parts := make([]string, len(s.Fields))
 			for i, f := range s.Fields {
-				parts[i] = f.Name + "=" + formatTypeRefFlat(f.Type)
+				if typeRefHasNestedRecordOrEp(f.Type) {
+					needBraces = true
+				}
+				parts[i] = f.Name + "=" + formatTypeRefFlatDepth(f.Type, depth+1)
 			}
-			base = "rec:" + strings.Join(parts, ";")
+			if needBraces {
+				base = "rec:{" + strings.Join(parts, ";") + "}"
+			} else {
+				base = "rec:" + strings.Join(parts, ";")
+			}
 		default:
 			base = string(s.Kind)
 		}
@@ -655,13 +816,18 @@ func formatALIRUnit(u AlirUnit) string {
 			fmt.Fprintf(&sb, "  @%d %s @%d %s\n", id, opToName[n.Opcode], n.Arg0, u.StrPool[n.Arg2])
 		case OpVecLit:
 			if n.Arg1 == 0 {
-				fmt.Fprintf(&sb, "  @%d vec_lit %s\n", id, u.StrPool[n.Arg2])
+				fmt.Fprintf(&sb, "  @%d vec_lit %s\n", id, safeStrPool(u, n.Arg2))
 			} else {
-				refs := make([]string, n.Arg1)
+				capN := safeExtraCap(u, n.Arg0, n.Arg1)
+				refs := make([]string, 0, capN)
 				for i := uint32(0); i < n.Arg1; i++ {
-					refs[i] = fmt.Sprintf("@%d", u.ExtraArgs[n.Arg0+i])
+					ref, ok := safeExtraArg(u, n.Arg0+i)
+					if !ok {
+						break
+					}
+					refs = append(refs, fmt.Sprintf("@%d", ref))
 				}
-				fmt.Fprintf(&sb, "  @%d vec_lit %s %s\n", id, u.StrPool[n.Arg2], strings.Join(refs, " "))
+				fmt.Fprintf(&sb, "  @%d vec_lit %s %s\n", id, safeStrPool(u, n.Arg2), strings.Join(refs, " "))
 			}
 		case OpForallVec, OpExistsVec:
 			fmt.Fprintf(&sb, "  @%d %s %s @%d @%d\n", id, opToName[n.Opcode], u.StrPool[n.Arg2], n.Arg0, n.Arg1)
@@ -884,89 +1050,232 @@ func splitTopDelim(s string, delim byte) []string {
 	var parts []string
 	start := 0
 	inStr := false
+	braceDepth := 0
 	for i := 0; i < len(s); i++ {
-		if s[i] == '"' {
+		c := s[i]
+		if c == '"' {
 			inStr = !inStr
-		} else if inStr && s[i] == '\\' {
+		} else if inStr && c == '\\' {
 			i++
-		} else if !inStr && s[i] == delim {
-			parts = append(parts, s[start:i])
-			start = i + 1
+		} else if !inStr {
+			if c == '{' {
+				braceDepth++
+			} else if c == '}' && braceDepth > 0 {
+				braceDepth--
+			} else if braceDepth == 0 && c == delim {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
 		}
 	}
 	parts = append(parts, s[start:])
 	return parts
 }
 
-func parseTypeRefFlat(s string, sp Span) TypeRef {
-	ep := EpGrounded
-	explicitEp := false
-	// 檢查尾端 @epistemic
-	if idx := strings.LastIndexByte(s, '@'); idx > 0 {
-		if parsed, ok := ParseEpistemicLevel(s[idx+1:]); ok {
-			ep = parsed
-			explicitEp = true
-			s = s[:idx]
+func stripOuterEpistemic(s string) (string, EpistemicLevel, bool) {
+	inStr := false
+	braceDepth := 0
+	lastAt := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '"' {
+			inStr = !inStr
+		} else if inStr && c == '\\' {
+			i++
+		} else if !inStr {
+			if c == '{' {
+				braceDepth++
+			} else if c == '}' && braceDepth > 0 {
+				braceDepth--
+			} else if braceDepth == 0 && c == '@' {
+				lastAt = i
+			}
 		}
 	}
+	if lastAt > 0 {
+		if parsed, ok := ParseEpistemicLevel(s[lastAt+1:]); ok {
+			return s[:lastAt], parsed, true
+		}
+	}
+	return s, EpGrounded, false
+}
+
+func isWrappedByMatchingBraces(s string) bool {
+	if len(s) < 2 || s[0] != '{' || s[len(s)-1] != '}' {
+		return false
+	}
+	inStr := false
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '"' {
+			inStr = !inStr
+		} else if inStr && c == '\\' {
+			i++
+		} else if !inStr {
+			if c == '{' {
+				depth++
+			} else if c == '}' {
+				depth--
+				if depth == 0 && i < len(s)-1 {
+					return false
+				}
+				if depth < 0 {
+					return false
+				}
+			}
+		}
+	}
+	return !inStr && depth == 0
+}
+
+const maxALIRTypeDepth = 64
+
+func parseTypeRefFlat(s string, sp Span) TypeRef {
+	ref, _ := parseTypeRefFlatChecked(s, sp, 0)
+	return ref
+}
+
+func parseTypeRefFlatChecked(s string, sp Span, depth int) (TypeRef, *Diagnostic) {
+	mkErr := func(msg string) (TypeRef, *Diagnostic) {
+		d := makeDiag("E_SYNTAX", "alir", sp, msg, "", "error", nil)
+		return TypeRef{Spec: TypeSpec{Kind: TyBool}, Epistemic: EpGrounded, Span: sp}, &d
+	}
+	if depth > maxALIRTypeDepth {
+		return mkErr("ALIR 型別巢狀深度超過上限（64 層）")
+	}
+	if s == "" {
+		return mkErr("ALIR 型別不可為空")
+	}
+	s, ep, explicitEp := stripOuterEpistemic(s)
+	if s == "" {
+		return mkErr("ALIR 型別缺少主體")
+	}
 	if strings.HasPrefix(s, "ref:") {
-		return TypeRef{IsNamed: true, Name: s[4:], Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		name := s[4:]
+		if name == "" {
+			return mkErr("ALIR ref: 型別缺少名稱")
+		}
+		return TypeRef{IsNamed: true, Name: name, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
 	if s == "bool" {
-		return TypeRef{Spec: TypeSpec{Kind: TyBool}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		return TypeRef{Spec: TypeSpec{Kind: TyBool}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
 	if s == "date" {
-		return TypeRef{Spec: TypeSpec{Kind: TyDate}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		return TypeRef{Spec: TypeSpec{Kind: TyDate}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
 	if s == "opinion" {
-		return TypeRef{Spec: TypeSpec{Kind: TyOpinion}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		return TypeRef{Spec: TypeSpec{Kind: TyOpinion}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
 	if strings.HasPrefix(s, "int:") {
 		p := strings.Split(s[4:], ":")
-		mn, _ := strconv.ParseInt(p[0], 10, 64)
-		mx, _ := strconv.ParseInt(p[1], 10, 64)
-		return TypeRef{Spec: TypeSpec{Kind: TyInt, Min: mn, Max: mx}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		if len(p) != 2 {
+			return mkErr("無效的 ALIR int 型別（預期 int:<min>:<max>）：" + s)
+		}
+		mn, err1 := strconv.ParseInt(p[0], 10, 64)
+		mx, err2 := strconv.ParseInt(p[1], 10, 64)
+		if err1 != nil || err2 != nil {
+			return mkErr("無效的 ALIR int 範圍整數：" + s)
+		}
+		return TypeRef{Spec: TypeSpec{Kind: TyInt, Min: mn, Max: mx}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
 	if strings.HasPrefix(s, "str:") {
 		p := strings.Split(s[4:], ":")
-		mn, _ := strconv.ParseInt(p[0], 10, 64)
-		mx, _ := strconv.ParseInt(p[1], 10, 64)
-		return TypeRef{Spec: TypeSpec{Kind: TyStr, Min: mn, Max: mx}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		if len(p) != 2 {
+			return mkErr("無效的 ALIR str 型別（預期 str:<min>:<max>）：" + s)
+		}
+		mn, err1 := strconv.ParseInt(p[0], 10, 64)
+		mx, err2 := strconv.ParseInt(p[1], 10, 64)
+		if err1 != nil || err2 != nil {
+			return mkErr("無效的 ALIR str 長度整數：" + s)
+		}
+		return TypeRef{Spec: TypeSpec{Kind: TyStr, Min: mn, Max: mx}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
 	if strings.HasPrefix(s, "dec:") {
 		p := strings.Split(s[4:], ":")
-		sc, _ := strconv.Atoi(p[2])
-		return TypeRef{Spec: TypeSpec{Kind: TyDecimal, MinRaw: p[0], MaxRaw: p[1], Scale: sc}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		if len(p) != 3 || p[0] == "" || p[1] == "" {
+			return mkErr("無效的 ALIR dec 型別（預期 dec:<min>:<max>:<scale>）：" + s)
+		}
+		sc, err := strconv.Atoi(p[2])
+		if err != nil || sc < 0 || sc > 18 {
+			return mkErr("無效的 ALIR dec 小數位數：" + s)
+		}
+		return TypeRef{Spec: TypeSpec{Kind: TyDecimal, MinRaw: p[0], MaxRaw: p[1], Scale: sc}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
 	if strings.HasPrefix(s, "enum:") {
-		rawVals := splitTopDelim(s[5:], ',')
+		body := s[5:]
+		if body == "" {
+			return mkErr("無效的 ALIR enum 型別（缺少成員）：" + s)
+		}
+		rawVals := splitTopDelim(body, ',')
 		vals := make([]string, len(rawVals))
 		for i, rv := range rawVals {
 			vals[i] = unquoteALIR(rv)
 		}
-		return TypeRef{Spec: TypeSpec{Kind: TyEnum, Values: vals}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		return TypeRef{Spec: TypeSpec{Kind: TyEnum, Values: vals}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
 	if strings.HasPrefix(s, "vec:") {
 		rest := s[4:]
 		c1 := strings.IndexByte(rest, ':')
-		c2 := strings.IndexByte(rest[c1+1:], ':') + c1 + 1
-		mn, _ := strconv.ParseInt(rest[:c1], 10, 64)
-		mx, _ := strconv.ParseInt(rest[c1+1:c2], 10, 64)
-		elem := parseTypeRefFlat(rest[c2+1:], sp)
-		return TypeRef{Spec: TypeSpec{Kind: TyVec, Min: mn, Max: mx, Elem: &elem}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		if c1 <= 0 || c1+1 >= len(rest) {
+			return mkErr("無效的 ALIR vec 型別（預期 vec:<min>:<max>:<elem>）：" + s)
+		}
+		c2Rel := strings.IndexByte(rest[c1+1:], ':')
+		if c2Rel <= 0 {
+			return mkErr("無效的 ALIR vec 型別（缺少元素型別）：" + s)
+		}
+		c2 := c1 + 1 + c2Rel
+		mn, err1 := strconv.ParseInt(rest[:c1], 10, 64)
+		mx, err2 := strconv.ParseInt(rest[c1+1:c2], 10, 64)
+		if err1 != nil || err2 != nil {
+			return mkErr("無效的 ALIR vec 長度整數：" + s)
+		}
+		elemRaw := rest[c2+1:]
+		if elemRaw == "" {
+			return mkErr("無效的 ALIR vec 元素型別為空：" + s)
+		}
+		if strings.HasPrefix(elemRaw, "{") {
+			if !isWrappedByMatchingBraces(elemRaw) {
+				return mkErr("ALIR vec 元素大括號不平衡：" + s)
+			}
+			elemRaw = elemRaw[1 : len(elemRaw)-1]
+		}
+		elem, elemDiag := parseTypeRefFlatChecked(elemRaw, sp, depth+1)
+		if elemDiag != nil {
+			return TypeRef{Spec: TypeSpec{Kind: TyVec, Min: mn, Max: mx, Elem: &elem}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, elemDiag
+		}
+		return TypeRef{Spec: TypeSpec{Kind: TyVec, Min: mn, Max: mx, Elem: &elem}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
 	if strings.HasPrefix(s, "rec:") {
-		parts := splitTopDelim(s[4:], ';')
-		var fields []RecordFieldSpec
-		for _, p := range parts {
-			fn, ft, ok := strings.Cut(p, "=")
-			if ok {
-				fields = append(fields, RecordFieldSpec{Name: fn, Type: parseTypeRefFlat(ft, sp), Span: sp})
+		body := s[4:]
+		if body == "" {
+			return mkErr("無效的 ALIR rec 型別（缺少欄位）：" + s)
+		}
+		if strings.HasPrefix(body, "{") {
+			if !isWrappedByMatchingBraces(body) {
+				return mkErr("ALIR rec 大括號不平衡：" + s)
+			}
+			body = body[1 : len(body)-1]
+			if body == "" {
+				return mkErr("無效的 ALIR rec 型別（大括號內無欄位）：" + s)
 			}
 		}
-		return TypeRef{Spec: TypeSpec{Kind: TyRecord, Fields: fields}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+		parts := splitTopDelim(body, ';')
+		fields := make([]RecordFieldSpec, 0, len(parts))
+		for _, p := range parts {
+			fn, ft, ok := strings.Cut(p, "=")
+			if !ok || fn == "" || ft == "" {
+				return mkErr("無效的 ALIR rec 欄位定義（預期 <name>=<type>）：" + p)
+			}
+			fRef, fDiag := parseTypeRefFlatChecked(ft, sp, depth+1)
+			if fDiag != nil {
+				return TypeRef{Spec: TypeSpec{Kind: TyRecord, Fields: fields}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, fDiag
+			}
+			fields = append(fields, RecordFieldSpec{Name: fn, Type: fRef, Span: sp})
+		}
+		return TypeRef{Spec: TypeSpec{Kind: TyRecord, Fields: fields}, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 	}
-	return TypeRef{IsNamed: true, Name: s, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}
+	return TypeRef{IsNamed: true, Name: s, Epistemic: ep, ExplicitEpistemic: explicitEp, Span: sp}, nil
 }
 
 func alirNodeToExpr(u AlirUnit, id uint32) *Expr {
@@ -994,6 +1303,21 @@ func safeExtraArg(u AlirUnit, idx uint32) (uint32, bool) {
 	return u.ExtraArgs[idx], true
 }
 
+func safeExtraCap(u AlirUnit, start, count uint32) int {
+	if uint64(start) >= uint64(len(u.ExtraArgs)) {
+		return 0
+	}
+	avail := uint64(len(u.ExtraArgs)) - uint64(start)
+	c := uint64(count)
+	if c > avail {
+		c = avail
+	}
+	if c > 65536 {
+		c = 65536
+	}
+	return int(c)
+}
+
 func alirNodeToExprDepth(u AlirUnit, id uint32, depth int, visiting map[uint32]bool) *Expr {
 	if depth > 512 || visiting[id] || int(id) >= len(u.Nodes) {
 		return &Expr{Kind: ExprBool, Bool: false}
@@ -1017,7 +1341,7 @@ func alirNodeToExprDepth(u AlirUnit, id uint32, depth int, visiting map[uint32]b
 		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Name: safeStrPool(u, n.Arg2), Args: []*Expr{alirNodeToExprDepth(u, n.Arg0, depth+1, visiting)}}
 	case OpVecLit:
 		elemRef := parseTypeRefFlat(safeStrPool(u, n.Arg2), Span{})
-		args := make([]*Expr, 0, n.Arg1)
+		args := make([]*Expr, 0, safeExtraCap(u, n.Arg0, n.Arg1))
 		for i := uint32(0); i < n.Arg1; i++ {
 			ref, ok := safeExtraArg(u, n.Arg0+i)
 			if !ok {
@@ -1046,7 +1370,7 @@ func alirNodeToExprDepth(u AlirUnit, id uint32, depth int, visiting map[uint32]b
 		}
 		return &Expr{Kind: ExprCall, Op: "record_lit", Name: safeStrPool(u, n.Arg2), FieldNames: fnames, Args: args}
 	case OpAnd, OpOr, OpIn, OpOpinion, OpPromoteQuorum:
-		args := make([]*Expr, 0, n.Arg1)
+		args := make([]*Expr, 0, safeExtraCap(u, n.Arg0, n.Arg1))
 		for i := uint32(0); i < n.Arg1; i++ {
 			ref, ok := safeExtraArg(u, n.Arg0+i)
 			if !ok {
@@ -1131,11 +1455,30 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 		return uint32(v)
 	}
 
+	type protoBranchFrame struct {
+		name  string
+		span  Span
+		nodes []ProtoNode
+	}
+	type protoChoiceFrame struct {
+		node              ProtoNode
+		parentBranchDepth int
+	}
 	var curUnit *unitBuilder
 	var curFlow *FlowDecl
 	var curProto *ProtocolDecl
-	var protoStack []*[]ProtoNode
-	var choiceStack []*ProtoNode
+	var protoRootNodes []ProtoNode
+	var branchStack []protoBranchFrame
+	var choiceStack []protoChoiceFrame
+
+	appendProtoNode := func(n ProtoNode) {
+		if len(branchStack) > 0 {
+			top := &branchStack[len(branchStack)-1]
+			top.nodes = append(top.nodes, n)
+		} else {
+			protoRootNodes = append(protoRootNodes, n)
+		}
+	}
 
 	for li, rawLine := range lines {
 		sp := Span{Line: li + 1, Col: 1}
@@ -1162,7 +1505,11 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 		case kw == "SKILL" && len(f) >= 3:
 			prog.Skill = &SkillDecl{Name: unquoteALIR(f[1]), When: unquoteALIR(f[2]), Span: sp}
 		case kw == "TYPE" && len(f) >= 3:
-			prog.Types = append(prog.Types, TypeDecl{Name: f[1], Ref: parseTypeRefFlat(f[2], sp), Span: sp})
+			tRef, tDiag := parseTypeRefFlatChecked(f[2], sp, 0)
+			if tDiag != nil {
+				diags = append(diags, *tDiag)
+			}
+			prog.Types = append(prog.Types, TypeDecl{Name: f[1], Ref: tRef, Span: sp})
 		case kw == "WORLD_JSON" && len(f) >= 2:
 			var w WorldDecl
 			if err := json.Unmarshal([]byte(unquoteALIR(f[1])), &w); err != nil {
@@ -1191,7 +1538,10 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			prog.Units = append(prog.Units, curUnit.u)
 			curUnit = nil
 		case curUnit != nil && (kw == "IN" || kw == "OUT") && len(f) >= 3:
-			ref := parseTypeRefFlat(f[2], sp)
+			ref, tDiag := parseTypeRefFlatChecked(f[2], sp, 0)
+			if tDiag != nil {
+				diags = append(diags, *tDiag)
+			}
 			decl := InputDecl{Name: f[1], Type: ref, Epistemic: ref.Epistemic, ExplicitEpistemic: ref.ExplicitEpistemic, Span: sp}
 			if len(f) >= 5 && f[3] == "ep" {
 				if ep, ok := ParseEpistemicLevel(f[4]); ok {
@@ -1237,6 +1587,9 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 				node.Arg0 = parseRefID(f[2], sp)
 				node.Arg2 = curUnit.internStr(f[3])
 			case OpVecLit:
+				if _, tDiag := parseTypeRefFlatChecked(f[2], sp, 0); tDiag != nil {
+					diags = append(diags, *tDiag)
+				}
 				node.Arg2 = curUnit.internStr(f[2])
 				off := uint32(len(curUnit.u.ExtraArgs))
 				for _, rt := range f[3:] {
@@ -1391,12 +1744,18 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 
 		case kw == "PROTO" && len(f) >= 2:
 			curProto = &ProtocolDecl{Name: f[1], Span: sp}
-			protoStack = []*[]ProtoNode{&curProto.Nodes}
+			protoRootNodes = nil
+			branchStack = nil
 			choiceStack = nil
 		case kw == "ENDPROTO" && curProto != nil:
+			if len(branchStack) > 0 || len(choiceStack) > 0 {
+				diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR PROTO 存在未閉合的 CHOICE 或 BRANCH", "", "error", nil))
+			}
+			curProto.Nodes = protoRootNodes
 			prog.Protocols = append(prog.Protocols, *curProto)
 			curProto = nil
-			protoStack = nil
+			protoRootNodes = nil
+			branchStack = nil
 			choiceStack = nil
 		case curProto != nil:
 			switch kw {
@@ -1416,54 +1775,58 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 				}
 				curProto.DeadlineMs, _ = strconv.ParseInt(f[1], 10, 64)
 			case "STEP":
-				if len(f) < 6 || len(protoStack) == 0 {
+				if len(f) < 6 {
 					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR STEP 參數不足或協定堆疊無效", "", "error", nil))
 					continue
 				}
-				n := ProtoNode{Kind: "step", ID: f[1], From: f[2], To: f[3], MsgName: f[4], PayloadType: parseTypeRefFlat(f[5], sp), Span: sp}
+				pRef, pDiag := parseTypeRefFlatChecked(f[5], sp, 0)
+				if pDiag != nil {
+					diags = append(diags, *pDiag)
+				}
+				n := ProtoNode{Kind: "step", ID: f[1], From: f[2], To: f[3], MsgName: f[4], PayloadType: pRef, Span: sp}
 				if len(f) >= 8 && f[6] == "REQ_R" {
 					n.RequiresRules = strings.Split(f[7], ",")
 				}
-				curList := protoStack[len(protoStack)-1]
-				*curList = append(*curList, n)
+				appendProtoNode(n)
 			case "CHOICE":
-				if len(f) < 2 || len(protoStack) == 0 {
+				if len(f) < 2 {
 					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR CHOICE 缺少角色參數或堆疊無效", "", "error", nil))
 					continue
 				}
-				curList := protoStack[len(protoStack)-1]
-				*curList = append(*curList, ProtoNode{Kind: "choice", AtRole: f[1], Span: sp})
-				ch := &(*curList)[len(*curList)-1]
-				choiceStack = append(choiceStack, ch)
+				choiceStack = append(choiceStack, protoChoiceFrame{
+					node:              ProtoNode{Kind: "choice", AtRole: f[1], Span: sp},
+					parentBranchDepth: len(branchStack),
+				})
 			case "BRANCH":
-				if len(f) < 2 || len(choiceStack) == 0 {
+				if len(f) < 2 || len(choiceStack) == 0 || len(branchStack) != choiceStack[len(choiceStack)-1].parentBranchDepth {
 					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR BRANCH 缺少名稱或不在 CHOICE 內", "", "error", nil))
 					continue
 				}
-				ch := choiceStack[len(choiceStack)-1]
-				ch.Branches = append(ch.Branches, ProtoBranch{Name: f[1], Span: sp})
-				br := &ch.Branches[len(ch.Branches)-1]
-				protoStack = append(protoStack, &br.Nodes)
+				branchStack = append(branchStack, protoBranchFrame{name: f[1], span: sp})
 			case "ENDBRANCH":
-				if len(protoStack) <= 1 {
+				if len(branchStack) == 0 || len(choiceStack) == 0 || len(branchStack) != choiceStack[len(choiceStack)-1].parentBranchDepth+1 {
 					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "多餘的 ALIR ENDBRANCH（無對應 BRANCH）", "", "error", nil))
 					continue
 				}
-				protoStack = protoStack[:len(protoStack)-1]
+				bf := branchStack[len(branchStack)-1]
+				branchStack = branchStack[:len(branchStack)-1]
+				ch := &choiceStack[len(choiceStack)-1]
+				ch.node.Branches = append(ch.node.Branches, ProtoBranch{Name: bf.name, Nodes: bf.nodes, Span: bf.span})
 			case "ENDCHOICE":
-				if len(choiceStack) == 0 {
+				if len(choiceStack) == 0 || len(branchStack) != choiceStack[len(choiceStack)-1].parentBranchDepth {
 					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "多餘的 ALIR ENDCHOICE（無對應 CHOICE）", "", "error", nil))
 					continue
 				}
+				ch := choiceStack[len(choiceStack)-1].node
 				choiceStack = choiceStack[:len(choiceStack)-1]
+				appendProtoNode(ch)
 			case "LOOP":
-				if len(f) < 3 || len(protoStack) == 0 {
+				if len(f) < 3 {
 					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR LOOP 缺少目標或預算參數", "", "error", nil))
 					continue
 				}
 				n := ProtoNode{Kind: "loop_to", LoopTarget: f[1], UsesBudgets: strings.Split(f[2], ","), Span: sp}
-				curList := protoStack[len(protoStack)-1]
-				*curList = append(*curList, n)
+				appendProtoNode(n)
 			}
 		}
 	}
@@ -1512,6 +1875,9 @@ func formatTypeRefSExpr(ref TypeRef) string {
 			}
 			base = "(record " + strings.Join(parts, " ") + ")"
 		}
+	}
+	if ref.ExplicitEpistemic {
+		return fmt.Sprintf("(%s %s)", ref.Epistemic.String(), base)
 	}
 	return base
 }
@@ -1576,7 +1942,9 @@ func FormatExprSExpr(e *Expr) string {
 
 func formatFieldSExpr(f InputDecl) string {
 	if f.ExplicitEpistemic {
-		return fmt.Sprintf("(%s %s (epistemic %s))", f.Name, formatTypeRefSExpr(f.Type), f.Epistemic.String())
+		t := f.Type
+		t.ExplicitEpistemic = false
+		return fmt.Sprintf("(%s %s (epistemic %s))", f.Name, formatTypeRefSExpr(t), f.Epistemic.String())
 	}
 	return fmt.Sprintf("(%s %s)", f.Name, formatTypeRefSExpr(f.Type))
 }

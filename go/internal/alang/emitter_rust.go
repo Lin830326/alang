@@ -200,7 +200,28 @@ func (reg *rustAnonRegistry) rustType(ty RType) string {
 	}
 }
 
+func isRustStrLike(ty *RType) bool {
+	if ty == nil {
+		return false
+	}
+	return ty.Kind == TyStr || ty.Kind == TyEnum || ty.Kind == TyDate
+}
+
 func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *rustAnonRegistry) string {
+	return rustExprModeCtx(e, bound, nil, seq, inTry, reg, false)
+}
+
+func rustStrRefCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry bool, reg *rustAnonRegistry) string {
+	if e != nil && e.Kind == ExprStr {
+		return rustStrLit(e.Str)
+	}
+	if e != nil && e.Kind == ExprCall && e.Op == "date" && len(e.Args) == 1 && e.Args[0].Kind == ExprStr {
+		return rustStrLit(e.Args[0].Str)
+	}
+	return "(" + rustExprModeCtx(e, bound, boundRef, seq, inTry, reg, true) + ").as_str()"
+}
+
+func rustExprModeCtx(e *Expr, bound, boundRef map[string]string, seq *int, inTry bool, reg *rustAnonRegistry, borrow bool) string {
 	switch e.Kind {
 	case ExprInt:
 		return rustI64Lit(e.Int)
@@ -218,6 +239,11 @@ func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *ru
 		}
 		return "false"
 	case ExprVar:
+		if borrow && boundRef != nil {
+			if rep, ok := boundRef[e.Name]; ok {
+				return rep
+			}
+		}
 		if bound != nil {
 			if rep, ok := bound[e.Name]; ok {
 				return rep
@@ -227,13 +253,13 @@ func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *ru
 			return "_dec_" + e.Name
 		}
 		field := "input." + rustIdent(e.Name)
-		if rustTypeIsCopy(e.Ty) {
+		if borrow || rustTypeIsCopy(e.Ty) {
 			return field
 		}
 		return field + ".clone()"
 	case ExprCall:
 		if e.Op == "forall_vec" || e.Op == "exists_vec" {
-			vecRs := rustExprCtx(e.Args[0], bound, seq, inTry, reg)
+			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
 			*seq++
 			iterVar := fmt.Sprintf("_q%d_%s", *seq, e.Name)
 			var elemTy *RType
@@ -244,6 +270,10 @@ func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *ru
 			for k, v := range bound {
 				nextBound[k] = v
 			}
+			nextBoundRef := make(map[string]string, len(boundRef)+1)
+			for k, v := range boundRef {
+				nextBoundRef[k] = v
+			}
 			used := exprUsesVar(e.Args[1], e.Name)
 			param := "_"
 			prefix := ""
@@ -253,15 +283,18 @@ func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *ru
 				param = iterVar
 				scaledVar := iterVar + "_dec"
 				nextBound[e.Name] = scaledVar
+				delete(nextBoundRef, e.Name)
 				prefix = fmt.Sprintf("let %s: i64 = ((*%s) * %s).round() as i64; ", scaledVar, iterVar, rustPow10Float(elemTy.Scale))
 			} else if rustTypeIsCopy(elemTy) {
 				param = iterVar
 				nextBound[e.Name] = "(*" + iterVar + ")"
+				delete(nextBoundRef, e.Name)
 			} else {
 				param = iterVar
 				nextBound[e.Name] = iterVar + ".clone()"
+				nextBoundRef[e.Name] = iterVar
 			}
-			bodyRs := rustExprCtx(e.Args[1], nextBound, seq, inTry, reg)
+			bodyRs := rustExprModeCtx(e.Args[1], nextBound, nextBoundRef, seq, inTry, reg, false)
 			if inTry {
 				if e.Op == "forall_vec" {
 					return fmt.Sprintf("(%s).iter().try_fold(true, |_acc, %s| -> Result<bool, &'static str> { if !_acc { Ok(false) } else { %sOk(%s) } })?", vecRs, param, prefix, bodyRs)
@@ -274,9 +307,103 @@ func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *ru
 			return fmt.Sprintf("(%s).iter().any(|%s| { %s%s })", vecRs, param, prefix, bodyRs)
 		}
 
+		// 借用優先的零配置快路徑（避免對 String / Vec / Record 進行多餘 .clone()）
+		switch e.Op {
+		case "=", "!=", "<", "<=", ">", ">=":
+			if len(e.Args) == 2 && isRustStrLike(e.Args[0].Ty) {
+				lhs := rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg)
+				rhs := rustStrRefCtx(e.Args[1], bound, boundRef, seq, inTry, reg)
+				return "(" + lhs + " " + e.Op + " " + rhs + ")"
+			}
+		case "len":
+			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
+				return "((" + rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true) + ").len() as i64)"
+			}
+			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ").chars().count() as i64)"
+		case "trim":
+			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ").trim().to_string())"
+		case "upper":
+			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ").to_uppercase())"
+		case "lower":
+			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ").to_lowercase())"
+		case "date_diff":
+			return "date_diff(" + rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg) + ", " + rustStrRefCtx(e.Args[1], bound, boundRef, seq, inTry, reg) + ")"
+		case "in":
+			if len(e.Args) >= 2 && isRustStrLike(e.Args[0].Ty) {
+				subj := rustStrRefCtx(e.Args[0], bound, boundRef, seq, inTry, reg)
+				if len(e.Args) == 2 {
+					rhs := rustStrRefCtx(e.Args[1], bound, boundRef, seq, inTry, reg)
+					return "(" + subj + " == " + rhs + ")"
+				}
+				allStrLit := true
+				lits := make([]string, len(e.Args)-1)
+				for i := 1; i < len(e.Args); i++ {
+					if e.Args[i].Kind == ExprStr {
+						lits[i-1] = rustStrLit(e.Args[i].Str)
+					} else if e.Args[i].Kind == ExprCall && e.Args[i].Op == "date" && len(e.Args[i].Args) == 1 && e.Args[i].Args[0].Kind == ExprStr {
+						lits[i-1] = rustStrLit(e.Args[i].Args[0].Str)
+					} else {
+						allStrLit = false
+						break
+					}
+				}
+				if allStrLit {
+					return "matches!(" + subj + ", " + strings.Join(lits, " | ") + ")"
+				}
+				*seq++
+				vName := fmt.Sprintf("_in%d", *seq)
+				checks := make([]string, len(e.Args)-1)
+				for i := 1; i < len(e.Args); i++ {
+					checks[i-1] = "(" + vName + " == " + rustStrRefCtx(e.Args[i], bound, boundRef, seq, inTry, reg) + ")"
+				}
+				return fmt.Sprintf("(match %s { %s => %s })", subj, vName, strings.Join(checks, " || "))
+			}
+		case "get":
+			recRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
+			base := "(" + recRs + ")." + rustIdent(e.Name)
+			if e.Ty != nil && e.Ty.Kind == TyDecimal {
+				return fmt.Sprintf("(((%s) * %s).round() as i64)", base, rustPow10Float(e.Ty.Scale))
+			}
+			if borrow || rustTypeIsCopy(e.Ty) {
+				return "(" + base + ")"
+			}
+			return "((" + base + ").clone())"
+		case "at":
+			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
+			idxRs := rustExprModeCtx(e.Args[1], bound, boundRef, seq, inTry, reg, false)
+			idx := "(" + idxRs + ") as usize"
+			if e.Ty != nil && e.Ty.Kind == TyDecimal {
+				return fmt.Sprintf("((((%s)[%s]) * %s).round() as i64)", vecRs, idx, rustPow10Float(e.Ty.Scale))
+			}
+			if borrow {
+				return fmt.Sprintf("(&(%s)[%s])", vecRs, idx)
+			}
+			if rustTypeIsCopy(e.Ty) {
+				return fmt.Sprintf("((%s)[%s])", vecRs, idx)
+			}
+			return fmt.Sprintf("((%s)[%s].clone())", vecRs, idx)
+		case "vec_sum":
+			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
+			if e.Ty != nil && e.Ty.Kind == TyDecimal {
+				return fmt.Sprintf("alang_vec_sum_dec((%s).as_slice(), %s)", vecRs, rustPow10Float(e.Ty.Scale))
+			}
+			return "alang_vec_sum_int((" + vecRs + ").as_slice())"
+		case "vec_map_sum":
+			vecRs := rustExprModeCtx(e.Args[0], bound, boundRef, seq, inTry, reg, true)
+			*seq++
+			elVar := fmt.Sprintf("_el%d", *seq)
+			fld := rustIdent(e.Name)
+			if e.Ty != nil && e.Ty.Kind == TyDecimal {
+				return fmt.Sprintf("((%s).iter().map(|%s| ((%s.%s) * %s).round() as i64).sum::<i64>())",
+					vecRs, elVar, elVar, fld, rustPow10Float(e.Ty.Scale))
+			}
+			return fmt.Sprintf("((%s).iter().map(|%s| %s.%s).sum::<i64>())",
+				vecRs, elVar, elVar, fld)
+		}
+
 		a := make([]string, len(e.Args))
 		for i, arg := range e.Args {
-			a[i] = rustExprCtx(arg, bound, seq, inTry, reg)
+			a[i] = rustExprModeCtx(arg, bound, boundRef, seq, inTry, reg, false)
 		}
 		switch e.Op {
 		case "=":
@@ -285,17 +412,6 @@ func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *ru
 			return "(" + a[0] + " != " + a[1] + ")"
 		case "<", "<=", ">", ">=", "+", "-":
 			return "(" + a[0] + " " + e.Op + " " + a[1] + ")"
-		case "len":
-			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
-				return "((" + a[0] + ").len() as i64)"
-			}
-			return "((" + a[0] + ").chars().count() as i64)"
-		case "trim":
-			return "((" + a[0] + ").trim().to_string())"
-		case "upper":
-			return "((" + a[0] + ").to_uppercase())"
-		case "lower":
-			return "((" + a[0] + ").to_lowercase())"
 		case "if":
 			return fmt.Sprintf("(if %s { %s } else { %s })", a[0], a[1], a[2])
 		case "and":
@@ -308,8 +424,6 @@ func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *ru
 			return "(!" + a[0] + " || " + a[1] + ")"
 		case "date":
 			return a[0]
-		case "date_diff":
-			return "date_diff(&(" + a[0] + "), &(" + a[1] + "))"
 		case "in":
 			if len(a) == 2 {
 				return "(" + a[0] + " == " + a[1] + ")"
@@ -327,12 +441,6 @@ func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *ru
 			return "((" + a[0] + ").max(" + a[1] + "))"
 		case "abs":
 			return "alang_abs(" + a[0] + ")"
-		case "get":
-			base := "(" + a[0] + ")." + rustIdent(e.Name)
-			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("(((%s) * %s).round() as i64)", base, rustPow10Float(e.Ty.Scale))
-			}
-			return "(" + base + ")"
 		case "record_lit":
 			fieldTypes := map[string]RType{}
 			if e.Ty != nil {
@@ -375,27 +483,6 @@ func rustExprCtx(e *Expr, bound map[string]string, seq *int, inTry bool, reg *ru
 				}
 			}
 			return "vec![" + strings.Join(parts, ", ") + "]"
-		case "at":
-			idx := "(" + a[1] + ") as usize"
-			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("((((%s)[%s]) * %s).round() as i64)", a[0], idx, rustPow10Float(e.Ty.Scale))
-			}
-			return fmt.Sprintf("((%s)[%s].clone())", a[0], idx)
-		case "vec_sum":
-			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("alang_vec_sum_dec(&(%s), %s)", a[0], rustPow10Float(e.Ty.Scale))
-			}
-			return "alang_vec_sum_int(&(" + a[0] + "))"
-		case "vec_map_sum":
-			*seq++
-			elVar := fmt.Sprintf("_el%d", *seq)
-			fld := rustIdent(e.Name)
-			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("((%s).iter().map(|%s| ((%s.%s) * %s).round() as i64).sum::<i64>())",
-					a[0], elVar, elVar, fld, rustPow10Float(e.Ty.Scale))
-			}
-			return fmt.Sprintf("((%s).iter().map(|%s| %s.%s).sum::<i64>())",
-				a[0], elVar, elVar, fld)
 		case "scale_mul":
 			return fmt.Sprintf("alang_scale_mul(%s, %s, %s, %s)", a[0], a[1], a[2], rustStrLit(e.RoundMode))
 		case "opinion":
@@ -492,19 +579,21 @@ func rustTypeChecksDyn(varRef, label string, labelIsDyn bool, varID string, ty R
 			idxVar := fmt.Sprintf("_i%d", *seq)
 			elVar := fmt.Sprintf("_el%d", *seq)
 			subID := fmt.Sprintf("e%d", *seq)
-			var subLabel string
+			lblVar := fmt.Sprintf("_lbl_%s", subID)
+			var lblInit string
 			if !labelIsDyn {
-				subLabel = fmt.Sprintf("format!(\"%s[{}]\", %s)", escapeRustFormatLiteral(label), idxVar)
+				lblInit = fmt.Sprintf("let %s = format!(\"%s[{}]\", %s);", lblVar, escapeRustFormatLiteral(label), idxVar)
 			} else {
-				subLabel = fmt.Sprintf("format!(\"{}[{}]\", %s, %s)", label, idxVar)
+				lblInit = fmt.Sprintf("let %s = format!(\"{}[{}]\", %s, %s);", lblVar, label, idxVar)
 			}
-			elemLines := rustTypeChecksDyn(elVar, subLabel, true, subID, *ty.Elem, "", seq)
+			elemLines := rustTypeChecksDyn(elVar, lblVar, true, subID, *ty.Elem, "", seq)
 			if len(elemLines) > 0 {
 				lines := []string{
 					head,
 					fmt.Sprintf("if %s < %s || %s > %s {", vLenVar, rustI64Lit(ty.Min), vLenVar, rustI64Lit(ty.Max)),
 					"    " + push("bad_length"),
 					fmt.Sprintf("} else { for (%s, %s) in (%s).iter().enumerate() {", idxVar, elVar, varRef),
+					"    " + lblInit,
 				}
 				for _, l := range elemLines {
 					lines = append(lines, "    "+l)
@@ -689,7 +778,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"    let y = parse_digits(&b[0..4])?;",
 			"    let m = parse_digits(&b[5..7])?;",
 			"    let d = parse_digits(&b[8..10])?;",
-			"    if !(1..=12).contains(&m) {",
+			"    if y < 1 || !(1..=12).contains(&m) {",
 			"        return None;",
 			"    }",
 			"    let is_leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);",
@@ -1005,17 +1094,32 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		for _, f := range tr.ResolvedOutputs {
 			outTypes[f.Name] = f.Ty
 		}
+		emittedDecFields := map[string]bool{}
 		if hasCons {
 			out = append(out, "    let _eval_res: Result<Option<"+P+"Output>, &'static str> = (|| {")
 			for _, req := range tr.Requires {
 				out = append(out, "        if !("+rustExprCtx(req.Expr, nil, &seq, true, reg)+") { errors.push("+rustStrLit(req.Code)+".to_string()); }")
 			}
-			out = append(out, "        if !errors.is_empty() { return Ok(None); }", "        let val = "+P+"Output {")
+			out = append(out, "        if !errors.is_empty() { return Ok(None); }")
 			for _, em := range tr.Emits {
-				body := rustExprCtx(em.Expr, nil, &seq, true, reg)
 				if oTy, ok := outTypes[em.Field]; ok && oTy.Kind == TyDecimal {
-					body = fmt.Sprintf("from_decimal(%s, %d)", body, oTy.Scale)
+					emittedDecFields[em.Field] = true
+					body := rustExprCtx(em.Expr, nil, &seq, true, reg)
+					out = append(out,
+						fmt.Sprintf("        let _out_dec_%s: i64 = %s;", em.Field, body),
+						fmt.Sprintf("        if _out_dec_%s < %s || _out_dec_%s > %s { errors.push(%s.to_string()); }",
+							em.Field, rustI64Lit(oTy.Min), em.Field, rustI64Lit(oTy.Max), rustStrLit("output:"+em.Field+":out_of_range")),
+					)
 				}
+			}
+			out = append(out, "        let val = "+P+"Output {")
+			for _, em := range tr.Emits {
+				if emittedDecFields[em.Field] {
+					oTy := outTypes[em.Field]
+					out = append(out, fmt.Sprintf("            %s: from_decimal(_out_dec_%s, %d),", rustIdent(em.Field), em.Field, oTy.Scale))
+					continue
+				}
+				body := rustExprCtx(em.Expr, nil, &seq, true, reg)
 				out = append(out, "            "+rustIdent(em.Field)+": "+body+",")
 			}
 			out = append(out,
@@ -1032,17 +1136,34 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			for _, req := range tr.Requires {
 				out = append(out, "    if !("+rustExprCtx(req.Expr, nil, &seq, false, reg)+") { errors.push("+rustStrLit(req.Code)+".to_string()); }")
 			}
-			out = append(out, "    if !errors.is_empty() { return "+P+"Result { ok: false, value: None, errors }; }", "    let val = "+P+"Output {")
+			out = append(out, "    if !errors.is_empty() { return "+P+"Result { ok: false, value: None, errors }; }")
 			for _, em := range tr.Emits {
-				body := rustExprCtx(em.Expr, nil, &seq, false, reg)
 				if oTy, ok := outTypes[em.Field]; ok && oTy.Kind == TyDecimal {
-					body = fmt.Sprintf("from_decimal(%s, %d)", body, oTy.Scale)
+					emittedDecFields[em.Field] = true
+					body := rustExprCtx(em.Expr, nil, &seq, false, reg)
+					out = append(out,
+						fmt.Sprintf("    let _out_dec_%s: i64 = %s;", em.Field, body),
+						fmt.Sprintf("    if _out_dec_%s < %s || _out_dec_%s > %s { errors.push(%s.to_string()); }",
+							em.Field, rustI64Lit(oTy.Min), em.Field, rustI64Lit(oTy.Max), rustStrLit("output:"+em.Field+":out_of_range")),
+					)
 				}
+			}
+			out = append(out, "    let val = "+P+"Output {")
+			for _, em := range tr.Emits {
+				if emittedDecFields[em.Field] {
+					oTy := outTypes[em.Field]
+					out = append(out, fmt.Sprintf("        %s: from_decimal(_out_dec_%s, %d),", rustIdent(em.Field), em.Field, oTy.Scale))
+					continue
+				}
+				body := rustExprCtx(em.Expr, nil, &seq, false, reg)
 				out = append(out, "        "+rustIdent(em.Field)+": "+body+",")
 			}
 			out = append(out, "    };")
 		}
 		for _, f := range tr.ResolvedOutputs {
+			if emittedDecFields[f.Name] {
+				continue
+			}
 			for _, l := range rustTypeChecksDyn("(&val."+rustIdent(f.Name)+")", "output:"+f.Name, false, "out_"+f.Name, f.Ty, "", &seq) {
 				out = append(out, "    "+l)
 			}

@@ -196,15 +196,42 @@ type wasmFuncDef struct {
 	body    []byte // 已含 locals 宣告與結尾 0x0B，不含前置 bodySize
 }
 
+type wasmExportNamer struct {
+	used map[string]bool
+}
+
+func newWasmExportNamer() *wasmExportNamer {
+	return &wasmExportNamer{used: map[string]bool{}}
+}
+
+// claim 分配不重複且決定性的 WASM 匯出名稱，防止輸出欄位名為 ok 或 __ 展平撞名產生非法 .wasm 二進位檔。
+func (n *wasmExportNamer) claim(preferred string) string {
+	if !n.used[preferred] {
+		n.used[preferred] = true
+		return preferred
+	}
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s__%d", preferred, i)
+		if !n.used[cand] {
+			n.used[cand] = true
+			return cand
+		}
+	}
+}
+
 type wasmModule struct {
 	types       []wasmSig
 	funcs       []wasmFuncDef
 	exports     []wasmExport
+	namer       *wasmExportNamer
 	scaleMulIdx int // -1 表示尚未註冊內部 $scale_mul 輔助函式
 }
 
 func newWasmModule() *wasmModule {
-	return &wasmModule{scaleMulIdx: -1}
+	return &wasmModule{
+		namer:       newWasmExportNamer(),
+		scaleMulIdx: -1,
+	}
 }
 
 func (m *wasmModule) internType(params, results []byte) uint32 {
@@ -226,8 +253,10 @@ func (m *wasmModule) addFunc(params, results []byte, body []byte) uint32 {
 	return fIdx
 }
 
-func (m *wasmModule) addExport(name string, funcIdx uint32) {
-	m.exports = append(m.exports, wasmExport{name: name, funcIdx: funcIdx})
+func (m *wasmModule) addExport(name string, funcIdx uint32) string {
+	unique := m.namer.claim(name)
+	m.exports = append(m.exports, wasmExport{name: unique, funcIdx: funcIdx})
+	return unique
 }
 
 // ensureScaleMul 懶加載註冊內部 128-bit 精確歐幾里得除法輔助函式：
@@ -2381,24 +2410,25 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 
 // ---------- 公開 API ----------
 
-// InspectWasmExports 回傳此 ProgramAst 中可編譯為純數值 WASM ABI 的所有匯出函式名稱（與 Export Section 順序完全一致）。
+// InspectWasmExports 回傳此 ProgramAst 中可編譯為純數值 WASM ABI 的所有匯出函式名稱（與 Export Section 順序與防撞命名完全一致）。
 func InspectWasmExports(ast ProgramAst) []string {
+	namer := newWasmExportNamer()
 	var names []string
 	for _, r := range ast.Rules {
 		if wasmRuleExportable(r) {
-			names = append(names, "check_"+r.Name)
+			names = append(names, namer.claim("check_"+r.Name))
 		}
 	}
 	for _, m := range ast.Memories {
 		if wasmMemoryExportable(m) {
-			names = append(names, "check_"+m.Name)
+			names = append(names, namer.claim("check_"+m.Name))
 		}
 	}
 	for _, t := range ast.Transforms {
 		if wasmTransformExportable(t) {
-			names = append(names, "transform_"+t.Name+"__ok")
+			names = append(names, namer.claim("transform_"+t.Name+"__ok"))
 			for _, lf := range collectTransformOutputLeaves(t.ResolvedOutputs) {
-				names = append(names, "transform_"+t.Name+"__"+lf.exportSuffix)
+				names = append(names, namer.claim("transform_"+t.Name+"__"+lf.exportSuffix))
 			}
 		}
 	}

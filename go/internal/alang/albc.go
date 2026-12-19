@@ -486,14 +486,36 @@ func (e *albcEncoder) encodeProgram(p *AlirProgram) []byte {
 
 // ---------- 零 JSON 確定性二進位解碼器 ----------
 
+const (
+	// albcMaxTotalAllocBytes 限制單次 DecodeALBC 預配置總記憶體上限，阻斷小型惡意 .albc 引發數十 GB OOM。
+	albcMaxTotalAllocBytes int64 = 128 * 1024 * 1024
+	albcMaxSectionCount    int   = 1_000_000
+)
+
 type albcDecoder struct {
-	data []byte
-	pos  int
-	pool []string
+	data       []byte
+	pos        int
+	pool       []string
+	allocBytes int64
 }
 
 func newAlbcDecoder(data []byte) *albcDecoder {
 	return &albcDecoder{data: data}
+}
+
+func (d *albcDecoder) reserveAlloc(cnt, approxItemBytes int) error {
+	if cnt < 0 || cnt > albcMaxSectionCount {
+		return fmt.Errorf("section count %d exceeds max limit %d", cnt, albcMaxSectionCount)
+	}
+	if cnt == 0 || approxItemBytes <= 0 {
+		return nil
+	}
+	need := int64(cnt) * int64(approxItemBytes)
+	if need < 0 || d.allocBytes+need > albcMaxTotalAllocBytes {
+		return fmt.Errorf("allocation budget exceeded (%d + %d > %d bytes)", d.allocBytes, need, albcMaxTotalAllocBytes)
+	}
+	d.allocBytes += need
+	return nil
 }
 
 func (d *albcDecoder) remaining() int {
@@ -537,6 +559,10 @@ func (d *albcDecoder) readVarint() (int64, error) {
 }
 
 func (d *albcDecoder) readCount(minBytesPerItem int) (int, error) {
+	return d.readCountBounded(minBytesPerItem, 16)
+}
+
+func (d *albcDecoder) readCountBounded(minBytesPerItem, approxItemBytes int) (int, error) {
 	v, err := d.readUvarint()
 	if err != nil {
 		return 0, err
@@ -545,7 +571,14 @@ func (d *albcDecoder) readCount(minBytesPerItem int) (int, error) {
 	if minBytesPerItem > 0 && v > rem/uint64(minBytesPerItem) {
 		return 0, fmt.Errorf("section count %d exceeds remaining payload %d", v, rem)
 	}
-	return int(v), nil
+	if v > uint64(albcMaxSectionCount) {
+		return 0, fmt.Errorf("section count %d exceeds max limit %d", v, albcMaxSectionCount)
+	}
+	cnt := int(v)
+	if err := d.reserveAlloc(cnt, approxItemBytes); err != nil {
+		return 0, err
+	}
+	return cnt, nil
 }
 
 func (d *albcDecoder) readStr() (string, error) {
@@ -579,14 +612,14 @@ func (d *albcDecoder) readStrSlice() ([]string, error) {
 }
 
 func (d *albcDecoder) readStringPool() error {
-	cnt, err := d.readCount(1)
+	cnt, err := d.readCountBounded(1, 16)
 	if err != nil {
 		return err
 	}
 	d.pool = make([]string, cnt+1)
 	d.pool[0] = ""
 	for i := 1; i <= cnt; i++ {
-		slen, err := d.readCount(1)
+		slen, err := d.readCountBounded(1, 1)
 		if err != nil {
 			return err
 		}
@@ -698,7 +731,7 @@ func (d *albcDecoder) readTypeRef(depth int) (TypeRef, error) {
 			return TypeRef{}, fmt.Errorf("invalid vec hasElem flag %d", hasElem)
 		}
 	case albcTyRecord:
-		fcnt, err := d.readCount(2)
+		fcnt, err := d.readCountBounded(3, 128)
 		if err != nil {
 			return TypeRef{}, err
 		}
@@ -722,7 +755,7 @@ func (d *albcDecoder) readTypeRef(depth int) (TypeRef, error) {
 }
 
 func (d *albcDecoder) readInputDecls() ([]InputDecl, error) {
-	cnt, err := d.readCount(3)
+	cnt, err := d.readCountBounded(4, 128)
 	if err != nil {
 		return nil, err
 	}
@@ -754,7 +787,7 @@ func (d *albcDecoder) readInputDecls() ([]InputDecl, error) {
 }
 
 func (d *albcDecoder) readClauseRefs() ([]AlirClauseRef, error) {
-	cnt, err := d.readCount(4)
+	cnt, err := d.readCountBounded(4, 64)
 	if err != nil {
 		return nil, err
 	}
@@ -839,7 +872,7 @@ func (d *albcDecoder) readUnit() (AlirUnit, error) {
 		return u, err
 	}
 
-	intCnt, err := d.readCount(1)
+	intCnt, err := d.readCountBounded(1, 8)
 	if err != nil {
 		return u, err
 	}
@@ -857,7 +890,7 @@ func (d *albcDecoder) readUnit() (AlirUnit, error) {
 	if u.FieldNames, err = d.readStrSlice(); err != nil {
 		return u, err
 	}
-	extraCnt, err := d.readCount(1)
+	extraCnt, err := d.readCountBounded(1, 4)
 	if err != nil {
 		return u, err
 	}
@@ -873,7 +906,7 @@ func (d *albcDecoder) readUnit() (AlirUnit, error) {
 	}
 
 	// 16-byte 定寬 AlirNode 二進位區段
-	nodeCnt, err := d.readCount(16)
+	nodeCnt, err := d.readCountBounded(16, 24)
 	if err != nil {
 		return u, err
 	}
@@ -899,7 +932,7 @@ func (d *albcDecoder) readUnit() (AlirUnit, error) {
 	if u.Requires, err = d.readClauseRefs(); err != nil {
 		return u, err
 	}
-	emitCnt, err := d.readCount(2)
+	emitCnt, err := d.readCountBounded(2, 24)
 	if err != nil {
 		return u, err
 	}
@@ -921,12 +954,17 @@ func (d *albcDecoder) readUnit() (AlirUnit, error) {
 		return u, err
 	}
 
+	// 必須在呼叫 formatALIRUnit 前完整驗證所有節點／池索引／ExtraArgs／算子邊界，防止惡意 .albc 引發越界 panic 或 OOM
+	if err := validateAlirUnitBounds(u); err != nil {
+		return u, fmt.Errorf("corrupt ALBC unit %q: %w", u.Name, err)
+	}
+
 	u.Digest = sha256.Sum256([]byte(formatALIRUnit(u)))
 	return u, nil
 }
 
 func (d *albcDecoder) readBudgets() ([]BudgetDecl, error) {
-	cnt, err := d.readCount(2)
+	cnt, err := d.readCountBounded(2, 32)
 	if err != nil {
 		return nil, err
 	}
@@ -1002,7 +1040,7 @@ func (d *albcDecoder) readFlow() (FlowDecl, error) {
 	if fl.Budgets, err = d.readBudgets(); err != nil {
 		return fl, err
 	}
-	rgCnt, err := d.readCount(2)
+	rgCnt, err := d.readCountBounded(2, 48)
 	if err != nil {
 		return fl, err
 	}
@@ -1020,7 +1058,7 @@ func (d *albcDecoder) readFlow() (FlowDecl, error) {
 			fl.RequireGates[i] = RequireGate{Effect: eff, Gate: gate}
 		}
 	}
-	rrCnt, err := d.readCount(2)
+	rrCnt, err := d.readCountBounded(2, 48)
 	if err != nil {
 		return fl, err
 	}
@@ -1038,7 +1076,7 @@ func (d *albcDecoder) readFlow() (FlowDecl, error) {
 			fl.RequireRules[i] = RequireRule{Effect: eff, Rule: rule}
 		}
 	}
-	edgeCnt, err := d.readCount(4)
+	edgeCnt, err := d.readCountBounded(4, 192)
 	if err != nil {
 		return fl, err
 	}
@@ -1109,7 +1147,7 @@ func (d *albcDecoder) readProtoNodes(depth int) ([]ProtoNode, error) {
 	if depth > 64 {
 		return nil, errors.New("protocol nesting depth exceeded")
 	}
-	cnt, err := d.readCount(1)
+	cnt, err := d.readCountBounded(2, 160)
 	if err != nil {
 		return nil, err
 	}
@@ -1149,7 +1187,7 @@ func (d *albcDecoder) readProtoNodes(depth int) ([]ProtoNode, error) {
 			if n.AtRole, err = d.readStr(); err != nil {
 				return nil, err
 			}
-			bCnt, err := d.readCount(2)
+			bCnt, err := d.readCountBounded(2, 48)
 			if err != nil {
 				return nil, err
 			}
@@ -1235,7 +1273,7 @@ func (d *albcDecoder) decodeProgram(hasWorlds bool) (*AlirProgram, error) {
 		return nil, fmt.Errorf("invalid skill presence flag %d", hasSkill)
 	}
 
-	typeCnt, err := d.readCount(2)
+	typeCnt, err := d.readCountBounded(3, 128)
 	if err != nil {
 		return nil, err
 	}
@@ -1254,7 +1292,7 @@ func (d *albcDecoder) decodeProgram(hasWorlds bool) (*AlirProgram, error) {
 		}
 	}
 
-	unitCnt, err := d.readCount(4)
+	unitCnt, err := d.readCountBounded(12, 256)
 	if err != nil {
 		return nil, err
 	}
@@ -1267,7 +1305,7 @@ func (d *albcDecoder) decodeProgram(hasWorlds bool) (*AlirProgram, error) {
 		}
 	}
 
-	flowCnt, err := d.readCount(4)
+	flowCnt, err := d.readCountBounded(11, 224)
 	if err != nil {
 		return nil, err
 	}
@@ -1280,7 +1318,7 @@ func (d *albcDecoder) decodeProgram(hasWorlds bool) (*AlirProgram, error) {
 		}
 	}
 
-	protoCnt, err := d.readCount(3)
+	protoCnt, err := d.readCountBounded(5, 96)
 	if err != nil {
 		return nil, err
 	}
