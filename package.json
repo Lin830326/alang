@@ -34,7 +34,7 @@
     "AI_GUIDE.md",
     "SECURITY.md"
   ],
-  "description": "Verified policy language & crystallized memory for AI agents — Z3-proven rules compiled to WebAssembly, TypeScript, Python 3.12, and Go.",
+  "description": "Verified policy language & crystallized memory for AI agents — Z3-proven rules compiled to WebAssembly, TypeScript, Python 3.12, Go, and Rust 2021.",
   "type": "module",
   "engines": {
     "node": ">=24"

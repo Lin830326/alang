@@ -273,7 +273,7 @@ func TestPhaseC3_EmitTestsPythonAndRustEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 		binOut := filepath.Join(tmp, "c3_test_bin.exe")
-		buildCmd := exec.Command(rustcBin, "--edition=2021", "--test", testRs, "-o", binOut)
+		buildCmd := exec.Command(rustcBin, "--edition=2021", "--test", "-D", "warnings", testRs, "-o", binOut)
 		buildCmd.Dir = tmp
 		if out, err := buildCmd.CombinedOutput(); err != nil {
 			t.Fatalf("rustc --test compile failed: %v\n%s", err, string(out))

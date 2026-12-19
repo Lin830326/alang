@@ -763,7 +763,7 @@ func EmitRustTests(ast ProgramAst, proofs []RuleProof, targetModPath string) str
 				"fn "+nextFn(u.safeName+"_ce_"+code)+"() {",
 				"    let inp = "+lit+";",
 				"    let errs = "+fn+"(&inp).into_result().expect_err(\"expected Err\");",
-				"    assert!(errs.iter().any(|e| e == "+rustStrLit(code)+"), \"expected "+code+", got {:?}\", errs);",
+				"    assert!(errs.iter().any(|e| e == "+rustStrLit(code)+"), \"expected {}, got {:?}\", "+rustStrLit(code)+", errs);",
 				"}", "",
 			)
 		}
@@ -787,7 +787,7 @@ func EmitRustTests(ast ProgramAst, proofs []RuleProof, targetModPath string) str
 					"fn "+nextFn(u.safeName+"_bound_"+f.Name)+"() {",
 					"    let inp = "+lit+";",
 					"    let errs = "+fn+"(&inp).into_result().expect_err(\"expected boundary Err\");",
-					"    assert!(errs.iter().any(|e| e == "+rustStrLit(expected)+"), \"expected "+expected+", got {:?}\", errs);",
+					"    assert!(errs.iter().any(|e| e == "+rustStrLit(expected)+"), \"expected {}, got {:?}\", "+rustStrLit(expected)+", errs);",
 					"}", "",
 				)
 			}
@@ -823,7 +823,11 @@ func EmitRustTests(ast ProgramAst, proofs []RuleProof, targetModPath string) str
 				)
 				for i, e := range path {
 					riVar := fmt.Sprintf("ri_%d", i)
-					out = append(out, "    let mut "+riVar+": ::std::collections::BTreeMap<::std::string::String, "+FP+"RuleInput> = ::std::collections::BTreeMap::new();")
+					mutKw := ""
+					if len(e.RequiresRules) > 0 {
+						mutKw = "mut "
+					}
+					out = append(out, "    let "+mutKw+riVar+": ::std::collections::BTreeMap<::std::string::String, "+FP+"RuleInput> = ::std::collections::BTreeMap::new();")
 					for _, rn := range e.RequiresRules {
 						ru := unitByName[rn]
 						RP := unitPrefix[rn]
