@@ -134,7 +134,9 @@ func AlangGuideTopic(topic string) string {
 2. 買方直接帶入自身私密預算 --known 與最佳化目標求解（--objective 同時支援 {"price":"minimize"} 或 {"minimize":"price"}，可用 --priority price,lead_days 指定順序）：
    alang a2a solve --peer deal.alang --unit buyer_rule --known '{"budget":10000,"max_lead":14}' --residual resid.json --objective '{"price":"minimize","lead_days":"minimize"}' --priority price,lead_days
 3. 賣方零 LLM 驗證最終報價：
-   alang run deal.alang --unit seller_rule --input '{"cost_floor":9000,"min_lead":7,"price":8650,"lead_days":7}' --exit-zero`
+   alang run deal.alang --unit seller_rule --input '{"cost_floor":9000,"min_lead":7,"price":8650,"lead_days":7}' --exit-zero
+4. 不可行時以公開約束＋對方殘差自動產生零私密洩漏之 Farkas 對偶反駁證明：
+   alang a2a refute deal.alang --unit buyer_rule --residual resid.json --out farkas.json`
 
 	case "cas":
 		return `# A-Lang CAS 記憶庫與稽核速查
@@ -144,9 +146,12 @@ func AlangGuideTopic(topic string) string {
    alang cas commit --store .alang-cas --file policy.alang --author cfo
 3. 查看跨 Epoch 完整變更歷程與被拒放寬記錄：
    alang cas history --store .alang-cas --compact
-4. 釘選人類公鑰（啟用後放寬記憶必須提供 Ed25519 Capability Token，純旗標無效）：
+4. 釘選人類公鑰（啟用後放寬記憶必須提供綁定目標規格雜湊的一次性 Ed25519 Capability Token，純旗標無效）：
    alang cas init-trust --store .alang-cas --pub <64-hex>
-   alang cas commit --store .alang-cas --file policy.alang --cap-token @human.token.json --author cfo`
+   alang cas authorize-relax --file policy_v2.alang --key-file human.key.json --out relax.token.json
+   alang cas commit --store .alang-cas --file policy_v2.alang --cap-token @relax.token.json --author cfo
+5. 以舊鑰簽章安全輪替人類信任根並寫入稽核日誌：
+   alang cas rotate-trust --store .alang-cas --new-key-file human_v2.key.json --old-key-file human.key.json --author cfo`
 
 	default:
 		return "未知主題 \"" + topic + "\"。可用主題：all | rule | memory | transform | flow | protocol | world | a2a | cas"
@@ -189,6 +194,7 @@ func AlangSubcommandHelp(sub string) string {
 		return `用法：
   alang a2a partial-eval <file> [--unit <name>] --known <json|@file|file> [--redact-known | --keep-known] [--out <file>]
   alang a2a solve --peer <file> [--unit <name>] [--known <json|@file|file>] --residual <json|@file|file> [--objective <json>] [--priority v1,v2]
+  alang a2a refute <file> [--unit <name>] --residual <json|@file|file> [--out <farkas.json>]
   alang a2a keygen [--out <key.json>]
   alang a2a sign-token --priv <128-hex> --principal <human|verifier|agent> --id <id> --gates <g1,g2> [--fencing <n>] [--spec-hash <h>] [--ttl-sec <sec>] [--out <token.json>]
 說明：
@@ -203,7 +209,9 @@ func AlangSubcommandHelp(sub string) string {
   alang cas history      [--store <dir>] [--unit <name>] [--compact]
   alang cas audit        [--store <dir>] [--index <n>] [--diff]
   alang cas verify-proof --proof <json_or_file>
-  alang cas init-trust   [--store <dir>] (--pub <64-hex> | --key-file <json>)   (僅限人類離線 CLI)
+  alang cas init-trust      [--store <dir>] (--pub <64-hex> | --key-file <json>)   (僅限人類離線 CLI)
+  alang cas rotate-trust    [--store <dir>] (--new-pub <64-hex> | --new-key-file <json>) (--old-sig <128-hex> | --old-priv <128-hex> | --old-key-file <json>) [--author <name>]
+  alang cas authorize-relax (--file <spec> | --spec-hash <64-hex>) (--priv <128-hex> | --key-file <json>) [--gates <g1,g2>] [--id <id>] [--ttl-sec <sec>] [--out <token.json>]
 說明：
   - status / history / audit 為純唯讀操作，目標儲存庫不存在時絕不會靜默建立 .alang-cas/ 目錄。
   - init-trust 僅供人類於本機終端機釘選信任公鑰，MCP 介面已停用該操作。
@@ -286,9 +294,9 @@ func AlangSubcommandHelp(sub string) string {
   alang run      <file> --unit <name> [--input <json>] [--exit-zero]
   alang lens     <file> [--world <name>] [--actor <id>] [--compact] [--audit-doc <md>] [--audience internal|external] [--evolve-from <prev.alang>]
   alang guide    [topic]   /   alang example [topic]
-  alang cas      <status|commit|history|audit|verify-proof|init-trust> [--store <dir>] [--compact]
+  alang cas      <status|commit|history|audit|verify-proof|init-trust|rotate-trust|authorize-relax> [--store <dir>] [--compact]
   alang memory   <evolve|merge|query|synthesize> ...
-  alang a2a      <partial-eval|solve|keygen|sign-token> ...
+  alang a2a      <partial-eval|solve|refute|keygen|sign-token> ...
   alang bus      <open|join|send|inbox|transcript> [--store <dir> | --server <url>] ...
   alang grammar  [--format gbnf|lark|json_schema] [--spec <file>]   (匯出 .alir 文法)
   alang complete --prefix <alir_or_@file>
