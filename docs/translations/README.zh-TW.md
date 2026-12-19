@@ -168,7 +168,7 @@ bash scripts/install.sh
 
 安裝腳本會自動編譯零外部依賴的 `alang` 單一執行檔，同步 `alang` 與 `alang-memory` 兩份全域技能至 Antigravity / Claude Code / Codex，並自動寫入 **13 支工具的標準 stdio MCP Server**（`alang mcp`）。*（如需啟用 `--z3` 數學證明，請另安裝 Z3：`brew install z3`、`apt install z3` 或 `winget install Microsoft.Z3`。）*
 
-### 2. v2.2.3 核心工作流
+### 2. v2.3.1 核心工作流
 
 ```bash
 # 毫秒級喚醒結晶記憶並驗證 RFC-6962 Merkle 完整性
@@ -188,7 +188,7 @@ alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill -
 alang cert issue  examples/omega_v2_fleet.alang --out fleet.cert.json
 alang cert verify examples/omega_v2_fleet.alang --cert fleet.cert.json
 
-# 符號殘差部分求值（v2.2.3 預設自動淨空 known 私密底價）與零 LLM 原生 VM 執行
+# 符號殘差部分求值（預設自動淨空 known 私密底價）與零 LLM 原生 VM 執行
 alang a2a partial-eval examples/omega_supply_chain.alang --unit seller_quote --known '{"secret_cost":6900}'
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
@@ -260,7 +260,7 @@ alang serve --addr 127.0.0.1:8080 --store .alang-cas
 
 ## 核心形式化保證一覽
 
-| 能力支柱 | A-Lang Ω v2.2.3 如何落實保證 |
+| 能力支柱 | A-Lang Ω v2.3.1 如何落實保證 |
 | --- | --- |
 | **模組化 DAG 與有界向量** | 無環 `(import "path" (sha256 "..."))`、Z3 有限展開 `forall_vec` / `exists_vec` / `vec_map_sum` 與靜態 `at` 越界證明（`index_in_bounds`）。 |
 | **128-bit 定點與純數值 WASM** | 位元一致 `scale_mul`（`round_floor` / `round_ceil` / `round_half_even`）、Z3 後置條件證明 `(ensures ...)` 與零依賴 W3C WebAssembly MVP 編譯器（`--target wasm`）。 |
@@ -279,7 +279,7 @@ alang/
 ├── go/                        純 Go 1.27 編譯器、平面暫存器 VM、Z3 求解器池、WASM/Stub/Farkas/CAS/Bus/LSP 與 13 支 MCP 工具
 │   ├── cmd/alang/             CLI（check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp）
 │   └── internal/alang/        Parser、DAG imports、Checker、Z3 驗證器、轉譯器（TS/Py/Go/WASM/Skill/HTTP+MCP Stub）、Farkas、CAS 與 Bus
-├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.2.3 自動委派純 Go 核心引擎
+├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.3.1 自動委派純 Go 核心引擎
 ├── site/                      Quickstart 與手冊靜態網站（0 依賴、雙語切換、llms.txt 與 .md 純文字鏡像）
 ├── specs/                     本倉 Dogfooding 結晶記憶規格（alang_cognitive_architecture.alang）
 ├── .alang-cas/                實機 RFC-6962 Merkle 結晶記憶帳本（alang_core_memory Epoch 3）
@@ -288,8 +288,8 @@ alang/
 ├── docs/                      COGNITIVE_MEMORY.md、A2A_LIVE_TRIAL.md、INTEGRATION.md、benchmarks/、assets/、translations/
 ├── examples/                  omega_v2_fleet.alang、omega_supply_chain.alang、a2a_live_arena.alang、quote_dual_approval.alang
 ├── tests/                     Node 單元測試、Z3 與 TS/Python 跨語言等價測試
-├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.2.3 語法與工具手冊
-└── CHANGELOG.md               v0.1.0 至 v2.2.3 完整更新紀錄
+├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.3.1 語法與工具手冊
+└── CHANGELOG.md               v0.1.0 至 v2.3.1 完整更新紀錄
 ```
 
 ---

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.1 (Parser/Emitter, Import Confinement, Proof Cert & Daemon Auth Hardening)
+- **Security Hardening (`main.go`, `alir.go`, `cas_store.go`, `checker.go`, `daemon.go`, `emitter_*.go`, `farkas_checker.go`, `imports.go`, `mcp.go`, `memory_engine.go`, `proof_cert.go`, `verifier_rule.go`, `world_engine.go`)**:
+  - Harden parser/emitter comment escaping across Go, Python, TypeScript, Skill, and stub emitters to prevent code/comment injection.
+  - Enforce strict `(import ...)` path confinement (`E_IMPORT_NOT_FOUND`), stricter Z3 verification guards, proof certificate integrity checks, and Farkas/memory evolution enforcement (`E_CAPABILITY_TOKEN_REQUIRED`, `E_MEMORY_ILLEGAL_RELAXATION`, `E_MEMORY_ILLEGAL_DELETION`, `E_MEMORY_SELF_UNSAT`).
+  - Add optional HTTP daemon bearer / header authentication (`ALANG_DAEMON_TOKEN`, `Authorization`, `X-Alang-Token`, `E_UNAUTHORIZED`) and comprehensive security hardening regression suite (`security_hardening_test.go`).
+- **Docs & Packaging**:
+  - Add "Where A-Lang Ω fits" architecture comparison and State-Loop ecosystem links in `README.md` / `docs/translations/README.zh-TW.md`, and synchronize CLI/README/`AI_GUIDE.md` version markers to `v2.3.1`.
+
 ## 2.3.0 (Security Hardening, Cross-Boundary AncestryMask & World/Protocol Certs)
 - **AL2A Bus & Farkas Security Hardening (`daemon.go`, `farkas_checker.go`, `cas_store.go`, `world_engine.go`)**:
   - Enforce Payload-wins merge when both signed AL2A `payload` and `rule_inputs` are supplied, preventing payload/rule bait-and-switch (V3).

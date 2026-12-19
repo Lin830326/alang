@@ -170,7 +170,7 @@ The installer builds the zero-dependency Go binary, syncs both `alang` and `alan
 
 [View A-Lang on Glama](https://glama.ai/mcp/servers/Lin830326/alang)
 
-### 2. Core v2.2.3 workflow
+### 2. Core v2.3.1 workflow
 
 ```bash
 # Wake up crystallized memory ledger (13 ms, RFC-6962 verified)
@@ -262,7 +262,7 @@ Explore full flagship specifications in:
 
 ## Formal guarantees at a glance
 
-| Pillar | Guarantee enforced by A-Lang Ω v2.2.3 |
+| Pillar | Guarantee enforced by A-Lang Ω v2.3.1 |
 | --- | --- |
 | **Modular DAG & Bounded Vectors** | Acyclic `(import "path" (sha256 "..."))`, Z3 finite-unrolled `forall_vec` / `exists_vec` / `vec_map_sum`, and static `at` bounds safety (`index_in_bounds`). |
 | **128-bit Fixed-Point & WASM** | Bit-exact `scale_mul` (`round_floor` / `round_ceil` / `round_half_even`), Z3-proven `(ensures ...)` postconditions, and zero-dependency W3C WebAssembly MVP emitter (`--target wasm`). |
@@ -281,7 +281,7 @@ alang/
 ├── go/                        Pure Go 1.27 compiler, flat-register VM, Z3 pool, WASM/Stub/Farkas/CAS/Bus/LSP & 13-tool MCP
 │   ├── cmd/alang/             CLI (check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
 │   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
-├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.2.3 commands
+├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.3.1 commands
 ├── site/                      Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)
 ├── specs/                     Dogfooded crystallized memory spec (alang_cognitive_architecture.alang)
 ├── .alang-cas/                Live RFC-6962 Merkle-verified crystallized memory ledger (alang_core_memory Epoch 3)
@@ -290,8 +290,8 @@ alang/
 ├── docs/                      COGNITIVE_MEMORY.md, A2A_LIVE_TRIAL.md, INTEGRATION.md, benchmarks/, assets/, translations/
 ├── examples/                  omega_v2_fleet.alang, omega_supply_chain.alang, a2a_live_arena.alang, quote_dual_approval.alang
 ├── tests/                     Node unit, Z3 & TS/Python parity test suite
-├── AI_GUIDE.md                One-page A-Lang Ω v2.2.3 reference manual for AI coding agents
-└── CHANGELOG.md               Full release history through v2.2.3
+├── AI_GUIDE.md                One-page A-Lang Ω v2.3.1 reference manual for AI coding agents
+└── CHANGELOG.md               Full release history through v2.3.1
 ```
 
 ---
