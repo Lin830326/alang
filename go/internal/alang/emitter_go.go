@@ -23,11 +23,40 @@ func goTypeComparable(ty RType) bool {
 	}
 }
 
+var goLangKeywords = map[string]bool{
+	"break": true, "case": true, "chan": true, "const": true, "continue": true,
+	"default": true, "defer": true, "else": true, "fallthrough": true, "for": true,
+	"func": true, "go": true, "goto": true, "if": true, "import": true,
+	"interface": true, "map": true, "package": true, "range": true, "return": true,
+	"select": true, "struct": true, "switch": true, "type": true, "var": true,
+}
+
+// sanitizeGoPkgName 嚴格驗證 Go package 名稱（僅允許 ^[a-z][a-z0-9_]*$ 且不得為 Go 保留字），非法則安全回退 "alangspec"。
+func sanitizeGoPkgName(pkgName string) string {
+	s := strings.TrimSpace(pkgName)
+	if len(s) == 0 || goLangKeywords[s] {
+		return "alangspec"
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 0 {
+			if c < 'a' || c > 'z' {
+				return "alangspec"
+			}
+		} else {
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+				return "alangspec"
+			}
+		}
+	}
+	return s
+}
+
 func usesReflectEq(e *Expr) bool {
 	if e == nil || e.Kind != ExprCall {
 		return false
 	}
-	if (e.Op == "=" || e.Op == "!=") && len(e.Args) >= 1 && e.Args[0].Ty != nil && !goTypeComparable(*e.Args[0].Ty) {
+	if (e.Op == "=" || e.Op == "!=" || e.Op == "in") && len(e.Args) >= 1 && e.Args[0].Ty != nil && !goTypeComparable(*e.Args[0].Ty) {
 		return true
 	}
 	for _, a := range e.Args {
@@ -245,12 +274,20 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 		case "date_diff":
 			return "dateDiff(" + a[0] + ", " + a[1] + ")"
 		case "in":
+			useReflect := len(e.Args) >= 1 && e.Args[0].Ty != nil && !goTypeComparable(*e.Args[0].Ty)
 			if len(a) == 2 {
+				if useReflect {
+					return "reflect.DeepEqual(" + a[0] + ", " + a[1] + ")"
+				}
 				return "(" + a[0] + " == " + a[1] + ")"
 			}
 			checks := make([]string, len(a)-1)
 			for i := 1; i < len(a); i++ {
-				checks[i-1] = "(" + a[0] + " == " + a[i] + ")"
+				if useReflect {
+					checks[i-1] = "reflect.DeepEqual(" + a[0] + ", " + a[i] + ")"
+				} else {
+					checks[i-1] = "(" + a[0] + " == " + a[i] + ")"
+				}
 			}
 			return "(" + strings.Join(checks, " || ") + ")"
 		case "min":
@@ -483,9 +520,7 @@ func usesExprOp(e *Expr, opSet map[string]bool) bool {
 }
 
 func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
-	if pkgName == "" {
-		pkgName = "alangspec"
-	}
+	pkgName = sanitizeGoPkgName(pkgName)
 	// 精確計算需要的標準庫 import（Go 不允許任何未使用的 import）
 	needFmt := false
 	needDate := false
@@ -633,7 +668,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	if needDate {
 		out = append(out,
 			"func isIsoDate(v string) bool {",
-			"\tif len(v) != 10 { return false }",
+			"\tif len(v) != 10 || v[:5] == \"0000-\" { return false }",
 			"\t_, err := time.Parse(\"2006-01-02\", v)",
 			"\treturn err == nil",
 			"}",

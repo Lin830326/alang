@@ -62,11 +62,58 @@ func deriveSkillName(ast ProgramAst) string {
 	return "alang-skill"
 }
 
+// sanitizeSkillJSON 跳脫 JSON 字串中的連續反引號與控制字元，確保無法跳出 Markdown 程式碼圍欄（且 JSON.parse 語意完全等價）。
+func sanitizeSkillJSON(raw string) string {
+	s := sanitizeCommentText(raw)
+	return strings.ReplaceAll(s, "`", `\u0060`)
+}
+
+// sanitizeSkillAction 淨化 flow edge.Action 供 SKILL.md 說明與指令範例使用，杜絕換行／反引號圍欄逃逸與殼層注入。
+func sanitizeSkillAction(action string) string {
+	clean := strings.TrimSpace(sanitizeCommentText(action))
+	clean = strings.ReplaceAll(clean, "`", "")
+	if clean == "" {
+		return "action"
+	}
+	simple := true
+	for i := 0; i < len(clean); i++ {
+		c := clean[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == ':') {
+			simple = false
+			break
+		}
+	}
+	if simple {
+		return clean
+	}
+	return sanitizeSkillJSON(jsonQ(clean))
+}
+
+// skillCodeFence 計算大於內容中所有連續反引號數量的安全 Markdown 圍欄（至少 3 個反引號），保證無法閉合逃逸。
+func skillCodeFence(lines []string) string {
+	maxRun := 2
+	for _, l := range lines {
+		run := 0
+		for i := 0; i < len(l); i++ {
+			if l[i] == '`' {
+				run++
+				if run > maxRun {
+					maxRun = run
+				}
+			} else {
+				run = 0
+			}
+		}
+	}
+	return strings.Repeat("`", maxRun+1)
+}
+
 func emitGuardMJS(ast ProgramAst, sourceName string) string {
 	baseJS := emitTSOrJS(ast, sourceName, false)
 
 	var out []string
 	out = append(out,
+		"import fs from 'node:fs';",
 		"import path from 'node:path';",
 		"import { fileURLToPath } from 'node:url';",
 		"",
@@ -90,20 +137,73 @@ func emitGuardMJS(ast ProgramAst, sourceName string) string {
 		out = append(out, "  "+jsonQ(fl.Name)+": { create: create_"+fl.Name+", step: step_"+fl.Name+" },")
 	}
 	out = append(out, "};", "",
+		"function __parseJsonStrict(raw, errPrefix, fail) {",
+		"  const clean = String(raw ?? '').replace(/^\\uFEFF/, '');",
+		"  try {",
+		"    return JSON.parse(clean);",
+		"  } catch (e) {",
+		"    fail(errPrefix + ':' + (e instanceof Error ? e.message : String(e)));",
+		"  }",
+		"}",
+		"",
+		"function __readUtf8File(filePath, fail) {",
+		"  try {",
+		"    return fs.readFileSync(filePath, 'utf8');",
+		"  } catch (e) {",
+		"    fail('input_file_read_failed:' + (e instanceof Error ? e.message : String(e)));",
+		"  }",
+		"}",
+		"",
+		"function __readUtf8Stdin(fail) {",
+		"  try {",
+		"    return fs.readFileSync(0, 'utf8');",
+		"  } catch (e) {",
+		"    fail('stdin_read_failed:' + (e instanceof Error ? e.message : String(e)));",
+		"  }",
+		"}",
+		"",
 		"function __runGuardCLI(argv) {",
 		"  const fail = (error, extra = {}) => {",
 		"    console.log(JSON.stringify({ ok: false, error, ...extra }));",
 		"    process.exit(1);",
 		"  };",
-		"  const [cmd, unit, arg2, arg3, arg4] = argv;",
+		"  const pos = [];",
+		"  let useStdin = false;",
+		"  let inputFile = null;",
+		"  let sessionFile = null;",
+		"  let ruleInputsFile = null;",
+		"  for (let i = 0; i < argv.length; i++) {",
+		"    const a = argv[i];",
+		"    if (a === '--stdin') {",
+		"      useStdin = true;",
+		"    } else if (a === '--input-file') {",
+		"      if (i + 1 >= argv.length) fail('missing_flag_value:--input-file');",
+		"      inputFile = argv[++i];",
+		"    } else if (a.startsWith('--input-file=')) {",
+		"      inputFile = a.slice('--input-file='.length);",
+		"    } else if (a === '--session-file') {",
+		"      if (i + 1 >= argv.length) fail('missing_flag_value:--session-file');",
+		"      sessionFile = argv[++i];",
+		"    } else if (a.startsWith('--session-file=')) {",
+		"      sessionFile = a.slice('--session-file='.length);",
+		"    } else if (a === '--rule-inputs-file') {",
+		"      if (i + 1 >= argv.length) fail('missing_flag_value:--rule-inputs-file');",
+		"      ruleInputsFile = argv[++i];",
+		"    } else if (a.startsWith('--rule-inputs-file=')) {",
+		"      ruleInputsFile = a.slice('--rule-inputs-file='.length);",
+		"    } else {",
+		"      pos.push(a);",
+		"    }",
+		"  }",
+		"  const [cmd, unit, arg2, arg3, arg4] = pos;",
 		"  if (!cmd || !unit) {",
-		"    fail('usage: node scripts/guard.mjs <check|transform|step> <unit> ...');",
+		"    fail('usage: node scripts/guard.mjs <check|transform|step> <unit> [--input-file <path> | --stdin] [--session-file <path>] ...');",
 		"  }",
 		"  if (cmd === 'check') {",
 		"    const fn = __ALANG_CHECKS[unit];",
 		"    if (!fn) fail('unknown_check_unit:' + unit);",
-		"    let data;",
-		"    try { data = JSON.parse(arg2 ?? '{}'); } catch (e) { fail('invalid_json:' + (e instanceof Error ? e.message : String(e))); }",
+		"    const raw = inputFile !== null ? __readUtf8File(inputFile, fail) : useStdin ? __readUtf8Stdin(fail) : (arg2 ?? '{}');",
+		"    const data = __parseJsonStrict(raw.trim() === '' ? '{}' : raw, 'invalid_json', fail);",
 		"    const res = fn(data);",
 		"    console.log(JSON.stringify(res));",
 		"    process.exit(res.ok ? 0 : 1);",
@@ -111,8 +211,8 @@ func emitGuardMJS(ast ProgramAst, sourceName string) string {
 		"  if (cmd === 'transform') {",
 		"    const fn = __ALANG_TRANSFORMS[unit];",
 		"    if (!fn) fail('unknown_transform_unit:' + unit);",
-		"    let data;",
-		"    try { data = JSON.parse(arg2 ?? '{}'); } catch (e) { fail('invalid_json:' + (e instanceof Error ? e.message : String(e))); }",
+		"    const raw = inputFile !== null ? __readUtf8File(inputFile, fail) : useStdin ? __readUtf8Stdin(fail) : (arg2 ?? '{}');",
+		"    const data = __parseJsonStrict(raw.trim() === '' ? '{}' : raw, 'invalid_json', fail);",
 		"    const res = fn(data);",
 		"    console.log(JSON.stringify(res));",
 		"    process.exit(res.ok ? 0 : 1);",
@@ -120,18 +220,46 @@ func emitGuardMJS(ast ProgramAst, sourceName string) string {
 		"  if (cmd === 'step') {",
 		"    const fl = __ALANG_FLOWS[unit];",
 		"    if (!fl) fail('unknown_flow:' + unit);",
-		"    if (!arg3) fail('missing_action');",
 		"    let ctx;",
-		"    if (!arg2 || arg2 === 'init') {",
-		"      ctx = fl.create();",
+		"    let action;",
+		"    let inlineRuleInputs;",
+		"    if (sessionFile !== null && pos.length === 3) {",
+		"      action = arg2;",
+		"      if (fs.existsSync(sessionFile)) {",
+		"        ctx = __parseJsonStrict(__readUtf8File(sessionFile, fail), 'invalid_ctx_json', fail);",
+		"      } else {",
+		"        ctx = fl.create();",
+		"      }",
 		"    } else {",
-		"      try { ctx = JSON.parse(arg2); } catch (e) { fail('invalid_ctx_json:' + (e instanceof Error ? e.message : String(e))); }",
+		"      action = arg3;",
+		"      inlineRuleInputs = arg4;",
+		"      if (!action) fail('missing_action');",
+		"      if (!arg2 || arg2 === 'init') {",
+		"        ctx = fl.create();",
+		"      } else {",
+		"        ctx = __parseJsonStrict(arg2, 'invalid_ctx_json', fail);",
+		"      }",
 		"    }",
+		"    if (!action) fail('missing_action');",
 		"    let ruleInputs;",
-		"    if (arg4 !== undefined && arg4 !== '') {",
-		"      try { ruleInputs = JSON.parse(arg4); } catch (e) { fail('invalid_rule_inputs_json:' + (e instanceof Error ? e.message : String(e))); }",
+		"    if (ruleInputsFile !== null) {",
+		"      ruleInputs = __parseJsonStrict(__readUtf8File(ruleInputsFile, fail), 'invalid_rule_inputs_json', fail);",
+		"    } else if (inputFile !== null) {",
+		"      ruleInputs = __parseJsonStrict(__readUtf8File(inputFile, fail), 'invalid_rule_inputs_json', fail);",
+		"    } else if (useStdin) {",
+		"      const sRaw = __readUtf8Stdin(fail).trim();",
+		"      if (sRaw !== '') ruleInputs = __parseJsonStrict(sRaw, 'invalid_rule_inputs_json', fail);",
+		"    } else if (inlineRuleInputs !== undefined && inlineRuleInputs !== '') {",
+		"      ruleInputs = __parseJsonStrict(inlineRuleInputs, 'invalid_rule_inputs_json', fail);",
 		"    }",
-		"    const res = fl.step(ctx, arg3, ruleInputs);",
+		"    const res = fl.step(ctx, action, ruleInputs);",
+		"    if (res.ok && sessionFile !== null) {",
+		"      try {",
+		"        fs.writeFileSync(sessionFile, JSON.stringify(res.ctx, null, 2) + '\\n', 'utf8');",
+		"      } catch (e) {",
+		"        fail('session_file_write_failed:' + (e instanceof Error ? e.message : String(e)));",
+		"      }",
+		"    }",
 		"    console.log(JSON.stringify(res));",
 		"    process.exit(res.ok ? 0 : 1);",
 		"  }",
@@ -197,11 +325,37 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 	for _, p := range res.Proofs {
 		proofByUnit[p.Unit] = p
 	}
+	verifiedSample := map[string]map[string]any{}
+	for _, r := range ast.Rules {
+		if p, ok := proofByUnit[r.Name]; ok && p.Witness != nil {
+			if w, vOk := resolveVerifiedWitness(ast, "rule", r.Name, r.Resolved, p.Witness); vOk {
+				verifiedSample[r.Name] = w
+			}
+		}
+	}
+	for _, m := range ast.Memories {
+		if p, ok := proofByUnit[m.Name]; ok && p.Witness != nil {
+			if w, vOk := resolveVerifiedWitness(ast, "memory", m.Name, m.Resolved, p.Witness); vOk {
+				verifiedSample[m.Name] = w
+			}
+		}
+	}
+	for _, tr := range ast.Transforms {
+		if p, ok := proofByUnit[tr.Name]; ok && p.Witness != nil {
+			if w, vOk := resolveVerifiedWitness(ast, "transform", tr.Name, tr.ResolvedInputs, p.Witness); vOk {
+				verifiedSample[tr.Name] = w
+			}
+		}
+	}
 	sampleJSON := func(unit string) string {
+		if w, ok := verifiedSample[unit]; ok {
+			if b, err := json.Marshal(w); err == nil {
+				return sanitizeSkillJSON(string(b))
+			}
+		}
 		if p, ok := proofByUnit[unit]; ok && p.Witness != nil {
-			b, err := json.Marshal(p.Witness)
-			if err == nil {
-				return string(b)
+			if b, err := json.Marshal(p.Witness); err == nil {
+				return sanitizeSkillJSON(string(b))
 			}
 		}
 		return "{}"
@@ -251,16 +405,30 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 		"",
 		"此腳本為零外部依賴純 JavaScript ESM，支援 Node 20+ / Node 24 原生執行（無需 TypeScript 編譯器或額外 flags）；通過時退出碼為 `0`，失敗時退出碼為 `1`。",
 		"",
-		"```bash",
+		"跨平台輸入旗標（同時相容 Windows PowerShell、cmd、macOS 與 Linux，避免單引號 JSON 跳脫錯誤）：",
+		"- `--input-file <path>`：從 UTF-8 JSON 檔讀取輸入（自動去 BOM）。",
+		"- `--stdin`：從標準輸入管道讀取 JSON。",
+		"- `--session-file <path>`：於 `step` 指令自動讀寫 Flow Session 狀態檔（免手動複製 `ctx` JSON）。",
+		"",
 	)
+	var cliLines []string
 	for _, r := range ast.Rules {
-		md = append(md, fmt.Sprintf("node scripts/guard.mjs check %s '%s'", r.Name, sampleJSON(r.Name)))
+		cliLines = append(cliLines,
+			fmt.Sprintf("# rule %s — 範例 JSON 存入 input.json：%s", r.Name, sampleJSON(r.Name)),
+			fmt.Sprintf("node scripts/guard.mjs check %s --input-file input.json", r.Name),
+		)
 	}
 	for _, m := range ast.Memories {
-		md = append(md, fmt.Sprintf("node scripts/guard.mjs check %s '%s'", m.Name, sampleJSON(m.Name)))
+		cliLines = append(cliLines,
+			fmt.Sprintf("# memory %s — 範例 JSON 存入 input.json：%s", m.Name, sampleJSON(m.Name)),
+			fmt.Sprintf("node scripts/guard.mjs check %s --input-file input.json", m.Name),
+		)
 	}
 	for _, tr := range ast.Transforms {
-		md = append(md, fmt.Sprintf("node scripts/guard.mjs transform %s '%s'", tr.Name, sampleJSON(tr.Name)))
+		cliLines = append(cliLines,
+			fmt.Sprintf("# transform %s — 範例 JSON 存入 input.json：%s", tr.Name, sampleJSON(tr.Name)),
+			fmt.Sprintf("node scripts/guard.mjs transform %s --input-file input.json", tr.Name),
+		)
 	}
 	for _, fl := range ast.Flows {
 		action := "start"
@@ -272,23 +440,54 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 				break
 			}
 		}
+		safeAction := sanitizeSkillAction(action)
 		if len(reqRules) > 0 {
 			ri := map[string]any{}
 			for _, rn := range reqRules {
-				if p, ok := proofByUnit[rn]; ok && p.Witness != nil {
+				if w, ok := verifiedSample[rn]; ok {
+					ri[rn] = w
+				} else if p, ok := proofByUnit[rn]; ok && p.Witness != nil {
 					ri[rn] = p.Witness
 				} else {
 					ri[rn] = map[string]any{}
 				}
 			}
 			riJSON, _ := json.Marshal(ri)
-			md = append(md, fmt.Sprintf("node scripts/guard.mjs step %s init %s '%s'", fl.Name, action, string(riJSON)))
+			cliLines = append(cliLines,
+				fmt.Sprintf("# flow %s — 規則輸入存入 rule_inputs.json：%s", fl.Name, sanitizeSkillJSON(string(riJSON))),
+				fmt.Sprintf("node scripts/guard.mjs step %s %s --session-file session.json --input-file rule_inputs.json", fl.Name, safeAction),
+			)
 		} else {
-			md = append(md, fmt.Sprintf("node scripts/guard.mjs step %s init %s", fl.Name, action))
+			cliLines = append(cliLines,
+				fmt.Sprintf("node scripts/guard.mjs step %s %s --session-file session.json", fl.Name, safeAction),
+			)
 		}
 	}
+	fence := skillCodeFence(cliLines)
+	md = append(md, fence+"sh")
+	md = append(md, cliLines...)
+	md = append(md, fence)
+
+	// 針對交給 EmitExplain 渲染進 SKILL.md 的副本淨化 edge.Action（避免惡意反引號或換行逃逸 Markdown 表格／Mermaid 圍欄）
+	explainRes := res
+	if len(res.Ast.Flows) > 0 {
+		flowsCopy := make([]FlowDecl, len(res.Ast.Flows))
+		for i, fl := range res.Ast.Flows {
+			flCopy := fl
+			if len(fl.Edges) > 0 {
+				edgesCopy := make([]EdgeDecl, len(fl.Edges))
+				for j, ed := range fl.Edges {
+					ed.Action = strings.ReplaceAll(sanitizeCommentText(ed.Action), "`", "'")
+					edgesCopy[j] = ed
+				}
+				flCopy.Edges = edgesCopy
+			}
+			flowsCopy[i] = flCopy
+		}
+		explainRes.Ast.Flows = flowsCopy
+	}
+	explainBody := strings.TrimSpace(EmitExplain(explainRes, sourceName))
 	md = append(md,
-		"```",
 		"",
 		"## 三態同構記憶產物（Tri-Modal Artifacts）",
 		"",
@@ -301,7 +500,7 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 		"",
 		"---",
 		"",
-		strings.TrimSpace(EmitExplain(res, sourceName)),
+		explainBody,
 		"",
 	)
 

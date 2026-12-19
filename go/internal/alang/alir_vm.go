@@ -461,6 +461,9 @@ func validateAlirUnitBounds(u AlirUnit) error {
 
 	for i, n := range u.Nodes {
 		id := uint32(i)
+		if _, ok := opToName[n.Opcode]; !ok {
+			return fmt.Errorf("unit %s: @%d unknown opcode %d", u.Name, id, n.Opcode)
+		}
 		switch n.Opcode {
 		case OpInt:
 			if n.Arg0 >= nInts {
@@ -825,16 +828,27 @@ func resolveUnitDecimals(
 		}
 	}
 
-	// 2. 紀錄每個節點被要求的 Decimal Scale（若單一 OpDec 被多個不同 scale 使用，記錄衝突並拆分）
+	// 2. 紀錄每個節點被要求的 Decimal Scale（若單一 OpDec 或純 OpAbs 被多個不同 scale 使用，記錄衝突並拆分）
 	type decSplit struct {
 		origID uint32
 		scale  int
 	}
+	type decSplitNode struct {
+		node  AlirNode
+		scale int
+	}
+	// 追蹤需要在偏移後改寫指向拆分節點的邊
+	type edgeRewrite struct {
+		kind   uint8 // 0=Arg0, 1=Arg1, 2=Arg2, 3=ExtraArgs, 4=Emit
+		index  int   // node index / extraArgs index / emit index
+		cloneI uint32
+	}
 	nodeScale := make([]int, nNodes)
-	var splits []decSplit
+	var splits []decSplitNode
 	splitMap := make(map[decSplit]uint32) // (origID, scale) -> cloneIdx (0-based in splits)
+	var rewrites []edgeRewrite
 
-	// 若某消費端要求特定 scale，若為 OpDec 節點衝突則排程拆分；否則遞迴往下傳播至內層 OpDec 節點
+	// 若某消費端要求特定 scale，若為 OpDec / 純 OpAbs 節點衝突則排程拆分；否則遞迴往下傳播並記錄任何子節點拆分改寫
 	var demandScale func(id uint32, scale int) (uint32, bool)
 	demandScale = func(id uint32, scale int) (uint32, bool) {
 		if scale <= 0 || int(id) >= len(u.Nodes) {
@@ -851,49 +865,84 @@ func resolveUnitDecimals(
 				return cIdx, true
 			}
 			cIdx := uint32(len(splits))
-			splits = append(splits, key)
+			splits = append(splits, decSplitNode{
+				node: AlirNode{
+					Opcode:    OpDec,
+					Epistemic: n.Epistemic,
+					Arg0:      n.Arg0,
+				},
+				scale: scale,
+			})
 			splitMap[key] = cIdx
 			return cIdx, true
 		}
-		// 傳播至尚未決定 scale 的小數運算子節點
+		// 若純 TyDecLit 之 OpAbs 本身被兩個不同 scale 共用，連同其子 OpDec 一併拆分至前端（維持拓撲序）
+		if n.Opcode == OpAbs && nodeTy[id].Kind == TyDecLit && nodeScale[id] != 0 && nodeScale[id] != scale {
+			key := decSplit{origID: id, scale: scale}
+			if cIdx, ok := splitMap[key]; ok {
+				return cIdx, true
+			}
+			if nodeTy[n.Arg0].Kind == TyDecLit {
+				childID, childSplit := demandScale(n.Arg0, scale)
+				if childSplit {
+					cIdx := uint32(len(splits))
+					splits = append(splits, decSplitNode{
+						node: AlirNode{
+							Opcode:    OpAbs,
+							Epistemic: n.Epistemic,
+							Arg0:      childID,
+						},
+						scale: scale,
+					})
+					splitMap[key] = cIdx
+					return cIdx, true
+				}
+			}
+		}
+		// 傳播至尚未決定 scale 的小數運算子節點，並保留所有子節點拆分後的邊改寫
 		if nodeTy[id].Kind == TyDecLit && nodeScale[id] == 0 {
 			nodeScale[id] = scale
 		}
 		switch n.Opcode {
 		case OpAdd, OpSub, OpMin, OpMax:
 			if nodeTy[n.Arg0].Kind == TyDecLit {
-				demandScale(n.Arg0, scale)
+				if cIdx, split := demandScale(n.Arg0, scale); split {
+					rewrites = append(rewrites, edgeRewrite{kind: 0, index: int(id), cloneI: cIdx})
+				}
 			}
 			if nodeTy[n.Arg1].Kind == TyDecLit {
-				demandScale(n.Arg1, scale)
+				if cIdx, split := demandScale(n.Arg1, scale); split {
+					rewrites = append(rewrites, edgeRewrite{kind: 1, index: int(id), cloneI: cIdx})
+				}
 			}
 		case OpIf:
 			if nodeTy[n.Arg1].Kind == TyDecLit {
-				demandScale(n.Arg1, scale)
+				if cIdx, split := demandScale(n.Arg1, scale); split {
+					rewrites = append(rewrites, edgeRewrite{kind: 1, index: int(id), cloneI: cIdx})
+				}
 			}
 			if nodeTy[n.Arg2].Kind == TyDecLit {
-				demandScale(n.Arg2, scale)
+				if cIdx, split := demandScale(n.Arg2, scale); split {
+					rewrites = append(rewrites, edgeRewrite{kind: 2, index: int(id), cloneI: cIdx})
+				}
 			}
 		case OpAbs, OpScaleMul, OpPromoteVerified:
 			if nodeTy[n.Arg0].Kind == TyDecLit {
-				demandScale(n.Arg0, scale)
+				if cIdx, split := demandScale(n.Arg0, scale); split {
+					rewrites = append(rewrites, edgeRewrite{kind: 0, index: int(id), cloneI: cIdx})
+				}
 			}
 		case OpPromoteQuorum:
-			vID := u.ExtraArgs[n.Arg0]
+			eaIdx := int(n.Arg0)
+			vID := u.ExtraArgs[eaIdx]
 			if nodeTy[vID].Kind == TyDecLit {
-				demandScale(vID, scale)
+				if cIdx, split := demandScale(vID, scale); split {
+					rewrites = append(rewrites, edgeRewrite{kind: 3, index: eaIdx, cloneI: cIdx})
+				}
 			}
 		}
 		return id, false
 	}
-
-	// 追蹤需要在偏移後改寫指向拆分 OpDec 的邊
-	type edgeRewrite struct {
-		kind   uint8 // 0=Arg0, 1=Arg1, 2=Arg2, 3=ExtraArgs, 4=Emit
-		index  int   // node index / extraArgs index / emit index
-		cloneI uint32
-	}
-	var rewrites []edgeRewrite
 
 	applyDemand := func(targetID uint32, scale int, edgeKind uint8, idx int) {
 		if cIdx, split := demandScale(targetID, scale); split {
@@ -943,22 +992,25 @@ func resolveUnitDecimals(
 				applyDemand(n.Arg2, sc, 2, i)
 			}
 		case OpIn:
-			sc := 0
+			decScale := 0
+			litScale := 0
 			hasDecLit := false
 			for k := uint32(0); k < n.Arg1; k++ {
 				t := nodeTy[u.ExtraArgs[n.Arg0+k]]
-				if t.Kind == TyDecimal {
-					sc = t.Scale
-					break
-				}
-				if t.Kind == TyDecLit {
+				if t.Kind == TyDecimal && decScale == 0 {
+					decScale = t.Scale
+				} else if t.Kind == TyDecLit {
 					hasDecLit = true
-					if fl := max(fracLength(t.Lit), 1); fl > sc {
-						sc = fl
+					if fl := max(fracLength(t.Lit), 1); fl > litScale {
+						litScale = fl
 					}
 				}
 			}
-			if sc > 0 && (hasDecLit) {
+			sc := decScale
+			if sc == 0 {
+				sc = litScale
+			}
+			if sc > 0 && hasDecLit {
 				for k := uint32(0); k < n.Arg1; k++ {
 					eaIdx := int(n.Arg0 + k)
 					cid := u.ExtraArgs[eaIdx]
@@ -1003,12 +1055,7 @@ func resolveUnitDecimals(
 		newNodes := make([]AlirNode, 0, len(splits)+len(u.Nodes))
 		newScales := make([]int, 0, len(splits)+len(u.Nodes))
 		for _, sp := range splits {
-			orig := u.Nodes[sp.origID]
-			newNodes = append(newNodes, AlirNode{
-				Opcode:    OpDec,
-				Epistemic: orig.Epistemic,
-				Arg0:      orig.Arg0,
-			})
+			newNodes = append(newNodes, sp.node)
 			newScales = append(newScales, sp.scale)
 		}
 		for _, n := range u.Nodes {

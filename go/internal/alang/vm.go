@@ -49,7 +49,7 @@ type VMFlowStepResult struct {
 // ---------- 輸入／輸出嚴格型別與範圍驗證 ----------
 
 func isIsoDateVM(v string) bool {
-	if len(v) != 10 || v[4] != '-' || v[7] != '-' {
+	if len(v) != 10 || v[4] != '-' || v[7] != '-' || v[:5] == "0000-" {
 		return false
 	}
 	for i := 0; i < 10; i++ {
@@ -396,12 +396,7 @@ func validateVMValue(raw any, fieldPath string, ty RType, errs *[]string) any {
 		for i := 0; i < n; i++ {
 			el := rv.Index(i).Interface()
 			if ty.Elem != nil {
-				if el == nil {
-					// Z3 witness 對 vec 僅驗證長度並輸出占位 nil 元素，保留占位零值以維持證明回放相容
-					elems[i] = defaultZeroForType(*ty.Elem)
-				} else {
-					elems[i] = validateVMValue(el, fmt.Sprintf("%s[%d]", fieldPath, i), *ty.Elem, errs)
-				}
+				elems[i] = validateVMValue(el, fmt.Sprintf("%s[%d]", fieldPath, i), *ty.Elem, errs)
 			} else {
 				elems[i] = el
 			}
@@ -650,6 +645,68 @@ func evalVecVM(e *Expr, env map[string]any) ([]any, error) {
 	return nil, fmt.Errorf("expected vec, got %T", v)
 }
 
+func evalExprVMWithScale(e *Expr, env map[string]any, targetScale int) (any, error) {
+	if e != nil && targetScale > 0 && (e.Ty == nil || e.Ty.Kind == TyDecLit) {
+		if e.Kind == ExprDec {
+			v, reason := scaleDecimalRaw(e.Str, targetScale)
+			if reason != "" {
+				return nil, fmt.Errorf("invalid decimal literal %q: %s", e.Str, reason)
+			}
+			return v, nil
+		}
+		if e.Kind == ExprCall {
+			switch e.Op {
+			case "promote_verified":
+				guard, err := evalBoolVM(e.Args[1], env)
+				if err != nil {
+					return nil, err
+				}
+				if !guard {
+					return nil, fmt.Errorf("E_UNPROVEN_PROMOTION_GATE: promote_verified guard evaluated to false")
+				}
+				return evalExprVMWithScale(e.Args[0], env, targetScale)
+			case "promote_quorum":
+				op, err := evalOpinionVM(e.Args[1], env)
+				if err != nil {
+					return nil, err
+				}
+				minB, err := evalIntVM(e.Args[2], env)
+				if err != nil {
+					return nil, err
+				}
+				maxU, err := evalIntVM(e.Args[3], env)
+				if err != nil {
+					return nil, err
+				}
+				if op.B < minB || op.U > maxU {
+					return nil, fmt.Errorf("E_UNPROVEN_PROMOTION_GATE: promote_quorum threshold not met (belief=%d<%d or uncertainty=%d>%d)", op.B, minB, op.U, maxU)
+				}
+				return evalExprVMWithScale(e.Args[0], env, targetScale)
+			}
+		}
+	}
+	return evalExprVM(e, env)
+}
+
+func evalBinaryPairVM(e0, e1 *Expr, env map[string]any) (any, any, error) {
+	sc0, sc1 := 0, 0
+	if e0 != nil && e0.Ty != nil && e0.Ty.Kind == TyDecimal {
+		sc1 = e0.Ty.Scale
+	}
+	if e1 != nil && e1.Ty != nil && e1.Ty.Kind == TyDecimal {
+		sc0 = e1.Ty.Scale
+	}
+	l, err := evalExprVMWithScale(e0, env, sc0)
+	if err != nil {
+		return nil, nil, err
+	}
+	r, err := evalExprVMWithScale(e1, env, sc1)
+	if err != nil {
+		return nil, nil, err
+	}
+	return l, r, nil
+}
+
 func evalCallVM(e *Expr, env map[string]any) (any, error) {
 	switch e.Op {
 	// 短路邏輯與條件分支
@@ -709,33 +766,21 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 
 	// 比較與成員測試
 	case "=":
-		l, err := evalExprVM(e.Args[0], env)
-		if err != nil {
-			return nil, err
-		}
-		r, err := evalExprVM(e.Args[1], env)
+		l, r, err := evalBinaryPairVM(e.Args[0], e.Args[1], env)
 		if err != nil {
 			return nil, err
 		}
 		return vmEqual(l, r), nil
 
 	case "!=":
-		l, err := evalExprVM(e.Args[0], env)
-		if err != nil {
-			return nil, err
-		}
-		r, err := evalExprVM(e.Args[1], env)
+		l, r, err := evalBinaryPairVM(e.Args[0], e.Args[1], env)
 		if err != nil {
 			return nil, err
 		}
 		return !vmEqual(l, r), nil
 
 	case "<", "<=", ">", ">=":
-		l, err := evalExprVM(e.Args[0], env)
-		if err != nil {
-			return nil, err
-		}
-		r, err := evalExprVM(e.Args[1], env)
+		l, r, err := evalBinaryPairVM(e.Args[0], e.Args[1], env)
 		if err != nil {
 			return nil, err
 		}
@@ -1143,6 +1188,13 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		if op.B < minB || op.U > maxU {
 			return nil, fmt.Errorf("E_UNPROVEN_PROMOTION_GATE: promote_quorum threshold not met (belief=%d<%d or uncertainty=%d>%d)", op.B, minB, op.U, maxU)
 		}
+		if e.Args[0].Kind == ExprDec && e.Ty != nil && e.Ty.Kind == TyDecimal {
+			v, reason := scaleDecimalRaw(e.Args[0].Str, e.Ty.Scale)
+			if reason != "" {
+				return nil, fmt.Errorf("invalid decimal literal %q: %s", e.Args[0].Str, reason)
+			}
+			return v, nil
+		}
 		return evalExprVM(e.Args[0], env)
 
 	case "promote_verified":
@@ -1152,6 +1204,13 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		}
 		if !guard {
 			return nil, fmt.Errorf("E_UNPROVEN_PROMOTION_GATE: promote_verified guard evaluated to false")
+		}
+		if e.Args[0].Kind == ExprDec && e.Ty != nil && e.Ty.Kind == TyDecimal {
+			v, reason := scaleDecimalRaw(e.Args[0].Str, e.Ty.Scale)
+			if reason != "" {
+				return nil, fmt.Errorf("invalid decimal literal %q: %s", e.Args[0].Str, reason)
+			}
+			return v, nil
 		}
 		return evalExprVM(e.Args[0], env)
 

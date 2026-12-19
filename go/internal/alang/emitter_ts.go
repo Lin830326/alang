@@ -138,7 +138,7 @@ func usesCompositeEq(e *Expr) bool {
 	if e == nil || e.Kind != ExprCall {
 		return false
 	}
-	if (e.Op == "=" || e.Op == "!=") && len(e.Args) >= 1 && e.Args[0].Ty != nil {
+	if (e.Op == "=" || e.Op == "!=" || e.Op == "in") && len(e.Args) >= 1 && e.Args[0].Ty != nil {
 		k := e.Args[0].Ty.Kind
 		if k == TyRecord || k == TyOpinion || k == TyVec {
 			return true
@@ -348,12 +348,24 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 		case "date_diff":
 			return "dateDiff(" + a[0] + ", " + a[1] + ")"
 		case "in":
+			isComp := false
+			if len(e.Args) >= 1 && e.Args[0].Ty != nil {
+				k := e.Args[0].Ty.Kind
+				isComp = k == TyRecord || k == TyOpinion || k == TyVec
+			}
 			if len(a) == 2 {
+				if isComp {
+					return "deepEqual(" + a[0] + ", " + a[1] + ")"
+				}
 				return "(" + a[0] + " === " + a[1] + ")"
 			}
 			checks := make([]string, len(a)-1)
 			for i := 1; i < len(a); i++ {
-				checks[i-1] = "(" + a[0] + " === " + a[i] + ")"
+				if isComp {
+					checks[i-1] = "deepEqual(" + a[0] + ", " + a[i] + ")"
+				} else {
+					checks[i-1] = "(" + a[0] + " === " + a[i] + ")"
+				}
 			}
 			return "(" + strings.Join(checks, " || ") + ")"
 		case "min":
@@ -639,7 +651,7 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 			"const codePoints = (s: string): number => Array.from(s).length;",
 			"",
 			"function isIsoDate(value: unknown): value is string {",
-			"  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;",
+			"  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value) || value.startsWith('0000-')) return false;",
 			"  const d = new Date(value + 'T00:00:00Z');",
 			"  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;",
 			"}",
@@ -653,7 +665,7 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 			"const codePoints = (s) => Array.from(s).length;",
 			"",
 			"function isIsoDate(value) {",
-			"  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;",
+			"  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value) || value.startsWith('0000-')) return false;",
 			"  const d = new Date(value + 'T00:00:00Z');",
 			"  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;",
 			"}",

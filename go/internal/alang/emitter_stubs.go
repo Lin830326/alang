@@ -48,7 +48,7 @@ func stubModuleName(ast ProgramAst, sourceName string) string {
 	if strings.TrimSpace(ast.Module) != "" {
 		return sanitizeCommentText(ast.Module)
 	}
-	base := filepath.Base(sourceName)
+	base := sanitizeCommentText(filepath.Base(sourceName))
 	for _, ext := range []string{".alang", ".al", ".alir", ".albc"} {
 		if strings.HasSuffix(strings.ToLower(base), ext) {
 			return base[:len(base)-len(ext)]
@@ -502,7 +502,7 @@ func emitPyHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 
 	out := []string{
 		"# 由 alang --emit-http-stub 自動產生，請勿手動修改。",
-		"# 來源：" + sourceName + "（module " + modName + "）",
+		"# 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
 		"# 零外部依賴：內建標準庫 HTTP Server、Starlette 路由與 FastAPI Router 轉接器。",
 		"from __future__ import annotations",
 		"",
@@ -515,6 +515,8 @@ func emitPyHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 		"import sys",
 		"from typing import Any, Callable",
 		"from urllib.parse import parse_qs, urlsplit",
+		"",
+		"_MAX_HTTP_BODY_BYTES = 4 * 1024 * 1024",
 		"",
 	}
 	out = append(out, emitPyStubLoaderLines(coreImportPath)...)
@@ -599,7 +601,19 @@ func emitPyHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 		"    pfx = prefix.rstrip(\"/\")",
 		"    def _make_endpoint(rel_path: str, methods: list[str]):",
 		"        async def _endpoint(request: Any) -> Any:",
+		`            cl_hdr = request.headers.get("content-length")`,
+		"            if cl_hdr is not None:",
+		"                try:",
+		"                    cl_val = int(cl_hdr)",
+		"                except ValueError:",
+		`                    return JSONResponse({"ok": False, "error": "invalid_content_length"}, status_code=400)`,
+		"                if cl_val < 0:",
+		`                    return JSONResponse({"ok": False, "error": "invalid_content_length"}, status_code=400)`,
+		"                if cl_val > _MAX_HTTP_BODY_BYTES:",
+		`                    return JSONResponse({"ok": False, "error": "payload_too_large"}, status_code=413)`,
 		"            raw = await request.body()",
+		"            if len(raw) > _MAX_HTTP_BODY_BYTES:",
+		`                return JSONResponse({"ok": False, "error": "payload_too_large"}, status_code=413)`,
 		"            body: dict[str, Any] = {}",
 		"            if raw:",
 		"                try:",
@@ -642,7 +656,19 @@ func emitPyHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 		"    router = APIRouter(prefix=prefix.rstrip(\"/\"))",
 		"    def _register(rel_path: str, methods: list[str]) -> None:",
 		"        async def _endpoint(request: Request) -> JSONResponse:",
+		`            cl_hdr = request.headers.get("content-length")`,
+		"            if cl_hdr is not None:",
+		"                try:",
+		"                    cl_val = int(cl_hdr)",
+		"                except ValueError:",
+		`                    return JSONResponse({"ok": False, "error": "invalid_content_length"}, status_code=400)`,
+		"                if cl_val < 0:",
+		`                    return JSONResponse({"ok": False, "error": "invalid_content_length"}, status_code=400)`,
+		"                if cl_val > _MAX_HTTP_BODY_BYTES:",
+		`                    return JSONResponse({"ok": False, "error": "payload_too_large"}, status_code=413)`,
 		"            raw = await request.body()",
+		"            if len(raw) > _MAX_HTTP_BODY_BYTES:",
+		`                return JSONResponse({"ok": False, "error": "payload_too_large"}, status_code=413)`,
 		"            body: dict[str, Any] = {}",
 		"            if raw:",
 		"                try:",
@@ -680,7 +706,18 @@ func emitPyHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 		"        def log_message(self, format: str, *args: Any) -> None:",
 		"            return",
 		"        def _handle(self) -> None:",
-		`            length = int(self.headers.get("Content-Length", "0") or "0")`,
+		`            raw_cl = self.headers.get("Content-Length", "0") or "0"`,
+		"            try:",
+		"                length = int(raw_cl)",
+		"            except ValueError:",
+		`                self._send(400, {"ok": False, "error": "invalid_content_length"})`,
+		"                return",
+		"            if length < 0:",
+		`                self._send(400, {"ok": False, "error": "invalid_content_length"})`,
+		"                return",
+		"            if length > _MAX_HTTP_BODY_BYTES:",
+		`                self._send(413, {"ok": False, "error": "payload_too_large"})`,
+		"                return",
 		"            raw = self.rfile.read(length) if length > 0 else b\"\"",
 		"            body: dict[str, Any] = {}",
 		"            if raw:",
@@ -724,7 +761,7 @@ func emitPyMCPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 	toolsJSON := jsonQ(buildStubMCPToolDefs(ast))
 	out := []string{
 		"# 由 alang --emit-mcp-stub 自動產生，請勿手動修改。",
-		"# 來源：" + sourceName + "（module " + modName + "）",
+		"# 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
 		"# 零外部依賴：內建 MCP Tool Schema、in-process 派發器與 JSON-RPC 2.0 Stdio Server。",
 		"from __future__ import annotations",
 		"",
@@ -963,10 +1000,12 @@ func emitTSHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 
 	out := []string{
 		"// 由 alang --emit-http-stub 自動產生，請勿手動修改。",
-		"// 來源：" + sourceName + "（module " + modName + "）",
+		"// 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
 		"// 零外部依賴：提供框架無關派發器、Web Fetch Handler（Workers/Bun/Deno/Next）與 Node.js http Listener。",
 		"import type { IncomingMessage, ServerResponse } from 'node:http';",
 		"import * as spec from " + jsonQ(coreImportPath) + ";",
+		"",
+		"const MAX_HTTP_BODY_BYTES = 4 * 1024 * 1024;",
 		"",
 		"export const MANIFEST = " + jsonQ(map[string]any{
 			"ok":         true,
@@ -1046,7 +1085,20 @@ func emitTSHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 		"  return async (req: Request): Promise<Response> => {",
 		"    let body: unknown = {};",
 		"    if (req.method !== 'GET' && req.method !== 'HEAD') {",
+		"      const clHdr = req.headers.get('content-length');",
+		"      if (clHdr !== null) {",
+		"        const cl = Number(clHdr);",
+		"        if (!Number.isFinite(cl) || cl < 0) {",
+		"          return new Response(JSON.stringify({ ok: false, error: 'invalid_content_length' }), { status: 400, headers: { 'content-type': 'application/json; charset=utf-8' } });",
+		"        }",
+		"        if (cl > MAX_HTTP_BODY_BYTES) {",
+		"          return new Response(JSON.stringify({ ok: false, error: 'payload_too_large' }), { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } });",
+		"        }",
+		"      }",
 		"      const text = await req.text();",
+		"      if (new TextEncoder().encode(text).length > MAX_HTTP_BODY_BYTES) {",
+		"        return new Response(JSON.stringify({ ok: false, error: 'payload_too_large' }), { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } });",
+		"      }",
 		"      if (text.trim()) {",
 		"        try {",
 		"          body = JSON.parse(text);",
@@ -1066,8 +1118,36 @@ func emitTSHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 		"export function createNodeHttpListener(prefix = '', options?: Omit<StubOptions, 'prefix'>): (req: IncomingMessage, res: ServerResponse) => void {",
 		"  return (req: IncomingMessage, res: ServerResponse): void => {",
 		"    const chunks: Buffer[] = [];",
-		"    req.on('data', (c: Buffer) => chunks.push(c));",
+		"    let totalBytes = 0;",
+		"    let tooLarge = false;",
+		"    const clRaw = req.headers['content-length'];",
+		"    if (typeof clRaw === 'string' && clRaw.trim() !== '') {",
+		"      const cl = Number(clRaw);",
+		"      if (!Number.isFinite(cl) || cl < 0) {",
+		"        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });",
+		"        res.end(JSON.stringify({ ok: false, error: 'invalid_content_length' }));",
+		"        return;",
+		"      }",
+		"      if (cl > MAX_HTTP_BODY_BYTES) {",
+		"        res.writeHead(413, { 'content-type': 'application/json; charset=utf-8' });",
+		"        res.end(JSON.stringify({ ok: false, error: 'payload_too_large' }));",
+		"        return;",
+		"      }",
+		"    }",
+		"    req.on('data', (c: Buffer) => {",
+		"      if (tooLarge) return;",
+		"      totalBytes += c.length;",
+		"      if (totalBytes > MAX_HTTP_BODY_BYTES) {",
+		"        tooLarge = true;",
+		"        chunks.length = 0;",
+		"        res.writeHead(413, { 'content-type': 'application/json; charset=utf-8' });",
+		"        res.end(JSON.stringify({ ok: false, error: 'payload_too_large' }));",
+		"        return;",
+		"      }",
+		"      chunks.push(c);",
+		"    });",
 		"    req.on('end', () => {",
+		"      if (tooLarge) return;",
 		"      const text = Buffer.concat(chunks).toString('utf8').trim();",
 		"      let body: unknown = {};",
 		"      if (text) {",
@@ -1099,7 +1179,7 @@ func emitTSMCPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 	modName := stubModuleName(ast, sourceName)
 	out := []string{
 		"// 由 alang --emit-mcp-stub 自動產生，請勿手動修改。",
-		"// 來源：" + sourceName + "（module " + modName + "）",
+		"// 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
 		"// 零外部依賴：內建 MCP Tool Schema、in-process 派發器與 JSON-RPC 2.0 Stdio Server。",
 		"import * as spec from " + jsonQ(coreImportPath) + ";",
 		"",
@@ -1184,6 +1264,181 @@ func emitTSMCPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 // Go HTTP & MCP Stubs（同 Package 多檔零衝突、零未使用 import）
 // ============================================================================
 
+func stubInputsUseVec(ast ProgramAst) bool {
+	has := func(fields []ResolvedField) bool {
+		for _, f := range fields {
+			if typeHasKind(f.Ty, TyVec) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, r := range ast.Rules {
+		if has(r.Resolved) {
+			return true
+		}
+	}
+	for _, m := range ast.Memories {
+		if has(m.Resolved) {
+			return true
+		}
+	}
+	for _, tr := range ast.Transforms {
+		if has(tr.ResolvedInputs) {
+			return true
+		}
+	}
+	return false
+}
+
+// emitGoStrictDecodeValue 針對任意巢狀 RType 產生大小寫精確、必填無預設補零、拒收 null 元素的嚴格 JSON 解碼碼。
+func emitGoStrictDecodeValue(rawVar, dstExpr, pathExpr string, pathIsLit bool, ty RType, seq *int, ind string) []string {
+	appendErr := func(suffix string) string {
+		if pathIsLit {
+			return ind + "errs = append(errs, " + jsonQ(pathExpr+":"+suffix) + ")"
+		}
+		return ind + "errs = append(errs, " + pathExpr + " + " + jsonQ(":"+suffix) + ")"
+	}
+	appendSubErr := func(subField, suffix string) string {
+		if pathIsLit {
+			return ind + "\terrs = append(errs, " + jsonQ(pathExpr+"."+subField+":"+suffix) + ")"
+		}
+		return ind + "\terrs = append(errs, " + pathExpr + " + " + jsonQ("."+subField+":"+suffix) + ")"
+	}
+
+	switch ty.Kind {
+	case TyRecord:
+		*seq++
+		mVar := fmt.Sprintf("_m%d", *seq)
+		errVar := fmt.Sprintf("_me%d", *seq)
+		lines := []string{
+			ind + "var " + mVar + " map[string]json.RawMessage",
+			ind + "if " + errVar + " := json.Unmarshal(" + rawVar + ", &" + mVar + "); " + errVar + " != nil || " + mVar + " == nil {",
+			"\t" + appendErr("bad_type"),
+			ind + "} else {",
+		}
+		for _, rf := range ty.Fields {
+			*seq++
+			rvVar := fmt.Sprintf("_rv%d", *seq)
+			okVar := fmt.Sprintf("_ok%d", *seq)
+			trVar := fmt.Sprintf("_tr%d", *seq)
+			subPath := pathExpr + "." + rf.Name
+			subLit := true
+			if !pathIsLit {
+				subPath = "(" + pathExpr + " + " + jsonQ("."+rf.Name) + ")"
+				subLit = false
+			}
+			lines = append(lines,
+				ind+"\tif "+rvVar+", "+okVar+" := "+mVar+"["+jsonQ(rf.Name)+"]; !"+okVar+" {",
+				"\t"+appendSubErr(rf.Name, "missing"),
+				ind+"\t} else if "+trVar+" := bytes.TrimSpace("+rvVar+"); len("+trVar+") == 0 || string("+trVar+") == \"null\" {",
+				"\t"+appendSubErr(rf.Name, "missing"),
+				ind+"\t} else {",
+			)
+			lines = append(lines, emitGoStrictDecodeValue(trVar, dstExpr+"."+pascal(rf.Name), subPath, subLit, rf.Ty, seq, ind+"\t\t")...)
+			lines = append(lines, ind+"\t}")
+		}
+		lines = append(lines, ind+"}")
+		return lines
+
+	case TyOpinion:
+		*seq++
+		mVar := fmt.Sprintf("_om%d", *seq)
+		errVar := fmt.Sprintf("_oe%d", *seq)
+		lines := []string{
+			ind + "var " + mVar + " map[string]json.RawMessage",
+			ind + "if " + errVar + " := json.Unmarshal(" + rawVar + ", &" + mVar + "); " + errVar + " != nil || " + mVar + " == nil {",
+			"\t" + appendErr("bad_type"),
+			ind + "} else {",
+		}
+		for _, comp := range []struct {
+			key   string
+			field string
+		}{
+			{"b", "B"}, {"d", "D"}, {"u", "U"}, {"a", "A"},
+		} {
+			*seq++
+			rvVar := fmt.Sprintf("_orv%d", *seq)
+			okVar := fmt.Sprintf("_ook%d", *seq)
+			trVar := fmt.Sprintf("_otr%d", *seq)
+			ueVar := fmt.Sprintf("_oue%d", *seq)
+			lines = append(lines,
+				ind+"\tif "+rvVar+", "+okVar+" := "+mVar+"["+jsonQ(comp.key)+"]; !"+okVar+" {",
+				"\t"+appendSubErr(comp.key, "missing"),
+				ind+"\t} else if "+trVar+" := bytes.TrimSpace("+rvVar+"); len("+trVar+") == 0 || string("+trVar+") == \"null\" {",
+				"\t"+appendSubErr(comp.key, "missing"),
+				ind+"\t} else if "+ueVar+" := json.Unmarshal("+trVar+", &"+dstExpr+"."+comp.field+"); "+ueVar+" != nil {",
+				"\t"+appendSubErr(comp.key, "bad_type"),
+				ind+"\t}",
+			)
+		}
+		*seq++
+		ancRv := fmt.Sprintf("_orv%d", *seq)
+		ancOk := fmt.Sprintf("_ook%d", *seq)
+		ancTr := fmt.Sprintf("_otr%d", *seq)
+		ancErr := fmt.Sprintf("_oue%d", *seq)
+		lines = append(lines,
+			ind+"\tif "+ancRv+", "+ancOk+" := "+mVar+"[\"ancestry\"]; "+ancOk+" {",
+			ind+"\t\tif "+ancTr+" := bytes.TrimSpace("+ancRv+"); len("+ancTr+") > 0 && string("+ancTr+") != \"null\" {",
+			ind+"\t\t\tif "+ancErr+" := json.Unmarshal("+ancTr+", &"+dstExpr+".Ancestry); "+ancErr+" != nil {",
+			"\t\t"+appendSubErr("ancestry", "bad_type"),
+			ind+"\t\t\t}",
+			ind+"\t\t}",
+			ind+"\t}",
+			ind+"}",
+		)
+		return lines
+
+	case TyVec:
+		*seq++
+		arrVar := fmt.Sprintf("_arr%d", *seq)
+		errVar := fmt.Sprintf("_ve%d", *seq)
+		iVar := fmt.Sprintf("_i%d", *seq)
+		evVar := fmt.Sprintf("_ev%d", *seq)
+		etVar := fmt.Sprintf("_et%d", *seq)
+		elemPathExpr := fmt.Sprintf("fmt.Sprintf(%s, %s)", jsonQ(pathExpr+"[%d]"), iVar)
+		if !pathIsLit {
+			elemPathExpr = fmt.Sprintf("fmt.Sprintf(\"%%s[%%d]\", %s, %s)", pathExpr, iVar)
+		}
+		lines := []string{
+			ind + "var " + arrVar + " []json.RawMessage",
+			ind + "if " + errVar + " := json.Unmarshal(" + rawVar + ", &" + arrVar + "); " + errVar + " != nil || " + arrVar + " == nil {",
+			"\t" + appendErr("bad_type"),
+			ind + "} else {",
+			ind + "\t" + dstExpr + " = make(" + goType(ty) + ", len(" + arrVar + "))",
+			ind + "\tfor " + iVar + ", " + evVar + " := range " + arrVar + " {",
+			ind + "\t\t" + etVar + " := bytes.TrimSpace(" + evVar + ")",
+			ind + "\t\tif len(" + etVar + ") == 0 || string(" + etVar + ") == \"null\" {",
+			ind + "\t\t\terrs = append(errs, " + elemPathExpr + " + \":bad_type\")",
+			ind + "\t\t} else {",
+		}
+		if ty.Elem != nil {
+			lines = append(lines, emitGoStrictDecodeValue(etVar, dstExpr+"["+iVar+"]", elemPathExpr, false, *ty.Elem, seq, ind+"\t\t\t")...)
+		} else {
+			lines = append(lines,
+				ind+"\t\t\tif err := json.Unmarshal("+etVar+", &"+dstExpr+"["+iVar+"]); err != nil {",
+				ind+"\t\t\t\terrs = append(errs, "+elemPathExpr+" + \":bad_type\")",
+				ind+"\t\t\t}",
+			)
+		}
+		lines = append(lines,
+			ind+"\t\t}",
+			ind+"\t}",
+			ind+"}",
+		)
+		return lines
+
+	default:
+		*seq++
+		errVar := fmt.Sprintf("_ue%d", *seq)
+		return []string{
+			ind + "if " + errVar + " := json.Unmarshal(" + rawVar + ", &" + dstExpr + "); " + errVar + " != nil {",
+			"\t" + appendErr("bad_type"),
+			ind + "}",
+		}
+	}
+}
+
 func emitGoStrictDecodeFunc(fnName, structType string, fields []ResolvedField) []string {
 	out := []string{
 		"func " + fnName + "(raw []byte) (" + structType + ", []string) {",
@@ -1194,14 +1449,21 @@ func emitGoStrictDecodeFunc(fnName, structType string, fields []ResolvedField) [
 		"\t}",
 		"\tvar errs []string",
 	}
+	seq := 0
 	for _, f := range fields {
+		seq++
+		rvVar := fmt.Sprintf("_rv%d", seq)
+		okVar := fmt.Sprintf("_ok%d", seq)
+		trVar := fmt.Sprintf("_tr%d", seq)
 		out = append(out,
-			"\tif rv, ok := m["+jsonQ(f.Name)+"]; !ok || len(bytes.TrimSpace(rv)) == 0 || string(bytes.TrimSpace(rv)) == \"null\" {",
+			"\tif "+rvVar+", "+okVar+" := m["+jsonQ(f.Name)+"]; !"+okVar+" {",
 			"\t\terrs = append(errs, "+jsonQ(f.Name+":missing")+")",
-			"\t} else if err := json.Unmarshal(rv, &out."+pascal(f.Name)+"); err != nil {",
-			"\t\terrs = append(errs, "+jsonQ(f.Name+":bad_type")+")",
-			"\t}",
+			"\t} else if "+trVar+" := bytes.TrimSpace("+rvVar+"); len("+trVar+") == 0 || string("+trVar+") == \"null\" {",
+			"\t\terrs = append(errs, "+jsonQ(f.Name+":missing")+")",
+			"\t} else {",
 		)
+		out = append(out, emitGoStrictDecodeValue(trVar, "out."+pascal(f.Name), f.Name, true, f.Ty, &seq, "\t\t")...)
+		out = append(out, "\t}")
 	}
 	out = append(out, "\treturn out, errs", "}")
 	return out
@@ -1326,16 +1588,17 @@ func emitGoFlowPrincipalHelpers(prefix, kindTag string, ast ProgramAst) []string
 }
 
 func emitGoHTTPStub(ast ProgramAst, sourceName, pkgName string) string {
-	if strings.TrimSpace(pkgName) == "" {
-		pkgName = "alangspec"
-	}
+	pkgName = sanitizeGoPkgName(pkgName)
 	P := stubGoPrefix(ast, sourceName)
 	modName := stubModuleName(ast, sourceName)
 	hasFlows := len(ast.Flows) > 0
 
 	imports := []string{`"bytes"`, `"encoding/json"`, `"io"`, `"net/http"`, `"strings"`}
+	if hasFlows || stubInputsUseVec(ast) {
+		imports = append(imports, `"fmt"`)
+	}
 	if hasFlows {
-		imports = append(imports, `"fmt"`, `"sync"`)
+		imports = append(imports, `"sync"`)
 	}
 	sort.Strings(imports)
 
@@ -1358,7 +1621,7 @@ func emitGoHTTPStub(ast ProgramAst, sourceName, pkgName string) string {
 
 	out := []string{
 		"// Code generated by alang --emit-http-stub. DO NOT EDIT.",
-		"// 來源：" + sourceName + "（module " + modName + "）",
+		"// 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
 		"package " + pkgName,
 		"",
 		"import (",
@@ -1567,7 +1830,14 @@ func emitGoHTTPStub(ast ProgramAst, sourceName, pkgName string) string {
 		"}",
 		"",
 		"func (s *"+P+"HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {",
-		"\tbody, _ := io.ReadAll(io.LimitReader(r.Body, 4*1024*1024))",
+		"\tconst maxHTTPBodyBytes = 4 * 1024 * 1024",
+		"\tbody, _ := io.ReadAll(io.LimitReader(r.Body, maxHTTPBodyBytes+1))",
+		"\tif len(body) > maxHTTPBodyBytes {",
+		"\t\tw.Header().Set(\"Content-Type\", \"application/json; charset=utf-8\")",
+		"\t\tw.WriteHeader(http.StatusRequestEntityTooLarge)",
+		"\t\t_ = json.NewEncoder(w).Encode(map[string]any{\"ok\": false, \"error\": \"payload_too_large\"})",
+		"\t\treturn",
+		"\t}",
 		"\thdrs := make(map[string]string, len(r.Header))",
 		"\tfor k, vs := range r.Header {",
 		"\t\tif len(vs) > 0 { hdrs[k] = vs[0] }",
@@ -1602,23 +1872,24 @@ func emitGoHTTPStub(ast ProgramAst, sourceName, pkgName string) string {
 }
 
 func emitGoMCPStub(ast ProgramAst, sourceName, pkgName string) string {
-	if strings.TrimSpace(pkgName) == "" {
-		pkgName = "alangspec"
-	}
+	pkgName = sanitizeGoPkgName(pkgName)
 	P := stubGoPrefix(ast, sourceName)
 	modName := stubModuleName(ast, sourceName)
 	hasFlows := len(ast.Flows) > 0
 	toolsJSON, _ := json.Marshal(buildStubMCPToolDefs(ast))
 
 	imports := []string{`"bufio"`, `"bytes"`, `"encoding/json"`, `"io"`, `"os"`, `"strings"`}
+	if hasFlows || stubInputsUseVec(ast) {
+		imports = append(imports, `"fmt"`)
+	}
 	if hasFlows {
-		imports = append(imports, `"fmt"`, `"sync"`)
+		imports = append(imports, `"sync"`)
 	}
 	sort.Strings(imports)
 
 	out := []string{
 		"// Code generated by alang --emit-mcp-stub. DO NOT EDIT.",
-		"// 來源：" + sourceName + "（module " + modName + "）",
+		"// 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
 		"package " + pkgName,
 		"",
 		"import (",
