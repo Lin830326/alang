@@ -1,4 +1,4 @@
-# A-Lang Ω 語法手冊（v2.2.3 — 給 AI 讀的）
+# A-Lang Ω 語法手冊（v2.3.1 — 給 AI 讀的）
 
 > 一頁讀完。你寫的是 **可證明規格**，不是自由度過高的程式碼。`alang` 在毫秒內完成靜態型別、DAG 模組匯入、有界向量越界、認知安全格、Z3 SMT、乘積自動機與 MPST 協定證明，通過後可直接由零 LLM 暫存器位元組碼 VM 執行（`alang run`）、編譯為零依賴 TypeScript、Python 3.12、Go、純數值 WebAssembly（`--target wasm`）與 Dual-Brain Agent Skill（`--target skill`），並簽發零 Z3 信任之 Farkas 證明憑證（`alang cert`）與寫入 RFC-6962 透明稽核 CAS 儲存庫（`alang cas`）。
 > 失敗時會回傳 JSON 診斷（錯誤碼 / 位置 / 反例 / `unsat_core` / 修法），**照 `fix_hint` 修改後重跑，直到 `ok: true`**。
@@ -167,5 +167,5 @@ alang a2a     solve|keygen|sign-token ...
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 ```
 
-**`alang mcp`（stdio JSON-RPC 2.0，v2.2.3）暴露全部 13 支工具**：
+**`alang mcp`（stdio JSON-RPC 2.0，v2.3.1）暴露全部 13 支工具**：
 `alang_guide`、`alang_check`、`alang_build`、`alang_explain`、`alang_ir`、`alang_run`、`alang_memory`、`alang_a2a`、`alang_grammar`、`alang_complete`、`alang_cert`、`alang_cas`（含 `status` 喚醒摘要）、`alang_bus`（支援免 `server` 本地 `store_dir` 模式）。
