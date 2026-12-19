@@ -185,13 +185,14 @@ func AlangSubcommandHelp(sub string) string {
   alang memory evolve --old v1.alang --new v2.alang --unit dept_budget`
 	case "a2a":
 		return `用法：
-  alang a2a partial-eval <file> [--unit <name>] --known <json> [--redact-known | --keep-known] [--out <file>]
-  alang a2a solve --peer <file> [--unit <name>] [--known <json>] --residual <json|file> [--objective <json>] [--priority v1,v2]
-  alang a2a keygen
-  alang a2a sign-token --priv <128-hex> --principal <human|verifier|agent> --id <id> --gates <g1,g2> [--fencing <n>] [--spec-hash <h>] [--ttl-sec <sec>]
+  alang a2a partial-eval <file> [--unit <name>] --known <json|@file|file> [--redact-known | --keep-known] [--out <file>]
+  alang a2a solve --peer <file> [--unit <name>] [--known <json|@file|file>] --residual <json|@file|file> [--objective <json>] [--priority v1,v2]
+  alang a2a keygen [--out <key.json>]
+  alang a2a sign-token --priv <128-hex> --principal <human|verifier|agent> --id <id> --gates <g1,g2> [--fencing <n>] [--spec-hash <h>] [--ttl-sec <sec>] [--out <token.json>]
 說明：
   - --objective 格式為 '{"price":"minimize","lead_days":"minimize"}'（亦自動相容 '{"minimize":"price"}'），多目標可用 --priority price,lead_days 指定字典序。
   - solve 支援 --known '{"budget":10000}' 直接代入本方私密參數，免先手動 partial-eval。
+  - --out 會以 0600 權限寫出無 BOM UTF-8 JSON（便於 Windows PowerShell 安全串接）。
   - 注意：partial-eval 的殘差條件會包含由私密值摺疊出的門檻不等式；若需零揭露，請改由賣方以 alang run 驗證報價。`
 	case "cas":
 		return `用法：
@@ -234,20 +235,20 @@ func AlangSubcommandHelp(sub string) string {
 子命令：
   open       <spec.alang> [--store <dir>] [--protocol <name>] [--require-signed] [--role-key role=pubhex]...
   join       --session <id> --role <role> (--pub <64-hex> | --key-file <json>)
-  send       --session <id> --role <role> [--performative P] [--payload <json|@file>] [--rule-inputs <json|@file>] [--residual <json|@file>] [--farkas <json|@file>] (--key-file <json> | --priv <128-hex>) [--fencing N] [--proto-hash <64-hex>]
-  inbox      --session <id> [--role <role>] [--since-seq N] [--wait-ms N]
-  transcript --session <id>
+  send       --session <id> --role <role> [--step-id <id>] [--branch <name>] [--performative P] [--payload <json|@file|file>] [--rule-inputs <json|@file|file>] [--residual <json|@file|file>] [--farkas <json|@file|file>] (--key-file <json> | --priv <128-hex>) [--fencing N] [--proto-hash <64-hex>] [--kind <0..3>]
+  inbox      --session <id> [--role <role>] [--since N] [--wait-ms N]
+  transcript --session <id> [--out <file.json>]
 說明：省略 --server 時自動使用本地原子鎖 .alang-cas 無伺服器匯流排（預設 --store .alang-cas）。`
 	case "bus open":
 		return `用法：alang bus open <spec.alang> [--store <dir> | --server <url>] [--protocol <name>] [--require-signed] [--role-key role=pubhex]...`
 	case "bus join":
 		return `用法：alang bus join --session <id> --role <role> (--pub <64-hex> | --key-file <json>) [--store <dir> | --server <url>]`
 	case "bus send":
-		return `用法：alang bus send --session <id> --role <role> [--step-id <id>] [--branch <name>] [--performative <PROPOSE|ASK_RESIDUAL|REFUTE_FARKAS|ACCEPT_WITNESS|COMMIT_RECEIPT>] [--payload <json|@file>] [--residual <json|@file>] [--farkas <json|@file>] [--rule-inputs <json|@file>] (--priv <128-hex> | --key-file <json>) [--fencing <uint64>] [--proto-hash <64-hex>] [--kind <0..3>] [--store <dir> | --server <url>]`
+		return `用法：alang bus send --session <id> --role <role> [--step-id <id>] [--branch <name>] [--performative <PROPOSE|ASK_RESIDUAL|REFUTE_FARKAS|ACCEPT_WITNESS|COMMIT_RECEIPT>] [--payload <json|@file|file>] [--residual <json|@file|file>] [--farkas <json|@file|file>] [--rule-inputs <json|@file|file>] (--priv <128-hex> | --key-file <json>) [--fencing <uint64>] [--proto-hash <64-hex>] [--kind <0..3>] [--store <dir> | --server <url>]`
 	case "bus inbox":
-		return `用法：alang bus inbox --session <id> [--role <role>] [--since-seq <n>] [--wait-ms <n>] [--store <dir> | --server <url>]`
+		return `用法：alang bus inbox --session <id> [--role <role>] [--since <n>] [--wait-ms <n>] [--store <dir> | --server <url>]`
 	case "bus transcript":
-		return `用法：alang bus transcript --session <id> [--store <dir> | --server <url>]`
+		return `用法：alang bus transcript --session <id> [--out <file.json>] [--store <dir> | --server <url>]`
 	case "cert":
 		return `用法：
   alang cert issue  <spec_file> [--out <cert.json>] [--priv <128-hex>]

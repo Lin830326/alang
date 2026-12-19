@@ -706,26 +706,28 @@ func exportALIRJSONSchema(syms specializedSymbols) (string, error) {
 // ---------- 型別堆疊前綴自動機（Type-Stack Prefix Automaton） ----------
 
 type alirAutomatonState struct {
-	seenHeader   bool
-	inUnit       bool
-	unitKind     string
-	unitName     string
-	inFlow       bool
-	inProto      bool
-	typeDecls    map[string]TypeRef
-	typeNames    []string
-	varTypes     map[string]TypeKind
-	varFullTypes map[string]TypeRef
-	varEpistemic map[string]EpistemicLevel
-	inNames      []string
-	outTypes     map[string]TypeKind
-	outFullTypes map[string]TypeRef
-	outNames     []string
-	ssaTypes     map[int]TypeKind
-	ssaFullTypes map[int]TypeRef
-	ssaEpistemic map[int]EpistemicLevel
-	ssaIDs       []int
-	nextID       int
+	seenHeader     bool
+	inUnit         bool
+	unitKind       string
+	unitName       string
+	inFlow         bool
+	inProto        bool
+	typeDecls      map[string]TypeRef
+	typeNames      []string
+	typeNamesDirty bool
+	varTypes       map[string]TypeKind
+	varFullTypes   map[string]TypeRef
+	varEpistemic   map[string]EpistemicLevel
+	inNames        []string
+	outTypes       map[string]TypeKind
+	outFullTypes   map[string]TypeRef
+	outNames       []string
+	ssaTypes       map[int]TypeKind
+	ssaFullTypes   map[int]TypeRef
+	ssaEpistemic   map[int]EpistemicLevel
+	ssaIDs         []int
+	ssaDirty       bool
+	nextID         int
 }
 
 func newALIRAutomatonState() *alirAutomatonState {
@@ -757,6 +759,7 @@ func (st *alirAutomatonState) resetUnit(kind, name string) {
 	st.ssaFullTypes = map[int]TypeRef{}
 	st.ssaEpistemic = map[int]EpistemicLevel{}
 	st.ssaIDs = nil
+	st.ssaDirty = false
 	st.nextID = 0
 }
 
@@ -799,13 +802,27 @@ func (st *alirAutomatonState) parseSSAID(tok string) (int, bool) {
 func (st *alirAutomatonState) addSSANode(id int, tk TypeKind, full TypeRef, ep EpistemicLevel) {
 	if _, exists := st.ssaTypes[id]; !exists {
 		st.ssaIDs = append(st.ssaIDs, id)
-		sort.Ints(st.ssaIDs)
+		st.ssaDirty = true
 	}
 	st.ssaTypes[id] = tk
 	st.ssaFullTypes[id] = full
 	st.ssaEpistemic[id] = ep
 	if id+1 > st.nextID {
 		st.nextID = id + 1
+	}
+}
+
+func (st *alirAutomatonState) ensureSortedSSA() {
+	if st.ssaDirty {
+		sort.Ints(st.ssaIDs)
+		st.ssaDirty = false
+	}
+}
+
+func (st *alirAutomatonState) ensureSortedTypes() {
+	if st.typeNamesDirty {
+		sort.Strings(st.typeNames)
+		st.typeNamesDirty = false
 	}
 }
 
@@ -842,7 +859,7 @@ func (st *alirAutomatonState) consumeCompletedLine(rawLine string) {
 		ref := parseTypeRefFlat(f[2], Span{})
 		if _, exists := st.typeDecls[f[1]]; !exists {
 			st.typeNames = append(st.typeNames, f[1])
-			sort.Strings(st.typeNames)
+			st.typeNamesDirty = true
 		}
 		st.typeDecls[f[1]] = ref
 	case kw == "UNIT" && len(f) >= 3:
@@ -999,10 +1016,13 @@ func analyzeALIRPrefixState(alirPrefix string) (*alirAutomatonState, string) {
 	for i := 0; i < len(lines)-1; i++ {
 		st.consumeCompletedLine(lines[i])
 	}
+	st.ensureSortedSSA()
+	st.ensureSortedTypes()
 	return st, lines[len(lines)-1]
 }
 
 func (st *alirAutomatonState) filterSSAByPredicate(pred func(id int, tk TypeKind) bool) []string {
+	st.ensureSortedSSA()
 	out := make([]string, 0, len(st.ssaIDs))
 	for _, id := range st.ssaIDs {
 		if pred(id, st.ssaTypes[id]) {
@@ -1082,6 +1102,7 @@ func (st *alirAutomatonState) declaredVarTokens() []string {
 }
 
 func (st *alirAutomatonState) flatTypeHints() []string {
+	st.ensureSortedTypes()
 	hints := []string{"bool", "date", "opinion", "int:", "dec:", "str:", "enum:", "vec:", "rec:"}
 	for _, tn := range st.typeNames {
 		hints = append(hints, "ref:"+tn)

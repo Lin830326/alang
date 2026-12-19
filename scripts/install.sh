@@ -36,16 +36,48 @@ if [[ ! -f "$SKILL_SRC" || ! -f "$MEMORY_SKILL_SRC" ]]; then
   exit 1
 fi
 
+assert_not_symlink() {
+  local target="$1"
+  if [[ -L "$target" ]]; then
+    echo "ERROR: refusing to operate on symlink: $target" >&2
+    exit 1
+  fi
+}
+
+safe_copy_atomic() {
+  local src="$1"
+  local dst="$2"
+  local parent
+  parent="$(dirname "$dst")"
+  assert_not_symlink "$parent"
+  assert_not_symlink "$dst"
+  mkdir -p "$parent"
+  local tmp="${dst}.tmp.$$"
+  cp "$src" "$tmp"
+  mv -f "$tmp" "$dst"
+}
+
+assert_not_symlink "$BIN_DIR"
 mkdir -p "$BIN_DIR"
+assert_not_symlink "$EXE_PATH"
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
-  if command -v go >/dev/null 2>&1 && [[ -f "$REPO_ROOT/go/cmd/alang/main.go" ]]; then
-    echo "Building alang -> $EXE_PATH ..."
-    (cd "$REPO_ROOT/go" && go build -trimpath -ldflags="-s -w" -o "$EXE_PATH" ./cmd/alang)
-    chmod +x "$EXE_PATH"
-  else
-    echo "WARN: Go toolchain not found; skipping binary build." >&2
+  if ! command -v go >/dev/null 2>&1; then
+    echo "ERROR: Go toolchain not found. Install Go 1.24+ or pass --skip-build to use an explicit prebuilt binary." >&2
+    exit 1
   fi
+  if [[ ! -f "$REPO_ROOT/go/cmd/alang/main.go" ]]; then
+    echo "ERROR: Go source entry not found at $REPO_ROOT/go/cmd/alang/main.go" >&2
+    exit 1
+  fi
+  echo "Building alang -> $EXE_PATH ..."
+  TMP_EXE="${EXE_PATH}.tmp.$$"
+  trap 'rm -f "$TMP_EXE"' EXIT
+  (cd "$REPO_ROOT/go" && go build -trimpath -ldflags="-s -w" -o "$TMP_EXE" ./cmd/alang)
+  chmod +x "$TMP_EXE"
+  assert_not_symlink "$EXE_PATH"
+  mv -f "$TMP_EXE" "$EXE_PATH"
+  trap - EXIT
 fi
 
 EXPLICIT=1
@@ -75,17 +107,23 @@ for t in "${TARGETS[@]}"; do
       ;;
   esac
   if [[ "$EXPLICIT" -eq 1 || -d "$detect" ]]; then
+    assert_not_symlink "$skill_root"
+    assert_not_symlink "$skill_root/alang"
+    assert_not_symlink "$skill_root/alang-memory"
     mkdir -p "$skill_root/alang" "$skill_root/alang-memory"
-    cp "$SKILL_SRC" "$skill_root/alang/SKILL.md"
-    cp "$MEMORY_SKILL_SRC" "$skill_root/alang-memory/SKILL.md"
+    safe_copy_atomic "$SKILL_SRC" "$skill_root/alang/SKILL.md"
+    safe_copy_atomic "$MEMORY_SKILL_SRC" "$skill_root/alang-memory/SKILL.md"
     SYNCED+=("$skill_root/alang/SKILL.md" "$skill_root/alang-memory/SKILL.md")
   fi
 done
 
 echo ""
 echo "=== A-Lang install summary ==="
-if [[ -x "$EXE_PATH" ]]; then
+if [[ -x "$EXE_PATH" && ! -L "$EXE_PATH" ]]; then
   echo "Binary  : $EXE_PATH ($("$EXE_PATH" version))"
+elif [[ -L "$EXE_PATH" ]]; then
+  echo "ERROR: refusing to execute symlink binary at $EXE_PATH" >&2
+  exit 1
 else
   echo "Binary  : NOT INSTALLED ($EXE_PATH)"
 fi

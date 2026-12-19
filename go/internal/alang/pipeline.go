@@ -4,10 +4,54 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
+
+var reValidGoPackage = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+var goReservedKeywords = map[string]bool{
+	"break": true, "case": true, "chan": true, "const": true, "continue": true,
+	"default": true, "defer": true, "else": true, "fallthrough": true, "for": true,
+	"func": true, "go": true, "goto": true, "if": true, "import": true,
+	"interface": true, "map": true, "package": true, "range": true, "return": true,
+	"select": true, "struct": true, "switch": true, "type": true, "var": true,
+}
+
+// ValidateGoPackageName 驗證 Go 套件名稱必須符合 ^[a-z][a-z0-9_]*$ 且不得為 Go 保留字（防 SURF-3 程式碼注入）。
+func ValidateGoPackageName(pkg string) error {
+	trimmed := strings.TrimSpace(pkg)
+	if trimmed == "" {
+		return nil
+	}
+	if !reValidGoPackage.MatchString(trimmed) || goReservedKeywords[trimmed] {
+		return fmt.Errorf("無效的 Go package 名稱 %q：必須符合 ^[a-z][a-z0-9_]*$ 且不可為 Go 關鍵字", pkg)
+	}
+	return nil
+}
+
+// SanitizeSourceName 淨化來源檔名，移除換行與 Unicode 行分隔字元（防註解逃逸注入）。
+func SanitizeSourceName(name string) string {
+	var sb strings.Builder
+	sb.Grow(len(name))
+	for _, r := range name {
+		switch r {
+		case '\r', '\n', '\t', '\u2028', '\u2029', 0:
+			sb.WriteByte(' ')
+		default:
+			if r >= 0x20 && r != 0x7f {
+				sb.WriteRune(r)
+			}
+		}
+	}
+	cleaned := strings.TrimSpace(sb.String())
+	if cleaned == "" {
+		return "input.alang"
+	}
+	return cleaned
+}
 
 type TargetLang string
 
@@ -119,9 +163,16 @@ func Compile(source string, opts CompileOptions) CompileResult {
 	if target == "" {
 		target = TargetTS
 	}
-	sourceName := opts.SourceName
-	if sourceName == "" {
+	sourceName := SanitizeSourceName(opts.SourceName)
+	if opts.SourceName == "" {
 		sourceName = "input.alang"
+	}
+	if target == TargetGo && strings.TrimSpace(opts.GoPackage) != "" {
+		if pkgErr := ValidateGoPackageName(opts.GoPackage); pkgErr != nil {
+			diags = append(diags, makeDiag("E_INVALID_GO_PACKAGE", sourceName, Span{Line: 1, Col: 1}, pkgErr.Error(), "請使用小寫英數字與底線組成之合法 Go 套件名稱（如 alanggen）", "error", nil))
+			errCnt++
+			ok = false
+		}
 	}
 	var code, testsTs, httpStubCode, mcpStubCode string
 	var albcBytes []byte
@@ -150,6 +201,12 @@ func Compile(source string, opts CompileOptions) CompileResult {
 						fmt.Sprintf("單元 %s 含有 str / enum / vec 等非 WASM MVP 純數值型別，已略過不匯出至 .wasm", skipped),
 						"若需完整匯出此單元，請改用 --target ts、py、go 或 rust", "warning", nil))
 					warnCnt++
+				}
+				// R2-SURF-3：追加 W_WASM_UNSUPPORTED_UNIT 警告後重算嚴格模式 ok，避免靜默放行不完整 .wasm
+				if opts.Strict && warnCnt > 0 {
+					ok = false
+					wasmBytes = nil
+					wasmExports = nil
 				}
 			}
 		case TargetALIR:

@@ -141,21 +141,111 @@ func readSpecSource(path string) (string, bool, error) {
 	return string(raw), false, nil
 }
 
-func readJSONOrFile(raw string) ([]byte, error) {
+func stripUTF8BOM(b []byte) []byte {
+	return bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
+}
+
+// readJSONArg 統一解析 CLI JSON 參數：同時支援 inline JSON、@file 與裸檔案路徑，並自動剝除 Windows UTF-8 BOM（F20）。
+func readJSONArg(raw string) ([]byte, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, nil
 	}
-	if trimmed[0] == '{' || trimmed[0] == '[' {
-		return []byte(trimmed), nil
+	if strings.HasPrefix(trimmed, "@") {
+		filePath := strings.TrimSpace(trimmed[1:])
+		if filePath == "" {
+			return nil, fmt.Errorf("空的 @file 路徑")
+		}
+		b, err := os.ReadFile(filePath)
+		if err != nil {
+			return nil, err
+		}
+		return bytes.TrimSpace(stripUTF8BOM(b)), nil
 	}
-	return os.ReadFile(trimmed)
+	if trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"' {
+		return bytes.TrimSpace(stripUTF8BOM([]byte(trimmed))), nil
+	}
+	b, err := os.ReadFile(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.TrimSpace(stripUTF8BOM(b)), nil
+}
+
+func readJSONOrFile(raw string) ([]byte, error) {
+	return readJSONArg(raw)
 }
 
 func decodeNumberJSON(data []byte, dst any) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := json.NewDecoder(bytes.NewReader(stripUTF8BOM(data)))
 	dec.UseNumber()
 	return dec.Decode(dst)
+}
+
+// decodeRuleInputsFriendly 解碼巢狀 rule_inputs，若使用者誤傳扁平 JSON 物件則回報明確修正指引（F22）。
+func decodeRuleInputsFriendly(data []byte) (map[string]map[string]any, error) {
+	clean := bytes.TrimSpace(stripUTF8BOM(data))
+	if len(clean) == 0 {
+		return nil, nil
+	}
+	var nested map[string]map[string]any
+	if err := decodeNumberJSON(clean, &nested); err != nil {
+		var flat map[string]any
+		if flatErr := decodeNumberJSON(clean, &flat); flatErr == nil && len(flat) > 0 {
+			return nil, fmt.Errorf("--rule-inputs 必須為依規則名稱分組的巢狀 JSON 物件，例如 {\"<rule_name>\": {\"field\": 123}}（偵測到扁平物件）")
+		}
+		return nil, err
+	}
+	return nested, nil
+}
+
+// parseAndValidateCapabilityToken 支援直接物件與 {"token": {...}} 外殼並驗證必要欄位（F20）。
+func parseAndValidateCapabilityToken(data []byte) (*alang.CapabilityToken, error) {
+	clean := bytes.TrimSpace(stripUTF8BOM(data))
+	if len(clean) == 0 {
+		return nil, fmt.Errorf("空的 CapabilityToken 內容")
+	}
+	var wrapper struct {
+		Token *alang.CapabilityToken `json:"token"`
+	}
+	var tok alang.CapabilityToken
+	if err := json.Unmarshal(clean, &wrapper); err == nil && wrapper.Token != nil {
+		tok = *wrapper.Token
+	} else if err := json.Unmarshal(clean, &tok); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(tok.PrincipalKind) == "" || strings.TrimSpace(tok.PubKeyHex) == "" || strings.TrimSpace(tok.SigHex) == "" {
+		return nil, fmt.Errorf("無效的 CapabilityToken：缺少必要欄位（principal_kind / pub_key / sig），請確認傳入由 alang a2a sign-token 產出的完整憑證 JSON")
+	}
+	return &tok, nil
+}
+
+// safeWriteFileNoSymlink 拒絕透過既有軟連結覆寫目標檔案，並確保父目錄安全建立（R2-SURF-1 / R2-SURF-8）。
+func safeWriteFileNoSymlink(dest string, data []byte, perm fs.FileMode) error {
+	parent := filepath.Dir(dest)
+	if parent != "" && parent != "." {
+		if info, err := os.Lstat(parent); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write under symlink directory: %s", parent)
+		}
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
+	}
+	if info, err := os.Lstat(dest); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite symlink target: %s", dest)
+		}
+	}
+	return os.WriteFile(dest, data, perm)
+}
+
+func sameFilePath(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return strings.EqualFold(filepath.Clean(absA), filepath.Clean(absB))
 }
 
 func collectAlFiles(targetPath string) (bool, []string, error) {
@@ -170,6 +260,13 @@ func collectAlFiles(targetPath string) (bool, []string, error) {
 	err = filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
+		}
+		// R2-SURF-1：批次目錄掃描拒絕跟隨軟連結規格檔
+		if d.Type()&fs.ModeSymlink != 0 {
+			if hasSpecExt(d.Name()) {
+				return fmt.Errorf("refusing symlink spec file in directory scan: %s", p)
+			}
+			return nil
 		}
 		if !d.IsDir() && hasSpecExt(d.Name()) {
 			files = append(files, p)
@@ -364,11 +461,7 @@ func runIRCmd(args []string) {
 		case "albc":
 			data = albcBytes
 		}
-		if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
-			printJSON(map[string]any{"ok": false, "error": "mkdir_failed", "out": outFile, "message": err.Error()})
-			os.Exit(2)
-		}
-		if err := os.WriteFile(outFile, data, 0o644); err != nil {
+		if err := safeWriteFileNoSymlink(outFile, data, 0o644); err != nil {
 			printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": err.Error()})
 			os.Exit(2)
 		}
@@ -582,10 +675,12 @@ func runVMCmd(args []string) {
 					printJSON(map[string]any{"ok": false, "error": "invalid_rule_inputs", "message": rErr.Error()})
 					os.Exit(2)
 				}
-				if err := decodeNumberJSON(b, &ruleInputs); err != nil {
-					printJSON(map[string]any{"ok": false, "error": "invalid_rule_inputs_json", "message": err.Error()})
+				ri, dErr := decodeRuleInputsFriendly(b)
+				if dErr != nil {
+					printJSON(map[string]any{"ok": false, "error": "invalid_rule_inputs_json", "message": dErr.Error()})
 					os.Exit(2)
 				}
+				ruleInputs = ri
 			}
 
 			var capTok *alang.CapabilityToken
@@ -595,12 +690,12 @@ func runVMCmd(args []string) {
 					printJSON(map[string]any{"ok": false, "error": "invalid_token", "message": rErr.Error()})
 					os.Exit(2)
 				}
-				var tok alang.CapabilityToken
-				if err := json.Unmarshal(b, &tok); err != nil {
-					printJSON(map[string]any{"ok": false, "error": "invalid_token_json", "message": err.Error()})
+				parsedTok, pErr := parseAndValidateCapabilityToken(b)
+				if pErr != nil {
+					printJSON(map[string]any{"ok": false, "error": "invalid_token_json", "message": pErr.Error()})
 					os.Exit(2)
 				}
-				capTok = &tok
+				capTok = parsedTok
 			}
 
 			fencing := alang.NewFencingTracker()
@@ -715,11 +810,13 @@ func runMemoryCmd(args []string) {
 			os.Exit(1)
 		}
 		if rep.Ok && outFile != "" {
-			_ = os.MkdirAll(filepath.Dir(outFile), 0o755)
+			writeBytes := []byte(rep.MergedAlang)
 			if strings.HasSuffix(strings.ToLower(outFile), ".alir") {
-				_ = os.WriteFile(outFile, []byte(rep.MergedAlir), 0o644)
-			} else {
-				_ = os.WriteFile(outFile, []byte(rep.MergedAlang), 0o644)
+				writeBytes = []byte(rep.MergedAlir)
+			}
+			if wErr := safeWriteFileNoSymlink(outFile, writeBytes, 0o644); wErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
+				os.Exit(2)
 			}
 		}
 		printJSON(rep)
@@ -865,9 +962,15 @@ func runA2ACmd(args []string) {
 			enc := json.NewEncoder(&buf)
 			enc.SetEscapeHTML(false)
 			enc.SetIndent("", "  ")
-			_ = enc.Encode(pkt)
-			_ = os.MkdirAll(filepath.Dir(outFile), 0o755)
-			_ = os.WriteFile(outFile, buf.Bytes(), 0o644)
+			if err := enc.Encode(pkt); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "marshal_failed", "message": err.Error()})
+				os.Exit(1)
+			}
+			// R2-SURF-8：殘差檔可能含協商門檻資訊，改以 0600 寫入且不吞錯
+			if wErr := safeWriteFileNoSymlink(outFile, buf.Bytes(), 0o600); wErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
+				os.Exit(2)
+			}
 		}
 		printJSON(pkt)
 
@@ -944,28 +1047,60 @@ func runA2ACmd(args []string) {
 		}
 
 	case "keygen":
+		outFile := strings.TrimSpace(argVal(rest, "--out"))
 		pubHex, privHex, err := alang.GenerateEd25519KeyPair()
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "keygen_failed", "message": err.Error()})
 			os.Exit(1)
 		}
-		printJSON(map[string]any{
+		keyObj := map[string]any{
 			"ok":       true,
 			"pub_key":  pubHex,
 			"priv_key": privHex,
-		})
+		}
+		if outFile != "" {
+			var buf bytes.Buffer
+			enc := json.NewEncoder(&buf)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(keyObj); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "marshal_failed", "message": err.Error()})
+				os.Exit(1)
+			}
+			// F20 + R2-SURF-8：以 0600 寫入無 BOM UTF-8 私鑰 JSON
+			if wErr := safeWriteFileNoSymlink(outFile, buf.Bytes(), 0o600); wErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
+				os.Exit(2)
+			}
+			keyObj["out"] = filepath.ToSlash(outFile)
+		}
+		printJSON(keyObj)
 
 	case "sign-token":
 		privHex := argVal(rest, "--priv")
+		keyFile := strings.TrimSpace(argVal(rest, "--key-file"))
+		if privHex == "" && keyFile != "" {
+			_, k, kErr := readBusKeyFile(keyFile)
+			if kErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "cannot_read_key_file", "file": keyFile, "message": kErr.Error()})
+				os.Exit(2)
+			}
+			if k == "" {
+				printJSON(map[string]any{"ok": false, "error": "missing_priv_key_in_key_file", "file": keyFile, "message": "key-file 缺少 priv_key / priv_hex 欄位"})
+				os.Exit(2)
+			}
+			privHex = k
+		}
 		principal := argVal(rest, "--principal")
 		pid := argVal(rest, "--id")
 		gatesRaw := argVal(rest, "--gates")
 		fencingRaw := argVal(rest, "--fencing")
 		specHash := argVal(rest, "--spec-hash")
 		ttlRaw := argVal(rest, "--ttl-sec")
+		outFile := strings.TrimSpace(argVal(rest, "--out"))
 
 		if privHex == "" || principal == "" || pid == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang a2a sign-token --priv <hex> --principal <human|verifier|agent> --id <id> --gates <g1,g2> [--fencing <n>] [--spec-hash <h>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang a2a sign-token (--priv <hex> | --key-file <json>) --principal <human|verifier|agent> --id <id> --gates <g1,g2> [--fencing <n>] [--spec-hash <h>] [--ttl-sec <sec>] [--out <token.json>]"})
 			os.Exit(2)
 		}
 		if principal != "human" && principal != "verifier" && principal != "agent" {
@@ -987,17 +1122,21 @@ func runA2ACmd(args []string) {
 			}
 			fencing = v
 		}
-		var expires int64
+		// R2-SURF-4：強制有限有效期，阻斷負數／0／int64 溢位產生永不過期憑證
+		ttlSec := int64(alang.DefaultCapabilityTTLSec)
 		if ttlRaw != "" {
 			sec, err := strconv.ParseInt(ttlRaw, 10, 64)
 			if err != nil {
 				printJSON(map[string]any{"ok": false, "error": "invalid_ttl_sec", "message": err.Error()})
 				os.Exit(2)
 			}
-			if sec > 0 {
-				expires = time.Now().Add(time.Duration(sec) * time.Second).UnixMicro()
+			if err := alang.ValidateCapabilityTTLSec(sec); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_ttl_sec", "message": err.Error()})
+				os.Exit(2)
 			}
+			ttlSec = sec
 		}
+		expires := time.Now().Add(time.Duration(ttlSec) * time.Second).UnixMicro()
 		tok := alang.CapabilityToken{
 			Version:          1,
 			PrincipalKind:    principal,
@@ -1012,6 +1151,21 @@ func runA2ACmd(args []string) {
 			printJSON(map[string]any{"ok": false, "error": "sign_token_failed", "message": err.Error()})
 			os.Exit(1)
 		}
+		if outFile != "" {
+			var buf bytes.Buffer
+			enc := json.NewEncoder(&buf)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(signed); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "marshal_failed", "message": err.Error()})
+				os.Exit(1)
+			}
+			// F20 + R2-SURF-8：以 0600 寫入無 BOM UTF-8 憑證 JSON
+			if wErr := safeWriteFileNoSymlink(outFile, buf.Bytes(), 0o600); wErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
+				os.Exit(2)
+			}
+		}
 		printJSON(signed)
 
 	default:
@@ -1020,14 +1174,7 @@ func runA2ACmd(args []string) {
 }
 
 func readAtOrInlineJSON(raw string) ([]byte, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, nil
-	}
-	if strings.HasPrefix(trimmed, "@") {
-		return os.ReadFile(strings.TrimSpace(trimmed[1:]))
-	}
-	return []byte(trimmed), nil
+	return readJSONArg(raw)
 }
 
 func readBusKeyFile(path string) (pubHex, privHex string, err error) {
@@ -1035,6 +1182,7 @@ func readBusKeyFile(path string) (pubHex, privHex string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	raw = bytes.TrimSpace(stripUTF8BOM(raw))
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return "", "", err
@@ -1065,7 +1213,7 @@ func busFormatJSONBytes(raw []byte) ([]byte, bool) {
 	return pretty.Bytes(), true
 }
 
-func busDoHTTP(method, fullURL string, reqBody any, timeout time.Duration) (int, []byte, error) {
+func busDoHTTP(method string, baseURL *url.URL, pathAndQuery string, reqBody any, timeout time.Duration) (int, []byte, error) {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		var buf bytes.Buffer
@@ -1076,6 +1224,7 @@ func busDoHTTP(method, fullURL string, reqBody any, timeout time.Duration) (int,
 		}
 		bodyReader = &buf
 	}
+	fullURL := baseURL.String() + pathAndQuery
 	req, err := http.NewRequest(method, fullURL, bodyReader)
 	if err != nil {
 		return 0, nil, err
@@ -1084,10 +1233,16 @@ func busDoHTTP(method, fullURL string, reqBody any, timeout time.Duration) (int,
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-	if tok := strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN")); tok != "" {
+	// SURF-5：僅向回環位址或明確受信任同源主機附帶 ALANG_DAEMON_TOKEN
+	if tok := strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN")); tok != "" && alang.ShouldSendDaemonToken(baseURL) {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	client := &http.Client{Timeout: timeout}
+	client := &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -1098,37 +1253,6 @@ func busDoHTTP(method, fullURL string, reqBody any, timeout time.Duration) (int,
 		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, respBytes, nil
-}
-
-func extractJSONAncestryMask(v any) uint64 {
-	var mask uint64
-	switch tv := v.(type) {
-	case map[string]any:
-		if rawAnc, ok := tv["ancestry"]; ok && rawAnc != nil {
-			switch av := rawAnc.(type) {
-			case float64:
-				if av > 0 {
-					mask |= uint64(av)
-				}
-			case int64:
-				if av > 0 {
-					mask |= uint64(av)
-				}
-			case json.Number:
-				if u, err := strconv.ParseUint(av.String(), 10, 64); err == nil {
-					mask |= u
-				}
-			}
-		}
-		for _, sub := range tv {
-			mask |= extractJSONAncestryMask(sub)
-		}
-	case []any:
-		for _, elem := range tv {
-			mask |= extractJSONAncestryMask(elem)
-		}
-	}
-	return mask
 }
 
 func runBusCmd(args []string) {
@@ -1144,14 +1268,25 @@ func runBusCmd(args []string) {
 	}
 	rest := args[1:]
 
-	server := strings.TrimRight(strings.TrimSpace(argVal(rest, "--server")), "/")
+	server := strings.TrimSpace(argVal(rest, "--server"))
+	var parsedServer *url.URL
+	if server != "" {
+		u, err := alang.ValidateBusServerURL(server)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "invalid_server_url", "message": err.Error()})
+			os.Exit(2)
+		}
+		parsedServer = u
+		server = u.String()
+	}
 	storeDir := strings.TrimSpace(argVal(rest, "--store"))
 	if server == "" && storeDir == "" {
 		storeDir = ".alang-cas"
 	}
+	isTrustedBus := parsedServer == nil || alang.IsLoopbackHost(parsedServer.Host)
 	busDispatch := func(method, pathAndQuery string, reqBody any, waitMs int, timeout time.Duration) (int, []byte, error) {
-		if server != "" {
-			return busDoHTTP(method, server+pathAndQuery, reqBody, timeout)
+		if parsedServer != nil {
+			return busDoHTTP(method, parsedServer, pathAndQuery, reqBody, timeout)
 		}
 		return alang.ExecuteLocalBus(storeDir, method, pathAndQuery, reqBody, waitMs)
 	}
@@ -1205,9 +1340,12 @@ func runBusCmd(args []string) {
 
 		reqBody := map[string]any{
 			"source":              src,
-			"base_dir":            baseDir,
 			"protocol_name":       protoName,
 			"require_signed_al2a": requireSigned,
+		}
+		// R2-SURF-8：僅對本地或本機回環匯流排傳送 base_dir，避免向遠端伺服器洩漏本機絕對路徑
+		if isTrustedBus {
+			reqBody["base_dir"] = baseDir
 		}
 		if len(rolePubKeys) > 0 {
 			reqBody["role_pub_keys"] = rolePubKeys
@@ -1309,7 +1447,22 @@ func runBusCmd(args []string) {
 		payloadVal, hasPayload := parseOptAny("payload", payloadRaw)
 		residualVal, hasResidual := parseOptAny("residual", residualRaw)
 		farkasVal, hasFarkas := parseOptAny("farkas", farkasRaw)
-		ruleInputsVal, hasRuleInputs := parseOptAny("rule_inputs", ruleInputsRaw)
+		var ruleInputsVal map[string]map[string]any
+		hasRuleInputs := false
+		if strings.TrimSpace(ruleInputsRaw) != "" {
+			b, rErr := readAtOrInlineJSON(ruleInputsRaw)
+			if rErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_rule_inputs", "message": rErr.Error()})
+				os.Exit(2)
+			}
+			ri, dErr := decodeRuleInputsFriendly(b)
+			if dErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_rule_inputs_json", "message": dErr.Error()})
+				os.Exit(2)
+			}
+			ruleInputsVal = ri
+			hasRuleInputs = len(ri) > 0
+		}
 		objectiveVal, hasObjective := parseOptAny("objective", objectiveRaw)
 		keepKnown := hasFlag(rest, "--keep-known") && !hasFlag(rest, "--redact-known")
 		if hasResidual && !keepKnown {
@@ -1320,6 +1473,11 @@ func runBusCmd(args []string) {
 			_, k, err := readBusKeyFile(keyFile)
 			if err != nil {
 				printJSON(map[string]any{"ok": false, "error": "cannot_read_key_file", "file": keyFile, "message": err.Error()})
+				os.Exit(2)
+			}
+			// R2-SURF-2：--key-file 缺少私鑰必 Fail-Closed，絕不靜默降級為無簽章明文
+			if k == "" {
+				printJSON(map[string]any{"ok": false, "error": "missing_priv_key_in_key_file", "file": keyFile, "message": "指定的 --key-file 缺少 priv_key / priv_hex / priv_key_hex 欄位，拒絕靜默降級為未簽章送出"})
 				os.Exit(2)
 			}
 			privHex = k
@@ -1367,7 +1525,8 @@ func runBusCmd(args []string) {
 				os.Exit(2)
 			}
 			var fencing uint64 = 1
-			if fencingRaw != "" {
+			hasExplicitFencing := fencingRaw != ""
+			if hasExplicitFencing {
 				v, err := strconv.ParseUint(fencingRaw, 10, 64)
 				if err != nil {
 					printJSON(map[string]any{"ok": false, "error": "invalid_fencing", "message": err.Error()})
@@ -1375,6 +1534,92 @@ func runBusCmd(args []string) {
 				}
 				fencing = v
 			}
+
+			// F21 + R2-SURF-2：僅於本機／受信任回環匯流排查詢 inbox 自動補齊省略之 proto_hash 與 next_fencing，
+			// 且絕不信任非回環遠端伺服器標頭篡改簽章內容，並嚴檢 uint16 邊界防止溢位捲繞。
+			var stateID uint16
+			var turnCounter uint16 = 1
+			var deadlineMicros uint32
+			usedInboxState := false
+			if isTrustedBus && sessionID != "" {
+				q := "/v1/a2a/session/inbox?session_id=" + url.QueryEscape(sessionID) + "&since_seq=0"
+				if stCode, stBytes, stErr := busDispatch(http.MethodGet, q, nil, 0, 10*time.Second); stErr == nil && stCode < 400 {
+					var snap struct {
+						ProtocolHash      string            `json:"protocol_hash"`
+						NextFencingByRole map[string]uint64 `json:"next_fencing_by_role"`
+						State             struct {
+							TurnCount         int      `json:"turn_count"`
+							DeadlineUnixMicro int64    `json:"deadline_unix_micro"`
+							History           []string `json:"history"`
+						} `json:"state"`
+						Messages []struct {
+							FromRole         string `json:"from_role"`
+							VerifiedEnvelope *struct {
+								FencingToken uint64 `json:"fencing_token"`
+								ProtocolHash string `json:"protocol_hash"`
+							} `json:"verified_envelope"`
+						} `json:"messages"`
+					}
+					if json.Unmarshal(stBytes, &snap) == nil {
+						if protoHashHex == "" {
+							if strings.TrimSpace(snap.ProtocolHash) != "" {
+								protoHashHex = strings.TrimSpace(snap.ProtocolHash)
+							} else {
+								for i := len(snap.Messages) - 1; i >= 0; i-- {
+									if snap.Messages[i].VerifiedEnvelope != nil && strings.TrimSpace(snap.Messages[i].VerifiedEnvelope.ProtocolHash) != "" {
+										protoHashHex = strings.TrimSpace(snap.Messages[i].VerifiedEnvelope.ProtocolHash)
+										break
+									}
+								}
+							}
+						}
+						if !hasExplicitFencing {
+							if nf, ok := snap.NextFencingByRole[role]; ok && nf > 0 {
+								fencing = nf
+							} else {
+								var maxRoleFencing uint64
+								for _, m := range snap.Messages {
+									if m.FromRole == role && m.VerifiedEnvelope != nil && m.VerifiedEnvelope.FencingToken > maxRoleFencing {
+										maxRoleFencing = m.VerifiedEnvelope.FencingToken
+									}
+								}
+								if maxRoleFencing > 0 {
+									fencing = maxRoleFencing + 1
+								}
+							}
+						}
+						if len(snap.State.History) >= 0 && len(snap.State.History) <= math.MaxUint16 &&
+							snap.State.TurnCount >= 0 && snap.State.TurnCount+1 <= math.MaxUint16 {
+							stateID = uint16(len(snap.State.History))
+							turnCounter = uint16(snap.State.TurnCount + 1)
+							usedInboxState = true
+						}
+						if snap.State.DeadlineUnixMicro > 0 {
+							rem := snap.State.DeadlineUnixMicro - time.Now().UnixMicro()
+							if rem < 0 {
+								rem = 0
+							}
+							if rem > math.MaxUint32 {
+								rem = math.MaxUint32
+							}
+							deadlineMicros = uint32(rem)
+						}
+					}
+				}
+				// 首輪尚無歷史訊息或舊版 inbox 未帶頂層 protocol_hash 時，向受信任匯流排 transcript 補查 protocol_hash
+				if protoHashHex == "" {
+					tq := "/v1/a2a/session/transcript?session_id=" + url.QueryEscape(sessionID)
+					if trCode, trBytes, trErr := busDispatch(http.MethodGet, tq, nil, 0, 10*time.Second); trErr == nil && trCode < 400 {
+						var trSnap struct {
+							ProtocolHash string `json:"protocol_hash"`
+						}
+						if json.Unmarshal(trBytes, &trSnap) == nil && strings.TrimSpace(trSnap.ProtocolHash) != "" {
+							protoHashHex = strings.TrimSpace(trSnap.ProtocolHash)
+						}
+					}
+				}
+			}
+
 			var protoHash [32]byte
 			if protoHashHex != "" {
 				hb, err := hex.DecodeString(protoHashHex)
@@ -1396,9 +1641,13 @@ func runBusCmd(args []string) {
 				}
 				kind = uint16(kv)
 			}
+			if !usedInboxState {
+				stateID = kind
+			}
 
 			bundle := map[string]any{
 				"_al2a_bundle":         true,
+				"session_id":           sessionID,
 				"payload_kind":         kind,
 				"timestamp_unix_micro": uint64(time.Now().UnixMicro()),
 			}
@@ -1417,6 +1666,12 @@ func runBusCmd(args []string) {
 			if performative != "" {
 				bundle["performative"] = performative
 			}
+			if branch != "" {
+				bundle["branch"] = branch
+			}
+			if stepID != "" {
+				bundle["step_id"] = stepID
+			}
 			var bundleBuf bytes.Buffer
 			bEnc := json.NewEncoder(&bundleBuf)
 			bEnc.SetEscapeHTML(false)
@@ -1424,42 +1679,13 @@ func runBusCmd(args []string) {
 				printJSON(map[string]any{"ok": false, "error": "marshal_bundle_failed", "message": err.Error()})
 				os.Exit(1)
 			}
-			var stateID uint16 = kind
-			var turnCounter uint16 = 1
-			var deadlineMicros uint32
-			if sessionID != "" {
-				q := "/v1/a2a/session/inbox?session_id=" + url.QueryEscape(sessionID) + "&since_seq=999999"
-				if stCode, stBytes, stErr := busDispatch(http.MethodGet, q, nil, 0, 10*time.Second); stErr == nil && stCode < 400 {
-					var snap struct {
-						State struct {
-							TurnCount         int      `json:"turn_count"`
-							DeadlineUnixMicro int64    `json:"deadline_unix_micro"`
-							History           []string `json:"history"`
-						} `json:"state"`
-					}
-					if json.Unmarshal(stBytes, &snap) == nil {
-						stateID = uint16(len(snap.State.History))
-						turnCounter = uint16(snap.State.TurnCount + 1)
-						if snap.State.DeadlineUnixMicro > 0 {
-							rem := snap.State.DeadlineUnixMicro - time.Now().UnixMicro()
-							if rem < 0 {
-								rem = 0
-							}
-							if rem > math.MaxUint32 {
-								rem = math.MaxUint32
-							}
-							deadlineMicros = uint32(rem)
-						}
-					}
-				}
-			}
 			env := alang.A2AEnvelope{
 				FencingToken:   fencing,
 				ProtocolHash:   protoHash,
 				StateID:        stateID,
 				TurnCounter:    turnCounter,
 				DeadlineMicros: deadlineMicros,
-				AncestryMask:   extractJSONAncestryMask(payloadVal),
+				AncestryMask:   alang.ExtractJSONAncestryMask(payloadVal),
 				Payload:        bytes.TrimSpace(bundleBuf.Bytes()),
 			}
 			wire, err := alang.EncodeA2AEnvelope(env, ed25519.PrivateKey(privBytes))
@@ -1489,9 +1715,12 @@ func runBusCmd(args []string) {
 		sessionID := strings.TrimSpace(argVal(rest, "--session"))
 		role := strings.TrimSpace(argVal(rest, "--role"))
 		sinceRaw := strings.TrimSpace(argVal(rest, "--since"))
+		if sinceRaw == "" {
+			sinceRaw = strings.TrimSpace(argVal(rest, "--since-seq"))
+		}
 		waitMsRaw := strings.TrimSpace(argVal(rest, "--wait-ms"))
 		if sessionID == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus inbox --server <url> --session <id> [--role <role>] [--since <seq>] [--wait-ms <ms>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus inbox [--store <dir> | --server <url>] --session <id> [--role <role>] [--since <seq>] [--wait-ms <ms>]"})
 			os.Exit(2)
 		}
 		q := url.Values{}
@@ -1505,9 +1734,12 @@ func runBusCmd(args []string) {
 		waitMsVal := 0
 		timeout := 45 * time.Second
 		if waitMsRaw != "" {
-			q.Set("wait_ms", waitMsRaw)
 			if ms, err := strconv.Atoi(waitMsRaw); err == nil && ms > 0 {
+				if ms > 30000 {
+					ms = 30000
+				}
 				waitMsVal = ms
+				q.Set("wait_ms", strconv.Itoa(ms))
 				t := time.Duration(ms)*time.Millisecond + 15*time.Second
 				if t > timeout {
 					timeout = t
@@ -1545,15 +1777,12 @@ func runBusCmd(args []string) {
 		}
 		pretty, okJSON := busFormatJSONBytes(respBytes)
 		if outFile != "" && status < 400 {
-			if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
-				printJSON(map[string]any{"ok": false, "error": "mkdir_failed", "out": outFile, "message": err.Error()})
-				os.Exit(2)
-			}
 			writeBytes := respBytes
 			if okJSON {
 				writeBytes = pretty
 			}
-			if err := os.WriteFile(outFile, writeBytes, 0o644); err != nil {
+			// R2-SURF-8：對話紀錄改以 0600 權限寫出並拒絕軟連結覆寫
+			if err := safeWriteFileNoSymlink(outFile, writeBytes, 0o600); err != nil {
 				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": err.Error()})
 				os.Exit(2)
 			}
@@ -1907,20 +2136,17 @@ func runCASCmd(args []string) {
 		capTokenRaw := argVal(rest, "--cap-token")
 		var capTok *alang.CapabilityToken
 		if strings.TrimSpace(capTokenRaw) != "" {
-			tb, tErr := readAtOrInlineJSON(capTokenRaw)
-			if tErr != nil {
-				tb, tErr = readJSONOrFile(capTokenRaw)
-			}
+			tb, tErr := readJSONArg(capTokenRaw)
 			if tErr != nil {
 				printJSON(map[string]any{"ok": false, "error": "cannot_read_cap_token", "message": tErr.Error()})
 				os.Exit(2)
 			}
-			var parsed alang.CapabilityToken
-			if err := json.Unmarshal(tb, &parsed); err != nil {
-				printJSON(map[string]any{"ok": false, "error": "invalid_cap_token_json", "message": err.Error()})
+			parsed, pErr := parseAndValidateCapabilityToken(tb)
+			if pErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_cap_token_json", "message": pErr.Error()})
 				os.Exit(2)
 			}
-			capTok = &parsed
+			capTok = parsed
 		}
 
 		store, err := alang.OpenCASStore(storeDir)
@@ -2356,10 +2582,24 @@ func main() {
 	if wantsHelp(args[1:]) {
 		printHelpAndExit(cmd)
 	}
-	if len(args) < 2 {
+	// SURF-12：使用 positionalArgs 解析目標路徑，支援前置旗標（如 alang check --z3 f.alang）
+	topValFlags := map[string]bool{
+		"--target":             true,
+		"--out":                true,
+		"--out-dir":            true,
+		"--emit-tests":         true,
+		"--emit-tests-dir":     true,
+		"--emit-http-stub":     true,
+		"--emit-http-stub-dir": true,
+		"--emit-mcp-stub":      true,
+		"--emit-mcp-stub-dir":  true,
+		"--go-pkg":             true,
+	}
+	topPos := positionalArgs(args[1:], topValFlags)
+	if len(topPos) < 1 {
 		usage()
 	}
-	targetPath := args[1]
+	targetPath := topPos[0]
 
 	z3 := hasFlag(args, "--z3")
 	strict := hasFlag(args, "--strict")
@@ -2461,6 +2701,12 @@ func main() {
 		emitMCPStubFile := argVal(args, "--emit-mcp-stub")
 		emitMCPStubDir := argVal(args, "--emit-mcp-stub-dir")
 		goPkg := argVal(args, "--go-pkg")
+		if target == alang.TargetGo && strings.TrimSpace(goPkg) != "" {
+			if pkgErr := alang.ValidateGoPackageName(goPkg); pkgErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "invalid_go_package", "go_pkg": goPkg, "message": pkgErr.Error()})
+				os.Exit(2)
+			}
+		}
 		if (emitTestsFile != "" || emitTestsDir != "") && target != alang.TargetTS {
 			printJSON(map[string]any{"ok": false, "error": "emit_tests_ts_only", "message": "--emit-tests 目前只支援 --target ts"})
 			os.Exit(2)
@@ -2518,8 +2764,7 @@ func main() {
 				if len(res.AlbcBytes) == 0 {
 					return singleReport(f, res, z3, map[string]any{"target": target, "out": nil}), false
 				}
-				_ = os.MkdirAll(filepath.Dir(dest), 0o755)
-				if wErr := os.WriteFile(dest, res.AlbcBytes, 0o644); wErr != nil {
+				if wErr := safeWriteFileNoSymlink(dest, res.AlbcBytes, 0o644); wErr != nil {
 					printJSON(map[string]any{"ok": false, "error": "write_failed", "out": dest, "message": wErr.Error()})
 					os.Exit(2)
 				}
@@ -2535,8 +2780,7 @@ func main() {
 				if len(res.WasmBytes) == 0 {
 					return singleReport(f, res, z3, map[string]any{"target": target, "out": nil}), false
 				}
-				_ = os.MkdirAll(filepath.Dir(dest), 0o755)
-				if wErr := os.WriteFile(dest, res.WasmBytes, 0o644); wErr != nil {
+				if wErr := safeWriteFileNoSymlink(dest, res.WasmBytes, 0o644); wErr != nil {
 					printJSON(map[string]any{"ok": false, "error": "write_failed", "out": dest, "message": wErr.Error()})
 					os.Exit(2)
 				}
@@ -2556,25 +2800,30 @@ func main() {
 				if res.Code == "" {
 					return singleReport(f, res, z3, map[string]any{"target": target, "out": nil}), false
 				}
-				_ = os.MkdirAll(filepath.Dir(dest), 0o755)
-				if wErr := os.WriteFile(dest, []byte(res.Code), 0o644); wErr != nil {
+				if wErr := safeWriteFileNoSymlink(dest, []byte(res.Code), 0o644); wErr != nil {
 					printJSON(map[string]any{"ok": false, "error": "write_failed", "out": dest, "message": wErr.Error()})
 					os.Exit(2)
 				}
 				extra := map[string]any{"target": target, "out": filepath.ToSlash(dest)}
 				if destTest != "" && res.TestsTs != "" {
-					_ = os.MkdirAll(filepath.Dir(destTest), 0o755)
-					_ = os.WriteFile(destTest, []byte(res.TestsTs), 0o644)
+					if wErr := safeWriteFileNoSymlink(destTest, []byte(res.TestsTs), 0o644); wErr != nil {
+						printJSON(map[string]any{"ok": false, "error": "write_failed", "out": destTest, "message": wErr.Error()})
+						os.Exit(2)
+					}
 					extra["out_tests"] = filepath.ToSlash(destTest)
 				}
 				if destHTTPStub != "" && res.HTTPStubCode != "" {
-					_ = os.MkdirAll(filepath.Dir(destHTTPStub), 0o755)
-					_ = os.WriteFile(destHTTPStub, []byte(res.HTTPStubCode), 0o644)
+					if wErr := safeWriteFileNoSymlink(destHTTPStub, []byte(res.HTTPStubCode), 0o644); wErr != nil {
+						printJSON(map[string]any{"ok": false, "error": "write_failed", "out": destHTTPStub, "message": wErr.Error()})
+						os.Exit(2)
+					}
 					extra["out_http_stub"] = filepath.ToSlash(destHTTPStub)
 				}
 				if destMCPStub != "" && res.MCPStubCode != "" {
-					_ = os.MkdirAll(filepath.Dir(destMCPStub), 0o755)
-					_ = os.WriteFile(destMCPStub, []byte(res.MCPStubCode), 0o644)
+					if wErr := safeWriteFileNoSymlink(destMCPStub, []byte(res.MCPStubCode), 0o644); wErr != nil {
+						printJSON(map[string]any{"ok": false, "error": "write_failed", "out": destMCPStub, "message": wErr.Error()})
+						os.Exit(2)
+					}
 					extra["out_mcp_stub"] = filepath.ToSlash(destMCPStub)
 				}
 				return singleReport(f, res, z3, extra), true
@@ -2647,34 +2896,69 @@ func main() {
 		if outDir == "" {
 			usage()
 		}
+		if emitHTTPStubFile != "" && emitHTTPStubDir == "" {
+			printJSON(map[string]any{"ok": false, "error": "invalid_batch_flag", "message": "批次建置資料夾時請使用 --emit-http-stub-dir <dir>，不可使用單檔旗標 --emit-http-stub"})
+			os.Exit(2)
+		}
+		if emitMCPStubFile != "" && emitMCPStubDir == "" {
+			printJSON(map[string]any{"ok": false, "error": "invalid_batch_flag", "message": "批次建置資料夾時請使用 --emit-mcp-stub-dir <dir>，不可使用單檔旗標 --emit-mcp-stub"})
+			os.Exit(2)
+		}
+		// R2-SURF-1：批次輸出衝突與穿越檢查表（大小寫折疊防跨平台與多副檔名 .alang/.alir/.albc 靜默覆寫）
+		seenDests := map[string]string{}
+		checkNoCollision := func(kind, srcFile, dst string) {
+			if dst == "" {
+				return
+			}
+			if sameFilePath(srcFile, dst) {
+				printJSON(map[string]any{"ok": false, "error": "output_overwrites_source", "file": filepath.ToSlash(srcFile), "out": filepath.ToSlash(dst), "message": "輸出路徑與來源規格檔相同，拒絕覆毀原始檔"})
+				os.Exit(2)
+			}
+			key := kind + ":" + strings.ToLower(filepath.Clean(dst))
+			if prev, exists := seenDests[key]; exists {
+				printJSON(map[string]any{
+					"ok":      false,
+					"error":   "output_path_collision",
+					"file":    filepath.ToSlash(srcFile),
+					"prev":    filepath.ToSlash(prev),
+					"out":     filepath.ToSlash(dst),
+					"message": fmt.Sprintf("批次輸出檔名衝突：%s 與 %s 皆映射至 %s", filepath.ToSlash(prev), filepath.ToSlash(srcFile), filepath.ToSlash(dst)),
+				})
+				os.Exit(2)
+			}
+			seenDests[key] = srcFile
+		}
+
 		var results []map[string]any
 		allOk := true
 		var totalMs float64
 		for _, f := range files {
-			relPath, _ := filepath.Rel(targetPath, f)
+			relPath, relErr := filepath.Rel(targetPath, f)
+			if relErr != nil || strings.HasPrefix(relPath, "..") || filepath.IsAbs(relPath) {
+				printJSON(map[string]any{"ok": false, "error": "invalid_relative_path", "file": filepath.ToSlash(f), "message": "無法安全計算相對於來源目錄之輸出路徑"})
+				os.Exit(2)
+			}
 			dest := outDir
 			if target != alang.TargetSkill {
 				dest = filepath.Join(outDir, trimSpecExt(relPath)+ext)
+				checkNoCollision("primary", f, dest)
 			}
 			destTest := ""
 			if emitTestsDir != "" {
 				destTest = filepath.Join(emitTestsDir, trimSpecExt(relPath)+".test.ts")
+				checkNoCollision("tests", f, destTest)
 			}
 			httpDir := emitHTTPStubDir
-			if httpDir == "" && emitHTTPStubFile != "" {
-				httpDir = emitHTTPStubFile
-			}
 			destHTTPStub := ""
 			if httpDir != "" {
 				destHTTPStub = filepath.Join(httpDir, defaultStubName(trimSpecExt(relPath), "http"))
+				checkNoCollision("http_stub", f, destHTTPStub)
 			}
 			mcpDir := emitMCPStubDir
-			if mcpDir == "" && emitMCPStubFile != "" {
-				mcpDir = emitMCPStubFile
-			}
 			destMCPStub := ""
 			if mcpDir != "" {
 				destMCPStub = filepath.Join(mcpDir, defaultStubName(trimSpecExt(relPath), "mcp"))
+				checkNoCollision("mcp_stub", f, destMCPStub)
 			}
 			src, isAlbc, err := readSpecSource(f)
 			if err != nil {
@@ -2704,6 +2988,10 @@ func main() {
 				EmitMCPStub: destMCPStub != "", MCPStubImportPath: mcpImp,
 				SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f),
 			})
+			if res.Ok && target == alang.TargetSkill && res.SkillBundle != nil {
+				skillDest := filepath.Join(outDir, res.SkillBundle.SkillName)
+				checkNoCollision("skill", f, skillDest)
+			}
 			totalMs += res.ElapsedMs
 			report, ok := writeBuildOutput(f, dest, destTest, destHTTPStub, destMCPStub, res)
 			if !ok {
@@ -2793,8 +3081,10 @@ func main() {
 		}
 		md := alang.EmitExplain(res, filepath.Base(files[0]))
 		if outFile != "" {
-			_ = os.MkdirAll(filepath.Dir(outFile), 0o755)
-			_ = os.WriteFile(outFile, []byte(md), 0o644)
+			if wErr := safeWriteFileNoSymlink(outFile, []byte(md), 0o644); wErr != nil {
+				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
+				os.Exit(2)
+			}
 			printJSON(map[string]any{
 				"ok":         true,
 				"file":       filepath.ToSlash(files[0]),

@@ -300,12 +300,12 @@ func TestP2DiagnosticsAliasesAndWasmWarning(t *testing.T) {
 		t.Fatalf("expected grounded fix_hint for promote_quorum->verified, got %+v", resEp.Diagnostics)
 	}
 
-	// 4. --target wasm 遇 vec 應發出 W_WASM_UNSUPPORTED_UNIT 警告
+	// 4. --target wasm 遇 vec 應發出 W_WASM_UNSUPPORTED_UNIT 警告（非嚴格模式允許產出部分標量匯出；嚴格模式由 phase_a_surface_test.go 驗證必拒）
 	wasmVecSpec := `(module "p2_wasm")
 (type Item (record (qty (int 1 100))))
 (rule scalar_ok (inputs (q (int 0 100))) (require (>= q 1) "pos"))
 (rule vec_skipped (inputs (items (vec Item 1 5))) (require (forall_vec it items (>= (get it qty) 2)) "min2"))`
-	resWasm := Compile(wasmVecSpec, CompileOptions{Z3: true, Strict: true, Emit: true, Target: TargetWasm})
+	resWasm := Compile(wasmVecSpec, CompileOptions{Z3: true, Strict: false, Emit: true, Target: TargetWasm})
 	if !resWasm.Ok || len(resWasm.WasmBytes) == 0 {
 		t.Fatalf("expected mixed wasm compile ok with scalar export, diags=%+v", resWasm.Diagnostics)
 	}

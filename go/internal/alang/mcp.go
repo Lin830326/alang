@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +22,193 @@ import (
 	"strings"
 	"time"
 )
+
+const (
+	maxMCPLineBytes         = 16 * 1024 * 1024 // 16 MiB（防 SURF-7 OOM）
+	maxBusWaitMs            = 30000            // 遠端/本地長輪詢上限 30 秒（防 SURF-5 資源鎖定）
+	MaxCapabilityTTLSec     = 365 * 24 * 3600  // CapabilityToken 最長有效期 1 年（防 R2-SURF-4 int64 溢位）
+	DefaultCapabilityTTLSec = 3600             // 省略 ttl_sec 時預設有限有效期 1 小時
+)
+
+// ValidateCapabilityTTLSec 驗證能力憑證 ttl_sec 必須為正整數且不超過 MaxCapabilityTTLSec（防負數/零/溢位永不過期憑證）。
+func ValidateCapabilityTTLSec(sec int64) error {
+	if sec <= 0 || sec > MaxCapabilityTTLSec {
+		return fmt.Errorf("ttl_sec 必須介於 1 與 %d 秒之間（不可為 0、負數或溢位值）", MaxCapabilityTTLSec)
+	}
+	return nil
+}
+
+// ValidateBusServerURL 嚴格驗證 A2A Bus --server / server URL，阻斷非 http/https、# 截斷、? 查詢注入與 userinfo SSRF（SURF-5）。
+func ValidateBusServerURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("server URL 不可為空")
+	}
+	if strings.ContainsAny(trimmed, "#?\r\n\t ") {
+		return nil, errors.New("無效的 server URL：禁止包含 '#'、'?' 或空白／控制字元（防路徑截斷 SSRF）")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, errors.New("無效的 server URL 格式")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("不支援的 server URL 協定 %q（僅允許 http / https）", u.Scheme)
+	}
+	if u.User != nil {
+		return nil, errors.New("無效的 server URL：禁止內嵌認證資訊（userinfo）")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return nil, errors.New("無效的 server URL：缺少主機名稱")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("無效的 server URL：禁止包含查詢字串或片段識別符")
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u, nil
+}
+
+// IsLoopbackHost 判斷 host（可含 port）是否為本機回環位址（localhost / 127.0.0.0/8 / ::1）。
+func IsLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return false
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	}
+	h = strings.Trim(h, "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// ShouldSendDaemonToken 僅對本機回環位址或與 ALANG_DAEMON_URL / ALANG_TRUSTED_SERVER_ORIGIN 完全同源之伺服器附帶 ALANG_DAEMON_TOKEN（SURF-5）。
+func ShouldSendDaemonToken(target *url.URL) bool {
+	if target == nil {
+		return false
+	}
+	if IsLoopbackHost(target.Host) {
+		return true
+	}
+	for _, envKey := range []string{"ALANG_TRUSTED_SERVER_ORIGIN", "ALANG_DAEMON_URL"} {
+		trustedRaw := strings.TrimSpace(os.Getenv(envKey))
+		if trustedRaw == "" {
+			continue
+		}
+		tu, err := ValidateBusServerURL(trustedRaw)
+		if err != nil {
+			continue
+		}
+		if strings.EqualFold(tu.Scheme, target.Scheme) && strings.EqualFold(tu.Host, target.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtractJSONAncestryMask 遞迴從負載 JSON 萃取所有 opinion ancestry 位元遮罩，供 CLI 與 MCP 共用（R2-SURF-2）。
+func ExtractJSONAncestryMask(v any) uint64 {
+	var mask uint64
+	switch tv := v.(type) {
+	case map[string]any:
+		if rawAnc, ok := tv["ancestry"]; ok && rawAnc != nil {
+			switch av := rawAnc.(type) {
+			case float64:
+				if av > 0 {
+					mask |= uint64(av)
+				}
+			case int64:
+				if av > 0 {
+					mask |= uint64(av)
+				}
+			case json.Number:
+				if u, err := strconv.ParseUint(av.String(), 10, 64); err == nil {
+					mask |= u
+				}
+			}
+		}
+		for _, sub := range tv {
+			mask |= ExtractJSONAncestryMask(sub)
+		}
+	case []any:
+		for _, elem := range tv {
+			mask |= ExtractJSONAncestryMask(elem)
+		}
+	}
+	return mask
+}
+
+// sanitizeMCPError 遮罩原始作業系統與底層網路錯誤，防止向不可信 Agent 外洩主機絕對路徑與內網拓撲（R2-SURF-7）。
+func sanitizeMCPError(action string, err error) string {
+	if err == nil {
+		return action
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return action + "：找不到目標檔案或目錄"
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return action + "：權限不足，無法存取目標資源"
+	}
+	if os.IsTimeout(err) {
+		return action + "：操作逾時"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return action + "：遠端連線逾時"
+		}
+		return action + "：遠端網路連線失敗"
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return action + "：遠端請求失敗"
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return action + "：檔案系統存取失敗"
+	}
+	var linkErr *os.LinkError
+	if errors.As(err, &linkErr) {
+		return action + "：檔案系統連結操作失敗"
+	}
+	msg := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(err.Error(), "\r", " "), "\n", " "))
+	if len(msg) > 256 {
+		msg = msg[:256] + "..."
+	}
+	return action + "：" + msg
+}
+
+func trimMCPSpecExt(name string) string {
+	low := strings.ToLower(name)
+	for _, ext := range []string{".alang", ".alir", ".albc", ".al"} {
+		if strings.HasSuffix(low, ext) {
+			return name[:len(name)-len(ext)]
+		}
+	}
+	return name
+}
+
+func mcpTargetExt(t TargetLang) string {
+	switch t {
+	case TargetPy:
+		return ".py"
+	case TargetGo:
+		return ".go"
+	case TargetRust:
+		return ".rs"
+	case TargetWasm:
+		return ".wasm"
+	case TargetALIR:
+		return ".alir"
+	case TargetALBC:
+		return ".albc"
+	default:
+		return ".ts"
+	}
+}
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -132,12 +320,12 @@ func mcpIsALBCBytes(data []byte) bool {
 func mcpReadSpecFile(filePath string) (string, error) {
 	b, err := os.ReadFile(filePath)
 	if err != nil {
-		return "", fmt.Errorf("讀取檔案 %s 失敗：%w", filePath, err)
+		return "", errors.New(sanitizeMCPError("讀取規格檔案失敗", err))
 	}
 	if strings.HasSuffix(strings.ToLower(filePath), ".albc") || mcpIsALBCBytes(b) {
 		prog, _, err := DecodeALBC(b)
 		if err != nil {
-			return "", fmt.Errorf("解碼 .albc 檔案 %s 失敗：%w", filePath, err)
+			return "", errors.New(sanitizeMCPError("解碼 .albc 檔案失敗", err))
 		}
 		return ProjectToAlang(prog), nil
 	}
@@ -156,6 +344,13 @@ func mcpCollectFiles(targetPath string) (bool, []string, error) {
 	err = filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
+		}
+		// 拒絕軟連結遍歷（R2-SURF-1）
+		if d.Type()&fs.ModeSymlink != 0 {
+			if hasSpecExt := mcpHasSpecExt(d.Name()); hasSpecExt {
+				return errors.New("目錄內禁止包含軟連結規格檔案")
+			}
+			return nil
 		}
 		if !d.IsDir() && mcpHasSpecExt(d.Name()) {
 			files = append(files, p)
@@ -176,7 +371,7 @@ func mcpReadSingleSource(source, filePath string) (string, string, error) {
 			name = "inline.alir"
 		}
 		if filePath != "" {
-			name = filepath.Base(filePath)
+			name = SanitizeSourceName(filepath.Base(filePath))
 		}
 		return source, name, nil
 	}
@@ -185,16 +380,16 @@ func mcpReadSingleSource(source, filePath string) (string, string, error) {
 	}
 	info, err := os.Stat(filePath)
 	if err != nil {
-		return "", "", fmt.Errorf("無法讀取檔案 %s：%w", filePath, err)
+		return "", "", errors.New(sanitizeMCPError("無法讀取檔案", err))
 	}
 	if info.IsDir() {
-		return "", "", fmt.Errorf("%s 是資料夾，此工具僅接受單檔 path 或 source", filePath)
+		return "", "", errors.New("指定路徑為資料夾，此工具僅接受單檔 path 或 source")
 	}
 	src, err := mcpReadSpecFile(filePath)
 	if err != nil {
 		return "", "", err
 	}
-	return src, filepath.Base(filePath), nil
+	return src, SanitizeSourceName(filepath.Base(filePath)), nil
 }
 
 // mcpUnwrapJSONString 允許 MCP 客戶端傳入原始 JSON 物件/陣列或包在 JSON 字串中的 JSON 文字。
@@ -245,8 +440,14 @@ func mcpDecodeRuleInputs(raw json.RawMessage) (map[string]map[string]any, error)
 	if len(data) == 0 {
 		return nil, nil
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var m map[string]map[string]any
 	if err := mcpDecodeNumberJSON(data, &m); err != nil {
+		// F22：若呼叫端傳入扁平欄位物件而非巢狀 {"<rule_name>": {...}}，給出明確修正指引
+		var flat map[string]any
+		if flatErr := mcpDecodeNumberJSON(data, &flat); flatErr == nil && len(flat) > 0 {
+			return nil, errors.New("rule_inputs 必須為依規則名稱分組的巢狀 JSON 物件，例如 {\"<rule_name>\": {\"field\": 123}}（偵測到扁平物件）")
+		}
 		return nil, err
 	}
 	return m, nil
@@ -332,6 +533,7 @@ func mcpToolDefs() []mcpToolDef {
 					"z3":         map[string]any{"type": "boolean", "description": "Enable Z3 verification. Defaults to true."},
 					"strict":     map[string]any{"type": "boolean", "description": "Treat warnings as validation failures. Defaults to true."},
 					"emit_tests":     map[string]any{"type": "boolean", "description": "Generate automated tests for target=ts only. Defaults to false."},
+					"out_tests":      map[string]any{"type": "string", "description": "Optional file path for generated TypeScript tests (enables emit_tests for target=ts)."},
 					"emit_http_stub": map[string]any{"type": "boolean", "description": "Generate a zero-dependency HTTP router or handler for ts, py, or go. Defaults to false."},
 					"out_http_stub":  map[string]any{"type": "string", "description": "Providing this file path enables HTTP stub generation even if emit_http_stub is false. Overrides out_dir for this stub."},
 					"emit_mcp_stub":  map[string]any{"type": "boolean", "description": "Generate a zero-dependency MCP tool schema and JSON-RPC 2.0 stdio server for ts, py, or go. Defaults to false."},
@@ -410,7 +612,7 @@ func mcpToolDefs() []mcpToolDef {
 					"actor":            map[string]any{"type": "string", "description": "For world_lens, restrict the view to this entity."},
 					"compact":          map[string]any{"type": "boolean", "description": "Use a compact handoff card for world_lens. Defaults to true."},
 					"doc_content":      map[string]any{"type": "string", "description": "Markdown draft for world_audit_doc. Takes precedence over doc_path when nonempty."},
-					"doc_path":         map[string]any{"type": "string", "description": "Path to the Markdown draft for world_audit_doc. Takes precedence over doc_path when nonempty."},
+					"doc_path":         map[string]any{"type": "string", "description": "Path to the Markdown draft file for world_audit_doc (used when doc_content is empty)."},
 					"obs":              map[string]any{"description": "Observed field values for query as a JSON object, e.g. {\"discount_bps\": 1500}."},
 				},
 				"required": []string{"op"},
@@ -582,7 +784,7 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 			name = "inline.alir"
 		}
 		if in.Path != "" {
-			name = filepath.Base(in.Path)
+			name = SanitizeSourceName(filepath.Base(in.Path))
 		}
 		baseDir := ""
 		if in.Path != "" {
@@ -596,7 +798,7 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 	}
 	isDir, files, err := mcpCollectFiles(in.Path)
 	if err != nil {
-		return mcpErrResult("無法讀取路徑：" + err.Error())
+		return mcpErrResult(sanitizeMCPError("無法讀取路徑", err))
 	}
 	if !isDir {
 		src, err := mcpReadSpecFile(files[0])
@@ -654,12 +856,13 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 
 func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
-		Source    string `json:"source"`
-		Path      string `json:"path"`
-		Target    string `json:"target"`
-		Z3        *bool  `json:"z3"`
-		Strict    *bool  `json:"strict"`
+		Source       string `json:"source"`
+		Path         string `json:"path"`
+		Target       string `json:"target"`
+		Z3           *bool  `json:"z3"`
+		Strict       *bool  `json:"strict"`
 		EmitTests    bool   `json:"emit_tests"`
+		OutTests     string `json:"out_tests"`
 		EmitHTTPStub bool   `json:"emit_http_stub"`
 		OutHTTPStub  string `json:"out_http_stub"`
 		EmitMCPStub  bool   `json:"emit_mcp_stub"`
@@ -686,7 +889,13 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		return mcpErrResult("不支援的 target：" + in.Target + "（僅支援 ts | py | go | rust | wasm | skill | alir | albc）")
 	}
 	target := TargetLang(in.Target)
-	if in.EmitTests && target != TargetTS {
+	if target == TargetGo && strings.TrimSpace(in.GoPackage) != "" {
+		if pkgErr := ValidateGoPackageName(in.GoPackage); pkgErr != nil {
+			return mcpErrResult(pkgErr.Error())
+		}
+	}
+	wantTests := in.EmitTests || strings.TrimSpace(in.OutTests) != ""
+	if wantTests && target != TargetTS {
 		return mcpErrResult("emit_tests 目前僅支援 target=ts")
 	}
 	wantHTTPStub := in.EmitHTTPStub || strings.TrimSpace(in.OutHTTPStub) != ""
@@ -721,10 +930,16 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		return rel
 	}
 
-	baseNoExt := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(sourceName), ".alang"), ".al"), ".alir"), ".albc")
+	// F14：不分大小寫移除 .alang/.al/.alir/.albc（修 UPPERCASE.ALANG），並在僅給 out_dir 時自動推導主輸出檔名
+	baseNoExt := trimMCPSpecExt(filepath.Base(sourceName))
 	if baseNoExt == "" {
 		baseNoExt = "out"
 	}
+	outPath := strings.TrimSpace(in.OutPath)
+	if outPath == "" && strings.TrimSpace(in.OutDir) != "" && target != TargetSkill {
+		outPath = filepath.Join(strings.TrimSpace(in.OutDir), baseNoExt+mcpTargetExt(target))
+	}
+	testsOutPath := strings.TrimSpace(in.OutTests)
 	httpOutPath := strings.TrimSpace(in.OutHTTPStub)
 	mcpOutPath := strings.TrimSpace(in.OutMCPStub)
 	if in.OutDir != "" && target != TargetSkill {
@@ -750,17 +965,29 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		}
 	}
 
+	// F14：修正 TestImportPath 指向實際編譯輸出 .ts，而非 ./xxx.alang
+	testImportPath := "./" + baseNoExt + ".ts"
+	if outPath != "" {
+		if testsOutPath != "" {
+			if rel := mcpRelImport(testsOutPath, outPath); rel != "" {
+				testImportPath = rel
+			}
+		} else {
+			testImportPath = "./" + filepath.Base(outPath)
+		}
+	}
+
 	res := Compile(src, CompileOptions{
 		Z3:                 z3,
 		Strict:             strict,
 		Emit:               true,
 		Target:             target,
-		EmitTests:          in.EmitTests,
-		TestImportPath:     "./" + sourceName,
+		EmitTests:          wantTests,
+		TestImportPath:     testImportPath,
 		EmitHTTPStub:       wantHTTPStub,
-		HTTPStubImportPath: mcpRelImport(httpOutPath, in.OutPath),
+		HTTPStubImportPath: mcpRelImport(httpOutPath, outPath),
 		EmitMCPStub:        wantMCPStub,
-		MCPStubImportPath:  mcpRelImport(mcpOutPath, in.OutPath),
+		MCPStubImportPath:  mcpRelImport(mcpOutPath, outPath),
 		SourceName:         sourceName,
 		GoPackage:          in.GoPackage,
 		BaseDir:            baseDir,
@@ -798,7 +1025,7 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		if destRoot != "" {
 			skillDir, wErr := WriteSkillBundle(*b, destRoot)
 			if wErr != nil {
-				return mcpErrResult("寫入 Skill Bundle 失敗：" + wErr.Error())
+				return mcpErrResult(sanitizeMCPError("寫入 Skill Bundle 失敗", wErr))
 			}
 			out["skill_dir"] = filepath.ToSlash(skillDir)
 			out["files"] = []string{"SKILL.md", "memory.alang", "memory.alir", "memory.albc", "scripts/guard.mjs"}
@@ -808,14 +1035,14 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		out["albc_hash"] = res.AlbcHashHex
 		out["albc_bytes"] = len(res.AlbcBytes)
 		out["albc_base64"] = base64.StdEncoding.EncodeToString(res.AlbcBytes)
-		if in.OutPath != "" {
-			if err := os.MkdirAll(filepath.Dir(in.OutPath), 0o755); err != nil {
-				return mcpErrResult("建立輸出目錄失敗：" + err.Error())
+		if outPath != "" {
+			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+				return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
 			}
-			if err := os.WriteFile(in.OutPath, res.AlbcBytes, 0o644); err != nil {
-				return mcpErrResult("寫入 .albc 檔案失敗：" + err.Error())
+			if err := os.WriteFile(outPath, res.AlbcBytes, 0o644); err != nil {
+				return mcpErrResult(sanitizeMCPError("寫入 .albc 檔案失敗", err))
 			}
-			out["out"] = filepath.ToSlash(in.OutPath)
+			out["out"] = filepath.ToSlash(outPath)
 		}
 
 	case TargetWasm:
@@ -826,14 +1053,14 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		out["wasm_bytes"] = len(res.WasmBytes)
 		out["wasm_exports"] = exports
 		out["wasm_base64"] = base64.StdEncoding.EncodeToString(res.WasmBytes)
-		if in.OutPath != "" {
-			if err := os.MkdirAll(filepath.Dir(in.OutPath), 0o755); err != nil {
-				return mcpErrResult("建立輸出目錄失敗：" + err.Error())
+		if outPath != "" {
+			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+				return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
 			}
-			if err := os.WriteFile(in.OutPath, res.WasmBytes, 0o644); err != nil {
-				return mcpErrResult("寫入 .wasm 檔案失敗：" + err.Error())
+			if err := os.WriteFile(outPath, res.WasmBytes, 0o644); err != nil {
+				return mcpErrResult(sanitizeMCPError("寫入 .wasm 檔案失敗", err))
 			}
-			out["out"] = filepath.ToSlash(in.OutPath)
+			out["out"] = filepath.ToSlash(outPath)
 		}
 
 	default:
@@ -847,30 +1074,39 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		if res.MCPStubCode != "" {
 			out["mcp_stub_code"] = res.MCPStubCode
 		}
-		if in.OutPath != "" {
-			if err := os.MkdirAll(filepath.Dir(in.OutPath), 0o755); err != nil {
-				return mcpErrResult("建立輸出目錄失敗：" + err.Error())
+		if outPath != "" {
+			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+				return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
 			}
-			if err := os.WriteFile(in.OutPath, []byte(res.Code), 0o644); err != nil {
-				return mcpErrResult("寫入檔案失敗：" + err.Error())
+			if err := os.WriteFile(outPath, []byte(res.Code), 0o644); err != nil {
+				return mcpErrResult(sanitizeMCPError("寫入檔案失敗", err))
 			}
-			out["out"] = filepath.ToSlash(in.OutPath)
+			out["out"] = filepath.ToSlash(outPath)
+		}
+		if testsOutPath != "" && res.TestsTs != "" {
+			if err := os.MkdirAll(filepath.Dir(testsOutPath), 0o755); err != nil {
+				return mcpErrResult(sanitizeMCPError("建立測試輸出目錄失敗", err))
+			}
+			if err := os.WriteFile(testsOutPath, []byte(res.TestsTs), 0o644); err != nil {
+				return mcpErrResult(sanitizeMCPError("寫入測試檔案失敗", err))
+			}
+			out["out_tests"] = filepath.ToSlash(testsOutPath)
 		}
 		if httpOutPath != "" && res.HTTPStubCode != "" {
 			if err := os.MkdirAll(filepath.Dir(httpOutPath), 0o755); err != nil {
-				return mcpErrResult("建立 HTTP Stub 輸出目錄失敗：" + err.Error())
+				return mcpErrResult(sanitizeMCPError("建立 HTTP Stub 輸出目錄失敗", err))
 			}
 			if err := os.WriteFile(httpOutPath, []byte(res.HTTPStubCode), 0o644); err != nil {
-				return mcpErrResult("寫入 HTTP Stub 失敗：" + err.Error())
+				return mcpErrResult(sanitizeMCPError("寫入 HTTP Stub 失敗", err))
 			}
 			out["out_http_stub"] = filepath.ToSlash(httpOutPath)
 		}
 		if mcpOutPath != "" && res.MCPStubCode != "" {
 			if err := os.MkdirAll(filepath.Dir(mcpOutPath), 0o755); err != nil {
-				return mcpErrResult("建立 MCP Stub 輸出目錄失敗：" + err.Error())
+				return mcpErrResult(sanitizeMCPError("建立 MCP Stub 輸出目錄失敗", err))
 			}
 			if err := os.WriteFile(mcpOutPath, []byte(res.MCPStubCode), 0o644); err != nil {
-				return mcpErrResult("寫入 MCP Stub 失敗：" + err.Error())
+				return mcpErrResult(sanitizeMCPError("寫入 MCP Stub 失敗", err))
 			}
 			out["out_mcp_stub"] = filepath.ToSlash(mcpOutPath)
 		}
@@ -909,10 +1145,10 @@ func mcpRunExplain(rawArgs json.RawMessage) mcpCallResult {
 	md := EmitExplain(res, sourceName)
 	if in.OutPath != "" {
 		if err := os.MkdirAll(filepath.Dir(in.OutPath), 0o755); err != nil {
-			return mcpErrResult("建立輸出目錄失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
 		}
 		if err := os.WriteFile(in.OutPath, []byte(md), 0o644); err != nil {
-			return mcpErrResult("寫入檔案失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("寫入檔案失敗", err))
 		}
 	}
 	return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: md}}}
@@ -995,7 +1231,7 @@ func mcpRunIR(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if in.OutPath != "" {
 		if err := os.MkdirAll(filepath.Dir(in.OutPath), 0o755); err != nil {
-			return mcpErrResult("建立輸出目錄失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
 		}
 		var writeData []byte
 		switch to {
@@ -1007,7 +1243,7 @@ func mcpRunIR(rawArgs json.RawMessage) mcpCallResult {
 			writeData = albcBytes
 		}
 		if err := os.WriteFile(in.OutPath, writeData, 0o644); err != nil {
-			return mcpErrResult("寫入檔案失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("寫入檔案失敗", err))
 		}
 		out["out"] = filepath.ToSlash(in.OutPath)
 	}
@@ -1293,7 +1529,11 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult(err.Error())
 		}
-		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName})
+		baseDir := ""
+		if in.Path != "" {
+			baseDir = filepath.Dir(in.Path)
+		}
+		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
 		if !res.Ok {
 			return mcpJSONResult(mcpCheckReport(sourceName, res, false))
 		}
@@ -1323,7 +1563,11 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult(err.Error())
 		}
-		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName})
+		baseDir := ""
+		if in.Path != "" {
+			baseDir = filepath.Dir(in.Path)
+		}
+		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
 		if !res.Ok {
 			return mcpJSONResult(mcpCheckReport(sourceName, res, false))
 		}
@@ -1335,7 +1579,7 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		if doc == "" && strings.TrimSpace(in.DocPath) != "" {
 			b, rErr := os.ReadFile(strings.TrimSpace(in.DocPath))
 			if rErr != nil {
-				return mcpErrResult("讀取文稿失敗：" + rErr.Error())
+				return mcpErrResult(sanitizeMCPError("讀取文稿失敗", rErr))
 			}
 			doc = string(b)
 		}
@@ -1370,7 +1614,7 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		Gates         json.RawMessage `json:"gates"`
 		Fencing       uint64          `json:"fencing"`
 		SpecHash      string          `json:"spec_hash"`
-		TTLSec        int64           `json:"ttl_sec"`
+		TTLSec        *int64          `json:"ttl_sec"`
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
@@ -1423,9 +1667,9 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		if resData[0] != '{' {
 			fileBytes, rErr := os.ReadFile(string(resData))
 			if rErr != nil {
-				return mcpErrResult("無法讀取 residual 檔案：" + rErr.Error())
+				return mcpErrResult(sanitizeMCPError("無法讀取 residual 檔案", rErr))
 			}
-			resData = fileBytes
+			resData = bytes.TrimPrefix(fileBytes, []byte{0xEF, 0xBB, 0xBF})
 		}
 		var pkt ResidualPacket
 		if err := mcpDecodeNumberJSON(resData, &pkt); err != nil {
@@ -1491,10 +1735,14 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		if fencing == 0 {
 			fencing = 1
 		}
-		var expires int64
-		if in.TTLSec > 0 {
-			expires = time.Now().Add(time.Duration(in.TTLSec) * time.Second).UnixMicro()
+		ttlSec := int64(DefaultCapabilityTTLSec)
+		if in.TTLSec != nil {
+			if err := ValidateCapabilityTTLSec(*in.TTLSec); err != nil {
+				return mcpErrResult(err.Error())
+			}
+			ttlSec = *in.TTLSec
 		}
+		expires := time.Now().Add(time.Duration(ttlSec) * time.Second).UnixMicro()
 		tok := CapabilityToken{
 			Version:          1,
 			PrincipalKind:    principal,
@@ -1585,9 +1833,9 @@ func mcpParseProofCerts(raw json.RawMessage) ([]ProofCertificate, error) {
 	if data[0] != '[' && data[0] != '{' {
 		fileBytes, rErr := os.ReadFile(string(data))
 		if rErr != nil {
-			return nil, fmt.Errorf("無法讀取憑證檔案：%w", rErr)
+			return nil, errors.New(sanitizeMCPError("無法讀取憑證檔案", rErr))
 		}
-		data = bytes.TrimSpace(fileBytes)
+		data = bytes.TrimSpace(bytes.TrimPrefix(fileBytes, []byte{0xEF, 0xBB, 0xBF}))
 	}
 	if len(data) == 0 {
 		return nil, errors.New("憑證內容為空")
@@ -1743,18 +1991,18 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 	case "status":
 		store, err := OpenCASStore(storeDir)
 		if err != nil {
-			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
 		}
 		if in.Compact {
 			txt, err := store.CompactStatus()
 			if err != nil {
-				return mcpErrResult("讀取 CAS 極簡狀態失敗：" + err.Error())
+				return mcpErrResult(sanitizeMCPError("讀取 CAS 極簡狀態失敗", err))
 			}
 			return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: txt}}}
 		}
 		st, err := store.Status()
 		if err != nil {
-			return mcpErrResult("讀取 CAS 狀態失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("讀取 CAS 狀態失敗", err))
 		}
 		return mcpJSONResult(st)
 
@@ -1764,21 +2012,21 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		store, err := OpenCASStore(storeDir)
 		if err != nil {
-			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
 		}
 		if err := store.InitHumanTrust(in.PubHex); err != nil {
-			return mcpErrResult("釘選人類公鑰失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("釘選人類公鑰失敗", err))
 		}
 		return mcpJSONResult(map[string]any{"ok": true, "store_dir": filepath.ToSlash(storeDir), "pinned_human_pub": strings.ToLower(strings.TrimSpace(in.PubHex))})
 
 	case "history":
 		store, err := OpenCASStore(storeDir)
 		if err != nil {
-			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
 		}
 		rep, err := store.HistoryDiff(strings.TrimSpace(in.Unit))
 		if err != nil {
-			return mcpErrResult("讀取 CAS 變更歷程失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("讀取 CAS 變更歷程失敗", err))
 		}
 		if in.Compact {
 			return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: FormatHistoryCompact(rep)}}}
@@ -1792,7 +2040,7 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		store, err := OpenCASStore(storeDir)
 		if err != nil {
-			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
 		}
 		var capTok *CapabilityToken
 		if len(bytes.TrimSpace(in.CapToken)) > 0 && !bytes.Equal(bytes.TrimSpace(in.CapToken), []byte("null")) {
@@ -1801,7 +2049,7 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 				return mcpErrResult("cap_token 解析失敗：" + err.Error())
 			}
 			var parsed CapabilityToken
-			if err := json.Unmarshal(tb, &parsed); err != nil {
+			if err := json.Unmarshal(bytes.TrimPrefix(tb, []byte{0xEF, 0xBB, 0xBF}), &parsed); err != nil {
 				return mcpErrResult("cap_token JSON 格式錯誤：" + err.Error())
 			}
 			capTok = &parsed
@@ -1812,19 +2060,19 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		receipt, err := store.CommitModuleWithAuth(src, baseDir, in.HumanAuthorized, capTok, in.Author, in.PrivHex)
 		if err != nil {
-			return mcpErrResult("CAS 提交失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("CAS 提交失敗", err))
 		}
 		return mcpJSONResult(receipt)
 
 	case "audit":
 		store, err := OpenCASStore(storeDir)
 		if err != nil {
-			return mcpErrResult("開啟 CAS 儲存庫失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
 		}
 		if in.Diff {
 			rep, err := store.HistoryDiff(strings.TrimSpace(in.Unit))
 			if err != nil {
-				return mcpErrResult("產生差異稽核失敗：" + err.Error())
+				return mcpErrResult(sanitizeMCPError("產生差異稽核失敗", err))
 			}
 			if in.Compact {
 				return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: FormatHistoryCompact(rep)}}}
@@ -1834,7 +2082,7 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		if in.Index != nil {
 			proof, err := store.GenerateInclusionProof(*in.Index)
 			if err != nil {
-				return mcpErrResult("產生 Merkle 包含證明失敗：" + err.Error())
+				return mcpErrResult(sanitizeMCPError("產生 Merkle 包含證明失敗", err))
 			}
 			return mcpJSONResult(map[string]any{
 				"ok":              true,
@@ -1866,9 +2114,9 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		if data[0] != '{' {
 			fileBytes, rErr := os.ReadFile(string(data))
 			if rErr != nil {
-				return mcpErrResult("無法讀取 proof 檔案：" + rErr.Error())
+				return mcpErrResult(sanitizeMCPError("無法讀取 proof 檔案", rErr))
 			}
-			data = bytes.TrimSpace(fileBytes)
+			data = bytes.TrimSpace(bytes.TrimPrefix(fileBytes, []byte{0xEF, 0xBB, 0xBF}))
 		}
 		var proof MerkleInclusionProof
 		var wrapper struct {
@@ -1923,7 +2171,11 @@ func mcpBusFormatResponse(statusCode int, respBytes []byte) mcpCallResult {
 		}
 	}
 	if statusCode >= 400 {
-		return mcpErrResult(fmt.Sprintf("A2A Bus 回傳 HTTP %d：%s", statusCode, string(trimmed)))
+		snippet := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(string(trimmed), "\r", " "), "\n", " "))
+		if len(snippet) > 256 {
+			snippet = snippet[:256] + "..."
+		}
+		return mcpErrResult(fmt.Sprintf("A2A Bus 回傳 HTTP %d：%s", statusCode, snippet))
 	}
 	return mcpJSONResult(map[string]any{
 		"ok":          true,
@@ -1936,14 +2188,18 @@ func mcpBusDispatch(server, storeDir, method, pathAndQuery string, reqBody any, 
 	if server == "" {
 		status, raw, err := ExecuteLocalBus(storeDir, method, pathAndQuery, reqBody, waitMs)
 		if err != nil {
-			return mcpErrResult("執行本地 Serverless A2A Bus 失敗：" + err.Error())
+			return mcpErrResult(sanitizeMCPError("執行本地 Serverless A2A Bus 失敗", err))
 		}
 		return mcpBusFormatResponse(status, raw)
 	}
-	return mcpBusHTTP(method, server+pathAndQuery, reqBody, timeout)
+	parsedServer, err := ValidateBusServerURL(server)
+	if err != nil {
+		return mcpErrResult(err.Error())
+	}
+	return mcpBusHTTP(method, parsedServer, pathAndQuery, reqBody, timeout)
 }
 
-func mcpBusHTTP(method, fullURL string, reqBody any, timeout time.Duration) mcpCallResult {
+func mcpBusHTTP(method string, baseURL *url.URL, pathAndQuery string, reqBody any, timeout time.Duration) mcpCallResult {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		var buf bytes.Buffer
@@ -1954,23 +2210,32 @@ func mcpBusHTTP(method, fullURL string, reqBody any, timeout time.Duration) mcpC
 		}
 		bodyReader = &buf
 	}
+	fullURL := baseURL.String() + pathAndQuery
 	req, err := http.NewRequest(method, fullURL, bodyReader)
 	if err != nil {
-		return mcpErrResult("建立 HTTP 請求失敗：" + err.Error())
+		return mcpErrResult(sanitizeMCPError("建立 HTTP 請求失敗", err))
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: timeout}
+	if tok := strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN")); tok != "" && ShouldSendDaemonToken(baseURL) {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	client := &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return mcpErrResult("呼叫 A2A Bus 失敗：" + err.Error())
+		return mcpErrResult(sanitizeMCPError("呼叫 A2A Bus 失敗", err))
 	}
 	defer resp.Body.Close()
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
 	if err != nil {
-		return mcpErrResult("讀取 A2A Bus 回應失敗：" + err.Error())
+		return mcpErrResult(sanitizeMCPError("讀取 A2A Bus 回應失敗", err))
 	}
 	return mcpBusFormatResponse(resp.StatusCode, respBytes)
 }
@@ -2001,6 +2266,7 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		FarkasProof       json.RawMessage `json:"farkas_proof"`
 		RuleInputs        json.RawMessage `json:"rule_inputs"`
 		FencingToken      uint64          `json:"fencing_token"`
+		TurnCounter       uint16          `json:"turn_counter"`
 		ProtocolHash      string          `json:"protocol_hash"`
 		Kind              *uint16         `json:"kind"`
 		SinceSeq          int             `json:"since_seq"`
@@ -2012,7 +2278,16 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		}
 	}
 
-	server := strings.TrimRight(strings.TrimSpace(in.Server), "/")
+	server := strings.TrimSpace(in.Server)
+	var parsedServer *url.URL
+	if server != "" {
+		u, err := ValidateBusServerURL(server)
+		if err != nil {
+			return mcpErrResult(err.Error())
+		}
+		parsedServer = u
+		server = u.String()
+	}
 	storeDir := strings.TrimSpace(in.StoreDir)
 	if server == "" && storeDir == "" {
 		storeDir = ".alang-cas"
@@ -2036,13 +2311,17 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 				return mcpErrResult(err.Error())
 			}
 			src = loaded
-			if baseDir == "" {
+			if baseDir == "" && (parsedServer == nil || IsLoopbackHost(parsedServer.Host)) {
 				absPath, err := filepath.Abs(filePath)
 				if err != nil {
 					absPath = filePath
 				}
 				baseDir = filepath.Dir(absPath)
 			}
+		}
+		if parsedServer != nil && !IsLoopbackHost(parsedServer.Host) {
+			// 非本機遠端伺服器不外洩本機絕對目錄 base_dir（R2-SURF-8）
+			baseDir = ""
 		}
 		rolePubKeys, err := mcpDecodeStringMap(in.RolePubKeys)
 		if err != nil {
@@ -2101,10 +2380,11 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult("farkas_proof 解析失敗：" + err.Error())
 		}
-		ruleInputsVal, hasRuleInputs, err := mcpDecodeAny(in.RuleInputs)
+		ruleInputsVal, err := mcpDecodeRuleInputs(in.RuleInputs)
 		if err != nil {
 			return mcpErrResult("rule_inputs 解析失敗：" + err.Error())
 		}
+		hasRuleInputs := len(ruleInputsVal) > 0
 
 		reqBody := map[string]any{
 			"session_id": sessID,
@@ -2163,6 +2443,7 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 			}
 			bundle := map[string]any{
 				"_al2a_bundle":         true,
+				"session_id":           sessID,
 				"payload_kind":         kind,
 				"timestamp_unix_micro": uint64(time.Now().UnixMicro()),
 			}
@@ -2181,16 +2462,28 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 			if perf != "" {
 				bundle["performative"] = perf
 			}
+			if b := strings.TrimSpace(in.Branch); b != "" {
+				bundle["branch"] = b
+			}
+			if s := strings.TrimSpace(in.StepID); s != "" {
+				bundle["step_id"] = s
+			}
 			var bundleBuf bytes.Buffer
 			bEnc := json.NewEncoder(&bundleBuf)
 			bEnc.SetEscapeHTML(false)
 			if err := bEnc.Encode(bundle); err != nil {
 				return mcpErrResult("序列化 AL2A bundle 失敗：" + err.Error())
 			}
+			turnCounter := in.TurnCounter
+			if turnCounter == 0 {
+				turnCounter = 1
+			}
 			env := A2AEnvelope{
 				FencingToken: fencing,
 				ProtocolHash: protoHash,
 				StateID:      kind,
+				TurnCounter:  turnCounter,
+				AncestryMask: ExtractJSONAncestryMask(payloadVal),
 				Payload:      bytes.TrimSpace(bundleBuf.Bytes()),
 			}
 			wire, err := EncodeA2AEnvelope(env, ed25519.PrivateKey(privBytes))
@@ -2215,15 +2508,22 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		if in.SinceSeq > 0 {
 			q.Set("since_seq", strconv.Itoa(in.SinceSeq))
 		}
+		waitMs := in.WaitMs
+		if waitMs < 0 {
+			waitMs = 0
+		}
+		if waitMs > maxBusWaitMs {
+			waitMs = maxBusWaitMs
+		}
 		timeout := 45 * time.Second
-		if in.WaitMs > 0 {
-			q.Set("wait_ms", strconv.Itoa(in.WaitMs))
-			t := time.Duration(in.WaitMs)*time.Millisecond + 15*time.Second
+		if waitMs > 0 {
+			q.Set("wait_ms", strconv.Itoa(waitMs))
+			t := time.Duration(waitMs)*time.Millisecond + 15*time.Second
 			if t > timeout {
 				timeout = t
 			}
 		}
-		return mcpBusDispatch(server, storeDir, http.MethodGet, "/v1/a2a/session/inbox?"+q.Encode(), nil, in.WaitMs, timeout)
+		return mcpBusDispatch(server, storeDir, http.MethodGet, "/v1/a2a/session/inbox?"+q.Encode(), nil, waitMs, timeout)
 
 	case "transcript":
 		sessID := strings.TrimSpace(in.SessionID)
@@ -2239,6 +2539,35 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 	}
 }
 
+// readMCPBoundedLine 以嚴格上限讀取單行 JSON-RPC 訊息，避免超長無換行輸入引發 OOM（SURF-7）。
+func readMCPBoundedLine(br *bufio.Reader, maxBytes int) (line string, tooLarge bool, err error) {
+	var buf []byte
+	for {
+		frag, rErr := br.ReadSlice('\n')
+		if !tooLarge {
+			if len(buf)+len(frag) > maxBytes {
+				tooLarge = true
+				buf = nil // 立即釋放已累積緩衝區並持續排空本行殘餘位元組
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		if rErr == nil {
+			if tooLarge {
+				return "", true, nil
+			}
+			return string(buf), false, nil
+		}
+		if errors.Is(rErr, bufio.ErrBufferFull) {
+			continue
+		}
+		if tooLarge {
+			return "", true, rErr
+		}
+		return string(buf), false, rErr
+	}
+}
+
 // ServeMCP 在 stdin/stdout 執行零外部依賴的標準 MCP stdio JSON-RPC 2.0 Server。
 func ServeMCP(in io.Reader, out io.Writer, version string) error {
 	if version == "" {
@@ -2246,14 +2575,24 @@ func ServeMCP(in io.Reader, out io.Writer, version string) error {
 	}
 	reader := bufio.NewReader(in)
 	for {
-		line, err := reader.ReadString('\n')
+		line, tooLarge, err := readMCPBoundedLine(reader, maxMCPLineBytes)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			if err := handleMCPMessage(trimmed, out, version); err != nil {
-				return err
+		if tooLarge {
+			if wErr := mcpWriteLine(out, rpcResponse{
+				JSONRPC: "2.0",
+				ID:      json.RawMessage("null"),
+				Error:   &rpcError{Code: -32600, Message: fmt.Sprintf("Request exceeds maximum allowed size (%d bytes)", maxMCPLineBytes)},
+			}); wErr != nil {
+				return wErr
+			}
+		} else {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" {
+				if hErr := handleMCPMessage(trimmed, out, version); hErr != nil {
+					return hErr
+				}
 			}
 		}
 		if errors.Is(err, io.EOF) {
@@ -2262,9 +2601,17 @@ func ServeMCP(in io.Reader, out io.Writer, version string) error {
 	}
 }
 
-func handleMCPMessage(raw string, out io.Writer, version string) error {
+func handleMCPMessage(raw string, out io.Writer, version string) (retErr error) {
+	trimmedBytes := bytes.TrimSpace([]byte(raw))
+	if len(trimmedBytes) > 0 && trimmedBytes[0] != '{' {
+		return mcpWriteLine(out, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &rpcError{Code: -32600, Message: "Invalid JSON-RPC request: expected JSON object"},
+		})
+	}
 	var req rpcRequest
-	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+	if err := json.Unmarshal(trimmedBytes, &req); err != nil {
 		return mcpWriteLine(out, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      json.RawMessage("null"),
@@ -2276,6 +2623,17 @@ func handleMCPMessage(raw string, out io.Writer, version string) error {
 	if len(req.ID) == 0 {
 		return nil
 	}
+
+	// R2-SURF-6：最外層 panic 隔離，確保單筆畸形工具呼叫絕不終止整個 MCP 伺服器進程
+	defer func() {
+		if r := recover(); r != nil {
+			retErr = mcpWriteLine(out, rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32603, Message: fmt.Sprintf("Internal error: %v", r)},
+			})
+		}
+	}()
 
 	switch req.Method {
 	case "initialize":
