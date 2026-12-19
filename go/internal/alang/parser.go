@@ -120,6 +120,15 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 			))
 			continue
 		}
+		if c == 0x1a {
+			adv()
+			*diags = append(*diags, makeDiag(
+				"E_SYNTAX", "top", span,
+				"原始碼禁止包含控制字元 Ctrl-Z (0x1a)",
+				"移除不可見的控制字元 0x1a", "error", nil,
+			))
+			continue
+		}
 		if c == '"' {
 			adv()
 			var sb strings.Builder
@@ -129,6 +138,14 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 				if ch == '"' {
 					closed = true
 					break
+				}
+				if ch == 0x1a {
+					*diags = append(*diags, makeDiag(
+						"E_SYNTAX", "top", span,
+						"字串字面量禁止包含控制字元 Ctrl-Z (0x1a)",
+						"移除字串中的控制字元 0x1a", "error", nil,
+					))
+					continue
 				}
 				if ch == '\\' {
 					if i >= len(source) {
@@ -541,8 +558,12 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 			return nil
 		}
 		if h == "date" {
-			if args[0].Kind != ExprStr || !reIsoDate.MatchString(args[0].Str) {
+			if args[0].Kind != ExprStr {
 				*diags = append(*diags, makeDiag("E_BAD_DATE_LITERAL", unit, sx.Span, `(date "YYYY-MM-DD") 需要 ISO 日期字串字面量`, "", "error", nil))
+				return nil
+			}
+			if _, ok := ParseIsoDateDays(args[0].Str); !ok {
+				*diags = append(*diags, makeDiag("E_BAD_DATE_LITERAL", unit, sx.Span, `(date "YYYY-MM-DD") 需要合法的 ISO 西曆日期（年份 0001..9999 且為真實存在之月日）`, "", "error", nil))
 				return nil
 			}
 		}
@@ -808,6 +829,8 @@ func parseEdge(clause SExpr, unit string, diags *[]Diagnostic) (EdgeDecl, bool) 
 		case "action":
 			if len(c.Items) != 2 || c.Items[1].Kind != SStr {
 				*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, `(action "<名稱>") 需要一個字串`, "", "error", nil))
+			} else if strings.TrimSpace(c.Items[1].Str) == "" {
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, `(action "<名稱>") 動作名稱不可為空字串`, "提供非空的動作名稱，例如 (action \"submit\")", "error", nil))
 			} else {
 				edge.Action = c.Items[1].Str
 				hasAction = true

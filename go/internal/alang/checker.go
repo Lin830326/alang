@@ -43,6 +43,30 @@ type checkEnv struct {
 	ctx         *typeCtx
 	promotions  *[]PromotionObligation
 	indexBounds *[]IndexBoundObligation
+	scope       string // "require" | "emit" | "ensures"
+	requireIdx  int
+	pathGuards  []PathGuard
+}
+
+func (e *checkEnv) withGuards(guards []PathGuard) *checkEnv {
+	cp := *e
+	cp.pathGuards = guards
+	return &cp
+}
+
+func (e *checkEnv) withGuard(g PathGuard) *checkEnv {
+	guards := make([]PathGuard, len(e.pathGuards)+1)
+	copy(guards, e.pathGuards)
+	guards[len(e.pathGuards)] = g
+	return e.withGuards(guards)
+}
+
+func (e *checkEnv) withScope(scope string, requireIdx int) *checkEnv {
+	cp := *e
+	cp.scope = scope
+	cp.requireIdx = requireIdx
+	cp.pathGuards = nil
+	return &cp
 }
 
 func typeLabel(t RType) string {
@@ -327,6 +351,9 @@ func comparable(a, b RType) string {
 	if a.Kind == TyRecord && !sameRecord(a, b) {
 		return "bad"
 	}
+	if a.Kind == TyVec && (a.Elem == nil || b.Elem == nil || !sameStrictType(*a.Elem, *b.Elem)) {
+		return "bad"
+	}
 	return "ok"
 }
 
@@ -490,6 +517,9 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			ctx:         env.ctx,
 			promotions:  env.promotions,
 			indexBounds: env.indexBounds,
+			scope:       env.scope,
+			requireIdx:  env.requireIdx,
+			pathGuards:  env.pathGuards,
 		}
 		bodyExpr := e.Args[1]
 		bodyTy := infer(bodyExpr, innerEnv, unit, diags)
@@ -509,7 +539,38 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 	joinedEp := EpAxiom
 	var joinedSources []string
 	for i, arg := range e.Args {
-		t := infer(arg, env, unit, diags)
+		argEnv := env
+		switch e.Op {
+		case "and":
+			if i > 0 {
+				guards := make([]PathGuard, len(env.pathGuards), len(env.pathGuards)+i)
+				copy(guards, env.pathGuards)
+				for j := 0; j < i; j++ {
+					guards = append(guards, PathGuard{Expr: e.Args[j], Negated: false})
+				}
+				argEnv = env.withGuards(guards)
+			}
+		case "or":
+			if i > 0 {
+				guards := make([]PathGuard, len(env.pathGuards), len(env.pathGuards)+i)
+				copy(guards, env.pathGuards)
+				for j := 0; j < i; j++ {
+					guards = append(guards, PathGuard{Expr: e.Args[j], Negated: true})
+				}
+				argEnv = env.withGuards(guards)
+			}
+		case "implies":
+			if i == 1 {
+				argEnv = env.withGuard(PathGuard{Expr: e.Args[0], Negated: false})
+			}
+		case "if":
+			if i == 1 {
+				argEnv = env.withGuard(PathGuard{Expr: e.Args[0], Negated: false})
+			} else if i == 2 {
+				argEnv = env.withGuard(PathGuard{Expr: e.Args[0], Negated: true})
+			}
+		}
+		t := infer(arg, argEnv, unit, diags)
 		if t == nil {
 			return nil
 		}
@@ -593,9 +654,12 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		}
 		if env.indexBounds != nil {
 			*env.indexBounds = append(*env.indexBounds, IndexBoundObligation{
-				VecExpr: e.Args[0],
-				IdxExpr: e.Args[1],
-				Span:    e.Span,
+				VecExpr:    e.Args[0],
+				IdxExpr:    e.Args[1],
+				Span:       e.Span,
+				Scope:      env.scope,
+				RequireIdx: env.requireIdx,
+				PathGuards: slices.Clone(env.pathGuards),
 			})
 		}
 		cp := *a.Elem
@@ -1051,14 +1115,18 @@ func checkFieldList(fields []InputDecl, what, unit string, ctx *typeCtx, env *ch
 
 func checkRequiresList(requires []RequireClause, unit string, env *checkEnv, diags *[]Diagnostic, forbidTaint bool) {
 	codes := map[string]bool{}
-	for _, req := range requires {
+	for i, req := range requires {
 		if strings.TrimSpace(req.Code) == "" {
 			*diags = append(*diags, makeDiag("E_EMPTY_ERROR_CODE", unit, req.Span, "條件的錯誤碼不可為空", "", "error", nil))
 		} else if codes[req.Code] {
 			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, req.Span, "同一個區塊內錯誤碼重複："+req.Code, "每條條件都要有獨一無二的錯誤碼", "error", nil))
 		}
 		codes[req.Code] = true
-		ty := infer(req.Expr, env, unit, diags)
+		reqEnv := env
+		if env.scope == "require" {
+			reqEnv = env.withScope("require", i)
+		}
+		ty := infer(req.Expr, reqEnv, unit, diags)
 		if ty != nil && ty.Kind != TyBool {
 			*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, req.Span, "條件必須是 bool，但這是 "+typeLabel(*ty), "寫成明確的比較式，例如 (> x 0)", "error", nil))
 		}
@@ -1098,8 +1166,8 @@ func checkEnumEmitExpr(expr *Expr, targetEnum RType, env *checkEnv, field, unit 
 		} else if condTy == nil {
 			ok = false
 		}
-		okTh := checkEnumEmitExpr(th, targetEnum, env, field, unit, diags)
-		okEl := checkEnumEmitExpr(el, targetEnum, env, field, unit, diags)
+		okTh := checkEnumEmitExpr(th, targetEnum, env.withGuard(PathGuard{Expr: cond, Negated: false}), field, unit, diags)
+		okEl := checkEnumEmitExpr(el, targetEnum, env.withGuard(PathGuard{Expr: cond, Negated: true}), field, unit, diags)
 		if ok && okTh && okEl {
 			cp := targetEnum
 			expr.Ty = &cp
@@ -1171,7 +1239,7 @@ func checkRule(rule *RuleDecl, ctx *typeCtx, seen map[string]bool) {
 	seen[rule.Name] = true
 	var proms []PromotionObligation
 	var idxBounds []IndexBoundObligation
-	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds}
+	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scope: "require", requireIdx: -1}
 	rule.Resolved = checkFieldList(rule.Inputs, "輸入", unit, ctx, env)
 	checkRequiresList(rule.Requires, unit, env, ctx.diags, false)
 	rule.Promotions = proms
@@ -1195,7 +1263,7 @@ func checkMemory(mem *MemoryDecl, ctx *typeCtx, seen map[string]bool) {
 	}
 	var proms []PromotionObligation
 	var idxBounds []IndexBoundObligation
-	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds}
+	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scope: "require", requireIdx: -1}
 	mem.Resolved = checkFieldList(mem.Inputs, "輸入", unit, ctx, env)
 	checkRequiresList(mem.Invariants, unit, env, ctx.diags, true)
 	mem.Promotions = proms
@@ -1213,7 +1281,7 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 	seen[tr.Name] = true
 	var proms []PromotionObligation
 	var idxBounds []IndexBoundObligation
-	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds}
+	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scope: "require", requireIdx: -1}
 	tr.ResolvedInputs = checkFieldList(tr.Inputs, "輸入", unit, ctx, env)
 	tr.ResolvedOutputs = checkFieldList(tr.Outputs, "輸出", unit, ctx, nil)
 	checkRequiresList(tr.Requires, unit, env, ctx.diags, false)
@@ -1226,6 +1294,7 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 	for _, o := range tr.Outputs {
 		declaredOut[o.Name] = true
 	}
+	emitEnv := env.withScope("emit", -1)
 	emitted := map[string]bool{}
 	for _, em := range tr.Emits {
 		target, ok := outMap[em.Field]
@@ -1241,8 +1310,8 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 		}
 		emitted[em.Field] = true
 		if target.Kind == TyEnum {
-			checkEnumEmitExpr(em.Expr, target, env, em.Field, unit, ctx.diags)
-		} else if actual := infer(em.Expr, env, unit, ctx.diags); actual != nil {
+			checkEnumEmitExpr(em.Expr, target, emitEnv, em.Field, unit, ctx.diags)
+		} else if actual := infer(em.Expr, emitEnv, unit, ctx.diags); actual != nil {
 			checkEmitExpr(em.Expr, *actual, target, em.Span, em.Field, unit, ctx.diags)
 		}
 		// 認知污點借用檢查：未晉升的 claim / untrusted 不可直接流入高可信輸出欄位
@@ -1272,7 +1341,7 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 		for _, o := range tr.ResolvedOutputs {
 			ensTypes[o.Name] = o.Ty
 		}
-		ensEnv := &checkEnv{types: ensTypes, bad: env.bad, ctx: ctx, promotions: &proms, indexBounds: &idxBounds}
+		ensEnv := &checkEnv{types: ensTypes, bad: env.bad, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scope: "ensures", requireIdx: -1}
 		checkRequiresList(tr.Ensures, unit, ensEnv, ctx.diags, false)
 	}
 	tr.Promotions = proms
@@ -1391,13 +1460,14 @@ func checkFlow(flow FlowDecl, seen, knownRules map[string]bool, diags *[]Diagnos
 		if edge.MaxLoops != nil && *edge.MaxLoops < 1 {
 			*diags = append(*diags, makeDiag("E_BAD_MAX_LOOPS", unit, edge.Span, "max_loops 必須是 >= 1 的整數", "", "error", nil))
 		}
-		if edge.Action != "" {
-			key := edge.From + "\x00" + edge.Action
-			if keys[key] {
-				*diags = append(*diags, makeDiag("E_NONDETERMINISTIC_EDGE", unit, edge.Span, `狀態 `+edge.From+` 已經有 action "`+edge.Action+`"，同一個動作不可有兩條出邊`, "改用不同的 action 名稱", "error", nil))
-			}
-			keys[key] = true
+		if strings.TrimSpace(edge.Action) == "" {
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, edge.Span, "edge 的 action 不可為空字串", "提供非空的動作名稱，例如 (action \"submit\")", "error", nil))
 		}
+		key := edge.From + "\x00" + edge.Action
+		if keys[key] {
+			*diags = append(*diags, makeDiag("E_NONDETERMINISTIC_EDGE", unit, edge.Span, `狀態 `+edge.From+` 已經有 action "`+edge.Action+`"，同一個動作不可有兩條出邊`, "改用不同的 action 名稱", "error", nil))
+		}
+		keys[key] = true
 	}
 }
 
@@ -1428,29 +1498,52 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 
 	budgets := map[string]int64{}
 	for _, b := range proto.Budgets {
+		if !reIdent.MatchString(b.Name) {
+			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, b.Span, "protocol budget 名稱 "+b.Name+" 不合法（小寫英數底線）", "", "error", nil))
+		}
+		if _, dup := budgets[b.Name]; dup {
+			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, b.Span, "重複的 protocol budget "+b.Name, "每個 budget 名稱在同一個 protocol 內必須唯一", "error", nil))
+		}
 		if b.Limit < 1 {
 			*diags = append(*diags, makeDiag("E_BAD_MAX_LOOPS", unit, b.Span, "protocol budget "+b.Name+" 必須 >= 1", "", "error", nil))
 		}
 		budgets[b.Name] = b.Limit
 	}
 
-	stepIDs := map[string]bool{}
-	var checkSeq func(nodes []ProtoNode, informed map[string]bool, requiredStarter string)
-	checkSeq = func(nodes []ProtoNode, informed map[string]bool, requiredStarter string) {
+	allStepIDs := map[string]bool{}
+	var checkSeq func(nodes []ProtoNode, informed map[string]bool, hasPrev bool, requiredStarter string, visibleSteps map[string]bool) (map[string]bool, bool)
+	checkSeq = func(nodes []ProtoNode, informed map[string]bool, hasPrev bool, requiredStarter string, visibleSteps map[string]bool) (map[string]bool, bool) {
 		curInformed := map[string]bool{}
 		for k, v := range informed {
 			curInformed[k] = v
 		}
+		curVisible := map[string]bool{}
+		for k, v := range visibleSteps {
+			curVisible[k] = v
+		}
+		curHasPrev := hasPrev
+		terminates := true
 		for i := range nodes {
 			n := &nodes[i]
 			switch n.Kind {
 			case "step":
 				if n.ID == "" {
 					*diags = append(*diags, makeDiag("E_SYNTAX", unit, n.Span, "step 缺少識別 ID", "", "error", nil))
-				} else if stepIDs[n.ID] {
-					*diags = append(*diags, makeDiag("E_DUPLICATE", unit, n.Span, "重複的 step ID "+n.ID, "", "error", nil))
 				} else {
-					stepIDs[n.ID] = true
+					if !reIdent.MatchString(n.ID) {
+						*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, n.Span, "step ID "+n.ID+" 不合法（小寫英數底線）", "", "error", nil))
+					}
+					if allStepIDs[n.ID] {
+						*diags = append(*diags, makeDiag("E_DUPLICATE", unit, n.Span, "重複的 step ID "+n.ID, "", "error", nil))
+					} else {
+						allStepIDs[n.ID] = true
+						curVisible[n.ID] = true
+					}
+				}
+				if n.MsgName == "" {
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, n.Span, "step "+n.ID+" 缺少訊息名稱", "", "error", nil))
+				} else if !reTypeName.MatchString(n.MsgName) {
+					*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, n.Span, "step "+n.ID+" 的訊息名稱 "+n.MsgName+" 不合法（英數底線且以字母開頭）", "", "error", nil))
 				}
 				if !roles[n.From] {
 					*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "step "+n.ID+" 的發送角色 "+n.From+" 不在 (roles ...) 內", "", "error", nil))
@@ -1466,7 +1559,7 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 					*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span,
 						fmt.Sprintf("choice (at %s) 的分支第一步必須由 %s 發起，但 step %s 由 %s 發起（會導致分散式死鎖）", requiredStarter, requiredStarter, n.ID, n.From),
 						"將此分支第一步的 (from ...) 改為 "+requiredStarter, "error", nil))
-				} else if len(curInformed) > 0 && !curInformed[n.From] {
+				} else if curHasPrev && !curInformed[n.From] {
 					*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span,
 						fmt.Sprintf("step %s 由角色 %s 發起，但該角色未參與前一步通訊，無法得知觸發時機（MPST 不可投影／死鎖）", n.ID, n.From),
 						"先由已參與前一步的角色發送通知給 "+n.From, "error", nil))
@@ -1481,11 +1574,12 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 				}
 				// 下一步只有本步參與者（from 或 to）自然知曉本步已完成
 				curInformed = map[string]bool{n.From: true, n.To: true}
+				curHasPrev = true
 
 			case "choice":
 				if !roles[n.AtRole] {
 					*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "choice 的決策角色 "+n.AtRole+" 不在 (roles ...) 內", "", "error", nil))
-				} else if len(curInformed) > 0 && !curInformed[n.AtRole] {
+				} else if curHasPrev && !curInformed[n.AtRole] {
 					*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span,
 						"choice 決策角色 "+n.AtRole+" 未參與前一步通訊，無法決定分支", "", "error", nil))
 				}
@@ -1493,18 +1587,52 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 					*diags = append(*diags, makeDiag("E_SYNTAX", unit, n.Span, "choice 至少需要 2 個 (branch ...)", "", "error", nil))
 				}
 				bNames := map[string]bool{}
+				var termBranchEnds []map[string]bool
 				for bi := range n.Branches {
 					br := &n.Branches[bi]
+					if !reIdent.MatchString(br.Name) {
+						*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, br.Span, "choice 分支名稱 "+br.Name+" 不合法（小寫英數底線）", "", "error", nil))
+					}
 					if bNames[br.Name] {
 						*diags = append(*diags, makeDiag("E_DUPLICATE", unit, br.Span, "choice 內重複的分支名 "+br.Name, "", "error", nil))
 					}
 					bNames[br.Name] = true
-					checkSeq(br.Nodes, map[string]bool{n.AtRole: true}, n.AtRole)
+					brEnd, brTerm := checkSeq(br.Nodes, map[string]bool{n.AtRole: true}, true, n.AtRole, curVisible)
+					if brTerm {
+						termBranchEnds = append(termBranchEnds, brEnd)
+					}
+				}
+				curHasPrev = true
+				if len(termBranchEnds) == 0 {
+					terminates = false
+					curInformed = map[string]bool{}
+				} else {
+					// choice 結束後，僅在所有未以 loop_to 結束之分支中都知曉狀態的角色才可安全發起後續步驟
+					joined := map[string]bool{}
+					for r := range termBranchEnds[0] {
+						inAll := true
+						for _, bm := range termBranchEnds[1:] {
+							if !bm[r] {
+								inAll = false
+								break
+							}
+						}
+						if inAll {
+							joined[r] = true
+						}
+					}
+					curInformed = joined
 				}
 
 			case "loop_to":
-				if !stepIDs[n.LoopTarget] {
-					*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span, "loop_to 目標 "+n.LoopTarget+" 尚未在先前步驟中宣告", "", "error", nil))
+				if !curVisible[n.LoopTarget] {
+					if allStepIDs[n.LoopTarget] {
+						*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span,
+							"loop_to 目標 "+n.LoopTarget+" 位於其他 choice 分支，禁止跨分支跳轉逃逸",
+							"loop_to 只能跳回同分支或外層祖先路徑上已宣告的 step ID", "error", nil))
+					} else {
+						*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span, "loop_to 目標 "+n.LoopTarget+" 尚未在先前步驟中宣告", "", "error", nil))
+					}
 				}
 				if len(n.UsesBudgets) == 0 {
 					*diags = append(*diags, makeDiag("E_PROTOCOL_UNBOUNDED_LOOP", unit, n.Span,
@@ -1516,10 +1644,12 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 						*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "loop_to 使用未宣告的 budget "+b, "", "error", nil))
 					}
 				}
+				terminates = false
 			}
 		}
+		return curInformed, terminates
 	}
-	checkSeq(proto.Nodes, nil, "")
+	checkSeq(proto.Nodes, nil, false, "", nil)
 }
 
 func hasUnsafeModuleOrCommentChars(s string) bool {
@@ -1531,6 +1661,17 @@ func hasUnsafeModuleOrCommentChars(s string) bool {
 	return false
 }
 
+func tagDiagsFile(diags *[]Diagnostic, start int, file string) {
+	if file == "" {
+		return
+	}
+	for i := start; i < len(*diags); i++ {
+		if (*diags)[i].File == "" {
+			(*diags)[i].File = file
+		}
+	}
+}
+
 func CheckProgram(ast *ProgramAst) []Diagnostic {
 	var diags []Diagnostic
 	if ast.Module != "" && hasUnsafeModuleOrCommentChars(ast.Module) {
@@ -1539,30 +1680,41 @@ func CheckProgram(ast *ProgramAst) []Diagnostic {
 	ctx := &typeCtx{decls: map[string]TypeDecl{}, cache: map[string]*RType{}, visiting: map[string]bool{}, diags: &diags}
 
 	for _, decl := range ast.Types {
+		start := len(diags)
 		if !reTypeName.MatchString(decl.Name) || reservedTypes[decl.Name] {
 			diags = append(diags, makeDiag("E_BAD_IDENTIFIER", decl.Name, decl.Span, "型別名稱 "+decl.Name+" 不合法（英數底線、不可是內建保留型別）", "", "error", nil))
 		}
 		if _, dup := ctx.decls[decl.Name]; dup {
 			diags = append(diags, makeDiag("E_DUPLICATE", decl.Name, decl.Span, "重複的型別名稱 "+decl.Name, "", "error", nil))
+			tagDiagsFile(&diags, start, decl.SourceFile)
 			continue
 		}
 		ctx.decls[decl.Name] = decl
+		tagDiagsFile(&diags, start, decl.SourceFile)
 	}
 	for _, decl := range ast.Types {
 		if _, ok := ctx.decls[decl.Name]; ok {
+			start := len(diags)
 			resolveNamed(decl.Name, decl.Span, decl.Name, ctx)
+			tagDiagsFile(&diags, start, decl.SourceFile)
 		}
 	}
 
 	ruleNames := map[string]bool{}
 	for i := range ast.Rules {
+		start := len(diags)
 		checkRule(&ast.Rules[i], ctx, ruleNames)
+		tagDiagsFile(&diags, start, ast.Rules[i].SourceFile)
 	}
 	for i := range ast.Transforms {
+		start := len(diags)
 		checkTransform(&ast.Transforms[i], ctx, ruleNames)
+		tagDiagsFile(&diags, start, ast.Transforms[i].SourceFile)
 	}
 	for i := range ast.Memories {
+		start := len(diags)
 		checkMemory(&ast.Memories[i], ctx, ruleNames)
+		tagDiagsFile(&diags, start, ast.Memories[i].SourceFile)
 	}
 	flowNames := map[string]bool{}
 	for _, flow := range ast.Flows {
