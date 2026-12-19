@@ -210,13 +210,20 @@ func TestRouteA_CASCompactHistoryAndTrust(t *testing.T) {
 		t.Fatalf("expected E_CAPABILITY_TOKEN_REQUIRED when trust pinned without token, got %+v %v", recDenied, err)
 	}
 
-	// 簽發合法 human CapabilityToken 放行
+	// 簽發合法具 SpecHash 與有限 TTL 之單次 human CapabilityToken 放行（R7）
+	specHash, err := ComputeRelaxationSpecHash(v3Relax, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	tok, err := SignCapabilityToken(CapabilityToken{
-		Version:       1,
-		PrincipalKind: "human",
-		PrincipalID:   "cfo",
-		AllowedGates:  []string{"relax_memory"},
-		FencingToken:  1,
+		Version:          1,
+		TokenID:          "cfo-relax-1",
+		PrincipalKind:    "human",
+		PrincipalID:      "cfo",
+		SpecHash:         specHash,
+		AllowedGates:     []string{"relax_memory"},
+		ExpiresUnixMicro: time.Now().Add(5 * time.Minute).UnixMicro(),
+		FencingToken:     1,
 	}, privHex)
 	if err != nil {
 		t.Fatal(err)

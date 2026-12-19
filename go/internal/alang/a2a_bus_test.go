@@ -346,22 +346,24 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected 400 E_INVALID_PUBKEY, got status=%d resp=%+v", st, joinBadKey)
 	}
 
-	// /join 冪等重入（buyer 以相同大寫公鑰重入）-> 200 OK
+	// /join 冪等重入（buyer 以相同大寫公鑰 + PoP 簽章重入）-> 200 OK
 	var joinIdem a2aSessionJoinResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 		"session_id":  openResp.SessionID,
 		"role":        "buyer",
 		"pub_key_hex": strings.ToUpper(buyer.pubHex),
+		"pop_sig_hex": SignJoinPoP(openResp.SessionID, "buyer", buyer.priv),
 	}, &joinIdem); st != http.StatusOK || !joinIdem.Ok || joinIdem.PubKeyHex != buyer.pubHex {
 		t.Fatalf("expected idempotent 200 OK rejoin, got status=%d resp=%+v", st, joinIdem)
 	}
 
-	// /join 搶佔已被綁定的角色（不同公鑰綁 buyer）-> 403 E_ROLE_ALREADY_BOUND
+	// /join 搶佔已被綁定的角色（不同公鑰綁 buyer，即使附合法 PoP 仍必拒）-> 403 E_ROLE_ALREADY_BOUND
 	var joinHijackRole a2aSessionJoinResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 		"session_id":  openResp.SessionID,
 		"role":        "buyer",
 		"pub_key_hex": rogue.pubHex,
+		"pop_sig_hex": SignJoinPoP(openResp.SessionID, "buyer", rogue.priv),
 	}, &joinHijackRole); st != http.StatusForbidden || joinHijackRole.Code != "E_ROLE_ALREADY_BOUND" {
 		t.Fatalf("expected 403 E_ROLE_ALREADY_BOUND, got status=%d resp=%+v", st, joinHijackRole)
 	}
@@ -372,16 +374,18 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		"session_id":  openResp.SessionID,
 		"role":        "seller",
 		"pub_key_hex": buyer.pubHex,
+		"pop_sig_hex": SignJoinPoP(openResp.SessionID, "seller", buyer.priv),
 	}, &joinDupKey); st != http.StatusForbidden || joinDupKey.Code != "E_KEY_ALREADY_BOUND" {
 		t.Fatalf("expected 403 E_KEY_ALREADY_BOUND, got status=%d resp=%+v", st, joinDupKey)
 	}
 
-	// /join 合法綁定 seller -> 200 OK
+	// /join 合法綁定 seller（附 Ed25519 PoP 簽章）-> 200 OK
 	var joinSeller a2aSessionJoinResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 		"session_id":  openResp.SessionID,
 		"role":        "seller",
 		"pub_key_hex": seller.pubHex,
+		"pop_sig_hex": SignJoinPoP(openResp.SessionID, "seller", seller.priv),
 	}, &joinSeller); st != http.StatusOK || !joinSeller.Ok || joinSeller.BoundRoles["seller"] != seller.pubHex || joinSeller.ProtocolHash != openResp.ProtocolHash {
 		t.Fatalf("expected 200 OK seller join, got status=%d resp=%+v", st, joinSeller)
 	}
@@ -426,13 +430,14 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected 403 E_PROTOCOL_ROLE_UNBOUND, got status=%d resp=%+v", st, unboundResp)
 	}
 
-	// 綁定三個角色公鑰
+	// 綁定三個角色公鑰（附 R11 Proof-of-Possession 簽章）
 	for _, ag := range []busTestAgent{buyer, seller, escrow} {
 		var jr a2aSessionJoinResponse
 		if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 			"session_id":  openResp.SessionID,
 			"role":        ag.role,
 			"pub_key_hex": ag.pubHex,
+			"pop_sig_hex": SignJoinPoP(openResp.SessionID, ag.role, ag.priv),
 		}, &jr); st != http.StatusOK || !jr.Ok {
 			t.Fatalf("join %s failed: status=%d resp=%+v", ag.role, st, jr)
 		}
@@ -822,38 +827,107 @@ func TestA2ABusFarkasProofVerification(t *testing.T) {
 		t.Fatalf("s1 failed: status=%d resp=%+v", st, s1)
 	}
 
-	// s2_abort: 竄改乘子的偽造 Farkas 證明 -> 422 E_INVALID_FARKAS_PROOF
-	tampered := *fp
-	tampered.Multipliers = slices.Clone(fp.Multipliers)
+	// s2_abort 無 requires_rule / requires_memory（R8 / CRYPTO-4）：無論竄改或看似合法的自由 Farkas 證明一律拒收 -> 422 E_INVALID_FARKAS_PROOF
+	var unconstrainedFPResp a2aSessionStepResponse
+	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
+		"session_id": openResp.SessionID,
+		"role":       "seller_agent",
+		"branch":     "abort",
+		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
+			"session_id":   openResp.SessionID,
+			"branch":       "abort",
+			"performative": "REFUTE_FARKAS",
+			"payload":      "unconstrained abort should reject Farkas proof",
+			"farkas_proof": *fp,
+		}),
+	}, &unconstrainedFPResp); st != http.StatusUnprocessableEntity || unconstrainedFPResp.Code != "E_INVALID_FARKAS_PROOF" {
+		t.Fatalf("expected 422 E_INVALID_FARKAS_PROOF on step with no requires_rule, got status=%d resp=%+v", st, unconstrainedFPResp)
+	}
+
+	// R8 合法閉環：宣告 (requires_rule buyer_cap) 之 REFUTE_FARKAS 步驟 + 對等體 ResidualPacket + GenerateFarkasRefutation
+	refuteSpec := `(module "refute_farkas_bus")
+(rule buyer_cap
+  (inputs (price (int 0 1000)))
+  (require (<= price 200) "E_BUYER_CAP"))
+(protocol neg_proto
+  (roles buyer_agent seller_agent)
+  (step s1 (from buyer_agent) (to seller_agent) (msg PROPOSE (int 0 1000)))
+  (choice (at seller_agent)
+    (branch accept (step s2_accept (from seller_agent) (to buyer_agent) (msg ACCEPT_WITNESS (int 0 1000)) (requires_rule buyer_cap)))
+    (branch refute (step s2_refute (from seller_agent) (to buyer_agent) (msg REFUTE_FARKAS (str 1 200)) (requires_rule buyer_cap)))))`
+	sellerPrivateSpec := `(module "seller_private")
+(rule seller_floor
+  (inputs (price (int 0 1000)) (min_margin (int 0 500)))
+  (require (>= price (+ 200 min_margin)) "E_SELLER_FLOOR"))`
+	resPkt, err := PartialEvalResidual(sellerPrivateSpec, "seller_floor", map[string]any{"min_margin": 50})
+	if err != nil {
+		t.Fatalf("PartialEvalResidual: %v", err)
+	}
+	realFP, err := GenerateFarkasRefutation(refuteSpec, "buyer_cap", resPkt, "")
+	if err != nil || realFP == nil {
+		t.Fatalf("GenerateFarkasRefutation: %v", err)
+	}
+
+	var openRefute a2aSessionOpenResponse
+	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
+		"source":              refuteSpec,
+		"protocol_name":       "neg_proto",
+		"require_signed_al2a": true,
+		"role_pub_keys": map[string]string{
+			"buyer_agent":  buyer.pubHex,
+			"seller_agent": seller.pubHex,
+		},
+	}, &openRefute); st != http.StatusOK || !openRefute.Ok {
+		t.Fatalf("open refute_farkas_bus failed: status=%d resp=%+v", st, openRefute)
+	}
+	refuteHash := mustDecodeHash32(t, openRefute.ProtocolHash)
+
+	var rStep1 a2aSessionStepResponse
+	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
+		"session_id": openRefute.SessionID,
+		"role":       "buyer_agent",
+		"al2a_wire_base64": buyer.signBundle(t, refuteHash, 1, 1, map[string]any{
+			"performative": "PROPOSE",
+			"payload":      180,
+		}),
+	}, &rStep1); st != http.StatusOK || !rStep1.Ok {
+		t.Fatalf("refute s1 failed: status=%d resp=%+v", st, rStep1)
+	}
+
+	// 竄改乘子 -> 422 E_INVALID_FARKAS_PROOF
+	tampered := *realFP
+	tampered.Multipliers = slices.Clone(realFP.Multipliers)
 	tampered.Multipliers[0] = "999"
 	var badFPResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
-		"session_id": openResp.SessionID,
+		"session_id": openRefute.SessionID,
 		"role":       "seller_agent",
-		"branch":     "abort",
-		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
-			"session_id":   openResp.SessionID,
-			"branch":       "abort",
+		"branch":     "refute",
+		"al2a_wire_base64": seller.signBundle(t, refuteHash, 1, 2, map[string]any{
+			"session_id":   openRefute.SessionID,
+			"branch":       "refute",
 			"performative": "REFUTE_FARKAS",
 			"payload":      "infeasible price window",
+			"residual":     resPkt,
 			"farkas_proof": tampered,
 		}),
 	}, &badFPResp); st != http.StatusUnprocessableEntity || badFPResp.Code != "E_INVALID_FARKAS_PROOF" {
-		t.Fatalf("expected 422 E_INVALID_FARKAS_PROOF, got status=%d resp=%+v", st, badFPResp)
+		t.Fatalf("expected 422 E_INVALID_FARKAS_PROOF for tampered multiplier, got status=%d resp=%+v", st, badFPResp)
 	}
 
-	// s2_abort: 真實 Farkas 證明 -> 200 OK 且 farkas_verified == true
+	// 真實 GenerateFarkasRefutation + 驗真殘差 -> 200 OK 且 farkas_verified == true
 	var goodFPResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
-		"session_id": openResp.SessionID,
+		"session_id": openRefute.SessionID,
 		"role":       "seller_agent",
-		"branch":     "abort",
-		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
-			"session_id":   openResp.SessionID,
-			"branch":       "abort",
+		"branch":     "refute",
+		"al2a_wire_base64": seller.signBundle(t, refuteHash, 1, 2, map[string]any{
+			"session_id":   openRefute.SessionID,
+			"branch":       "refute",
 			"performative": "REFUTE_FARKAS",
 			"payload":      "infeasible price window proven via Farkas",
-			"farkas_proof": *fp,
+			"residual":     resPkt,
+			"farkas_proof": *realFP,
 		}),
 	}, &goodFPResp); st != http.StatusOK || !goodFPResp.Ok || goodFPResp.FarkasVerified == nil || !*goodFPResp.FarkasVerified || !goodFPResp.Completed {
 		t.Fatalf("expected 200 OK with farkas_verified=true, got status=%d resp=%+v", st, goodFPResp)
@@ -1087,6 +1161,7 @@ func TestA2ABusServerlessLocalStoreAndRestartRecovery(t *testing.T) {
 			"session_id":  openResp.SessionID,
 			"role":        ag.role,
 			"pub_key_hex": ag.pubHex,
+			"pop_sig_hex": SignJoinPoP(openResp.SessionID, ag.role, ag.priv),
 		}, 0, &jr); st != http.StatusOK || !jr.Ok {
 			t.Fatalf("serverless join %s failed: status=%d resp=%+v", ag.role, st, jr)
 		}

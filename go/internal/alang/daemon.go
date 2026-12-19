@@ -446,9 +446,9 @@ func (d *OmegaDaemon) handleCASCommit(w http.ResponseWriter, r *http.Request) {
 	if !receipt.Ok {
 		status := http.StatusUnprocessableEntity
 		switch receipt.ErrorCode {
-		case "E_CAPABILITY_TOKEN_REQUIRED":
+		case "E_CAPABILITY_TOKEN_REQUIRED", "E_CAPABILITY_TOKEN_REPLAYED", "E_EXPIRED_CAPABILITY", "E_INVALID_CAPABILITY_TOKEN", "E_CAS_READ_ONLY":
 			status = http.StatusForbidden
-		case "E_MEMORY_ILLEGAL_RELAXATION", "E_MEMORY_ILLEGAL_DELETION", "E_MEMORY_SELF_UNSAT":
+		case "E_MEMORY_ILLEGAL_RELAXATION", "E_MEMORY_ILLEGAL_DELETION", "E_MEMORY_SELF_UNSAT", "E_MEMORY_TYPE_INCOMPATIBLE":
 			status = http.StatusConflict
 		case "E_EMPTY_SOURCE":
 			status = http.StatusBadRequest
@@ -1007,6 +1007,9 @@ func normalizeEd25519PubKeyHex(raw string) (string, error) {
 	if err != nil || len(decoded) != ed25519.PublicKeySize {
 		return "", fmt.Errorf("invalid Ed25519 public key hex")
 	}
+	if err := validateEd25519PublicKeyBytes(decoded); err != nil {
+		return "", err
+	}
 	return norm, nil
 }
 
@@ -1311,16 +1314,19 @@ func collectUnitSymbolHints(ast ProgramAst, unitNames []string) map[string]bool 
 }
 
 func symbolMatchesToken(sym string, candidates map[string]bool) bool {
-	sym = strings.ToLower(strings.TrimSpace(sym))
-	if sym == "" {
+	raw := strings.TrimSpace(sym)
+	if raw == "" {
 		return false
 	}
-	if candidates[sym] {
+	lower := strings.ToLower(raw)
+	if candidates[lower] {
 		return true
 	}
-	for cand := range candidates {
-		if strings.HasSuffix(cand, "_"+sym) || strings.HasPrefix(cand, sym+"_") ||
-			strings.HasSuffix(sym, "_"+cand) || strings.HasPrefix(sym, cand+"_") {
+	// R1 結構化鍵名（u:<name> / f:<parent>.<field> / len:... / op:... / elem:...）僅接受精確抽取之識別字匹配，
+	// 杜絕含 "__" 的欄位名藉前／後綴子字串模糊比對冒充真實變數。
+	ids := extractStructuredKeyIdentifiers(raw)
+	for _, id := range ids {
+		if candidates[strings.ToLower(id)] {
 			return true
 		}
 	}
@@ -1396,6 +1402,11 @@ func extractPayloadLinearInts(payload any, resolved *RType) map[string]int64 {
 }
 
 func validateFarkasProofContext(ast ProgramAst, step ProtoNode, hasStep bool, residual *ResidualPacket, effectivePayload any, fp FarkasProof) error {
+	// R8 (CRYPTO-4)：未宣告 requires_rule / requires_memory 之協議步驟一律拒收 Farkas 證明
+	if !hasStep || len(step.RequiresRules) == 0 {
+		return farkasErr("Farkas proof rejected on step %q with no requires_rule or requires_memory", step.ID)
+	}
+
 	fpVars := make([]string, 0)
 	seenVar := make(map[string]bool)
 	for _, v := range fp.Variables {
@@ -1405,11 +1416,7 @@ func validateFarkasProofContext(ast ProgramAst, step ProtoNode, hasStep bool, re
 			fpVars = append(fpVars, vn)
 		}
 	}
-	fpLabels := make([]string, 0, len(fp.Constraints))
 	for _, c := range fp.Constraints {
-		if lbl := strings.TrimSpace(c.Label); lbl != "" {
-			fpLabels = append(fpLabels, lbl)
-		}
 		for k := range c.Coeffs {
 			kn := strings.TrimSpace(k)
 			if kn != "" && !seenVar[kn] {
@@ -1418,70 +1425,40 @@ func validateFarkasProofContext(ast ProgramAst, step ProtoNode, hasStep bool, re
 			}
 		}
 	}
-	if len(fpVars) == 0 {
-		return farkasErr("proof has no variables to bind to session context")
-	}
 
+	allowedSyms := collectUnitSymbolHints(ast, step.RequiresRules)
 	if residual != nil {
-		resSyms := make(map[string]bool)
 		for _, uf := range residual.UnknownFields {
-			resSyms[strings.ToLower(strings.TrimSpace(uf))] = true
+			if s := strings.ToLower(strings.TrimSpace(uf)); s != "" {
+				allowedSyms[s] = true
+			}
 		}
 		for _, line := range strings.Split(residual.ResidualAlir, "\n") {
 			flds := strings.Fields(strings.TrimSpace(line))
 			if len(flds) >= 2 && flds[0] == "IN" {
-				resSyms[strings.ToLower(strings.TrimSpace(flds[1]))] = true
-			}
-		}
-		if len(resSyms) > 0 {
-			for _, v := range fpVars {
-				if !symbolMatchesToken(v, resSyms) {
-					return farkasErr("proof variable %q does not belong to residual packet fields", v)
+				if s := strings.ToLower(strings.TrimSpace(flds[1])); s != "" {
+					allowedSyms[s] = true
 				}
 			}
 		}
 	}
 
-	if hasStep && len(step.RequiresRules) > 0 {
-		reqSyms := collectUnitSymbolHints(ast, step.RequiresRules)
-		for _, v := range fpVars {
-			if !symbolMatchesToken(v, reqSyms) {
-				return farkasErr("proof variable %q is unrelated to step %s required rules (%s)", v, step.ID, strings.Join(step.RequiresRules, ", "))
-			}
+	nonAuxCount := 0
+	for _, v := range fpVars {
+		if isStructuredAuxKey(v) {
+			continue
 		}
-		payloadInts := extractPayloadLinearInts(effectivePayload, step.ResolvedPayload)
-		return ValidateFarkasConstraintsAgainstStep(ast, step, hasStep, residual, payloadInts, fp)
+		nonAuxCount++
+		if !symbolMatchesToken(v, allowedSyms) {
+			return farkasErr("proof variable %q is unrelated to step %s required rules (%s)", v, step.ID, strings.Join(step.RequiresRules, ", "))
+		}
+	}
+	if len(fpVars) > 0 && nonAuxCount == 0 {
+		return farkasErr("proof contains only auxiliary variables with no step domain variables")
 	}
 
-	if residual != nil {
-		payloadInts := extractPayloadLinearInts(effectivePayload, step.ResolvedPayload)
-		if err := ValidateFarkasConstraintsAgainstStep(ast, step, hasStep, residual, payloadInts, fp); err != nil {
-			return err
-		}
-	}
-
-	domainSyms := collectAstSymbolHints(ast)
-	if len(domainSyms) > 0 {
-		matched := false
-		for _, v := range fpVars {
-			if symbolMatchesToken(v, domainSyms) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			for _, lbl := range fpLabels {
-				if symbolMatchesToken(lbl, domainSyms) {
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched {
-			return farkasErr("proof variables/labels (%s) do not reference any symbol in the protocol module", strings.Join(fpVars, ", "))
-		}
-	}
-	return nil
+	payloadInts := extractPayloadLinearInts(effectivePayload, step.ResolvedPayload)
+	return ValidateFarkasConstraintsAgainstStep(ast, step, hasStep, residual, payloadInts, fp)
 }
 
 func decodeJSONValueUseNumber(raw []byte) (any, error) {
@@ -1723,6 +1700,7 @@ type a2aSessionJoinRequest struct {
 	SessionID string `json:"session_id"`
 	Role      string `json:"role"`
 	PubKeyHex string `json:"pub_key_hex"`
+	PoPSigHex string `json:"pop_sig_hex,omitempty"`
 }
 
 type a2aSessionJoinResponse struct {
@@ -1782,6 +1760,20 @@ func (d *OmegaDaemon) handleA2ASessionJoin(w http.ResponseWriter, r *http.Reques
 	if !sess.knownRoles[role] {
 		writeJoinError(w, http.StatusBadRequest, sess.id, "E_PROTOCOL_UNKNOWN_ROLE", fmt.Sprintf("role %q is not declared in protocol %q", role, sess.protocol.Name))
 		return
+	}
+
+	// R11 (R2-CRYPTO-5a)：嚴格模式或提供 pop_sig_hex 時，強制驗證 Ed25519 Proof-of-Possession，防止無私鑰搶佔他人公鑰或綁定無效公鑰
+	popSigHex := strings.TrimSpace(req.PoPSigHex)
+	if sess.requireSignedAL2A || popSigHex != "" {
+		if popSigHex == "" {
+			writeJoinError(w, http.StatusForbidden, sess.id, "E_JOIN_POP_REQUIRED",
+				fmt.Sprintf("session %q requires pop_sig_hex (Ed25519 Proof-of-Possession) to join role %q", sess.id, role))
+			return
+		}
+		if err := VerifyJoinPoP(sess.id, role, pubHex, popSigHex); err != nil {
+			writeJoinError(w, http.StatusForbidden, sess.id, "E_INVALID_JOIN_POP", err.Error())
+			return
+		}
 	}
 
 	if existingKey, bound := sess.roleKeys[role]; bound {
@@ -2388,8 +2380,10 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 8. 強制檢核步驟宣告的 requires_rule / requires_memory（Payload-wins merge + 嚴格與非嚴格模式缺輸入皆必回 409，CRYPTO-14）
-	if hasExecutedStep && len(executedStep.RequiresRules) > 0 {
+	// 8. 強制檢核步驟宣告的 requires_rule / requires_memory（Payload-wins merge + 嚴格與非嚴格模式缺輸入皆必回 409，CRYPTO-14）；
+	//    若協議步驟顯式宣告為 REFUTE_FARKAS 且附帶 farkas_proof，則改由第 9 步以嚴格線性對偶證明驗證該等約束與殘差聯立 UNSAT。
+	skipRuleWitnessForRefute := hasExecutedStep && executedStep.MsgName == "REFUTE_FARKAS" && effectiveFarkas != nil
+	if hasExecutedStep && len(executedStep.RequiresRules) > 0 && !skipRuleWitnessForRefute {
 		payloadMap, payloadIsMap := effectivePayload.(map[string]any)
 		for _, rn := range executedStep.RequiresRules {
 			var provided map[string]any
@@ -2456,15 +2450,17 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 11. 若附帶 ResidualPacket，執行零 LLM Token 的 Z3 交集與最優化求解
+	// 11. 若附帶 ResidualPacket（且非純 REFUTE_FARKAS 零 Z3 否證），執行零 LLM Token 的 Z3 交集與最優化求解
 	var residualRes *ResidualSolveResult
 	var witness map[string]any
-	if effectiveResidual != nil {
+	if effectiveResidual != nil && (effectiveFarkas == nil || effectivePeerUnit != "" || effectivePeerSource != "") {
 		peerSrc := effectivePeerSource
+		peerBaseDir := ""
 		if peerSrc == "" {
 			peerSrc = sess.source
+			peerBaseDir = sess.baseDir
 		}
-		res, err := SolveResidualA2A(peerSrc, effectivePeerUnit, *effectiveResidual, effectiveObjective)
+		res, err := SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, effectivePeerUnit, nil, *effectiveResidual, effectiveObjective, nil)
 		if err != nil {
 			writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_RESIDUAL_SOLVE_FAILED", err.Error(), nil)
 			return
@@ -2941,20 +2937,20 @@ func (d *OmegaDaemon) handleA2ASessionTranscript(w http.ResponseWriter, r *http.
 // ---------- 10. Serverless Local Bus & Crash-Safe Session Persistence ----------
 
 type persistedMPSTSession struct {
-	ID                string               `json:"id"`
-	Source            string               `json:"source"`
-	BaseDir           string               `json:"base_dir,omitempty"`
-	ProtocolName      string               `json:"protocol_name"`
-	ProtocolHashHex   string               `json:"protocol_hash_hex"`
-	RequireSignedAL2A bool                 `json:"require_signed_al2a"`
-	RoleKeys          map[string]string    `json:"role_keys"`
-	RemainingBudgets  map[string]int64     `json:"remaining_budgets"`
-	DeadlineUnixMicro int64                `json:"deadline_unix_micro"`
-	TurnCount         int                  `json:"turn_count"`
-	History           []string             `json:"history,omitempty"`
-	Mailbox           []A2AMailboxMessage  `json:"mailbox"`
-	FencingTokens     map[string]uint64    `json:"fencing_tokens,omitempty"`
-	UpdatedUnixMicro  int64                `json:"updated_unix_micro"`
+	ID                string              `json:"id"`
+	Source            string              `json:"source"`
+	BaseDir           string              `json:"base_dir,omitempty"`
+	ProtocolName      string              `json:"protocol_name"`
+	ProtocolHashHex   string              `json:"protocol_hash_hex"`
+	RequireSignedAL2A bool                `json:"require_signed_al2a"`
+	RoleKeys          map[string]string   `json:"role_keys"`
+	RemainingBudgets  map[string]int64    `json:"remaining_budgets"`
+	DeadlineUnixMicro int64               `json:"deadline_unix_micro"`
+	TurnCount         int                 `json:"turn_count"`
+	History           []string            `json:"history,omitempty"`
+	Mailbox           []A2AMailboxMessage `json:"mailbox"`
+	FencingTokens     map[string]uint64   `json:"fencing_tokens,omitempty"`
+	UpdatedUnixMicro  int64               `json:"updated_unix_micro"`
 }
 
 func (d *OmegaDaemon) busSessionsDir() string {

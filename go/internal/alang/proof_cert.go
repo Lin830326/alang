@@ -230,9 +230,9 @@ func issueProofCertificatesInternal(ast ProgramAst, proofs []RuleProof, privHex 
 
 // ProofCertVerifyOptions 控制 ProofCertificate 零信任驗真選項。
 type ProofCertVerifyOptions struct {
-	RequireSignature        bool
-	TrustedPubKeys          []string
-	RequireStrictComplete   bool
+	RequireSignature      bool
+	TrustedPubKeys        []string
+	RequireStrictComplete bool
 }
 
 // VerifyProofCertificate 獨立驗證 ProofCertificate 的 ALIR 模組雜湊、規範摘要、Ed25519 簽章，
@@ -410,8 +410,30 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 		}
 	}
 
-	// 若 AST 單元有可線性證明之 Farkas 義務且憑證宣稱了對應性質（或啟用嚴格完整性檢查），不可留空 farkas_proofs
-	expectedFarkas := ExtractUnitFarkasProofs(ast, cert.Unit)
+	// R8 / CRYPTO-5：同步檢核已證明與「線性可表示但無法證明（數學違規）」之 Farkas 義務：
+	// 在 RequireStrictComplete=true 下，絕不可因 len(expectedFarkas)==0 而放行數學破損的 transform；
+	// 且凡憑證宣稱線性後置條件／界限卻無法產生 Farkas 證明者，一律嚴格拒絕。
+	expectedFarkas, unprovenLinear := inspectUnitFarkasObligations(ast, cert.Unit)
+	if opts.RequireStrictComplete {
+		if len(unprovenLinear) > 0 {
+			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: strict verification rejected %s %q — linear obligation(s) [%s] failed Farkas proof extraction", cert.Kind, cert.Unit, strings.Join(unprovenLinear, ", "))
+		}
+		if cert.Kind == "transform" && hasLinearProofClaim(cert.ProvenProperties) && len(cert.FarkasProofs) == 0 {
+			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: transform %q claims linear postconditions/bounds under strict mode with empty farkas_proofs", cert.Unit)
+		}
+	}
+	if len(unprovenLinear) > 0 && hasLinearProofClaim(cert.ProvenProperties) {
+		for _, prop := range cert.ProvenProperties {
+			for _, u := range unprovenLinear {
+				if prop == u ||
+					strings.HasPrefix(u, prop+":") ||
+					((prop == "ensures_satisfied" || prop == "postcondition_proven" || strings.HasPrefix(prop, "postcondition_proven:")) && strings.HasPrefix(u, "ensures:")) ||
+					(prop == "output_within_bounds" && strings.HasPrefix(u, "output_within_bounds:")) {
+					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: claimed linear property %q for %s %q is mathematically unprovable via Farkas (%s)", prop, cert.Kind, cert.Unit, u)
+				}
+			}
+		}
+	}
 	if len(expectedFarkas) > 0 && (opts.RequireStrictComplete || len(cert.FarkasProofs) > 0 || hasLinearProofClaim(cert.ProvenProperties)) {
 		haveTheorem := make(map[string]bool, len(cert.FarkasProofs))
 		for _, fp := range cert.FarkasProofs {
@@ -446,8 +468,12 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 
 func hasLinearProofClaim(props []string) bool {
 	for _, p := range props {
-		if strings.HasPrefix(p, "output_within_bounds:") ||
+		if p == "output_within_bounds" ||
+			p == "ensures_satisfied" ||
+			p == "postcondition_proven" ||
+			strings.HasPrefix(p, "output_within_bounds:") ||
 			strings.HasPrefix(p, "postcondition_proven:") ||
+			strings.HasPrefix(p, "ensures:") ||
 			strings.HasPrefix(p, "epistemic_promotion_proven:") {
 			return true
 		}

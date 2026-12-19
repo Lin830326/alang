@@ -2,6 +2,9 @@ package alang
 
 import (
 	"bufio"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,19 +67,146 @@ func (s *CASStore) humanTrustPath() string {
 	return filepath.Join(s.dir, "trust", "human.pub")
 }
 
+func (s *CASStore) spentTokensPath() string {
+	return filepath.Join(s.dir, "trust", "spent_tokens.jsonl")
+}
+
+// TrustRotationMessage 回傳 RotateHumanTrust 輪替人類信任根公鑰之規範簽章原文（R7）。
+func TrustRotationMessage(oldPubHex, newPubHex string) []byte {
+	return []byte("ALANG_ROTATE_TRUST_V1:" + strings.ToLower(strings.TrimSpace(oldPubHex)) + "->" + strings.ToLower(strings.TrimSpace(newPubHex)))
+}
+
+// SignTrustRotation 以舊人類私鑰簽署信任根輪替聲明，回傳 128-hex Ed25519 簽章字串（R7）。
+func SignTrustRotation(oldPubHex, newPubHex string, oldPriv ed25519.PrivateKey) string {
+	if len(oldPriv) != ed25519.PrivateKeySize {
+		return ""
+	}
+	return hex.EncodeToString(ed25519.Sign(oldPriv, TrustRotationMessage(oldPubHex, newPubHex)))
+}
+
+// ComputeRelaxationSpecHash 計算目標 .alang 規格的規範 ALIR 雜湊（與 ProofCertificate.ModuleHash 一致），
+// 供 SignRelaxationCapToken 綁定單次放寬授權之 SpecHash（R7）。
+func ComputeRelaxationSpecHash(src, baseDir string) (string, error) {
+	res := Compile(src, CompileOptions{Z3: false, Strict: false, BaseDir: baseDir})
+	if !res.Ok {
+		return "", fmt.Errorf("compile spec for hash failed: %s", firstDiagMsg(res.Diagnostics))
+	}
+	flatAst := res.Ast
+	flatAst.Imports = nil
+	alirProg, err := CompileToALIR(flatAst)
+	if err != nil {
+		return "", fmt.Errorf("compile ALIR for spec hash failed: %w", err)
+	}
+	return hex.EncodeToString(alirProg.Digest[:]), nil
+}
+
 // InitHumanTrust 將人類授權者之 64-hex Ed25519 公鑰釘選至 .alang-cas/trust/human.pub。
-// 一旦啟用，記憶放寬提交必須提供通過該公鑰驗簽的 CapabilityToken，單純 --human-authorized 旗標無效。
+// 一旦啟用，記憶／世界放寬提交必須提供通過該公鑰驗簽且綁定目標 SpecHash 之一次性 CapabilityToken，單純 --human-authorized 旗標無效。
+// 若 trust/human.pub 已存在，將嚴格拒絕覆寫（E_TRUST_ALREADY_INITIALIZED），必須改走 RotateHumanTrust（R7）。
 func (s *CASStore) InitHumanTrust(pubHex string) error {
+	if s.readOnly {
+		return errors.New("E_CAS_READ_ONLY: CAS store opened read-only")
+	}
 	norm := strings.ToLower(strings.TrimSpace(pubHex))
 	if _, err := parseEd25519PublicKey(norm); err != nil {
 		return fmt.Errorf("invalid human public key: %w", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(s.humanTrustPath()), 0o755); err != nil {
-		return err
+	return withAtomicDirLock(s.commitLockPath(), 15*time.Second, 120*time.Second, func() error {
+		if _, err := os.Stat(s.humanTrustPath()); err == nil {
+			return errors.New("E_TRUST_ALREADY_INITIALIZED: trust/human.pub already exists; use RotateHumanTrust with old key signature")
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(s.humanTrustPath()), 0o755); err != nil {
+			return err
+		}
+		return writeFileAtomic(s.humanTrustPath(), []byte(norm+"\n"))
+	})
+}
+
+// RotateHumanTrust 以現有釘選舊私鑰對 "ALANG_ROTATE_TRUST_V1:<oldPub>-><newPub>" 之 Ed25519 簽章驗證後，
+// 原子輪替 trust/human.pub 並將輪替事件寫入 RFC-6962 不可竄改稽核日誌 audit/log.jsonl（R7）。
+func (s *CASStore) RotateHumanTrust(newPubHex, oldKeySigHex, author string) error {
+	if s.readOnly {
+		return errors.New("E_CAS_READ_ONLY: CAS store opened read-only")
 	}
-	return writeFileAtomic(s.humanTrustPath(), []byte(norm+"\n"))
+	normNew := strings.ToLower(strings.TrimSpace(newPubHex))
+	if _, err := parseEd25519PublicKey(normNew); err != nil {
+		return fmt.Errorf("E_INVALID_PUBKEY: invalid new human public key: %w", err)
+	}
+	sigBytes, err := hex.DecodeString(strings.TrimSpace(oldKeySigHex))
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return errors.New("E_TRUST_ROTATION_INVALID_SIG: invalid Ed25519 rotation signature encoding")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return withAtomicDirLock(s.commitLockPath(), 15*time.Second, 120*time.Second, func() error {
+		if err := s.loadAuditLogLocked(); err != nil {
+			return fmt.Errorf("E_CAS_CORRUPT_AUDIT: %w", err)
+		}
+		rawOld, err := os.ReadFile(s.humanTrustPath())
+		if err != nil {
+			if os.IsNotExist(err) {
+				return errors.New("E_TRUST_NOT_INITIALIZED: trust/human.pub is not initialized")
+			}
+			return err
+		}
+		oldPubHex := strings.ToLower(strings.TrimSpace(string(rawOld)))
+		oldPub, err := parseEd25519PublicKey(oldPubHex)
+		if err != nil {
+			return fmt.Errorf("E_TRUST_CORRUPT: pinned trust/human.pub invalid: %w", err)
+		}
+		msg := TrustRotationMessage(oldPubHex, normNew)
+		if !ed25519.Verify(oldPub, msg, sigBytes) {
+			return errors.New("E_TRUST_ROTATION_INVALID_SIG: Ed25519 signature verification failed against pinned trust/human.pub")
+		}
+
+		if err := writeFileAtomic(s.humanTrustPath(), []byte(normNew+"\n")); err != nil {
+			return err
+		}
+
+		authorName := strings.TrimSpace(author)
+		if authorName == "" {
+			authorName = "human"
+		}
+		msgSum := sha256.Sum256(msg)
+		leaf := AuditLeaf{
+			Index:              len(s.leaves),
+			TimestampUnixMicro: time.Now().UnixMicro(),
+			Kind:               "trust_rotate",
+			Module:             "trust",
+			Unit:               "human.pub",
+			ObjectHash:         hex.EncodeToString(msgSum[:]),
+			Author:             authorName,
+			Detail:             oldPubHex + "->" + normNew,
+		}
+		leafLine, mErr := json.Marshal(leaf)
+		if mErr != nil {
+			return mErr
+		}
+		leafHash := merkleHashLeafBytes(leafLine)
+		f, oErr := os.OpenFile(s.auditLogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if oErr != nil {
+			return oErr
+		}
+		if _, wErr := f.Write(append(leafLine, '\n')); wErr != nil {
+			_ = f.Close()
+			return wErr
+		}
+		if sErr := f.Sync(); sErr != nil {
+			_ = f.Close()
+			return sErr
+		}
+		if cErr := f.Close(); cErr != nil {
+			return cErr
+		}
+		s.leaves = append(s.leaves, leaf)
+		s.leafHashes = append(s.leafHashes, leafHash)
+		return nil
+	})
 }
 
 // HasHumanTrust 檢查是否已於 .alang-cas/trust/human.pub 釘選人類授權公鑰。
@@ -91,28 +221,166 @@ func (s *CASStore) hasHumanTrustLocked() bool {
 	return err == nil && strings.TrimSpace(string(b)) != ""
 }
 
-func (s *CASStore) verifyHumanCapTokenLocked(tok *CapabilityToken) error {
+type casSpentTokenRecord struct {
+	Keys             []string `json:"keys"`
+	TokenID          string   `json:"token_id,omitempty"`
+	PrincipalID      string   `json:"principal_id,omitempty"`
+	SpecHash         string   `json:"spec_hash,omitempty"`
+	ObjectHash       string   `json:"object_hash,omitempty"`
+	Author           string   `json:"author,omitempty"`
+	SpentAtUnixMicro int64    `json:"spent_at_unix_micro"`
+}
+
+func casTokenReplayKeys(tok CapabilityToken) []string {
+	var keys []string
+	if sigNorm := strings.ToLower(strings.TrimSpace(tok.SigHex)); sigNorm != "" {
+		sum := sha256.Sum256([]byte("alang-cap-sig-v1:" + sigNorm))
+		keys = append(keys, "sig:"+hex.EncodeToString(sum[:]))
+	}
+	if idNorm := strings.TrimSpace(tok.TokenID); idNorm != "" {
+		keys = append(keys, "id:"+idNorm)
+	}
+	return keys
+}
+
+func (s *CASStore) isCapTokenSpentLocked(tok CapabilityToken) (bool, error) {
+	wantKeys := casTokenReplayKeys(tok)
+	if len(wantKeys) == 0 {
+		return false, nil
+	}
+	f, err := os.Open(s.spentTokensPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open spent tokens ledger: %w", err)
+	}
+	defer f.Close()
+
+	wantSet := make(map[string]bool, len(wantKeys))
+	for _, k := range wantKeys {
+		wantSet[k] = true
+	}
+
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 16*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var rec casSpentTokenRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			return false, fmt.Errorf("corrupted spent tokens ledger: %w", err)
+		}
+		for _, k := range rec.Keys {
+			if wantSet[k] {
+				return true, nil
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return false, fmt.Errorf("scan spent tokens ledger: %w", err)
+	}
+	return false, nil
+}
+
+func (s *CASStore) recordSpentCapTokenLocked(tok CapabilityToken, objectHash, author string) error {
+	if s.readOnly {
+		return errors.New("E_CAS_READ_ONLY: CAS store opened read-only")
+	}
+	keys := casTokenReplayKeys(tok)
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.spentTokensPath()), 0o755); err != nil {
+		return err
+	}
+	rec := casSpentTokenRecord{
+		Keys:             keys,
+		TokenID:          strings.TrimSpace(tok.TokenID),
+		PrincipalID:      strings.TrimSpace(tok.PrincipalID),
+		SpecHash:         strings.ToLower(strings.TrimSpace(tok.SpecHash)),
+		ObjectHash:       objectHash,
+		Author:           author,
+		SpentAtUnixMicro: time.Now().UnixMicro(),
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(s.spentTokensPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func (s *CASStore) verifyHumanCapTokenLocked(tok *CapabilityToken, allowedSpecHashes, allowedGates []string) error {
 	rawPub, err := os.ReadFile(s.humanTrustPath())
 	if err != nil {
 		return errors.New("human trust store not initialized")
 	}
 	pinnedPub := strings.ToLower(strings.TrimSpace(string(rawPub)))
 	if tok == nil {
-		return errors.New("E_CAPABILITY_TOKEN_REQUIRED: human trust key is pinned in .alang-cas/trust/human.pub; memory relaxation requires an Ed25519-signed CapabilityToken (--cap-token)")
+		return errors.New("E_CAPABILITY_TOKEN_REQUIRED: human trust key is pinned in .alang-cas/trust/human.pub; relaxation requires an Ed25519-signed CapabilityToken (--cap-token)")
 	}
 	if !strings.EqualFold(strings.TrimSpace(tok.PubKeyHex), pinnedPub) {
 		return errors.New("E_CAPABILITY_TOKEN_REQUIRED: capability token public key does not match pinned .alang-cas/trust/human.pub")
 	}
-	// 接受 relax_memory 或 * 閘門授權
-	if err := VerifyCapabilityToken(*tok, "human", "relax_memory", ""); err != nil {
-		if errStar := VerifyCapabilityToken(*tok, "human", "*", ""); errStar != nil {
-			return fmt.Errorf("E_CAPABILITY_TOKEN_REQUIRED: %w", err)
+	// R7：強制有限過期時間 > 0 與非空目標 SpecHash 綁定，杜絕萬能永久憑證
+	if tok.ExpiresUnixMicro <= 0 {
+		return errors.New("E_EXPIRED_CAPABILITY: relaxation capability token requires finite positive expires_unix_micro")
+	}
+	tokSpec := strings.ToLower(strings.TrimSpace(tok.SpecHash))
+	if tokSpec == "" {
+		return errors.New("E_CAPABILITY_TOKEN_REQUIRED: relaxation capability token requires non-empty spec_hash bound to target module or unit")
+	}
+	matchedSpec := ""
+	for _, cand := range allowedSpecHashes {
+		if strings.EqualFold(strings.TrimSpace(cand), tokSpec) {
+			matchedSpec = strings.TrimSpace(cand)
+			break
 		}
 	}
-	return nil
+	if matchedSpec == "" {
+		return fmt.Errorf("E_CAPABILITY_TOKEN_REQUIRED: capability token spec_hash %q does not match target module/unit hash", tok.SpecHash)
+	}
+	// R7：持久化已消費權杖重放帳本檢查
+	spent, sErr := s.isCapTokenSpentLocked(*tok)
+	if sErr != nil {
+		return fmt.Errorf("E_CAPABILITY_TOKEN_REQUIRED: %w", sErr)
+	}
+	if spent {
+		return errors.New("E_CAPABILITY_TOKEN_REPLAYED: capability token has already been spent (replay blocked)")
+	}
+
+	if len(allowedGates) == 0 {
+		allowedGates = []string{"relax_memory", "*"}
+	}
+	var lastErr error
+	for _, g := range allowedGates {
+		if err := VerifyCapabilityToken(*tok, "human", g, matchedSpec); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	return fmt.Errorf("E_CAPABILITY_TOKEN_REQUIRED: %w", lastErr)
 }
 
 func (s *CASStore) appendRejectedEventLocked(ev CASRejectedEvent) {
+	if s.readOnly {
+		return
+	}
 	if ev.TimestampUnixMicro == 0 {
 		ev.TimestampUnixMicro = time.Now().UnixMicro()
 	}
