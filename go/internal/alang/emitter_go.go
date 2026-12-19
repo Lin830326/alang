@@ -3,6 +3,7 @@ package alang
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -56,7 +57,8 @@ func usesReflectEq(e *Expr) bool {
 	if e == nil || e.Kind != ExprCall {
 		return false
 	}
-	if (e.Op == "=" || e.Op == "!=" || e.Op == "in") && len(e.Args) >= 1 && e.Args[0].Ty != nil && !goTypeComparable(*e.Args[0].Ty) {
+	if (e.Op == "=" || e.Op == "!=" || e.Op == "in") && len(e.Args) >= 1 && e.Args[0].Ty != nil &&
+		!goTypeComparable(*e.Args[0].Ty) && !typeHasKind(*e.Args[0].Ty, TyOpinion) {
 		return true
 	}
 	for _, a := range e.Args {
@@ -65,6 +67,201 @@ func usesReflectEq(e *Expr) bool {
 		}
 	}
 	return false
+}
+
+func usesOpinionEq(e *Expr) bool {
+	if e == nil || e.Kind != ExprCall {
+		return false
+	}
+	if (e.Op == "=" || e.Op == "!=" || e.Op == "in") && len(e.Args) >= 1 && e.Args[0].Ty != nil &&
+		typeHasKind(*e.Args[0].Ty, TyOpinion) {
+		return true
+	}
+	for _, a := range e.Args {
+		if usesOpinionEq(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// goStructFieldMap 為 Go struct 欄位分配無碰撞的匯出識別字（一般情況保持純 PascalCase，僅在碰撞時加 _2/_3 尾綴）。
+func goStructFieldMap(fields []ResolvedField) map[string]string {
+	used := make(map[string]bool, len(fields))
+	res := make(map[string]string, len(fields))
+	for _, f := range fields {
+		base := pascal(f.Name)
+		if base == "" {
+			base = "Field"
+		}
+		cand := base
+		if used[cand] {
+			for i := 2; ; i++ {
+				cand = fmt.Sprintf("%s_%d", base, i)
+				if !used[cand] {
+					break
+				}
+			}
+		}
+		used[cand] = true
+		res[f.Name] = cand
+	}
+	return res
+}
+
+type goTypeScope struct {
+	hlp          string
+	usedTypes    map[string]bool
+	recordNames  map[string]string
+	recordFields map[string]map[string]string
+}
+
+func (s *goTypeScope) fn(suffix string) string {
+	if s != nil && s.hlp != "" {
+		return s.hlp + suffix
+	}
+	return "alang" + suffix
+}
+
+func newGoTypeScope(ast ProgramAst, sourceName string, needOpinion, needRuleResult bool) *goTypeScope {
+	s := &goTypeScope{
+		hlp:          "alang" + stubGoPrefix(ast, sourceName),
+		usedTypes:    map[string]bool{},
+		recordNames:  map[string]string{},
+		recordFields: map[string]map[string]string{},
+	}
+	if needOpinion {
+		s.usedTypes["AlangOpinion"] = true
+	}
+	if needRuleResult {
+		s.usedTypes["RuleResult"] = true
+	}
+	// 先保留所有單元產生的固定型別名，維持既有呼叫端完全相容
+	for _, r := range ast.Rules {
+		s.usedTypes[pascal(r.Name)+"Input"] = true
+	}
+	for _, m := range ast.Memories {
+		s.usedTypes[pascal(m.Name)+"Input"] = true
+	}
+	for _, tr := range ast.Transforms {
+		p := pascal(tr.Name)
+		s.usedTypes[p+"Input"] = true
+		s.usedTypes[p+"Output"] = true
+		s.usedTypes[p+"Result"] = true
+	}
+	for _, fl := range ast.Flows {
+		p := pascal(fl.Name)
+		s.usedTypes[p+"HistoryItem"] = true
+		s.usedTypes[p+"Context"] = true
+		s.usedTypes[p+"StepResult"] = true
+		s.usedTypes[p+"Edge"] = true
+	}
+	for _, rec := range resolveAstRecordTypes(ast) {
+		base := pascal(rec.Name)
+		if base == "" {
+			base = "Record"
+		}
+		cand := base
+		if s.usedTypes[cand] {
+			cand = base + "Record"
+			if s.usedTypes[cand] {
+				for i := 2; ; i++ {
+					cand = fmt.Sprintf("%sRecord%d", base, i)
+					if !s.usedTypes[cand] {
+						break
+					}
+				}
+			}
+		}
+		s.usedTypes[cand] = true
+		s.recordNames[rec.Name] = cand
+		s.recordFields[rec.Name] = goStructFieldMap(rec.Fields)
+	}
+	return s
+}
+
+func (s *goTypeScope) recordGoName(name string) string {
+	if s != nil {
+		if n, ok := s.recordNames[name]; ok {
+			return n
+		}
+	}
+	return pascal(name)
+}
+
+func (s *goTypeScope) fieldGoName(recTy *RType, fieldName string) string {
+	if recTy != nil && recTy.Kind == TyRecord {
+		if s != nil && recTy.Name != "" {
+			if fm, ok := s.recordFields[recTy.Name]; ok {
+				if gn, ok2 := fm[fieldName]; ok2 {
+					return gn
+				}
+			}
+		}
+		fm := goStructFieldMap(recTy.Fields)
+		if gn, ok := fm[fieldName]; ok {
+			return gn
+		}
+	}
+	return pascal(fieldName)
+}
+
+func (s *goTypeScope) goType(ty RType) string {
+	switch ty.Kind {
+	case TyInt:
+		return "int64"
+	case TyDecimal, TyDecLit:
+		return "float64"
+	case TyBool:
+		return "bool"
+	case TyRecord:
+		if ty.Name != "" {
+			return s.recordGoName(ty.Name)
+		}
+		fm := goStructFieldMap(ty.Fields)
+		parts := make([]string, len(ty.Fields))
+		for i, f := range ty.Fields {
+			parts[i] = fm[f.Name] + " " + s.goType(f.Ty)
+		}
+		return "struct{ " + strings.Join(parts, "; ") + " }"
+	case TyVec:
+		if ty.Elem == nil {
+			return "[]any"
+		}
+		return "[]" + s.goType(*ty.Elem)
+	case TyOpinion:
+		return "AlangOpinion"
+	default:
+		return "string"
+	}
+}
+
+func (s *goTypeScope) goExprValType(e *Expr) string {
+	if e != nil && e.Ty != nil {
+		switch e.Ty.Kind {
+		case TyInt, TyDecimal, TyDecLit:
+			return "int64"
+		case TyBool:
+			return "bool"
+		case TyOpinion:
+			return "AlangOpinion"
+		case TyRecord, TyVec:
+			return s.goType(*e.Ty)
+		default:
+			return "string"
+		}
+	}
+	if e != nil {
+		switch e.Kind {
+		case ExprInt, ExprDec:
+			return "int64"
+		case ExprBool:
+			return "bool"
+		case ExprStr:
+			return "string"
+		}
+	}
+	return "int64"
 }
 
 func usesStrLenExpr(e *Expr) bool {
@@ -165,12 +362,97 @@ func usesVecSumKind(e *Expr, wantDec bool) bool {
 	return false
 }
 
-func goExpr(e *Expr) string {
-	seq := 0
-	return goExprCtx(e, nil, &seq)
+// goEqExpr 生成型別感知相等比較：含 AlangOpinion（含巢狀於 Record/Vec 中）僅比較 (B, D, U, A) 忽略 Ancestry；
+// 不含 AlangOpinion 之不可直接比較複合型別維持 reflect.DeepEqual。
+func goEqExpr(lhs, rhs string, ty *RType, scope *goTypeScope, seq *int) string {
+	if ty == nil {
+		return "(" + lhs + " == " + rhs + ")"
+	}
+	if !typeHasKind(*ty, TyOpinion) {
+		if !goTypeComparable(*ty) {
+			return "reflect.DeepEqual(" + lhs + ", " + rhs + ")"
+		}
+		return "(" + lhs + " == " + rhs + ")"
+	}
+	switch ty.Kind {
+	case TyOpinion:
+		return scope.fn("OpinionEqual") + "(" + lhs + ", " + rhs + ")"
+	case TyRecord:
+		*seq++
+		aVar := fmt.Sprintf("_ea%d", *seq)
+		bVar := fmt.Sprintf("_eb%d", *seq)
+		rtName := scope.goType(*ty)
+		if len(ty.Fields) == 0 {
+			return "true"
+		}
+		parts := make([]string, len(ty.Fields))
+		for i, f := range ty.Fields {
+			ft := f.Ty
+			fn := scope.fieldGoName(ty, f.Name)
+			parts[i] = goEqExpr(aVar+"."+fn, bVar+"."+fn, &ft, scope, seq)
+		}
+		return fmt.Sprintf("func(%s, %s %s) bool { return %s }(%s, %s)", aVar, bVar, rtName, strings.Join(parts, " && "), lhs, rhs)
+	case TyVec:
+		if ty.Elem == nil {
+			return "reflect.DeepEqual(" + lhs + ", " + rhs + ")"
+		}
+		*seq++
+		aVar := fmt.Sprintf("_va%d", *seq)
+		bVar := fmt.Sprintf("_vb%d", *seq)
+		idxVar := fmt.Sprintf("_vi%d", *seq)
+		vtName := scope.goType(*ty)
+		elEq := goEqExpr(aVar+"["+idxVar+"]", bVar+"["+idxVar+"]", ty.Elem, scope, seq)
+		return fmt.Sprintf("func(%s, %s %s) bool { if len(%s) != len(%s) { return false }; for %s := range %s { if !(%s) { return false } }; return true }(%s, %s)",
+			aVar, bVar, vtName, aVar, bVar, idxVar, aVar, elEq, lhs, rhs)
+	default:
+		return "(" + lhs + " == " + rhs + ")"
+	}
 }
 
-func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
+// goNormAncestryExpr 為輸入中的 AlangOpinion 遞迴補齊 V8 預設 Ancestry 位元遮罩（非破壞性複製，對齊 VM）。
+func goNormAncestryExpr(valExpr string, ty RType, scope *goTypeScope, seq *int) string {
+	if !typeHasKind(ty, TyOpinion) {
+		return valExpr
+	}
+	switch ty.Kind {
+	case TyOpinion:
+		return scope.fn("WithDefaultAncestry") + "(" + valExpr + ", &_opSlot)"
+	case TyRecord:
+		*seq++
+		rVar := fmt.Sprintf("_nr%d", *seq)
+		rtName := scope.goType(ty)
+		var stmts []string
+		for _, f := range ty.Fields {
+			if typeHasKind(f.Ty, TyOpinion) {
+				fn := scope.fieldGoName(&ty, f.Name)
+				stmts = append(stmts, fmt.Sprintf("%s.%s = %s", rVar, fn, goNormAncestryExpr(rVar+"."+fn, f.Ty, scope, seq)))
+			}
+		}
+		return fmt.Sprintf("func(%s %s) %s { %s; return %s }(%s)", rVar, rtName, rtName, strings.Join(stmts, "; "), rVar, valExpr)
+	case TyVec:
+		if ty.Elem == nil {
+			return valExpr
+		}
+		*seq++
+		xsVar := fmt.Sprintf("_nxs%d", *seq)
+		outVar := fmt.Sprintf("_nout%d", *seq)
+		iVar := fmt.Sprintf("_ni%d", *seq)
+		vVar := fmt.Sprintf("_nv%d", *seq)
+		vtName := scope.goType(ty)
+		elNorm := goNormAncestryExpr(vVar, *ty.Elem, scope, seq)
+		return fmt.Sprintf("func(%s %s) %s { %s := make(%s, len(%s)); for %s, %s := range %s { %s[%s] = %s }; return %s }(%s)",
+			xsVar, vtName, vtName, outVar, vtName, xsVar, iVar, vVar, xsVar, outVar, iVar, elNorm, outVar, valExpr)
+	default:
+		return valExpr
+	}
+}
+
+func goExpr(e *Expr) string {
+	seq := 0
+	return goExprCtx(e, nil, nil, nil, &seq)
+}
+
+func goExprCtx(e *Expr, bound map[string]string, inFields map[string]string, scope *goTypeScope, seq *int) string {
 	switch e.Kind {
 	case ExprInt:
 		return fmt.Sprintf("int64(%d)", e.Int)
@@ -196,10 +478,15 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 		if e.Ty != nil && e.Ty.Kind == TyDecimal {
 			return "_dec_" + e.Name
 		}
+		if inFields != nil {
+			if fn, ok := inFields[e.Name]; ok {
+				return "in." + fn
+			}
+		}
 		return "in." + pascal(e.Name)
 	case ExprCall:
 		if e.Op == "forall_vec" || e.Op == "exists_vec" {
-			vecGo := goExprCtx(e.Args[0], bound, seq)
+			vecGo := goExprCtx(e.Args[0], bound, inFields, scope, seq)
 			*seq++
 			iterVar := fmt.Sprintf("_q%d_%s", *seq, e.Name)
 			var elemTy *RType
@@ -223,7 +510,7 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 				nextBound[e.Name] = iterVar
 				loopHead = fmt.Sprintf("for _, %s := range %s { ", iterVar, vecGo)
 			}
-			bodyGo := goExprCtx(e.Args[1], nextBound, seq)
+			bodyGo := goExprCtx(e.Args[1], nextBound, inFields, scope, seq)
 			if e.Op == "forall_vec" {
 				return fmt.Sprintf("func() bool { %sif !(%s) { return false } }; return true }()", loopHead, bodyGo)
 			}
@@ -232,21 +519,25 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 
 		a := make([]string, len(e.Args))
 		for i, arg := range e.Args {
-			a[i] = goExprCtx(arg, bound, seq)
+			a[i] = goExprCtx(arg, bound, inFields, scope, seq)
 		}
 		switch e.Op {
 		case "=":
-			if len(e.Args) >= 1 && e.Args[0].Ty != nil && !goTypeComparable(*e.Args[0].Ty) {
-				return "reflect.DeepEqual(" + a[0] + ", " + a[1] + ")"
+			if len(e.Args) >= 1 && e.Args[0].Ty != nil {
+				return goEqExpr(a[0], a[1], e.Args[0].Ty, scope, seq)
 			}
 			return "(" + a[0] + " == " + a[1] + ")"
 		case "!=":
-			if len(e.Args) >= 1 && e.Args[0].Ty != nil && !goTypeComparable(*e.Args[0].Ty) {
-				return "(!reflect.DeepEqual(" + a[0] + ", " + a[1] + "))"
+			if len(e.Args) >= 1 && e.Args[0].Ty != nil && (typeHasKind(*e.Args[0].Ty, TyOpinion) || !goTypeComparable(*e.Args[0].Ty)) {
+				return "(!" + goEqExpr(a[0], a[1], e.Args[0].Ty, scope, seq) + ")"
 			}
 			return "(" + a[0] + " != " + a[1] + ")"
-		case "<", "<=", ">", ">=", "+", "-":
+		case "<", "<=", ">", ">=":
 			return "(" + a[0] + " " + e.Op + " " + a[1] + ")"
+		case "+":
+			return scope.fn("Add") + "(" + a[0] + ", " + a[1] + ")"
+		case "-":
+			return scope.fn("Sub") + "(" + a[0] + ", " + a[1] + ")"
 		case "len":
 			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
 				return "int64(len(" + a[0] + "))"
@@ -259,8 +550,9 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 		case "lower":
 			return "strings.ToLower(" + a[0] + ")"
 		case "if":
-			// 透過泛型 inline helper 避免匿名函式重複
-			return fmt.Sprintf("alangIf(%s, %s, %s)", a[0], a[1], a[2])
+			// 延遲求值 thunk，確保未命中分支不會觸發越界或回音室 panic
+			brTy := scope.goExprValType(e)
+			return fmt.Sprintf("%s(%s, func() %s { return %s }, func() %s { return %s })", scope.fn("If"), a[0], brTy, a[1], brTy, a[2])
 		case "and":
 			return "(" + strings.Join(a, " && ") + ")"
 		case "or":
@@ -272,22 +564,28 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 		case "date":
 			return a[0]
 		case "date_diff":
-			return "dateDiff(" + a[0] + ", " + a[1] + ")"
+			return scope.fn("DateDiff") + "(" + a[0] + ", " + a[1] + ")"
 		case "in":
-			useReflect := len(e.Args) >= 1 && e.Args[0].Ty != nil && !goTypeComparable(*e.Args[0].Ty)
+			var targetTy *RType
+			if len(e.Args) >= 1 {
+				targetTy = e.Args[0].Ty
+			}
 			if len(a) == 2 {
-				if useReflect {
-					return "reflect.DeepEqual(" + a[0] + ", " + a[1] + ")"
+				return goEqExpr(a[0], a[1], targetTy, scope, seq)
+			}
+			if targetTy != nil && typeHasKind(*targetTy, TyOpinion) {
+				*seq++
+				tVar := fmt.Sprintf("_inT%d", *seq)
+				tTy := scope.goExprValType(e.Args[0])
+				checks := make([]string, len(a)-1)
+				for i := 1; i < len(a); i++ {
+					checks[i-1] = goEqExpr(tVar, a[i], targetTy, scope, seq)
 				}
-				return "(" + a[0] + " == " + a[1] + ")"
+				return fmt.Sprintf("func(%s %s) bool { return %s }(%s)", tVar, tTy, strings.Join(checks, " || "), a[0])
 			}
 			checks := make([]string, len(a)-1)
 			for i := 1; i < len(a); i++ {
-				if useReflect {
-					checks[i-1] = "reflect.DeepEqual(" + a[0] + ", " + a[i] + ")"
-				} else {
-					checks[i-1] = "(" + a[0] + " == " + a[i] + ")"
-				}
+				checks[i-1] = goEqExpr(a[0], a[i], targetTy, scope, seq)
 			}
 			return "(" + strings.Join(checks, " || ") + ")"
 		case "min":
@@ -295,9 +593,13 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 		case "max":
 			return "max(" + a[0] + ", " + a[1] + ")"
 		case "abs":
-			return "alangAbs(" + a[0] + ")"
+			return scope.fn("Abs") + "(" + a[0] + ")"
 		case "get":
-			base := a[0] + "." + pascal(e.Name)
+			var recTy *RType
+			if len(e.Args) >= 1 {
+				recTy = e.Args[0].Ty
+			}
+			base := a[0] + "." + scope.fieldGoName(recTy, e.Name)
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
 				return fmt.Sprintf("int64(math.Round((%s) * %d))", base, pow10(e.Ty.Scale))
 			}
@@ -313,15 +615,15 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 			for i, fn := range e.FieldNames {
 				val := a[i]
 				if ft, ok := fieldTypes[fn]; ok && ft.Kind == TyDecimal {
-					val = fmt.Sprintf("fromDecimal(%s, %d)", val, ft.Scale)
+					val = fmt.Sprintf("%s(%s, %d)", scope.fn("FromDecimal"), val, ft.Scale)
 				}
-				parts[i] = pascal(fn) + ": " + val
+				parts[i] = scope.fieldGoName(e.Ty, fn) + ": " + val
 			}
-			return pascal(e.Name) + "{" + strings.Join(parts, ", ") + "}"
+			return scope.recordGoName(e.Name) + "{" + strings.Join(parts, ", ") + "}"
 		case "vec_lit":
 			sliceType := "[]any"
 			if e.Ty != nil {
-				sliceType = goType(*e.Ty)
+				sliceType = scope.goType(*e.Ty)
 			}
 			isDecElem := e.Ty != nil && e.Ty.Kind == TyVec && e.Ty.Elem != nil && e.Ty.Elem.Kind == TyDecimal
 			elemScale := 0
@@ -331,37 +633,42 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 			parts := make([]string, len(a))
 			for i, val := range a {
 				if isDecElem {
-					parts[i] = fmt.Sprintf("fromDecimal(%s, %d)", val, elemScale)
+					parts[i] = fmt.Sprintf("%s(%s, %d)", scope.fn("FromDecimal"), val, elemScale)
 				} else {
 					parts[i] = val
 				}
 			}
 			return sliceType + "{" + strings.Join(parts, ", ") + "}"
 		case "at":
-			base := "(" + a[0] + "[" + a[1] + "])"
+			base := fmt.Sprintf("%s(%s, %s)", scope.fn("At"), a[0], a[1])
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("int64(math.Round(%s * %d))", base, pow10(e.Ty.Scale))
+				return fmt.Sprintf("int64(math.Round((%s) * %d))", base, pow10(e.Ty.Scale))
 			}
 			return base
 		case "vec_sum":
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("alangVecSumDec(%s, %d)", a[0], pow10(e.Ty.Scale))
+				return fmt.Sprintf("%s(%s, %d)", scope.fn("VecSumDec"), a[0], pow10(e.Ty.Scale))
 			}
-			return "alangVecSumInt(" + a[0] + ")"
+			return scope.fn("VecSumInt") + "(" + a[0] + ")"
 		case "vec_map_sum":
 			*seq++
 			sVar := fmt.Sprintf("_s%d", *seq)
 			elVar := fmt.Sprintf("_el%d", *seq)
-			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("func() int64 { var %s int64; for _, %s := range %s { %s += int64(math.Round((%s.%s) * %d)) }; return %s }()",
-					sVar, elVar, a[0], sVar, elVar, pascal(e.Name), pow10(e.Ty.Scale), sVar)
+			var recTy *RType
+			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
+				recTy = e.Args[0].Ty.Elem
 			}
-			return fmt.Sprintf("func() int64 { var %s int64; for _, %s := range %s { %s += %s.%s }; return %s }()",
-				sVar, elVar, a[0], sVar, elVar, pascal(e.Name), sVar)
+			fName := scope.fieldGoName(recTy, e.Name)
+			if e.Ty != nil && e.Ty.Kind == TyDecimal {
+				return fmt.Sprintf("func() int64 { var %s int64; for _, %s := range %s { %s = %s(%s, int64(math.Round((%s.%s) * %d))) }; return %s }()",
+					sVar, elVar, a[0], sVar, scope.fn("Add"), sVar, elVar, fName, pow10(e.Ty.Scale), sVar)
+			}
+			return fmt.Sprintf("func() int64 { var %s int64; for _, %s := range %s { %s = %s(%s, %s.%s) }; return %s }()",
+				sVar, elVar, a[0], sVar, scope.fn("Add"), sVar, elVar, fName, sVar)
 		case "scale_mul":
-			return fmt.Sprintf("alangScaleMul(%s, %s, %s, %s)", a[0], a[1], a[2], jsonQ(e.RoundMode))
+			return fmt.Sprintf("%s(%s, %s, %s, %s)", scope.fn("ScaleMul"), a[0], a[1], a[2], jsonQ(e.RoundMode))
 		case "opinion":
-			return fmt.Sprintf("AlangOpinion{B: %s, D: %s, U: %s, A: %s}", a[0], a[1], a[2], a[3])
+			return fmt.Sprintf("%s(%s, %s, %s, %s)", scope.fn("MakeOpinion"), a[0], a[1], a[2], a[3])
 		case "belief":
 			return "(" + a[0] + ".B)"
 		case "disbelief":
@@ -369,48 +676,28 @@ func goExprCtx(e *Expr, bound map[string]string, seq *int) string {
 		case "uncertainty":
 			return "(" + a[0] + ".U)"
 		case "expected_prob":
-			return "alangOpinionExpectedProb(" + a[0] + ")"
+			return scope.fn("OpinionExpectedProb") + "(" + a[0] + ")"
 		case "decay":
-			return "alangOpinionDecay(" + a[0] + ", " + a[1] + ")"
+			return scope.fn("OpinionDecay") + "(" + a[0] + ", " + a[1] + ")"
 		case "consensus":
-			return "alangOpinionConsensus(" + a[0] + ", " + a[1] + ")"
-		case "promote_quorum", "promote_verified":
-			return a[0]
+			return scope.fn("OpinionConsensus") + "(" + a[0] + ", " + a[1] + ")"
+		case "promote_quorum":
+			valTy := scope.goExprValType(e)
+			return fmt.Sprintf("%s(%s, %s, %s, func() %s { return %s })", scope.fn("PromoteQuorum"), a[1], a[2], a[3], valTy, a[0])
+		case "promote_verified":
+			valTy := scope.goExprValType(e)
+			return fmt.Sprintf("%s(%s, func() %s { return %s })", scope.fn("PromoteVerified"), a[1], valTy, a[0])
 		}
 	}
 	return "false"
 }
 
 func goType(ty RType) string {
-	switch ty.Kind {
-	case TyInt:
-		return "int64"
-	case TyDecimal, TyDecLit:
-		return "float64"
-	case TyBool:
-		return "bool"
-	case TyRecord:
-		if ty.Name != "" {
-			return pascal(ty.Name)
-		}
-		parts := make([]string, len(ty.Fields))
-		for i, f := range ty.Fields {
-			parts[i] = pascal(f.Name) + " " + goType(f.Ty)
-		}
-		return "struct{ " + strings.Join(parts, "; ") + " }"
-	case TyVec:
-		if ty.Elem == nil {
-			return "[]any"
-		}
-		return "[]" + goType(*ty.Elem)
-	case TyOpinion:
-		return "AlangOpinion"
-	default:
-		return "string"
-	}
+	var s *goTypeScope
+	return s.goType(ty)
 }
 
-func goTypeChecksDyn(varExpr, labelExpr, varID string, ty RType, captureName string, seq *int) []string {
+func goTypeChecksDyn(varExpr, labelExpr, varID string, ty RType, captureVar string, scope *goTypeScope, seq *int) []string {
 	push := func(r string) string {
 		if strings.HasPrefix(labelExpr, `"`) && strings.HasSuffix(labelExpr, `"`) {
 			var s string
@@ -433,20 +720,20 @@ func goTypeChecksDyn(varExpr, labelExpr, varID string, ty RType, captureName str
 	case TyDecimal:
 		scVar, errVar := "_sc_"+varID, "_scErr_"+varID
 		lines := []string{
-			fmt.Sprintf("if %s, %s := toDecimal(%s, %d); %s != \"\" {", scVar, errVar, varExpr, ty.Scale, errVar),
+			fmt.Sprintf("if %s, %s := %s(%s, %d); %s != \"\" {", scVar, errVar, scope.fn("ToDecimal"), varExpr, ty.Scale, errVar),
 			"\t" + pushDyn(errVar),
 			fmt.Sprintf("} else if %s < %d || %s > %d {", scVar, ty.Min, scVar, ty.Max),
 			"\t" + push("out_of_range"),
 		}
-		if captureName != "" {
-			lines = append(lines, "} else {", fmt.Sprintf("\t_dec_%s = %s", captureName, scVar))
+		if captureVar != "" {
+			lines = append(lines, "} else {", fmt.Sprintf("\t%s = %s", captureVar, scVar))
 		}
 		lines = append(lines, "}")
 		return lines
 	case TyStr:
 		return []string{fmt.Sprintf("if rLen := int64(utf8.RuneCountInString(%s)); rLen < %d || rLen > %d { %s }", varExpr, ty.Min, ty.Max, push("bad_length"))}
 	case TyDate:
-		return []string{"if !isIsoDate(" + varExpr + ") { " + push("bad_date") + " }"}
+		return []string{"if !" + scope.fn("IsIsoDate") + "(" + varExpr + ") { " + push("bad_date") + " }"}
 	case TyEnum:
 		parts := make([]string, len(ty.Values))
 		for i, v := range ty.Values {
@@ -454,7 +741,7 @@ func goTypeChecksDyn(varExpr, labelExpr, varID string, ty RType, captureName str
 		}
 		return []string{"if !(" + strings.Join(parts, " || ") + ") { " + push("not_in_enum") + " }"}
 	case TyOpinion:
-		return []string{"if !isValidOpinion(" + varExpr + ") { " + push("bad_opinion") + " }"}
+		return []string{"if !" + scope.fn("IsValidOpinion") + "(" + varExpr + ") { " + push("bad_opinion") + " }"}
 	case TyRecord:
 		var lines []string
 		for _, rf := range ty.Fields {
@@ -468,7 +755,7 @@ func goTypeChecksDyn(varExpr, labelExpr, varID string, ty RType, captureName str
 			} else {
 				subLabel = labelExpr + " + " + jsonQ("."+rf.Name)
 			}
-			lines = append(lines, goTypeChecksDyn(varExpr+"."+pascal(rf.Name), subLabel, subID, rf.Ty, "", seq)...)
+			lines = append(lines, goTypeChecksDyn(varExpr+"."+scope.fieldGoName(&ty, rf.Name), subLabel, subID, rf.Ty, "", scope, seq)...)
 		}
 		return lines
 	case TyVec:
@@ -488,7 +775,7 @@ func goTypeChecksDyn(varExpr, labelExpr, varID string, ty RType, captureName str
 			} else {
 				subLabel = fmt.Sprintf(`fmt.Sprintf("%%s[%%d]", %s, %s)`, labelExpr, idxVar)
 			}
-			elemLines := goTypeChecksDyn(elVar, subLabel, subID, *ty.Elem, "", seq)
+			elemLines := goTypeChecksDyn(elVar, subLabel, subID, *ty.Elem, "", scope, seq)
 			if len(elemLines) > 0 {
 				lines = append(lines, fmt.Sprintf("} else { for %s, %s := range %s {", idxVar, elVar, varExpr))
 				// 調整上一行把結尾 "}" 移除以銜接 else
@@ -525,9 +812,12 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	needFmt := false
 	needDate := false
 	needDateDiff := false
+	needAdd := false
+	needSub := false
 	needAbs := false
+	needAt := false
 	needStrLen := false
-	needStrings := false
+	needStrings := len(ast.Flows) > 0
 	needIf := false
 	needMath := usesDecimalAst(ast)
 	needScaleMul := false
@@ -536,7 +826,13 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	needConsensus := false
 	needDecay := false
 	needExpectedProb := false
+	needMakeOpinion := false
+	needOpinionEq := false
+	needPromoteVerified := false
+	needPromoteQuorum := false
 	needOpinion := usesOpinionAst(ast)
+	needWithDefaultAncestry := false
+	needEvalClause := false
 	needReflect := false
 	needSlices := len(ast.Flows) > 0
 
@@ -565,8 +861,17 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			needDate = true
 			needDateDiff = true
 		}
+		if usesExprOp(e, map[string]bool{"+": true, "vec_sum": true, "vec_map_sum": true}) {
+			needAdd = true
+		}
+		if usesExprOp(e, map[string]bool{"-": true}) {
+			needSub = true
+		}
 		if usesExprOp(e, map[string]bool{"abs": true}) {
 			needAbs = true
+		}
+		if usesExprOp(e, map[string]bool{"at": true}) {
+			needAt = true
 		}
 		if usesExprOp(e, map[string]bool{"scale_mul": true}) {
 			needScaleMul = true
@@ -587,6 +892,18 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		if usesExprOp(e, map[string]bool{"expected_prob": true}) {
 			needExpectedProb = true
 		}
+		if usesExprOp(e, map[string]bool{"opinion": true}) {
+			needMakeOpinion = true
+		}
+		if usesExprOp(e, map[string]bool{"promote_verified": true}) {
+			needPromoteVerified = true
+		}
+		if usesExprOp(e, map[string]bool{"promote_quorum": true}) {
+			needPromoteQuorum = true
+		}
+		if usesOpinionEq(e) {
+			needOpinionEq = true
+		}
 		if usesReflectEq(e) {
 			needReflect = true
 		}
@@ -594,33 +911,59 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	for _, r := range ast.Rules {
 		for _, f := range r.Resolved {
 			scanTy(f.Ty)
+			if typeHasKind(f.Ty, TyOpinion) {
+				needWithDefaultAncestry = true
+			}
 		}
 		for _, req := range r.Requires {
 			scanExpr(req.Expr)
+			if exprCanRuntimeFail(req.Expr) {
+				needEvalClause = true
+			}
 		}
 	}
 	for _, m := range ast.Memories {
 		for _, f := range m.Resolved {
 			scanTy(f.Ty)
+			if typeHasKind(f.Ty, TyOpinion) {
+				needWithDefaultAncestry = true
+			}
 		}
 		for _, inv := range m.Invariants {
 			scanExpr(inv.Expr)
+			if exprCanRuntimeFail(inv.Expr) {
+				needEvalClause = true
+			}
 		}
 	}
 	for _, tr := range ast.Transforms {
 		for _, f := range tr.ResolvedInputs {
 			scanTy(f.Ty)
+			if typeHasKind(f.Ty, TyOpinion) {
+				needWithDefaultAncestry = true
+			}
 		}
 		for _, f := range tr.ResolvedOutputs {
 			scanTy(f.Ty)
 		}
 		for _, req := range tr.Requires {
 			scanExpr(req.Expr)
+			if exprCanRuntimeFail(req.Expr) {
+				needEvalClause = true
+			}
 		}
 		for _, em := range tr.Emits {
 			scanExpr(em.Expr)
 		}
+		for _, ens := range tr.Ensures {
+			scanExpr(ens.Expr)
+			if exprCanRuntimeFail(ens.Expr) {
+				needEvalClause = true
+			}
+		}
 	}
+
+	scope := newGoTypeScope(ast, sourceName, needOpinion, len(ast.Rules) > 0 || len(ast.Memories) > 0)
 
 	var imports []string
 	if needFmt {
@@ -667,7 +1010,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 	if needDate {
 		out = append(out,
-			"func isIsoDate(v string) bool {",
+			"func "+scope.fn("IsIsoDate")+"(v string) bool {",
 			"\tif len(v) != 10 || v[:5] == \"0000-\" { return false }",
 			"\t_, err := time.Parse(\"2006-01-02\", v)",
 			"\treturn err == nil",
@@ -677,7 +1020,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 	if needDateDiff {
 		out = append(out,
-			"func dateDiff(a, b string) int64 {",
+			"func "+scope.fn("DateDiff")+"(a, b string) int64 {",
 			"\tta, _ := time.Parse(\"2006-01-02\", a)",
 			"\ttb, _ := time.Parse(\"2006-01-02\", b)",
 			"\treturn (ta.Unix() - tb.Unix()) / 86400",
@@ -685,29 +1028,96 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"",
 		)
 	}
+	if needAdd {
+		out = append(out,
+			"func "+scope.fn("Add")+"(a, b int64) int64 {",
+			"\ts := a + b",
+			"\tif ((a ^ s) & (b ^ s)) < 0 { panic(\"E_INT64_OVERFLOW\") }",
+			"\treturn s",
+			"}",
+			"",
+		)
+	}
+	if needSub {
+		out = append(out,
+			"func "+scope.fn("Sub")+"(a, b int64) int64 {",
+			"\td := a - b",
+			"\tif ((a ^ b) & (a ^ d)) < 0 { panic(\"E_INT64_OVERFLOW\") }",
+			"\treturn d",
+			"}",
+			"",
+		)
+	}
 	if needAbs {
 		out = append(out,
-			"func alangAbs(v int64) int64 {",
+			"func "+scope.fn("Abs")+"(v int64) int64 {",
+			"\tif v == -1<<63 { panic(\"E_INT64_OVERFLOW\") }",
 			"\tif v < 0 { return -v }",
 			"\treturn v",
 			"}",
 			"",
 		)
 	}
+	if needAt {
+		out = append(out,
+			"func "+scope.fn("At")+"[T any](xs []T, idx int64) T {",
+			"\tif idx < 0 || idx >= int64(len(xs)) { panic(\"E_INDEX_OUT_OF_BOUNDS\") }",
+			"\treturn xs[idx]",
+			"}",
+			"",
+		)
+	}
 	if needIf {
 		out = append(out,
-			"func alangIf[T any](cond bool, a, b T) T {",
-			"\tif cond { return a }",
-			"\treturn b",
+			"func "+scope.fn("If")+"[T any](cond bool, a, b func() T) T {",
+			"\tif cond { return a() }",
+			"\treturn b()",
+			"}",
+			"",
+		)
+	}
+	if needEvalClause {
+		out = append(out,
+			"func "+scope.fn("EvalClause")+"(fn func() bool, code string, errs *[]string) {",
+			"\tdefer func() {",
+			"\t\tif r := recover(); r != nil {",
+			"\t\t\tif s, ok := r.(string); ok {",
+			"\t\t\t\t*errs = append(*errs, s)",
+			"\t\t\t\treturn",
+			"\t\t\t}",
+			"\t\t\tpanic(r)",
+			"\t\t}",
+			"\t}()",
+			"\tif !fn() {",
+			"\t\t*errs = append(*errs, code)",
+			"\t}",
+			"}",
+			"",
+		)
+	}
+	if needPromoteVerified {
+		out = append(out,
+			"func "+scope.fn("PromoteVerified")+"[T any](guard bool, val func() T) T {",
+			"\tif !guard { panic(\"E_UNPROVEN_PROMOTION_GATE\") }",
+			"\treturn val()",
+			"}",
+			"",
+		)
+	}
+	if needPromoteQuorum {
+		out = append(out,
+			"func "+scope.fn("PromoteQuorum")+"[T any](op AlangOpinion, minB, maxU int64, val func() T) T {",
+			"\tif op.B < minB || op.U > maxU { panic(\"E_UNPROVEN_PROMOTION_GATE\") }",
+			"\treturn val()",
 			"}",
 			"",
 		)
 	}
 	if needVecSumInt {
 		out = append(out,
-			"func alangVecSumInt(xs []int64) int64 {",
+			"func "+scope.fn("VecSumInt")+"(xs []int64) int64 {",
 			"\tvar total int64",
-			"\tfor _, v := range xs { total += v }",
+			"\tfor _, v := range xs { total = "+scope.fn("Add")+"(total, v) }",
 			"\treturn total",
 			"}",
 			"",
@@ -715,9 +1125,9 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 	if needVecSumDec {
 		out = append(out,
-			"func alangVecSumDec(xs []float64, mult float64) int64 {",
+			"func "+scope.fn("VecSumDec")+"(xs []float64, mult float64) int64 {",
 			"\tvar total int64",
-			"\tfor _, v := range xs { total += int64(math.Round(v * mult)) }",
+			"\tfor _, v := range xs { total = "+scope.fn("Add")+"(total, int64(math.Round(v*mult))) }",
 			"\treturn total",
 			"}",
 			"",
@@ -725,16 +1135,18 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 	if needMath {
 		out = append(out,
-			"func toDecimal(value float64, scale int) (int64, string) {",
+			"func "+scope.fn("ToDecimal")+"(value float64, scale int) (int64, string) {",
 			"\tif math.IsNaN(value) || math.IsInf(value, 0) { return 0, \"not_number\" }",
 			"\tmult := math.Pow10(scale)",
 			"\traw := value * mult",
 			"\trounded := math.Round(raw)",
-			"\tif math.IsNaN(raw) || math.IsInf(raw, 0) || math.Abs(raw-rounded) > 1e-4 { return 0, \"bad_precision\" }",
+			"\ttol := math.Max(1e-9, math.Abs(raw)*1e-12)",
+			"\tif math.IsNaN(raw) || math.IsInf(raw, 0) || math.Abs(raw-rounded) > tol { return 0, \"bad_precision\" }",
+			"\tif rounded < -9223372036854775808.0 || rounded >= 9223372036854775808.0 { return 0, \"out_of_range\" }",
 			"\treturn int64(rounded), \"\"",
 			"}",
 			"",
-			"func fromDecimal(scaled int64, scale int) float64 {",
+			"func "+scope.fn("FromDecimal")+"(scaled int64, scale int) float64 {",
 			"\treturn float64(scaled) / math.Pow10(scale)",
 			"}",
 			"",
@@ -742,8 +1154,8 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 	if needScaleMul {
 		out = append(out,
-			"func alangScaleMul(val, num, denom int64, mode string) int64 {",
-			"\tif denom <= 0 { return 0 }",
+			"func "+scope.fn("ScaleMul")+"(val, num, denom int64, mode string) int64 {",
+			"\tif denom <= 0 { panic(\"E_INT64_OVERFLOW\") }",
 			"\tp := new(big.Int).Mul(big.NewInt(val), big.NewInt(num))",
 			"\td := big.NewInt(denom)",
 			"\tq, r := new(big.Int), new(big.Int)",
@@ -756,6 +1168,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"\t\tcmp := twoR.Cmp(d)",
 			"\t\tif cmp > 0 || (cmp == 0 && q.Bit(0) == 1) { q.Add(q, big.NewInt(1)) }",
 			"\t}",
+			"\tif !q.IsInt64() { panic(\"E_INT64_OVERFLOW\") }",
 			"\treturn q.Int64()",
 			"}",
 			"",
@@ -771,7 +1184,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"\tAncestry uint64 `json:\"ancestry,omitempty\"`",
 			"}",
 			"",
-			"func isValidOpinion(o AlangOpinion) bool {",
+			"func "+scope.fn("IsValidOpinion")+"(o AlangOpinion) bool {",
 			"\tif o.B < 0 || o.B > 1000000 || o.D < 0 || o.D > 1000000 || o.U < 0 || o.U > 1000000 || o.A < 0 || o.A > 1000000 {",
 			"\t\treturn false",
 			"\t}",
@@ -780,9 +1193,40 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"",
 		)
 	}
+	if needWithDefaultAncestry {
+		out = append(out,
+			"func "+scope.fn("WithDefaultAncestry")+"(o AlangOpinion, slot *int) AlangOpinion {",
+			"\tidx := *slot",
+			"\t*slot = idx + 1",
+			"\tif o.Ancestry == 0 {",
+			"\t\to.Ancestry = uint64(1) << uint(idx%64)",
+			"\t}",
+			"\treturn o",
+			"}",
+			"",
+		)
+	}
+	if needOpinionEq {
+		out = append(out,
+			"func "+scope.fn("OpinionEqual")+"(a, b AlangOpinion) bool {",
+			"\treturn a.B == b.B && a.D == b.D && a.U == b.U && a.A == b.A",
+			"}",
+			"",
+		)
+	}
+	if needMakeOpinion {
+		out = append(out,
+			"func "+scope.fn("MakeOpinion")+"(b, d, u, a int64) AlangOpinion {",
+			"\to := AlangOpinion{B: b, D: d, U: u, A: a}",
+			"\tif !"+scope.fn("IsValidOpinion")+"(o) { panic(\"E_OPINION_SIMPLEX\") }",
+			"\treturn o",
+			"}",
+			"",
+		)
+	}
 	if needExpectedProb {
 		out = append(out,
-			"func alangOpinionExpectedProb(o AlangOpinion) int64 {",
+			"func "+scope.fn("OpinionExpectedProb")+"(o AlangOpinion) int64 {",
 			"\treturn o.B + (o.U*o.A)/1000000",
 			"}",
 			"",
@@ -790,7 +1234,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 	if needDecay {
 		out = append(out,
-			"func alangOpinionDecay(o AlangOpinion, factor int64) AlangOpinion {",
+			"func "+scope.fn("OpinionDecay")+"(o AlangOpinion, factor int64) AlangOpinion {",
 			"\tif factor < 0 { factor = 0 }",
 			"\tif factor > 1000000 { factor = 1000000 }",
 			"\tnb := (o.B * factor) / 1000000",
@@ -804,7 +1248,7 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 	if needConsensus {
 		out = append(out,
-			"func alangOpinionConsensus(w1, w2 AlangOpinion) AlangOpinion {",
+			"func "+scope.fn("OpinionConsensus")+"(w1, w2 AlangOpinion) AlangOpinion {",
 			"\tif w1.Ancestry != 0 && w2.Ancestry != 0 && (w1.Ancestry&w2.Ancestry) != 0 {",
 			"\t\tpanic(\"E_EPISTEMIC_ECHO_CHAMBER\")",
 			"\t}",
@@ -841,9 +1285,10 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 	}
 
 	for _, rec := range resolveAstRecordTypes(ast) {
-		out = append(out, "type "+pascal(rec.Name)+" struct {")
+		fm := scope.recordFields[rec.Name]
+		out = append(out, "type "+scope.recordGoName(rec.Name)+" struct {")
 		for _, f := range rec.Fields {
-			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", pascal(f.Name), goType(f.Ty), f.Name))
+			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", fm[f.Name], scope.goType(f.Ty), f.Name))
 		}
 		out = append(out, "}", "")
 	}
@@ -859,27 +1304,12 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 
 	emitGoCheckUnit := func(kind, name string, resolved []ResolvedField, clauses []RequireClause) {
 		P := pascal(name)
-		hasCons := unitUsesConsensus(clauses, nil)
+		inFields := goStructFieldMap(resolved)
 		out = append(out, "", "// ---------- "+kind+" "+name+" ----------", "type "+P+"Input struct {")
 		for _, f := range resolved {
-			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", pascal(f.Name), goType(f.Ty), f.Name))
+			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", inFields[f.Name], scope.goType(f.Ty), f.Name))
 		}
-		retSig := "RuleResult"
-		if hasCons {
-			retSig = "(res RuleResult)"
-		}
-		out = append(out, "}", "", "func Check"+P+"(in "+P+"Input) "+retSig+" {")
-		if hasCons {
-			out = append(out,
-				"\tdefer func() {",
-				"\t\tif r := recover(); r != nil {",
-				"\t\t\tif s, ok := r.(string); ok { res = RuleResult{Ok: false, Errors: []string{s}}; return }",
-				"\t\t\tpanic(r)",
-				"\t\t}",
-				"\t}()",
-			)
-		}
-		out = append(out, "\tvar errors []string")
+		out = append(out, "}", "", "func Check"+P+"(in "+P+"Input) RuleResult {", "\tvar errors []string")
 		for _, f := range resolved {
 			if f.Ty.Kind == TyDecimal {
 				out = append(out, "\tvar _dec_"+f.Name+" int64")
@@ -887,17 +1317,36 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		}
 		seq := 0
 		for _, f := range resolved {
-			capName := ""
+			capVar := ""
 			if f.Ty.Kind == TyDecimal {
-				capName = f.Name
+				capVar = "_dec_" + f.Name
 			}
-			for _, l := range goTypeChecksDyn("in."+pascal(f.Name), jsonQ(f.Name), f.Name, f.Ty, capName, &seq) {
+			for _, l := range goTypeChecksDyn("in."+inFields[f.Name], jsonQ(f.Name), f.Name, f.Ty, capVar, scope, &seq) {
 				out = append(out, "\t"+l)
 			}
 		}
 		out = append(out, "\tif len(errors) > 0 { return RuleResult{Ok: false, Errors: errors} }")
+		baseBound := map[string]string{}
+		hasOpInput := false
+		for _, f := range resolved {
+			if typeHasKind(f.Ty, TyOpinion) {
+				if !hasOpInput {
+					out = append(out, "\tvar _opSlot int")
+					hasOpInput = true
+				}
+				normVar := "_op_" + f.Name
+				out = append(out, "\t"+normVar+" := "+goNormAncestryExpr("in."+inFields[f.Name], f.Ty, scope, &seq))
+				out = append(out, "\t_ = "+normVar)
+				baseBound[f.Name] = normVar
+			}
+		}
 		for _, req := range clauses {
-			out = append(out, "\tif !("+goExprCtx(req.Expr, nil, &seq)+") { errors = append(errors, "+jsonQ(req.Code)+") }")
+			exprGo := goExprCtx(req.Expr, baseBound, inFields, scope, &seq)
+			if exprCanRuntimeFail(req.Expr) {
+				out = append(out, "\t"+scope.fn("EvalClause")+"(func() bool { return "+exprGo+" }, "+jsonQ(req.Code)+", &errors)")
+			} else {
+				out = append(out, "\tif !("+exprGo+") { errors = append(errors, "+jsonQ(req.Code)+") }")
+			}
 		}
 		out = append(out, "\tif len(errors) > 0 { return RuleResult{Ok: false, Errors: errors} }", "\treturn RuleResult{Ok: true}", "}")
 	}
@@ -911,23 +1360,31 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 
 	for _, tr := range ast.Transforms {
 		P := pascal(tr.Name)
-		hasCons := unitUsesConsensus(tr.Requires, tr.Emits)
+		inFields := goStructFieldMap(tr.ResolvedInputs)
+		outFields := goStructFieldMap(tr.ResolvedOutputs)
+		emitsCanFail := false
+		for _, em := range tr.Emits {
+			if exprCanRuntimeFail(em.Expr) {
+				emitsCanFail = true
+				break
+			}
+		}
 		out = append(out, "", "// ---------- transform "+tr.Name+" ----------", "type "+P+"Input struct {")
 		for _, f := range tr.ResolvedInputs {
-			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", pascal(f.Name), goType(f.Ty), f.Name))
+			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", inFields[f.Name], scope.goType(f.Ty), f.Name))
 		}
 		out = append(out, "}", "", "type "+P+"Output struct {")
 		for _, f := range tr.ResolvedOutputs {
-			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", pascal(f.Name), goType(f.Ty), f.Name))
+			out = append(out, fmt.Sprintf("\t%s %s `json:\"%s\"`", outFields[f.Name], scope.goType(f.Ty), f.Name))
 		}
 		retSig := P + "Result"
-		if hasCons {
+		if emitsCanFail {
 			retSig = "(res " + P + "Result)"
 		}
 		out = append(out, "}", "",
 			"type "+P+"Result struct {", "\tOk     bool     `json:\"ok\"`", "\tValue  "+P+"Output `json:\"value,omitempty\"`", "\tErrors []string `json:\"errors,omitempty\"`", "}", "",
 			"func Transform"+P+"(in "+P+"Input) "+retSig+" {")
-		if hasCons {
+		if emitsCanFail {
 			out = append(out,
 				"\tdefer func() {",
 				"\t\tif r := recover(); r != nil {",
@@ -945,17 +1402,36 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		}
 		seq := 0
 		for _, f := range tr.ResolvedInputs {
-			capName := ""
+			capVar := ""
 			if f.Ty.Kind == TyDecimal {
-				capName = f.Name
+				capVar = "_dec_" + f.Name
 			}
-			for _, l := range goTypeChecksDyn("in."+pascal(f.Name), jsonQ(f.Name), f.Name, f.Ty, capName, &seq) {
+			for _, l := range goTypeChecksDyn("in."+inFields[f.Name], jsonQ(f.Name), f.Name, f.Ty, capVar, scope, &seq) {
 				out = append(out, "\t"+l)
 			}
 		}
 		out = append(out, "\tif len(errors) > 0 { return "+P+"Result{Ok: false, Errors: errors} }")
+		baseBound := map[string]string{}
+		hasOpInput := false
+		for _, f := range tr.ResolvedInputs {
+			if typeHasKind(f.Ty, TyOpinion) {
+				if !hasOpInput {
+					out = append(out, "\tvar _opSlot int")
+					hasOpInput = true
+				}
+				normVar := "_op_" + f.Name
+				out = append(out, "\t"+normVar+" := "+goNormAncestryExpr("in."+inFields[f.Name], f.Ty, scope, &seq))
+				out = append(out, "\t_ = "+normVar)
+				baseBound[f.Name] = normVar
+			}
+		}
 		for _, req := range tr.Requires {
-			out = append(out, "\tif !("+goExprCtx(req.Expr, nil, &seq)+") { errors = append(errors, "+jsonQ(req.Code)+") }")
+			exprGo := goExprCtx(req.Expr, baseBound, inFields, scope, &seq)
+			if exprCanRuntimeFail(req.Expr) {
+				out = append(out, "\t"+scope.fn("EvalClause")+"(func() bool { return "+exprGo+" }, "+jsonQ(req.Code)+", &errors)")
+			} else {
+				out = append(out, "\tif !("+exprGo+") { errors = append(errors, "+jsonQ(req.Code)+") }")
+			}
 		}
 		outTypes := map[string]RType{}
 		for _, f := range tr.ResolvedOutputs {
@@ -963,16 +1439,51 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 		}
 		out = append(out, "\tif len(errors) > 0 { return "+P+"Result{Ok: false, Errors: errors} }", "\tval := "+P+"Output{")
 		for _, em := range tr.Emits {
-			body := goExprCtx(em.Expr, nil, &seq)
+			body := goExprCtx(em.Expr, baseBound, inFields, scope, &seq)
 			if oTy, ok := outTypes[em.Field]; ok && oTy.Kind == TyDecimal {
-				body = fmt.Sprintf("fromDecimal(%s, %d)", body, oTy.Scale)
+				body = fmt.Sprintf("%s(%s, %d)", scope.fn("FromDecimal"), body, oTy.Scale)
 			}
-			out = append(out, "\t\t"+pascal(em.Field)+": "+body+",")
+			out = append(out, "\t\t"+outFields[em.Field]+": "+body+",")
 		}
 		out = append(out, "\t}")
+		hasEnsures := len(tr.Ensures) > 0
+		if hasEnsures {
+			for _, f := range tr.ResolvedOutputs {
+				if f.Ty.Kind == TyDecimal {
+					out = append(out, "\tvar _out_dec_"+f.Name+" int64")
+				}
+			}
+		}
 		for _, f := range tr.ResolvedOutputs {
-			for _, l := range goTypeChecksDyn("val."+pascal(f.Name), jsonQ("output:"+f.Name), "out_"+f.Name, f.Ty, "", &seq) {
+			outCapVar := ""
+			if hasEnsures && f.Ty.Kind == TyDecimal {
+				outCapVar = "_out_dec_" + f.Name
+			}
+			for _, l := range goTypeChecksDyn("val."+outFields[f.Name], jsonQ("output:"+f.Name), "out_"+f.Name, f.Ty, outCapVar, scope, &seq) {
 				out = append(out, "\t"+l)
+			}
+		}
+		if hasEnsures {
+			out = append(out, "\tif len(errors) > 0 { return "+P+"Result{Ok: false, Errors: errors} }")
+			ensBound := make(map[string]string, len(baseBound)+len(tr.ResolvedOutputs))
+			for k, v := range baseBound {
+				ensBound[k] = v
+			}
+			for _, f := range tr.ResolvedOutputs {
+				if f.Ty.Kind == TyDecimal {
+					out = append(out, "\t_ = _out_dec_"+f.Name)
+					ensBound[f.Name] = "_out_dec_" + f.Name
+				} else {
+					ensBound[f.Name] = "val." + outFields[f.Name]
+				}
+			}
+			for _, ens := range tr.Ensures {
+				ensGo := goExprCtx(ens.Expr, ensBound, inFields, scope, &seq)
+				if exprCanRuntimeFail(ens.Expr) {
+					out = append(out, "\t"+scope.fn("EvalClause")+"(func() bool { return "+ensGo+" }, "+jsonQ(ens.Code)+", &errors)")
+				} else {
+					out = append(out, "\tif !("+ensGo+") { errors = append(errors, "+jsonQ(ens.Code)+") }")
+				}
 			}
 		}
 		out = append(out, "\tif len(errors) > 0 { return "+P+"Result{Ok: false, Errors: errors} }", "\treturn "+P+"Result{Ok: true, Value: val}", "}")
@@ -1059,6 +1570,16 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			budgetParts = append(budgetParts, fmt.Sprintf("%s: %d", jsonQ(b.Name), b.Limit))
 		}
 		out = append(out, "var alang"+U+"Budgets = map[string]int{"+strings.Join(budgetParts, ", ")+"}")
+		gpKeys := make([]string, 0, len(flow.GatePrincipals))
+		for g := range flow.GatePrincipals {
+			gpKeys = append(gpKeys, g)
+		}
+		sort.Strings(gpKeys)
+		gpParts := make([]string, 0, len(gpKeys))
+		for _, g := range gpKeys {
+			gpParts = append(gpParts, fmt.Sprintf("%s: %s", jsonQ(g), jsonQ(flow.GatePrincipals[g])))
+		}
+		out = append(out, "var alang"+U+"GatePrincipals = map[string]string{"+strings.Join(gpParts, ", ")+"}")
 		gatesByEff := map[string][]string{}
 		for _, rg := range flow.RequireGates {
 			gatesByEff[rg.Effect] = append(gatesByEff[rg.Effect], rg.Gate)
@@ -1094,6 +1615,9 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"\treturn "+P+"Context{State: "+jsonQ(flow.Start)+", LoopCounts: map[string]int{}}",
 			"}", "",
 			"func Step"+P+"(ctx "+P+"Context, action string, ruleInputs map[string]any) "+P+"StepResult {",
+			"\treturn Step"+P+"WithPrincipal(ctx, action, ruleInputs, \"agent\", nil)",
+			"}", "",
+			"func Step"+P+"WithPrincipal(ctx "+P+"Context, action string, ruleInputs map[string]any, principal string, authorizeGate func(gate, requiredPrincipal string) bool) "+P+"StepResult {",
 			"\tvar edge *"+P+"Edge",
 			"\tfor i := range alang"+U+"Edges {",
 			"\t\tif alang"+U+"Edges[i].From == ctx.State && alang"+U+"Edges[i].Action == action { edge = &alang"+U+"Edges[i]; break }",
@@ -1104,6 +1628,16 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			"\tif edge.HasMaxLoops && used >= edge.MaxLoops { return "+P+"StepResult{Ok: false, Error: \"loop_limit_exceeded\"} }",
 			"\tfor _, b := range edge.UsesBudgets {",
 			"\t\tif ctx.LoopCounts[\"budget:\"+b] >= alang"+U+"Budgets[b] { return "+P+"StepResult{Ok: false, Error: \"loop_limit_exceeded\"} }",
+			"\t}",
+			"\tcallerPrincipal := strings.ToLower(strings.TrimSpace(principal))",
+			"\tif callerPrincipal == \"\" { callerPrincipal = \"agent\" }",
+			"\tfor _, gate := range edge.Passes {",
+			"\t\treqP := alang"+U+"GatePrincipals[gate]",
+			"\t\tif reqP != \"\" && reqP != \"any\" {",
+			"\t\t\tallowed := callerPrincipal == reqP",
+			"\t\t\tif authorizeGate != nil { allowed = authorizeGate(gate, reqP) }",
+			"\t\t\tif !allowed { return "+P+"StepResult{Ok: false, Error: \"principal_forbidden:\" + gate + \":requires_\" + reqP} }",
+			"\t\t}",
 			"\t}",
 			"\tfor _, rn := range edge.RequiresRules {",
 			"\t\tfn := alang"+U+"RuleCheckers[rn]",

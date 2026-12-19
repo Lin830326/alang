@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"reflect"
 	"runtime"
 	"slices"
@@ -214,7 +215,95 @@ func toFloat64Strict(raw any) (float64, bool) {
 	}
 }
 
+func parseExactDecimalStringVM(raw string, scale int) (int64, string) {
+	if len(raw) == 0 {
+		return 0, "not_number"
+	}
+	neg := false
+	body := raw
+	if body[0] == '-' {
+		neg = true
+		body = body[1:]
+		if len(body) == 0 {
+			return 0, "not_number"
+		}
+	}
+	intPart, fracPart, hasDot := strings.Cut(body, ".")
+	if len(intPart) == 0 {
+		return 0, "not_number"
+	}
+	for i := 0; i < len(intPart); i++ {
+		if intPart[i] < '0' || intPart[i] > '9' {
+			return 0, "not_number"
+		}
+	}
+	if hasDot {
+		if len(fracPart) == 0 {
+			return 0, "not_number"
+		}
+		for i := 0; i < len(fracPart); i++ {
+			if fracPart[i] < '0' || fracPart[i] > '9' {
+				return 0, "not_number"
+			}
+		}
+	}
+	trimmedFrac := strings.TrimRight(fracPart, "0")
+	if len(trimmedFrac) > scale {
+		return 0, "bad_precision"
+	}
+	trimmedInt := strings.TrimLeft(intPart, "0")
+	if len(trimmedInt) > 30 {
+		return 0, "out_of_range"
+	}
+	if trimmedInt == "" {
+		trimmedInt = "0"
+	}
+	digits := trimmedInt + trimmedFrac + strings.Repeat("0", scale-len(trimmedFrac))
+	if neg && (trimmedInt != "0" || trimmedFrac != "") {
+		digits = "-" + digits
+	}
+	v, ok := new(big.Int).SetString(digits, 10)
+	if !ok || !v.IsInt64() {
+		return 0, "out_of_range"
+	}
+	return v.Int64(), ""
+}
+
 func toDecimalVM(raw any, scale int) (int64, string) {
+	switch v := raw.(type) {
+	case string:
+		return parseExactDecimalStringVM(v, scale)
+	case json.Number:
+		if sc, reason := parseExactDecimalStringVM(v.String(), scale); reason != "not_number" {
+			return sc, reason
+		}
+	case int:
+		return scaleInt64ExactVM(int64(v), scale)
+	case int8:
+		return scaleInt64ExactVM(int64(v), scale)
+	case int16:
+		return scaleInt64ExactVM(int64(v), scale)
+	case int32:
+		return scaleInt64ExactVM(int64(v), scale)
+	case int64:
+		return scaleInt64ExactVM(v, scale)
+	case uint:
+		if uint64(v) > math.MaxInt64 {
+			return 0, "out_of_range"
+		}
+		return scaleInt64ExactVM(int64(v), scale)
+	case uint8:
+		return scaleInt64ExactVM(int64(v), scale)
+	case uint16:
+		return scaleInt64ExactVM(int64(v), scale)
+	case uint32:
+		return scaleInt64ExactVM(int64(v), scale)
+	case uint64:
+		if v > math.MaxInt64 {
+			return 0, "out_of_range"
+		}
+		return scaleInt64ExactVM(int64(v), scale)
+	}
 	fv, ok := toFloat64Strict(raw)
 	if !ok {
 		return 0, "not_number"
@@ -222,13 +311,74 @@ func toDecimalVM(raw any, scale int) (int64, string) {
 	mult := float64(pow10(scale))
 	scaledRaw := fv * mult
 	rounded := math.Round(scaledRaw)
-	if math.IsNaN(scaledRaw) || math.IsInf(scaledRaw, 0) || math.Abs(scaledRaw-rounded) > 1e-4 {
+	tol := math.Max(1e-9, math.Abs(scaledRaw)*1e-12)
+	if math.IsNaN(scaledRaw) || math.IsInf(scaledRaw, 0) || math.Abs(scaledRaw-rounded) > tol {
 		return 0, "bad_precision"
 	}
 	if rounded < float64(math.MinInt64) || rounded >= float64(math.MaxInt64) {
 		return 0, "out_of_range"
 	}
 	return int64(rounded), ""
+}
+
+func scaleInt64ExactVM(v int64, scale int) (int64, string) {
+	p := new(big.Int).Mul(big.NewInt(v), big.NewInt(pow10(scale)))
+	if !p.IsInt64() {
+		return 0, "out_of_range"
+	}
+	return p.Int64(), ""
+}
+
+func checkedAddInt64(a, b int64) (int64, error) {
+	s := a + b
+	if ((a ^ s) & (b ^ s)) < 0 {
+		return 0, fmt.Errorf("E_INT64_OVERFLOW")
+	}
+	return s, nil
+}
+
+func checkedSubInt64(a, b int64) (int64, error) {
+	d := a - b
+	if ((a ^ b) & (a ^ d)) < 0 {
+		return 0, fmt.Errorf("E_INT64_OVERFLOW")
+	}
+	return d, nil
+}
+
+func checkedAbsInt64(v int64) (int64, error) {
+	if v == math.MinInt64 {
+		return 0, fmt.Errorf("E_INT64_OVERFLOW")
+	}
+	if v < 0 {
+		return -v, nil
+	}
+	return v, nil
+}
+
+func scaleMulChecked(val, num, denom int64, mode string) (int64, error) {
+	if denom <= 0 {
+		return 0, fmt.Errorf("scale_mul denominator must be positive, got %d", denom)
+	}
+	p := new(big.Int).Mul(big.NewInt(val), big.NewInt(num))
+	d := big.NewInt(denom)
+	q, r := new(big.Int), new(big.Int)
+	q.DivMod(p, d, r)
+	switch mode {
+	case "round_ceil":
+		if r.Sign() != 0 {
+			q.Add(q, big.NewInt(1))
+		}
+	case "round_half_even":
+		twoR := new(big.Int).Lsh(r, 1)
+		cmp := twoR.Cmp(d)
+		if cmp > 0 || (cmp == 0 && q.Bit(0) == 1) {
+			q.Add(q, big.NewInt(1))
+		}
+	}
+	if !q.IsInt64() {
+		return 0, fmt.Errorf("E_INT64_OVERFLOW")
+	}
+	return q.Int64(), nil
 }
 
 func defaultZeroForType(ty RType) any {
@@ -514,6 +664,29 @@ func vmEqual(a, b any) bool {
 	case OpinionVal:
 		vb, ok := b.(OpinionVal)
 		return ok && va.B == vb.B && va.D == vb.D && va.U == vb.U && va.A == vb.A
+	case map[string]any:
+		vb, ok := b.(map[string]any)
+		if !ok || len(va) != len(vb) {
+			return false
+		}
+		for k, v := range va {
+			ov, exists := vb[k]
+			if !exists || !vmEqual(v, ov) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		vb, ok := b.([]any)
+		if !ok || len(va) != len(vb) {
+			return false
+		}
+		for i := range va {
+			if !vmEqual(va[i], vb[i]) {
+				return false
+			}
+		}
+		return true
 	default:
 		return reflect.DeepEqual(a, b)
 	}
@@ -815,7 +988,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		}
 		return false, nil
 
-	// 整數／定點小數算術
+	// 整數／定點小數算術（含 64-bit 有號溢位防護）
 	case "+":
 		l, err := evalIntVM(e.Args[0], env)
 		if err != nil {
@@ -825,7 +998,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return l + r, nil
+		return checkedAddInt64(l, r)
 
 	case "-":
 		l, err := evalIntVM(e.Args[0], env)
@@ -836,7 +1009,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return l - r, nil
+		return checkedSubInt64(l, r)
 
 	case "min":
 		l, err := evalIntVM(e.Args[0], env)
@@ -865,13 +1038,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if v == math.MinInt64 {
-			return int64(math.MaxInt64), nil
-		}
-		if v < 0 {
-			return -v, nil
-		}
-		return v, nil
+		return checkedAbsInt64(v)
 
 	case "scale_mul":
 		val, err := evalIntVM(e.Args[0], env)
@@ -886,10 +1053,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if denom <= 0 {
-			return nil, fmt.Errorf("scale_mul denominator must be positive, got %d", denom)
-		}
-		return ScaleMulExact(val, num, denom, e.RoundMode), nil
+		return scaleMulChecked(val, num, denom, e.RoundMode)
 
 	// 字串與向量運算
 	case "len":
@@ -1020,7 +1184,10 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 					return nil, fmt.Errorf("vec_sum expects int64/decimal elements, got %T", el)
 				}
 			}
-			sum += n
+			sum, err = checkedAddInt64(sum, n)
+			if err != nil {
+				return nil, err
+			}
 		}
 		return sum, nil
 
@@ -1046,7 +1213,10 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 					return nil, fmt.Errorf("vec_map_sum field %q expects int64/decimal, got %T", e.Name, fv)
 				}
 			}
-			sum += n
+			sum, err = checkedAddInt64(sum, n)
+			if err != nil {
+				return nil, err
+			}
 		}
 		return sum, nil
 

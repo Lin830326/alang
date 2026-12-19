@@ -206,19 +206,20 @@ func TestEmitRustAllFeaturesAndKeywords(t *testing.T) {
 
 	mustContain := []string{
 		"pub r#type: i64,",
-		"pub r#match: String,",
-		"pub self_: String,",
-		"fn alang_scale_mul(val: i64, num: i64, denom: i64, mode: &str) -> i64",
+		"pub r#match: ::std::string::String,",
+		"pub self_: ::std::string::String,",
+		"fn alang_scale_mul(val: i64, num: i64, denom: i64, mode: &str) -> ::std::result::Result<i64, &'static str>",
 		"p.div_euclid(d)",
-		"fn parse_iso_date_days(v: &str) -> Option<i64>",
-		"fn alang_opinion_consensus(w1: AlangOpinion, w2: AlangOpinion) -> Result<AlangOpinion, &'static str>",
+		"fn parse_iso_date_days(v: &str) -> ::std::option::Option<i64>",
+		"fn alang_opinion_consensus(w1: AlangOpinion, w2: AlangOpinion) -> ::std::result::Result<AlangOpinion, &'static str>",
 		"pub fn check_keyword_and_rich_ops(input: &KeywordAndRichOpsInput) -> RuleResult",
 		"pub fn transform_rounding_and_lits(input: &RoundingAndLitsInput) -> RoundingAndLitsResult",
-		"Vec::<i64>::new()",
+		"::std::vec::Vec::<i64>::new()",
 		`"<script>&\"\\"`,
 		"pub enum SimpleNoRulesFlowRuleInput {",
 		"pub fn create_simple_no_rules_flow() -> SimpleNoRulesFlowContext",
 		"pub fn step_simple_no_rules_flow(",
+		"pub fn step_simple_no_rules_flow_with_principal(",
 	}
 	for _, needle := range mustContain {
 		if !strings.Contains(res.Code, needle) {

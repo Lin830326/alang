@@ -41,10 +41,12 @@ const (
 	wasmOpDrop        byte = 0x1A
 	wasmOpSelect      byte = 0x1B
 
-	// Variable opcodes
+	// Variable & memory opcodes
 	wasmOpLocalGet byte = 0x20
 	wasmOpLocalSet byte = 0x21
 	wasmOpLocalTee byte = 0x22
+	wasmOpI32Load  byte = 0x28
+	wasmOpI32Store byte = 0x36
 
 	// Constant opcodes
 	wasmOpI32Const byte = 0x41
@@ -401,6 +403,17 @@ func (fb *wasmFuncBuilder) brIf(d uint32) {
 }
 func (fb *wasmFuncBuilder) ret() { fb.code = append(fb.code, wasmOpReturn) }
 
+func (fb *wasmFuncBuilder) i32Load0() {
+	fb.i32Const(0)
+	fb.code = append(fb.code, wasmOpI32Load, 0x02, 0x00)
+}
+
+func (fb *wasmFuncBuilder) i32Store0(val int32) {
+	fb.i32Const(0)
+	fb.i32Const(val)
+	fb.code = append(fb.code, wasmOpI32Store, 0x02, 0x00)
+}
+
 // finish 將區域變數宣告（RLE 壓縮）與指令流合併，補上函式結尾 0x0B。
 func (fb *wasmFuncBuilder) finish() []byte {
 	type localGroup struct {
@@ -463,12 +476,17 @@ func buildScaleMulBody() []byte {
 	lTwoR := fb.allocLocal(wasmValI64)
 	lNeg := fb.allocLocal(wasmValI32)
 	lCnt := fb.allocLocal(wasmValI32)
+	lRoundUp := fb.allocLocal(wasmValI32)
+
+	// 清除線性記憶體 [0] 溢位旗標
+	fb.i32Store0(0)
 
 	// 防禦分母 <= 0
 	fb.localGet(pDenom)
 	fb.i64Const(0)
 	fb.op(wasmOpI64LeS)
 	fb.ifVoid()
+	fb.i32Store0(1)
 	fb.i64Const(0)
 	fb.ret()
 	fb.endOp()
@@ -642,11 +660,20 @@ func buildScaleMulBody() []byte {
 		fb.localSet(lHi)
 
 		// 128-bit 無號長除法：(hi*2^64 + lo) / denom
-		// 先取 rem = hi %_u denom，保證 0 <= rem < denom <= 2^63-1，
-		// 因此每步 (rem << 1) | bit <= 2*denom - 1 < 2^64 絕不溢位！
+		// 若 hi >=_u denom 則商 >= 2^64，必然超出 signed i64 範圍 -> 標記溢位並回傳 0
 		fb.localGet(lHi)
 		fb.localGet(pDenom)
-		fb.op(wasmOpI64RemU)
+		fb.op(wasmOpI64GeU)
+		fb.ifVoid()
+		{
+			fb.i32Store0(1)
+			fb.i64Const(0)
+			fb.ret()
+		}
+		fb.endOp()
+
+		// 此時 0 <= hi < denom <= 2^63-1，因此每步 (rem << 1) | bit <= 2*denom - 1 < 2^64 絕不溢位！
+		fb.localGet(lHi)
 		fb.localSet(lRem)
 
 		fb.i64Const(0)
@@ -705,42 +732,236 @@ func buildScaleMulBody() []byte {
 		}
 		fb.endOp()
 
-		// 轉為有號歐幾里得商與餘數 (0 <= r < denom)
+		// 128-bit 慢路徑直接完成歐幾里得捨入與精確 signed i64 溢位檢核後回傳
 		fb.localGet(lNeg)
 		fb.ifVoid()
 		{
+			// 負乘積：|p| = uq * denom + rem
 			fb.localGet(lRem)
 			fb.op(wasmOpI64Eqz)
 			fb.ifVoid()
 			{
+				// 整除：真值 = -uq，合法範圍 uq <=_u 2^63 (MinInt64)
+				fb.localGet(lUq)
+				fb.i64Const(math.MinInt64)
+				fb.op(wasmOpI64GtU)
+				fb.ifVoid()
+				{
+					fb.i32Store0(1)
+					fb.i64Const(0)
+					fb.ret()
+				}
+				fb.endOp()
 				fb.i64Const(0)
 				fb.localGet(lUq)
 				fb.op(wasmOpI64Sub)
-				fb.localSet(lQ)
+				fb.ret()
+			}
+			fb.endOp()
+
+			// 負乘積非整除：歐幾里得餘數 r = denom - rem (0 < r < denom)，q_floor = -(uq + 1)
+			fb.localGet(pDenom)
+			fb.localGet(lRem)
+			fb.op(wasmOpI64Sub)
+			fb.localSet(lR)
+
+			fb.i32Const(0)
+			fb.localSet(lRoundUp)
+
+			// mode == 1 (round_ceil): r > 0 必進位
+			fb.localGet(pMode)
+			fb.i32Const(1)
+			fb.op(wasmOpI32Eq)
+			fb.ifVoid()
+			{
+				fb.i32Const(1)
+				fb.localSet(lRoundUp)
+			}
+			fb.endOp()
+
+			// mode == 2 (round_half_even): 2*r > denom 或 (2*r == denom 且 q_floor 為奇數 <=> (uq & 1) == 0)
+			fb.localGet(pMode)
+			fb.i32Const(2)
+			fb.op(wasmOpI32Eq)
+			fb.ifVoid()
+			{
+				fb.localGet(lR)
+				fb.i64Const(1)
+				fb.op(wasmOpI64Shl)
+				fb.localSet(lTwoR)
+
+				fb.localGet(lTwoR)
+				fb.localGet(pDenom)
+				fb.op(wasmOpI64GtU)
+				fb.ifVoid()
+				{
+					fb.i32Const(1)
+					fb.localSet(lRoundUp)
+				}
+				fb.elseOp()
+				{
+					fb.localGet(lTwoR)
+					fb.localGet(pDenom)
+					fb.op(wasmOpI64Eq)
+					fb.localGet(lUq)
+					fb.i64Const(1)
+					fb.op(wasmOpI64And)
+					fb.op(wasmOpI64Eqz)
+					fb.op(wasmOpI32And)
+					fb.ifVoid()
+					{
+						fb.i32Const(1)
+						fb.localSet(lRoundUp)
+					}
+					fb.endOp()
+				}
+				fb.endOp()
+			}
+			fb.endOp()
+
+			fb.localGet(lRoundUp)
+			fb.ifVoid()
+			{
+				// 進位後真值 = -uq，合法範圍 uq <=_u 2^63
+				fb.localGet(lUq)
+				fb.i64Const(math.MinInt64)
+				fb.op(wasmOpI64GtU)
+				fb.ifVoid()
+				{
+					fb.i32Store0(1)
+					fb.i64Const(0)
+					fb.ret()
+				}
+				fb.endOp()
 				fb.i64Const(0)
-				fb.localSet(lR)
+				fb.localGet(lUq)
+				fb.op(wasmOpI64Sub)
+				fb.ret()
 			}
 			fb.elseOp()
 			{
+				// 不進位真值 = -(uq + 1)，合法範圍 uq <_u 2^63 (即 uq <=_u MaxInt64)
+				fb.localGet(lUq)
+				fb.i64Const(math.MaxInt64)
+				fb.op(wasmOpI64GtU)
+				fb.ifVoid()
+				{
+					fb.i32Store0(1)
+					fb.i64Const(0)
+					fb.ret()
+				}
+				fb.endOp()
 				fb.i64Const(0)
 				fb.localGet(lUq)
 				fb.op(wasmOpI64Sub)
 				fb.i64Const(1)
 				fb.op(wasmOpI64Sub)
-				fb.localSet(lQ)
-				fb.localGet(pDenom)
-				fb.localGet(lRem)
-				fb.op(wasmOpI64Sub)
-				fb.localSet(lR)
+				fb.ret()
 			}
 			fb.endOp()
 		}
 		fb.elseOp()
 		{
-			fb.localGet(lUq)
-			fb.localSet(lQ)
+			// 非負乘積：r = rem，q_floor = uq
 			fb.localGet(lRem)
 			fb.localSet(lR)
+
+			fb.i32Const(0)
+			fb.localSet(lRoundUp)
+
+			fb.localGet(pMode)
+			fb.i32Const(1)
+			fb.op(wasmOpI32Eq)
+			fb.ifVoid()
+			{
+				fb.localGet(lR)
+				fb.i64Const(0)
+				fb.op(wasmOpI64Ne)
+				fb.ifVoid()
+				{
+					fb.i32Const(1)
+					fb.localSet(lRoundUp)
+				}
+				fb.endOp()
+			}
+			fb.endOp()
+
+			fb.localGet(pMode)
+			fb.i32Const(2)
+			fb.op(wasmOpI32Eq)
+			fb.ifVoid()
+			{
+				fb.localGet(lR)
+				fb.i64Const(1)
+				fb.op(wasmOpI64Shl)
+				fb.localSet(lTwoR)
+
+				fb.localGet(lTwoR)
+				fb.localGet(pDenom)
+				fb.op(wasmOpI64GtU)
+				fb.ifVoid()
+				{
+					fb.i32Const(1)
+					fb.localSet(lRoundUp)
+				}
+				fb.elseOp()
+				{
+					fb.localGet(lTwoR)
+					fb.localGet(pDenom)
+					fb.op(wasmOpI64Eq)
+					fb.localGet(lUq)
+					fb.i64Const(1)
+					fb.op(wasmOpI64And)
+					fb.i64Const(0)
+					fb.op(wasmOpI64Ne)
+					fb.op(wasmOpI32And)
+					fb.ifVoid()
+					{
+						fb.i32Const(1)
+						fb.localSet(lRoundUp)
+					}
+					fb.endOp()
+				}
+				fb.endOp()
+			}
+			fb.endOp()
+
+			fb.localGet(lRoundUp)
+			fb.ifVoid()
+			{
+				// 進位後真值 = uq + 1，合法範圍 uq <_u MaxInt64
+				fb.localGet(lUq)
+				fb.i64Const(math.MaxInt64)
+				fb.op(wasmOpI64GeU)
+				fb.ifVoid()
+				{
+					fb.i32Store0(1)
+					fb.i64Const(0)
+					fb.ret()
+				}
+				fb.endOp()
+				fb.localGet(lUq)
+				fb.i64Const(1)
+				fb.op(wasmOpI64Add)
+				fb.ret()
+			}
+			fb.elseOp()
+			{
+				// 不進位真值 = uq，合法範圍 uq <=_u MaxInt64
+				fb.localGet(lUq)
+				fb.i64Const(math.MaxInt64)
+				fb.op(wasmOpI64GtU)
+				fb.ifVoid()
+				{
+					fb.i32Store0(1)
+					fb.i64Const(0)
+					fb.ret()
+				}
+				fb.endOp()
+				fb.localGet(lUq)
+				fb.ret()
+			}
+			fb.endOp()
 		}
 		fb.endOp()
 	}
@@ -938,7 +1159,32 @@ type wasmBinding struct {
 	ty        RType
 	localIdx  uint32                  // 標量 (int / decimal / bool / date) 使用
 	opLocals  [4]uint32               // opinion 使用：[0]=b, [1]=d, [2]=u, [3]=a
+	ancLocal  uint32                  // opinion 內部 V8 ancestry bitmask 區域變數（零 ABI 變動）
+	hasAnc    bool                    // 是否已配置 ancLocal
 	recFields map[string]*wasmBinding // record 欄位對應子繫結
+}
+
+// initInputAncestryRecursive 為輸入 opinion 繫結配置內部 V8 預設 ancestry bitmask（1 << slotIdx），不改變公開 WASM ABI 參數數量。
+func initInputAncestryRecursive(fb *wasmFuncBuilder, b *wasmBinding, slotIdx *int) {
+	if b == nil {
+		return
+	}
+	switch b.ty.Kind {
+	case TyOpinion:
+		loc := fb.allocLocal(wasmValI64)
+		b.ancLocal = loc
+		b.hasAnc = true
+		mask := int64(uint64(1) << uint((*slotIdx)%64))
+		*slotIdx++
+		fb.i64Const(mask)
+		fb.localSet(loc)
+	case TyRecord:
+		for _, f := range b.ty.Fields {
+			if sub, ok := b.recFields[f.Name]; ok {
+				initInputAncestryRecursive(fb, sub, slotIdx)
+			}
+		}
+	}
 }
 
 // bindParamRecursive 依欄位宣告順序分配連續的 i64 參數索引。
@@ -970,6 +1216,8 @@ func bindLocalRecursive(ty RType, fb *wasmFuncBuilder) *wasmBinding {
 		for i := 0; i < 4; i++ {
 			b.opLocals[i] = fb.allocLocal(wasmValI64)
 		}
+		b.ancLocal = fb.allocLocal(wasmValI64)
+		b.hasAnc = true
 	case TyRecord:
 		b.recFields = make(map[string]*wasmBinding, len(ty.Fields))
 		for _, f := range ty.Fields {
@@ -1294,10 +1542,14 @@ func (cg *wasmCodegen) emitRecordField(recExpr *Expr, path []string, expectBool 
 	return fmt.Errorf("cannot extract record field %v from expr kind %s", path, recExpr.Kind)
 }
 
-// emitRecordOpinionToLocals 從 record 運算式中依路徑取出 opinion 欄位並寫入 (lb, ld, lu, la)。
+// emitRecordOpinionToLocals 從 record 運算式中依路徑取出 opinion 欄位並寫入 (lb, ld, lu, la) 及選配 ancestry 區域變數。
 func (cg *wasmCodegen) emitRecordOpinionToLocals(recExpr *Expr, path []string, lb, ld, lu, la uint32) error {
+	return cg.emitRecordOpinionToLocalsAnc(recExpr, path, lb, ld, lu, la, nil)
+}
+
+func (cg *wasmCodegen) emitRecordOpinionToLocalsAnc(recExpr *Expr, path []string, lb, ld, lu, la uint32, lanc *uint32) error {
 	if len(path) == 0 {
-		return cg.emitOpinionToLocals(recExpr, lb, ld, lu, la)
+		return cg.emitOpinionToLocalsAnc(recExpr, lb, ld, lu, la, lanc)
 	}
 	if b, ok := cg.resolveBinding(recExpr); ok {
 		cur := b
@@ -1319,6 +1571,14 @@ func (cg *wasmCodegen) emitRecordOpinionToLocals(recExpr *Expr, path []string, l
 		cg.fb.localSet(lu)
 		cg.fb.localGet(cur.opLocals[3])
 		cg.fb.localSet(la)
+		if lanc != nil {
+			if cur.hasAnc {
+				cg.fb.localGet(cur.ancLocal)
+			} else {
+				cg.fb.i64Const(0)
+			}
+			cg.fb.localSet(*lanc)
+		}
 		return nil
 	}
 	if recExpr.Kind == ExprCall {
@@ -1326,23 +1586,23 @@ func (cg *wasmCodegen) emitRecordOpinionToLocals(recExpr *Expr, path []string, l
 		case "record_lit":
 			for i, fn := range recExpr.FieldNames {
 				if fn == path[0] {
-					return cg.emitRecordOpinionToLocals(recExpr.Args[i], path[1:], lb, ld, lu, la)
+					return cg.emitRecordOpinionToLocalsAnc(recExpr.Args[i], path[1:], lb, ld, lu, la, lanc)
 				}
 			}
 			return fmt.Errorf("record_lit missing field %q", path[0])
 		case "get":
 			fullPath := append([]string{recExpr.Name}, path...)
-			return cg.emitRecordOpinionToLocals(recExpr.Args[0], fullPath, lb, ld, lu, la)
+			return cg.emitRecordOpinionToLocalsAnc(recExpr.Args[0], fullPath, lb, ld, lu, la, lanc)
 		case "if":
 			if err := cg.emitBool(recExpr.Args[0]); err != nil {
 				return err
 			}
 			cg.fb.ifVoid()
-			if err := cg.emitRecordOpinionToLocals(recExpr.Args[1], path, lb, ld, lu, la); err != nil {
+			if err := cg.emitRecordOpinionToLocalsAnc(recExpr.Args[1], path, lb, ld, lu, la, lanc); err != nil {
 				return err
 			}
 			cg.fb.elseOp()
-			if err := cg.emitRecordOpinionToLocals(recExpr.Args[2], path, lb, ld, lu, la); err != nil {
+			if err := cg.emitRecordOpinionToLocalsAnc(recExpr.Args[2], path, lb, ld, lu, la, lanc); err != nil {
 				return err
 			}
 			cg.fb.endOp()
@@ -1351,7 +1611,7 @@ func (cg *wasmCodegen) emitRecordOpinionToLocals(recExpr *Expr, path []string, l
 			if err := cg.emitPromoGate(recExpr); err != nil {
 				return err
 			}
-			return cg.emitRecordOpinionToLocals(recExpr.Args[0], path, lb, ld, lu, la)
+			return cg.emitRecordOpinionToLocalsAnc(recExpr.Args[0], path, lb, ld, lu, la, lanc)
 		}
 	}
 	return fmt.Errorf("cannot extract opinion field %v", path)
@@ -1359,6 +1619,10 @@ func (cg *wasmCodegen) emitRecordOpinionToLocals(recExpr *Expr, path []string, l
 
 // emitOpinionToLocals 將 opinion 運算式的四個分量 (b, d, u, a) 寫入指定 i64 區域變數。
 func (cg *wasmCodegen) emitOpinionToLocals(e *Expr, lb, ld, lu, la uint32) error {
+	return cg.emitOpinionToLocalsAnc(e, lb, ld, lu, la, nil)
+}
+
+func (cg *wasmCodegen) emitOpinionToLocalsAnc(e *Expr, lb, ld, lu, la uint32, lanc *uint32) error {
 	if b, ok := cg.resolveBinding(e); ok {
 		cg.fb.localGet(b.opLocals[0])
 		cg.fb.localSet(lb)
@@ -1368,6 +1632,14 @@ func (cg *wasmCodegen) emitOpinionToLocals(e *Expr, lb, ld, lu, la uint32) error
 		cg.fb.localSet(lu)
 		cg.fb.localGet(b.opLocals[3])
 		cg.fb.localSet(la)
+		if lanc != nil {
+			if b.hasAnc {
+				cg.fb.localGet(b.ancLocal)
+			} else {
+				cg.fb.i64Const(0)
+			}
+			cg.fb.localSet(*lanc)
+		}
 		return nil
 	}
 	if e.Kind != ExprCall {
@@ -1375,7 +1647,7 @@ func (cg *wasmCodegen) emitOpinionToLocals(e *Expr, lb, ld, lu, la uint32) error
 	}
 	switch e.Op {
 	case "get":
-		return cg.emitRecordOpinionToLocals(e.Args[0], []string{e.Name}, lb, ld, lu, la)
+		return cg.emitRecordOpinionToLocalsAnc(e.Args[0], []string{e.Name}, lb, ld, lu, la, lanc)
 
 	case "opinion":
 		if len(e.Args) != 4 {
@@ -1397,6 +1669,10 @@ func (cg *wasmCodegen) emitOpinionToLocals(e *Expr, lb, ld, lu, la uint32) error
 			return err
 		}
 		cg.fb.localSet(la)
+		if lanc != nil {
+			cg.fb.i64Const(0)
+			cg.fb.localSet(*lanc)
+		}
 		// 檢核動態建構 opinion 的單純形公理
 		if cg.trackPromoOk {
 			cg.fb.localGet(lb)
@@ -1434,7 +1710,7 @@ func (cg *wasmCodegen) emitOpinionToLocals(e *Expr, lb, ld, lu, la uint32) error
 		sd := cg.fb.allocLocal(wasmValI64)
 		su := cg.fb.allocLocal(wasmValI64)
 		sa := cg.fb.allocLocal(wasmValI64)
-		if err := cg.emitOpinionToLocals(e.Args[0], sb, sd, su, sa); err != nil {
+		if err := cg.emitOpinionToLocalsAnc(e.Args[0], sb, sd, su, sa, lanc); err != nil {
 			return err
 		}
 		// factorPPM 截斷至 [0..OpinionScale]（與 OpinionDecay 一致）
@@ -1502,16 +1778,42 @@ func (cg *wasmCodegen) emitOpinionToLocals(e *Expr, lb, ld, lu, la uint32) error
 		d1 := cg.fb.allocLocal(wasmValI64)
 		u1 := cg.fb.allocLocal(wasmValI64)
 		a1 := cg.fb.allocLocal(wasmValI64)
+		anc1 := cg.fb.allocLocal(wasmValI64)
 		b2 := cg.fb.allocLocal(wasmValI64)
 		d2 := cg.fb.allocLocal(wasmValI64)
 		u2 := cg.fb.allocLocal(wasmValI64)
 		a2 := cg.fb.allocLocal(wasmValI64)
+		anc2 := cg.fb.allocLocal(wasmValI64)
 		lk := cg.fb.allocLocal(wasmValI64)
-		if err := cg.emitOpinionToLocals(e.Args[0], b1, d1, u1, a1); err != nil {
+		if err := cg.emitOpinionToLocalsAnc(e.Args[0], b1, d1, u1, a1, &anc1); err != nil {
 			return err
 		}
-		if err := cg.emitOpinionToLocals(e.Args[1], b2, d2, u2, a2); err != nil {
+		if err := cg.emitOpinionToLocalsAnc(e.Args[1], b2, d2, u2, a2, &anc2); err != nil {
 			return err
+		}
+		if cg.trackPromoOk {
+			// V8 回音室檢核：anc1 != 0 && anc2 != 0 && (anc1 & anc2) != 0 => clear promoOk
+			cg.fb.localGet(anc1)
+			cg.fb.i64Const(0)
+			cg.fb.op(wasmOpI64Ne)
+			cg.fb.localGet(anc2)
+			cg.fb.i64Const(0)
+			cg.fb.op(wasmOpI64Ne)
+			cg.fb.op(wasmOpI32And)
+			cg.fb.localGet(anc1)
+			cg.fb.localGet(anc2)
+			cg.fb.op(wasmOpI64And)
+			cg.fb.i64Const(0)
+			cg.fb.op(wasmOpI64Ne)
+			cg.fb.op(wasmOpI32And)
+			cg.fb.op(wasmOpI32Eqz)
+			cg.clearPromoOkIfFalse()
+		}
+		if lanc != nil {
+			cg.fb.localGet(anc1)
+			cg.fb.localGet(anc2)
+			cg.fb.op(wasmOpI64Or)
+			cg.fb.localSet(*lanc)
 		}
 
 		// κ = u1*S + u2*S - u1*u2（皆 <= 2e12，完全不溢位 i64）
@@ -1630,11 +1932,11 @@ func (cg *wasmCodegen) emitOpinionToLocals(e *Expr, lb, ld, lu, la uint32) error
 			return err
 		}
 		cg.fb.ifVoid()
-		if err := cg.emitOpinionToLocals(e.Args[1], lb, ld, lu, la); err != nil {
+		if err := cg.emitOpinionToLocalsAnc(e.Args[1], lb, ld, lu, la, lanc); err != nil {
 			return err
 		}
 		cg.fb.elseOp()
-		if err := cg.emitOpinionToLocals(e.Args[2], lb, ld, lu, la); err != nil {
+		if err := cg.emitOpinionToLocalsAnc(e.Args[2], lb, ld, lu, la, lanc); err != nil {
 			return err
 		}
 		cg.fb.endOp()
@@ -1644,7 +1946,7 @@ func (cg *wasmCodegen) emitOpinionToLocals(e *Expr, lb, ld, lu, la uint32) error
 		if err := cg.emitPromoGate(e); err != nil {
 			return err
 		}
-		return cg.emitOpinionToLocals(e.Args[0], lb, ld, lu, la)
+		return cg.emitOpinionToLocalsAnc(e.Args[0], lb, ld, lu, la, lanc)
 	}
 	return fmt.Errorf("unsupported opinion op %q", e.Op)
 }
@@ -1729,22 +2031,82 @@ func (cg *wasmCodegen) emitI64(e *Expr) error {
 		case "get":
 			return cg.emitRecordField(e.Args[0], []string{e.Name}, false)
 		case "+":
+			if !cg.trackPromoOk {
+				if err := cg.emitI64(e.Args[0]); err != nil {
+					return err
+				}
+				if err := cg.emitI64(e.Args[1]); err != nil {
+					return err
+				}
+				cg.fb.op(wasmOpI64Add)
+				return nil
+			}
+			la := cg.fb.allocLocal(wasmValI64)
+			lb := cg.fb.allocLocal(wasmValI64)
+			ls := cg.fb.allocLocal(wasmValI64)
 			if err := cg.emitI64(e.Args[0]); err != nil {
 				return err
 			}
+			cg.fb.localSet(la)
 			if err := cg.emitI64(e.Args[1]); err != nil {
 				return err
 			}
+			cg.fb.localSet(lb)
+			cg.fb.localGet(la)
+			cg.fb.localGet(lb)
 			cg.fb.op(wasmOpI64Add)
+			cg.fb.localSet(ls)
+			// signed add overflow <=> ((a ^ s) & (b ^ s)) < 0
+			cg.fb.localGet(la)
+			cg.fb.localGet(ls)
+			cg.fb.op(wasmOpI64Xor)
+			cg.fb.localGet(lb)
+			cg.fb.localGet(ls)
+			cg.fb.op(wasmOpI64Xor)
+			cg.fb.op(wasmOpI64And)
+			cg.fb.i64Const(0)
+			cg.fb.op(wasmOpI64GeS)
+			cg.clearPromoOkIfFalse()
+			cg.fb.localGet(ls)
 			return nil
 		case "-":
+			if !cg.trackPromoOk {
+				if err := cg.emitI64(e.Args[0]); err != nil {
+					return err
+				}
+				if err := cg.emitI64(e.Args[1]); err != nil {
+					return err
+				}
+				cg.fb.op(wasmOpI64Sub)
+				return nil
+			}
+			la := cg.fb.allocLocal(wasmValI64)
+			lb := cg.fb.allocLocal(wasmValI64)
+			ld := cg.fb.allocLocal(wasmValI64)
 			if err := cg.emitI64(e.Args[0]); err != nil {
 				return err
 			}
+			cg.fb.localSet(la)
 			if err := cg.emitI64(e.Args[1]); err != nil {
 				return err
 			}
+			cg.fb.localSet(lb)
+			cg.fb.localGet(la)
+			cg.fb.localGet(lb)
 			cg.fb.op(wasmOpI64Sub)
+			cg.fb.localSet(ld)
+			// signed sub overflow <=> ((a ^ b) & (a ^ d)) < 0
+			cg.fb.localGet(la)
+			cg.fb.localGet(lb)
+			cg.fb.op(wasmOpI64Xor)
+			cg.fb.localGet(la)
+			cg.fb.localGet(ld)
+			cg.fb.op(wasmOpI64Xor)
+			cg.fb.op(wasmOpI64And)
+			cg.fb.i64Const(0)
+			cg.fb.op(wasmOpI64GeS)
+			cg.clearPromoOkIfFalse()
+			cg.fb.localGet(ld)
 			return nil
 		case "min":
 			la := cg.fb.allocLocal(wasmValI64)
@@ -1792,7 +2154,11 @@ func (cg *wasmCodegen) emitI64(e *Expr) error {
 				cg.fb.i64Const(math.MinInt64)
 				cg.fb.op(wasmOpI64Eq)
 				cg.fb.ifI64()
-				cg.fb.i64Const(math.MaxInt64)
+				if cg.trackPromoOk {
+					cg.fb.i32Const(0)
+					cg.fb.localSet(cg.promoOkLocal)
+				}
+				cg.fb.i64Const(0)
 				cg.fb.elseOp()
 				cg.fb.i64Const(0)
 				cg.fb.localGet(lx)
@@ -1829,6 +2195,14 @@ func (cg *wasmCodegen) emitI64(e *Expr) error {
 			}
 			cg.fb.i32Const(roundModeCode(e.RoundMode))
 			cg.fb.call(cg.mod.ensureScaleMul())
+			if cg.trackPromoOk {
+				lRes := cg.fb.allocLocal(wasmValI64)
+				cg.fb.localSet(lRes)
+				cg.fb.i32Load0()
+				cg.fb.op(wasmOpI32Eqz)
+				cg.clearPromoOkIfFalse()
+				cg.fb.localGet(lRes)
+			}
 			return nil
 		case "belief":
 			return cg.emitOpinionComp(e.Args[0], "b")
@@ -2156,7 +2530,11 @@ func (cg *wasmCodegen) emitExprToBinding(e *Expr, b *wasmBinding, ty RType) erro
 		cg.fb.localSet(b.localIdx)
 		return nil
 	case TyOpinion:
-		return cg.emitOpinionToLocals(e, b.opLocals[0], b.opLocals[1], b.opLocals[2], b.opLocals[3])
+		var lanc *uint32
+		if b.hasAnc {
+			lanc = &b.ancLocal
+		}
+		return cg.emitOpinionToLocalsAnc(e, b.opLocals[0], b.opLocals[1], b.opLocals[2], b.opLocals[3], lanc)
 	case TyRecord:
 		// 依目標欄位逐一求值寫入
 		for _, f := range ty.Fields {
@@ -2185,7 +2563,11 @@ func (cg *wasmCodegen) emitRecordSubToBinding(recExpr *Expr, path []string, b *w
 		cg.fb.localSet(b.localIdx)
 		return nil
 	case TyOpinion:
-		return cg.emitRecordOpinionToLocals(recExpr, path, b.opLocals[0], b.opLocals[1], b.opLocals[2], b.opLocals[3])
+		var lanc *uint32
+		if b.hasAnc {
+			lanc = &b.ancLocal
+		}
+		return cg.emitRecordOpinionToLocalsAnc(recExpr, path, b.opLocals[0], b.opLocals[1], b.opLocals[2], b.opLocals[3], lanc)
 	case TyRecord:
 		for _, f := range ty.Fields {
 			nextPath := append(append([]string(nil), path...), f.Name)
@@ -2227,8 +2609,10 @@ func compileCheckUnit(mod *wasmModule, exportName string, fields []ResolvedField
 	fb := newWasmFuncBuilder(numParams)
 
 	// 1. 檢核全部輸入的值域、布林 0|1、日期範圍與主觀意見單純形公理
+	opSlot := 0
 	for _, f := range fields {
 		emitDomainCheck(fb, vars[f.Name], f.Ty)
+		initInputAncestryRecursive(fb, vars[f.Name], &opSlot)
 	}
 
 	// 2. 初始化認知晉升守衛旗標 $promo_ok = 1
@@ -2272,8 +2656,10 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 	// 1. 匯出 transform_<name>__ok(...i64) -> i32
 	{
 		fb := newWasmFuncBuilder(numParams)
+		opSlot := 0
 		for _, f := range tr.ResolvedInputs {
 			emitDomainCheck(fb, vars[f.Name], f.Ty)
+			initInputAncestryRecursive(fb, vars[f.Name], &opSlot)
 		}
 
 		promoOk := fb.allocLocal(wasmValI32)

@@ -2,8 +2,6 @@ package alang
 
 import (
 	"fmt"
-	"math"
-	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -108,9 +106,9 @@ func regEqual(a, b regSlot) bool {
 	case regOpinion:
 		return a.op.B == b.op.B && a.op.D == b.op.D && a.op.U == b.op.U && a.op.A == b.op.A
 	case regRec:
-		return reflect.DeepEqual(a.rec, b.rec)
+		return vmEqual(a.rec, b.rec)
 	case regVec:
-		return reflect.DeepEqual(a.vec, b.vec)
+		return vmEqual(a.vec, b.vec)
 	default:
 		return true
 	}
@@ -1483,7 +1481,12 @@ func execBytecodeNode(
 			regs[id] = regSlot{err: fmt.Errorf("expected int64, got %s", r.kind)}
 			return
 		}
-		regs[id] = regSlot{kind: regInt, i64: l.i64 + r.i64}
+		s, err := checkedAddInt64(l.i64, r.i64)
+		if err != nil {
+			regs[id] = regSlot{err: err}
+			return
+		}
+		regs[id] = regSlot{kind: regInt, i64: s}
 
 	case OpSub:
 		l, r := regs[n.Arg0], regs[n.Arg1]
@@ -1503,7 +1506,12 @@ func execBytecodeNode(
 			regs[id] = regSlot{err: fmt.Errorf("expected int64, got %s", r.kind)}
 			return
 		}
-		regs[id] = regSlot{kind: regInt, i64: l.i64 - r.i64}
+		d, err := checkedSubInt64(l.i64, r.i64)
+		if err != nil {
+			regs[id] = regSlot{err: err}
+			return
+		}
+		regs[id] = regSlot{kind: regInt, i64: d}
 
 	case OpMin:
 		l, r := regs[n.Arg0], regs[n.Arg1]
@@ -1555,11 +1563,10 @@ func execBytecodeNode(
 			regs[id] = regSlot{err: fmt.Errorf("expected int64, got %s", a.kind)}
 			return
 		}
-		v := a.i64
-		if v == math.MinInt64 {
-			v = math.MaxInt64
-		} else if v < 0 {
-			v = -v
+		v, err := checkedAbsInt64(a.i64)
+		if err != nil {
+			regs[id] = regSlot{err: err}
+			return
 		}
 		regs[id] = regSlot{kind: regInt, i64: v}
 
@@ -1581,11 +1588,12 @@ func execBytecodeNode(
 			regs[id] = regSlot{err: fmt.Errorf("scale_mul expects int64 operands")}
 			return
 		}
-		if denom.i64 <= 0 {
-			regs[id] = regSlot{err: fmt.Errorf("scale_mul denominator must be positive, got %d", denom.i64)}
+		res, err := scaleMulChecked(v.i64, num.i64, denom.i64, flagToRoundMode(n.Flags))
+		if err != nil {
+			regs[id] = regSlot{err: err}
 			return
 		}
-		regs[id] = regSlot{kind: regInt, i64: ScaleMulExact(v.i64, num.i64, denom.i64, flagToRoundMode(n.Flags))}
+		regs[id] = regSlot{kind: regInt, i64: res}
 
 	case OpLen:
 		a := regs[n.Arg0]
@@ -1640,60 +1648,42 @@ func execBytecodeNode(
 		regs[id] = regSlot{kind: regBool, b: rhs.b}
 
 	case OpAnd:
-		// 支援交換律重排後的短路語意：任一無錯誤分支為 false 即結果為 false
-		var firstErr error
+		// 嚴格由左至右短路求值：遇前置錯誤立即傳播，絕不吞沒致命錯誤（如 E_OPINION_SIMPLEX）
 		extra := bc.Unit.ExtraArgs
 		for k := uint32(0); k < n.Arg1; k++ {
 			a := regs[extra[n.Arg0+k]]
 			if a.err != nil {
-				if firstErr == nil {
-					firstErr = a.err
-				}
-				continue
+				regs[id] = regSlot{err: a.err}
+				return
 			}
 			if a.kind != regBool {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("expected bool, got %s", a.kind)
-				}
-				continue
+				regs[id] = regSlot{err: fmt.Errorf("expected bool, got %s", a.kind)}
+				return
 			}
 			if !a.b {
 				regs[id] = regSlot{kind: regBool, b: false}
 				return
 			}
 		}
-		if firstErr != nil {
-			regs[id] = regSlot{err: firstErr}
-			return
-		}
 		regs[id] = regSlot{kind: regBool, b: true}
 
 	case OpOr:
-		// 支援交換律重排後的短路語意：任一無錯誤分支為 true 即結果為 true
-		var firstErr error
+		// 嚴格由左至右短路求值：遇前置錯誤立即傳播，絕不吞沒致命錯誤（如 E_OPINION_SIMPLEX）
 		extra := bc.Unit.ExtraArgs
 		for k := uint32(0); k < n.Arg1; k++ {
 			a := regs[extra[n.Arg0+k]]
 			if a.err != nil {
-				if firstErr == nil {
-					firstErr = a.err
-				}
-				continue
+				regs[id] = regSlot{err: a.err}
+				return
 			}
 			if a.kind != regBool {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("expected bool, got %s", a.kind)
-				}
-				continue
+				regs[id] = regSlot{err: fmt.Errorf("expected bool, got %s", a.kind)}
+				return
 			}
 			if a.b {
 				regs[id] = regSlot{kind: regBool, b: true}
 				return
 			}
-		}
-		if firstErr != nil {
-			regs[id] = regSlot{err: firstErr}
-			return
 		}
 		regs[id] = regSlot{kind: regBool, b: false}
 
@@ -2062,7 +2052,12 @@ func execBytecodeNode(
 					return
 				}
 			}
-			sum += nVal
+			var err error
+			sum, err = checkedAddInt64(sum, nVal)
+			if err != nil {
+				regs[id] = regSlot{err: err}
+				return
+			}
 		}
 		regs[id] = regSlot{kind: regInt, i64: sum}
 
@@ -2097,7 +2092,12 @@ func execBytecodeNode(
 					return
 				}
 			}
-			sum += nVal
+			var err error
+			sum, err = checkedAddInt64(sum, nVal)
+			if err != nil {
+				regs[id] = regSlot{err: err}
+				return
+			}
 		}
 		regs[id] = regSlot{kind: regInt, i64: sum}
 

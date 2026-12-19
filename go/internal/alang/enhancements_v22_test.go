@@ -287,10 +287,21 @@ assert st == 200 and body["ctx"]["state"] == "submitted", (st, body)
 st, body = hs.dispatch_alang_http("POST", "/api/flow/booking_flow", {"session_id": sid, "action": "approve", "principal_kind": "agent"}, prefix="/api")
 assert st == 403 and body["error"] == "principal_forbidden:supervisor_ok:requires_human", (st, body)
 
+# R14: 未設定 principal_verifier 時，即使自稱 X-Alang-Principal-Kind: human 也必須 fail-closed
 st, body = hs.dispatch_alang_http("POST", "/api/flow/booking_flow", {"session_id": sid, "action": "approve"}, headers={"X-Alang-Principal-Kind": "human"}, prefix="/api")
+assert st == 403 and body["error"] == "principal_forbidden:supervisor_ok:requires_human", (st, body)
+
+def _verify_principal(gate, required, req_body, hdrs):
+    if required == "human":
+        return hdrs.get("X-Alang-Principal-Kind") == "human"
+    if required == "verifier":
+        return req_body.get("principal_kind") == "verifier"
+    return True
+
+st, body = hs.dispatch_alang_http("POST", "/api/flow/booking_flow", {"session_id": sid, "action": "approve"}, headers={"X-Alang-Principal-Kind": "human"}, prefix="/api", principal_verifier=_verify_principal)
 assert st == 200 and body["ctx"]["state"] == "approved", (st, body)
 
-st, body = hs.dispatch_alang_http("POST", "/api/flow/booking_flow", {"session_id": sid, "action": "audit", "principal_kind": "verifier"}, prefix="/api")
+st, body = hs.dispatch_alang_http("POST", "/api/flow/booking_flow", {"session_id": sid, "action": "audit", "principal_kind": "verifier"}, prefix="/api", principal_verifier=_verify_principal)
 assert st == 200 and body["ctx"]["state"] == "verified", (st, body)
 
 st, body = hs.dispatch_alang_http("POST", "/api/flow/booking_flow", {"session_id": sid, "action": "issue"}, prefix="/api")
@@ -364,7 +375,14 @@ import assert from 'node:assert/strict';
 import * as hs from './booking_core.http.ts';
 import * as ms from './booking_core.mcp.ts';
 
-const fetchHandler = hs.createFetchHandler('/api');
+const fetchHandlerDefault = hs.createFetchHandler('/api');
+const fetchHandler = hs.createFetchHandler('/api', {
+  principalVerifier: (_gate, required, reqBody, hdrs) => {
+    if (required === 'human') return hdrs['x-alang-principal-kind'] === 'human';
+    if (required === 'verifier') return reqBody.principal_kind === 'verifier';
+    return true;
+  },
+});
 
 const rManifest = await fetchHandler(new Request('http://local/api/manifest'));
 assert.equal(rManifest.status, 200);
@@ -396,6 +414,15 @@ const rForge = await fetchHandler(new Request('http://local/api/flow/booking_flo
 }));
 assert.equal(rForge.status, 403);
 assert.equal((await rForge.json()).error, 'principal_forbidden:supervisor_ok:requires_human');
+
+// R14: 未設定 principalVerifier 時，自稱 header 必須 fail-closed (403)
+const rDefaultDeny = await fetchHandlerDefault(new Request('http://local/api/flow/booking_flow', {
+  method: 'POST',
+  headers: { 'x-alang-principal-kind': 'human' },
+  body: JSON.stringify({ session_id: sid, action: 'approve' }),
+}));
+assert.equal(rDefaultDeny.status, 403);
+assert.equal((await rDefaultDeny.json()).error, 'principal_forbidden:supervisor_ok:requires_human');
 
 const rHuman = await fetchHandler(new Request('http://local/api/flow/booking_flow', {
   method: 'POST',
@@ -521,8 +548,19 @@ import (
 )
 
 func TestGeneratedGoHTTPAndMCPStubs(t *testing.T) {
+	verifier := func(gate, required string, body map[string]json.RawMessage, headers map[string]string) bool {
+		if required == "human" {
+			return strings.EqualFold(headers["X-Alang-Principal-Kind"], "human")
+		}
+		if required == "verifier" {
+			var pk string
+			return json.Unmarshal(body["principal_kind"], &pk) == nil && pk == "verifier"
+		}
+		return true
+	}
 	mux := http.NewServeMux()
-	RegisterTtcBookingStubHTTPRoutes(mux, "/api", nil)
+	RegisterTtcBookingStubHTTPRoutes(mux, "/api", verifier)
+	RegisterTtcBookingStubHTTPRoutes(mux, "/api-default", nil)
 	RegisterExtraFeeHTTPRoutes(mux, "/extra", nil)
 	RegisterSimpleGateHTTPRoutes(mux, "/simple", nil)
 	srv := httptest.NewServer(mux)
@@ -592,6 +630,27 @@ func TestGeneratedGoHTTPAndMCPStubs(t *testing.T) {
 	}, nil)
 	if st != 403 || out["error"] != "principal_forbidden:supervisor_ok:requires_human" {
 		t.Fatalf("expected 403 principal_forbidden, got %d %+v", st, out)
+	}
+
+	// R14: 未設定 verifier 時（/api-default），自稱 X-Alang-Principal-Kind: human 也必須 fail-closed (403)
+	stDefC, outDefC := post("/api-default/flow/booking_flow", map[string]any{}, nil)
+	if stDefC != 200 {
+		t.Fatalf("default flow create failed: %d %+v", stDefC, outDefC)
+	}
+	defSid := outDefC["session_id"].(string)
+	stDefS, _ := post("/api-default/flow/booking_flow", map[string]any{
+		"session_id":  defSid,
+		"action":      "submit",
+		"rule_inputs": map[string]any{"discount_policy": map[string]any{"discount_bps": 2000}},
+	}, nil)
+	if stDefS != 200 {
+		t.Fatalf("default flow submit failed: %d", stDefS)
+	}
+	stDefDeny, outDefDeny := post("/api-default/flow/booking_flow", map[string]any{
+		"session_id": defSid, "action": "approve",
+	}, map[string]string{"X-Alang-Principal-Kind": "human"})
+	if stDefDeny != 403 || outDefDeny["error"] != "principal_forbidden:supervisor_ok:requires_human" {
+		t.Fatalf("expected 403 fail-closed without verifier, got %d %+v", stDefDeny, outDefDeny)
 	}
 
 	st, out = post("/api/flow/booking_flow", map[string]any{

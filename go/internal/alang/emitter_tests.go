@@ -2,6 +2,7 @@ package alang
 
 import (
 	"maps"
+	"math/big"
 	"slices"
 	"sort"
 	"strings"
@@ -300,7 +301,11 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 				var badVal any = "2026-02-30"
 				errSuffix := "bad_date"
 				if f.Ty.Kind == TyInt {
-					badVal = f.Ty.Max + 1
+					if tsIntNeedsBigInt(f.Ty) {
+						badVal = new(big.Int).Add(big.NewInt(f.Ty.Max), big.NewInt(1)).String()
+					} else {
+						badVal = f.Ty.Max + 1
+					}
 					errSuffix = "out_of_range"
 				} else if f.Ty.Kind == TyDecimal {
 					badVal = float64(f.Ty.Max+1) / float64(pow10(f.Ty.Scale))
@@ -330,6 +335,15 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 		return obj, true
 	}
 
+	edgeNeedsPrincipalAuth := func(fl FlowDecl, e EdgeDecl) (string, string, bool) {
+		for _, g := range e.Passes {
+			if p := strings.ToLower(strings.TrimSpace(fl.GatePrincipals[g])); p == "human" || p == "verifier" {
+				return g, p, true
+			}
+		}
+		return "", "", false
+	}
+
 	for _, flow := range ast.Flows {
 		out = append(out, "", "// ---------- flow "+flow.Name+" ----------")
 		path := shortestPathToEnd(flow)
@@ -347,19 +361,40 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 			)
 			for _, e := range path {
 				riArg := ""
+				_, _, needsAuth := edgeNeedsPrincipalAuth(flow, e)
 				if len(e.RequiresRules) > 0 {
 					ri, _ := ruleInputsFor(e.RequiresRules)
 					riArg = ", " + jsonQ(ri)
+				} else if needsAuth {
+					riArg = ", undefined"
+				}
+				authArg := ""
+				if needsAuth {
+					authArg = ", { authorizeGate: () => true }"
 				}
 				out = append(out,
 					"  {",
-					"    const r = mod.step_"+flow.Name+"(ctx, "+jsonQ(e.Action)+riArg+");",
+					"    const r = mod.step_"+flow.Name+"(ctx, "+jsonQ(e.Action)+riArg+authArg+");",
 					"    assert.equal(r.ok, true, JSON.stringify(r));",
 					"    ctx = r.ctx;",
 					"  }",
 				)
 			}
 			out = append(out, "  assert.equal(ctx.state, "+jsonQ(path[len(path)-1].To)+");", "});")
+		}
+
+		// 若流程含 human/verifier 主體綁定閘門，產生未授權預設呼叫必拒之負向測試（R14）
+		for _, e := range flow.Edges {
+			if g, p, needsAuth := edgeNeedsPrincipalAuth(flow, e); needsAuth {
+				out = append(out, "",
+					"test("+jsonQ(flow.Name+"：未授權主體不得通過閘門 "+g+" ("+p+")")+", () => {",
+					"  const ctx = { ...mod.create_"+flow.Name+"(), state: "+jsonQ(e.From)+" };",
+					"  const r = mod.step_"+flow.Name+"(ctx, "+jsonQ(e.Action)+");",
+					"  assert.equal(r.ok, false);",
+					"  assert.equal(r.error, "+jsonQ("principal_forbidden:"+g+":requires_"+p)+");",
+					"});")
+				break
+			}
 		}
 
 		out = append(out, "",
@@ -381,6 +416,7 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 			if target == nil {
 				continue
 			}
+			_, _, needsAuth := edgeNeedsPrincipalAuth(flow, *target)
 			riArg := ""
 			if len(target.RequiresRules) > 0 {
 				ri, ok := ruleInputsFor(target.RequiresRules)
@@ -388,6 +424,12 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 					continue
 				}
 				riArg = ", " + jsonQ(ri)
+			} else if needsAuth {
+				riArg = ", undefined"
+			}
+			authArg := ""
+			if needsAuth {
+				authArg = ", { authorizeGate: () => true }"
 			}
 			var otherGates []string
 			for _, x := range flow.RequireGates {
@@ -401,7 +443,7 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 			out = append(out, "",
 				"test("+jsonQ(flow.Name+"：未過閘門 "+rg.Gate+" 不得觸發 "+rg.Effect)+", () => {",
 				"  const forged = { ...mod.create_"+flow.Name+"(), state: "+jsonQ(target.From)+", passedGates: "+jsonQ(otherGates)+" };",
-				"  const r = mod.step_"+flow.Name+"(forged, "+jsonQ(target.Action)+riArg+");",
+				"  const r = mod.step_"+flow.Name+"(forged, "+jsonQ(target.Action)+riArg+authArg+");",
 				"  assert.equal(r.ok, false);",
 				"  assert.equal(r.error, "+jsonQ("gate_missing:"+rg.Gate)+");",
 				"});")
@@ -419,6 +461,7 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 			if target == nil {
 				continue
 			}
+			_, _, needsAuth := edgeNeedsPrincipalAuth(flow, *target)
 			riArg := ""
 			if len(target.RequiresRules) > 0 {
 				ri, ok := ruleInputsFor(target.RequiresRules)
@@ -426,6 +469,12 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 					continue
 				}
 				riArg = ", " + jsonQ(ri)
+			} else if needsAuth {
+				riArg = ", undefined"
+			}
+			authArg := ""
+			if needsAuth {
+				authArg = ", { authorizeGate: () => true }"
 			}
 			var allGates, otherRules []string
 			for _, x := range flow.RequireGates {
@@ -447,7 +496,7 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 			out = append(out, "",
 				"test("+jsonQ(flow.Name+"：未過規則 "+rr.Rule+" 不得觸發 "+rr.Effect)+", () => {",
 				"  const forged = { ...mod.create_"+flow.Name+"(), state: "+jsonQ(target.From)+", passedGates: "+jsonQ(allGates)+", passedRules: "+jsonQ(otherRules)+" };",
-				"  const r = mod.step_"+flow.Name+"(forged, "+jsonQ(target.Action)+riArg+");",
+				"  const r = mod.step_"+flow.Name+"(forged, "+jsonQ(target.Action)+riArg+authArg+");",
 				"  assert.equal(r.ok, false);",
 				"  assert.equal(r.error, "+jsonQ("rule_missing:"+rr.Rule)+");",
 				"});")

@@ -78,6 +78,11 @@ func astAnyEmittedExpr(ast ProgramAst, pred func(*Expr) bool) bool {
 				return true
 			}
 		}
+		for _, ens := range t.Ensures {
+			if pred(ens.Expr) {
+				return true
+			}
+		}
 	}
 	for _, m := range ast.Memories {
 		for _, inv := range m.Invariants {
@@ -226,6 +231,308 @@ func unitUsesConsensus(reqs []RequireClause, emits []EmitClause) bool {
 	return false
 }
 
+// exprCanRuntimeFail 檢查運算式在執行期是否可能拋出安全／數值錯誤（溢位、越界、意見單純形、回音室、晉升閘門）。
+func exprCanRuntimeFail(e *Expr) bool {
+	failOps := map[string]bool{
+		"consensus": true, "opinion": true, "promote_quorum": true, "promote_verified": true,
+		"at": true, "+": true, "-": true, "abs": true, "scale_mul": true,
+		"vec_sum": true, "vec_map_sum": true,
+	}
+	return usesExprOp(e, failOps)
+}
+
+func clausesOrEmitsCanFail(reqs []RequireClause, emits []EmitClause, ensures []RequireClause) bool {
+	for _, r := range reqs {
+		if exprCanRuntimeFail(r.Expr) {
+			return true
+		}
+	}
+	for _, em := range emits {
+		if exprCanRuntimeFail(em.Expr) {
+			return true
+		}
+	}
+	for _, ens := range ensures {
+		if exprCanRuntimeFail(ens.Expr) {
+			return true
+		}
+	}
+	return false
+}
+
+// tsMaxSafeInt 為 JavaScript IEEE-754 Number.MAX_SAFE_INTEGER (2^53 - 1)。
+const tsMaxSafeInt int64 = 9007199254740991
+
+// tsIntNeedsBigInt 判斷宣告範圍是否超出 ±(2^53 - 1)，僅超界整數自動升格為 TypeScript bigint（保留一般商業整數為 number 與 JSON.stringify 相容）。
+func tsIntNeedsBigInt(ty RType) bool {
+	return ty.Kind == TyInt && (ty.Min < -tsMaxSafeInt || ty.Max > tsMaxSafeInt)
+}
+
+func typeUsesBigInt(ty RType) bool {
+	if tsIntNeedsBigInt(ty) {
+		return true
+	}
+	if ty.Kind == TyRecord {
+		for _, f := range ty.Fields {
+			if typeUsesBigInt(f.Ty) {
+				return true
+			}
+		}
+	}
+	if ty.Kind == TyVec && ty.Elem != nil {
+		return typeUsesBigInt(*ty.Elem)
+	}
+	return false
+}
+
+func exprUsesBigInt(e *Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case ExprInt:
+		return e.Int < -tsMaxSafeInt || e.Int > tsMaxSafeInt
+	case ExprVar:
+		return e.Ty != nil && tsIntNeedsBigInt(*e.Ty)
+	case ExprCall:
+		switch e.Op {
+		case "get", "at":
+			return e.Ty != nil && tsIntNeedsBigInt(*e.Ty)
+		case "vec_sum":
+			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+				return true
+			}
+			if len(e.Args) > 0 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec && e.Args[0].Ty.Elem != nil {
+				return tsIntNeedsBigInt(*e.Args[0].Ty.Elem)
+			}
+			return false
+		case "vec_map_sum":
+			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+				return true
+			}
+			if len(e.Args) > 0 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec && e.Args[0].Ty.Elem != nil {
+				for _, rf := range e.Args[0].Ty.Elem.Fields {
+					if rf.Name == e.Name && tsIntNeedsBigInt(rf.Ty) {
+						return true
+					}
+				}
+			}
+			return false
+		case "+", "-", "min", "max":
+			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+				return true
+			}
+			return (len(e.Args) >= 1 && exprUsesBigInt(e.Args[0])) || (len(e.Args) >= 2 && exprUsesBigInt(e.Args[1]))
+		case "abs":
+			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+				return true
+			}
+			return len(e.Args) >= 1 && exprUsesBigInt(e.Args[0])
+		case "scale_mul":
+			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+				return true
+			}
+			for _, a := range e.Args {
+				if exprUsesBigInt(a) {
+					return true
+				}
+			}
+			return false
+		case "if":
+			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+				return true
+			}
+			return (len(e.Args) >= 2 && exprUsesBigInt(e.Args[1])) || (len(e.Args) >= 3 && exprUsesBigInt(e.Args[2]))
+		case "promote_quorum", "promote_verified":
+			return len(e.Args) >= 1 && exprUsesBigInt(e.Args[0])
+		}
+	}
+	return false
+}
+
+func exprTreeHasBigInt(e *Expr) bool {
+	if e == nil {
+		return false
+	}
+	if exprUsesBigInt(e) {
+		return true
+	}
+	for _, a := range e.Args {
+		if exprTreeHasBigInt(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func astUsesBigInt(ast ProgramAst) bool {
+	checkFields := func(fields []ResolvedField) bool {
+		for _, f := range fields {
+			if typeUsesBigInt(f.Ty) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, r := range ast.Rules {
+		if checkFields(r.Resolved) {
+			return true
+		}
+	}
+	for _, m := range ast.Memories {
+		if checkFields(m.Resolved) {
+			return true
+		}
+	}
+	for _, tr := range ast.Transforms {
+		if checkFields(tr.ResolvedInputs) || checkFields(tr.ResolvedOutputs) {
+			return true
+		}
+	}
+	return astAnyEmittedExpr(ast, exprTreeHasBigInt)
+}
+
+func tsBigIntLit(v int64) string {
+	if v < 0 {
+		return fmt.Sprintf("(%dn)", v)
+	}
+	return fmt.Sprintf("%dn", v)
+}
+
+func tsExprAsBigInt(e *Expr, typed bool, bound map[string]string, seq *int) string {
+	if e != nil && e.Kind == ExprInt {
+		return tsBigIntLit(e.Int)
+	}
+	s := tsJsCtx(e, typed, bound, seq)
+	if exprUsesBigInt(e) {
+		return s
+	}
+	return "BigInt(" + s + ")"
+}
+
+// tsEqExpr 生成型別感知相等比較：AlangOpinion（含巢狀於 Record/Vec 中）僅比較 (b, d, u, a) 忽略 ancestry。
+func tsEqExpr(lhs, rhs string, ty *RType, typed bool, seq *int) string {
+	if ty == nil {
+		return "(" + lhs + " === " + rhs + ")"
+	}
+	switch ty.Kind {
+	case TyOpinion:
+		return "opinionEqual(" + lhs + ", " + rhs + ")"
+	case TyRecord:
+		if !typeHasKind(*ty, TyOpinion) {
+			return "deepEqual(" + lhs + ", " + rhs + ")"
+		}
+		*seq++
+		va := fmt.Sprintf("_ea%d", *seq)
+		vb := fmt.Sprintf("_eb%d", *seq)
+		var checks []string
+		for _, rf := range ty.Fields {
+			fTy := rf.Ty
+			checks = append(checks, tsEqExpr(va+"."+rf.Name, vb+"."+rf.Name, &fTy, typed, seq))
+		}
+		body := "true"
+		if len(checks) > 0 {
+			body = strings.Join(checks, " && ")
+		}
+		if typed {
+			tStr := tsType(*ty)
+			return fmt.Sprintf("(((%s: %s, %s: %s): boolean => (%s))(%s, %s))", va, tStr, vb, tStr, body, lhs, rhs)
+		}
+		return fmt.Sprintf("(((%s, %s) => (%s))(%s, %s))", va, vb, body, lhs, rhs)
+	case TyVec:
+		if !typeHasKind(*ty, TyOpinion) || ty.Elem == nil {
+			return "deepEqual(" + lhs + ", " + rhs + ")"
+		}
+		*seq++
+		va := fmt.Sprintf("_va%d", *seq)
+		vb := fmt.Sprintf("_vb%d", *seq)
+		vx := fmt.Sprintf("_vx%d", *seq)
+		vi := fmt.Sprintf("_vi%d", *seq)
+		elemCmp := tsEqExpr(vx, vb+"["+vi+"]", ty.Elem, typed, seq)
+		if typed {
+			tStr := tsType(*ty)
+			return fmt.Sprintf("(((%s: %s, %s: %s): boolean => %s.length === %s.length && %s.every((%s, %s) => %s))(%s, %s))",
+				va, tStr, vb, tStr, va, vb, va, vx, vi, elemCmp, lhs, rhs)
+		}
+		return fmt.Sprintf("(((%s, %s) => %s.length === %s.length && %s.every((%s, %s) => %s))(%s, %s))",
+			va, vb, va, vb, va, vx, vi, elemCmp, lhs, rhs)
+	default:
+		return "(" + lhs + " === " + rhs + ")"
+	}
+}
+
+func usesOpinionEqAst(ast ProgramAst) bool {
+	var check func(e *Expr) bool
+	check = func(e *Expr) bool {
+		if e == nil || e.Kind != ExprCall {
+			return false
+		}
+		if (e.Op == "=" || e.Op == "!=" || e.Op == "in") && len(e.Args) >= 1 && e.Args[0].Ty != nil && typeHasKind(*e.Args[0].Ty, TyOpinion) {
+			return true
+		}
+		for _, a := range e.Args {
+			if check(a) {
+				return true
+			}
+		}
+		return false
+	}
+	return astAnyEmittedExpr(ast, check)
+}
+
+func usesPlainCompositeEq(e *Expr) bool {
+	if e == nil || e.Kind != ExprCall {
+		return false
+	}
+	if (e.Op == "=" || e.Op == "!=" || e.Op == "in") && len(e.Args) >= 1 && e.Args[0].Ty != nil {
+		k := e.Args[0].Ty.Kind
+		if (k == TyRecord || k == TyVec) && !typeHasKind(*e.Args[0].Ty, TyOpinion) {
+			return true
+		}
+	}
+	for _, a := range e.Args {
+		if usesPlainCompositeEq(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// tsNormAncestryExpr 生成不修改原始呼叫端輸入的 V8 預設 ancestry 正規化運算式（與 Go VM &opIdx 100% 同步）。
+func tsNormAncestryExpr(valExpr string, ty RType, typed bool, seq *int) string {
+	switch ty.Kind {
+	case TyOpinion:
+		return fmt.Sprintf("withDefaultAncestry(%s, _opSlot++)", valExpr)
+	case TyRecord:
+		if !typeHasKind(ty, TyOpinion) {
+			return valExpr
+		}
+		*seq++
+		rv := fmt.Sprintf("_nr%d", *seq)
+		parts := make([]string, len(ty.Fields))
+		for i, rf := range ty.Fields {
+			parts[i] = rf.Name + ": " + tsNormAncestryExpr(rv+"."+rf.Name, rf.Ty, typed, seq)
+		}
+		if typed {
+			return fmt.Sprintf("(((%s: %s): %s => ({ %s }))(%s))", rv, tsType(ty), tsType(ty), strings.Join(parts, ", "), valExpr)
+		}
+		return fmt.Sprintf("(((%s) => ({ %s }))(%s))", rv, strings.Join(parts, ", "), valExpr)
+	case TyVec:
+		if ty.Elem == nil || !typeHasKind(*ty.Elem, TyOpinion) {
+			return valExpr
+		}
+		*seq++
+		ev := fmt.Sprintf("_ne%d", *seq)
+		body := tsNormAncestryExpr(ev, *ty.Elem, typed, seq)
+		if typed {
+			return fmt.Sprintf("(%s.map((%s: %s) => %s))", valExpr, ev, tsType(*ty.Elem), body)
+		}
+		return fmt.Sprintf("(%s.map((%s) => %s))", valExpr, ev, body)
+	default:
+		return valExpr
+	}
+}
+
 // ---------- TypeScript / 純 JS ESM 運算式與型別轉譯 ----------
 
 func tsJs(e *Expr) string {
@@ -236,6 +543,9 @@ func tsJs(e *Expr) string {
 func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 	switch e.Kind {
 	case ExprInt:
+		if e.Int < -tsMaxSafeInt || e.Int > tsMaxSafeInt {
+			return tsBigIntLit(e.Int)
+		}
 		if e.Int < 0 {
 			return fmt.Sprintf("(%d)", e.Int)
 		}
@@ -265,6 +575,9 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 		if e.Ty != nil && e.Ty.Kind == TyDecimal {
 			return "_dec_" + e.Name
 		}
+		if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+			return "_bi_" + e.Name
+		}
 		return "input." + e.Name
 	case ExprCall:
 		if e.Op == "forall_vec" || e.Op == "exists_vec" {
@@ -291,12 +604,93 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 				scaledVar := param + "_dec"
 				nextBound[e.Name] = scaledVar
 				bodyJs := tsJsCtx(e.Args[1], typed, nextBound, seq)
-				return fmt.Sprintf("(%s.%s((%s) => { const %s = Math.round((%s) * %d); return %s; }))",
-					vecJs, method, paramDecl, scaledVar, param, pow10(elemTy.Scale), bodyJs)
+				return fmt.Sprintf("(%s.%s((%s) => { const %s = decScaled(%s, %d); return %s; }))",
+					vecJs, method, paramDecl, scaledVar, param, elemTy.Scale, bodyJs)
+			}
+			if elemTy != nil && tsIntNeedsBigInt(*elemTy) {
+				biVar := param + "_bi"
+				nextBound[e.Name] = biVar
+				bodyJs := tsJsCtx(e.Args[1], typed, nextBound, seq)
+				return fmt.Sprintf("(%s.%s((%s) => { const %s = asBigInt(%s); return %s; }))",
+					vecJs, method, paramDecl, biVar, param, bodyJs)
 			}
 			nextBound[e.Name] = param
 			bodyJs := tsJsCtx(e.Args[1], typed, nextBound, seq)
 			return fmt.Sprintf("(%s.%s((%s) => %s))", vecJs, method, paramDecl, bodyJs)
+		}
+
+		// 若涉及 bigint 運算元，先行處理混合型別安全升格（避免 JS TypeError: Cannot mix BigInt and other types）
+		switch e.Op {
+		case "=", "!=":
+			if len(e.Args) == 2 && (exprUsesBigInt(e.Args[0]) || exprUsesBigInt(e.Args[1])) {
+				l := tsExprAsBigInt(e.Args[0], typed, bound, seq)
+				r := tsExprAsBigInt(e.Args[1], typed, bound, seq)
+				if e.Op == "=" {
+					return "(" + l + " === " + r + ")"
+				}
+				return "(" + l + " !== " + r + ")"
+			}
+		case "<", "<=", ">", ">=":
+			if len(e.Args) == 2 && (exprUsesBigInt(e.Args[0]) || exprUsesBigInt(e.Args[1])) {
+				l := tsExprAsBigInt(e.Args[0], typed, bound, seq)
+				r := tsExprAsBigInt(e.Args[1], typed, bound, seq)
+				return "(" + l + " " + e.Op + " " + r + ")"
+			}
+		case "+", "-":
+			if len(e.Args) == 2 && exprUsesBigInt(e) {
+				l := tsExprAsBigInt(e.Args[0], typed, bound, seq)
+				r := tsExprAsBigInt(e.Args[1], typed, bound, seq)
+				if e.Op == "+" {
+					return "alangAddBig(" + l + ", " + r + ")"
+				}
+				return "alangSubBig(" + l + ", " + r + ")"
+			}
+		case "min", "max":
+			if len(e.Args) == 2 && exprUsesBigInt(e) {
+				l := tsExprAsBigInt(e.Args[0], typed, bound, seq)
+				r := tsExprAsBigInt(e.Args[1], typed, bound, seq)
+				if e.Op == "min" {
+					return "alangMinBig(" + l + ", " + r + ")"
+				}
+				return "alangMaxBig(" + l + ", " + r + ")"
+			}
+		case "abs":
+			if len(e.Args) == 1 && exprUsesBigInt(e) {
+				return "alangAbsBig(" + tsExprAsBigInt(e.Args[0], typed, bound, seq) + ")"
+			}
+		case "scale_mul":
+			if len(e.Args) == 3 && exprUsesBigInt(e) {
+				v := tsExprAsBigInt(e.Args[0], typed, bound, seq)
+				n := tsExprAsBigInt(e.Args[1], typed, bound, seq)
+				d := tsExprAsBigInt(e.Args[2], typed, bound, seq)
+				return fmt.Sprintf("scaleMulBig(%s, %s, %s, %s)", v, n, d, jsonQ(e.RoundMode))
+			}
+		case "if":
+			if len(e.Args) == 3 && exprUsesBigInt(e) {
+				cond := tsJsCtx(e.Args[0], typed, bound, seq)
+				tBr := tsExprAsBigInt(e.Args[1], typed, bound, seq)
+				fBr := tsExprAsBigInt(e.Args[2], typed, bound, seq)
+				return "(" + cond + " ? " + tBr + " : " + fBr + ")"
+			}
+		case "in":
+			anyBig := false
+			for _, arg := range e.Args {
+				if exprUsesBigInt(arg) {
+					anyBig = true
+					break
+				}
+			}
+			if anyBig {
+				subj := tsExprAsBigInt(e.Args[0], typed, bound, seq)
+				if len(e.Args) == 2 {
+					return "(" + subj + " === " + tsExprAsBigInt(e.Args[1], typed, bound, seq) + ")"
+				}
+				checks := make([]string, len(e.Args)-1)
+				for i := 1; i < len(e.Args); i++ {
+					checks[i-1] = "(" + subj + " === " + tsExprAsBigInt(e.Args[i], typed, bound, seq) + ")"
+				}
+				return "(" + strings.Join(checks, " || ") + ")"
+			}
 		}
 
 		a := make([]string, len(e.Args))
@@ -308,7 +702,7 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 			if len(e.Args) >= 1 && e.Args[0].Ty != nil {
 				k := e.Args[0].Ty.Kind
 				if k == TyRecord || k == TyOpinion || k == TyVec {
-					return "deepEqual(" + a[0] + ", " + a[1] + ")"
+					return tsEqExpr(a[0], a[1], e.Args[0].Ty, typed, seq)
 				}
 			}
 			return "(" + a[0] + " === " + a[1] + ")"
@@ -316,12 +710,16 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 			if len(e.Args) >= 1 && e.Args[0].Ty != nil {
 				k := e.Args[0].Ty.Kind
 				if k == TyRecord || k == TyOpinion || k == TyVec {
-					return "(!deepEqual(" + a[0] + ", " + a[1] + "))"
+					return "(!" + tsEqExpr(a[0], a[1], e.Args[0].Ty, typed, seq) + ")"
 				}
 			}
 			return "(" + a[0] + " !== " + a[1] + ")"
-		case "<", "<=", ">", ">=", "+", "-":
+		case "<", "<=", ">", ">=":
 			return "(" + a[0] + " " + e.Op + " " + a[1] + ")"
+		case "+":
+			return "alangAdd(" + a[0] + ", " + a[1] + ")"
+		case "-":
+			return "alangSub(" + a[0] + ", " + a[1] + ")"
 		case "len":
 			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
 				return "(" + a[0] + ".length)"
@@ -348,21 +746,21 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 		case "date_diff":
 			return "dateDiff(" + a[0] + ", " + a[1] + ")"
 		case "in":
-			isComp := false
-			if len(e.Args) >= 1 && e.Args[0].Ty != nil {
-				k := e.Args[0].Ty.Kind
-				isComp = k == TyRecord || k == TyOpinion || k == TyVec
+			var subjTy *RType
+			if len(e.Args) >= 1 {
+				subjTy = e.Args[0].Ty
 			}
+			isComp := subjTy != nil && (subjTy.Kind == TyRecord || subjTy.Kind == TyOpinion || subjTy.Kind == TyVec)
 			if len(a) == 2 {
 				if isComp {
-					return "deepEqual(" + a[0] + ", " + a[1] + ")"
+					return tsEqExpr(a[0], a[1], subjTy, typed, seq)
 				}
 				return "(" + a[0] + " === " + a[1] + ")"
 			}
 			checks := make([]string, len(a)-1)
 			for i := 1; i < len(a); i++ {
 				if isComp {
-					checks[i-1] = "deepEqual(" + a[0] + ", " + a[i] + ")"
+					checks[i-1] = tsEqExpr(a[0], a[i], subjTy, typed, seq)
 				} else {
 					checks[i-1] = "(" + a[0] + " === " + a[i] + ")"
 				}
@@ -373,11 +771,14 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 		case "max":
 			return "Math.max(" + a[0] + ", " + a[1] + ")"
 		case "abs":
-			return "Math.abs(" + a[0] + ")"
+			return "alangAbs(" + a[0] + ")"
 		case "get":
 			base := a[0] + "." + e.Name
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("Math.round((%s) * %d)", base, pow10(e.Ty.Scale))
+				return fmt.Sprintf("decScaled(%s, %d)", base, e.Ty.Scale)
+			}
+			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+				return "asBigInt(" + base + ")"
 			}
 			return base
 		case "record_lit":
@@ -390,14 +791,21 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 			parts := make([]string, len(e.FieldNames))
 			for i, fn := range e.FieldNames {
 				val := a[i]
-				if ft, ok := fieldTypes[fn]; ok && ft.Kind == TyDecimal {
-					val = fmt.Sprintf("fromDecimal(%s, %d)", val, ft.Scale)
+				if ft, ok := fieldTypes[fn]; ok {
+					if ft.Kind == TyDecimal {
+						val = fmt.Sprintf("fromDecimal(%s, %d)", val, ft.Scale)
+					} else if tsIntNeedsBigInt(ft) && !exprUsesBigInt(e.Args[i]) {
+						val = "BigInt(" + val + ")"
+					} else if ft.Kind == TyInt && !tsIntNeedsBigInt(ft) && exprUsesBigInt(e.Args[i]) {
+						val = "Number(" + val + ")"
+					}
 				}
 				parts[i] = fn + ": " + val
 			}
 			return "({ " + strings.Join(parts, ", ") + " })"
 		case "vec_lit":
 			isDecElem := e.Ty != nil && e.Ty.Kind == TyVec && e.Ty.Elem != nil && e.Ty.Elem.Kind == TyDecimal
+			isBigElem := e.Ty != nil && e.Ty.Kind == TyVec && e.Ty.Elem != nil && tsIntNeedsBigInt(*e.Ty.Elem)
 			elemScale := 0
 			if isDecElem {
 				elemScale = e.Ty.Elem.Scale
@@ -406,6 +814,8 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 			for i, val := range a {
 				if isDecElem {
 					parts[i] = fmt.Sprintf("fromDecimal(%s, %d)", val, elemScale)
+				} else if isBigElem && !exprUsesBigInt(e.Args[i]) {
+					parts[i] = "BigInt(" + val + ")"
 				} else {
 					parts[i] = val
 				}
@@ -415,43 +825,62 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 			}
 			return "[" + strings.Join(parts, ", ") + "]"
 		case "at":
-			base := "(" + a[0] + "[" + a[1] + "])"
+			base := fmt.Sprintf("alangAt(%s, %s)", a[0], a[1])
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("Math.round(%s * %d)", base, pow10(e.Ty.Scale))
+				return fmt.Sprintf("decScaled(%s, %d)", base, e.Ty.Scale)
+			}
+			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+				return "asBigInt(" + base + ")"
 			}
 			return base
 		case "vec_sum":
 			*seq++
 			acc := fmt.Sprintf("_acc%d", *seq)
 			el := fmt.Sprintf("_v%d", *seq)
+			isBig := exprUsesBigInt(e)
+			if isBig {
+				params := acc + ", " + el
+				if typed {
+					params = acc + ": bigint, " + el + ": bigint | number | string"
+				}
+				return fmt.Sprintf("(%s.reduce((%s) => alangAddBig(%s, asBigInt(%s)), 0n))", a[0], params, acc, el)
+			}
 			params := acc + ", " + el
 			if typed {
 				params = acc + ": number, " + el + ": number"
 			}
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("(%s.reduce((%s) => %s + Math.round((%s) * %d), 0))", a[0], params, acc, el, pow10(e.Ty.Scale))
+				return fmt.Sprintf("(%s.reduce((%s) => alangAdd(%s, decScaled(%s, %d)), 0))", a[0], params, acc, el, e.Ty.Scale)
 			}
-			return fmt.Sprintf("(%s.reduce((%s) => %s + %s, 0))", a[0], params, acc, el)
+			return fmt.Sprintf("(%s.reduce((%s) => alangAdd(%s, %s), 0))", a[0], params, acc, el)
 		case "vec_map_sum":
 			*seq++
 			acc := fmt.Sprintf("_acc%d", *seq)
 			el := fmt.Sprintf("_el%d", *seq)
+			isBig := exprUsesBigInt(e)
 			params := acc + ", " + el
 			if typed {
 				elTyStr := "Record<string, number>"
 				if len(e.Args) > 0 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec && e.Args[0].Ty.Elem != nil {
 					elTyStr = tsType(*e.Args[0].Ty.Elem)
 				}
-				params = acc + ": number, " + el + ": " + elTyStr
+				accTy := "number"
+				if isBig {
+					accTy = "bigint"
+				}
+				params = acc + ": " + accTy + ", " + el + ": " + elTyStr
+			}
+			if isBig {
+				return fmt.Sprintf("(%s.reduce((%s) => alangAddBig(%s, asBigInt(%s.%s)), 0n))", a[0], params, acc, el, e.Name)
 			}
 			if e.Ty != nil && e.Ty.Kind == TyDecimal {
-				return fmt.Sprintf("(%s.reduce((%s) => %s + Math.round((%s.%s) * %d), 0))", a[0], params, acc, el, e.Name, pow10(e.Ty.Scale))
+				return fmt.Sprintf("(%s.reduce((%s) => alangAdd(%s, decScaled(%s.%s, %d)), 0))", a[0], params, acc, el, e.Name, e.Ty.Scale)
 			}
-			return fmt.Sprintf("(%s.reduce((%s) => %s + %s.%s, 0))", a[0], params, acc, el, e.Name)
+			return fmt.Sprintf("(%s.reduce((%s) => alangAdd(%s, %s.%s), 0))", a[0], params, acc, el, e.Name)
 		case "scale_mul":
 			return fmt.Sprintf("scaleMul(%s, %s, %s, %s)", a[0], a[1], a[2], jsonQ(e.RoundMode))
 		case "opinion":
-			return fmt.Sprintf("({ b: %s, d: %s, u: %s, a: %s })", a[0], a[1], a[2], a[3])
+			return fmt.Sprintf("makeOpinion(%s, %s, %s, %s)", a[0], a[1], a[2], a[3])
 		case "belief":
 			return "(" + a[0] + ".b)"
 		case "disbelief":
@@ -464,8 +893,10 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 			return "opinionDecay(" + a[0] + ", " + a[1] + ")"
 		case "consensus":
 			return "opinionConsensus(" + a[0] + ", " + a[1] + ")"
-		case "promote_quorum", "promote_verified":
-			return a[0]
+		case "promote_quorum":
+			return fmt.Sprintf("(alangCheckQuorum(%s, %s, %s), (%s))", a[1], a[2], a[3], a[0])
+		case "promote_verified":
+			return fmt.Sprintf("(alangCheckVerified(%s), (%s))", a[1], a[0])
 		}
 	}
 	return "false"
@@ -473,7 +904,12 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 
 func tsType(ty RType) string {
 	switch ty.Kind {
-	case TyInt, TyDecimal, TyDecLit:
+	case TyInt:
+		if tsIntNeedsBigInt(ty) {
+			return "bigint"
+		}
+		return "number"
+	case TyDecimal, TyDecLit:
 		return "number"
 	case TyBool:
 		return "boolean"
@@ -528,8 +964,20 @@ func tsTypeChecksDyn(v, labelExpr, varID string, ty RType, captureName string, t
 	}
 	switch ty.Kind {
 	case TyInt:
+		if tsIntNeedsBigInt(ty) {
+			resVar := "_bi_r_" + varID
+			lines := []string{
+				fmt.Sprintf("const %s = toBigInt64(%s);", resVar, v),
+				fmt.Sprintf("if (!%s.ok) %s", resVar, pushDynamic(resVar+".reason")),
+				fmt.Sprintf("else if (%s.val < %s || %s.val > %s) %s", resVar, tsBigIntLit(ty.Min), resVar, tsBigIntLit(ty.Max), push("out_of_range")),
+			}
+			if captureName != "" {
+				lines = append(lines, fmt.Sprintf("else _bi_%s = %s.val;", captureName, resVar))
+			}
+			return lines
+		}
 		return []string{
-			"if (typeof " + v + " !== 'number' || !Number.isInteger(" + v + ")) " + push("not_integer"),
+			"if (typeof " + v + " !== 'number' || !Number.isSafeInteger(" + v + ")) " + push("not_integer"),
 			fmt.Sprintf("else if (%s < %d || %s > %d) %s", v, ty.Min, v, ty.Max, push("out_of_range")),
 		}
 	case TyDecimal:
@@ -680,12 +1128,39 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 		if typed {
 			out = append(out,
 				"",
-				"function toDecimal(value: unknown, scale: number): { ok: true; scaled: number } | { ok: false; reason: 'not_number' | 'bad_precision' } {",
+				"const _DEC_STR_RE = /^-?\\d+(?:\\.\\d+)?$/;",
+				"function toDecimal(value: unknown, scale: number): { ok: true; scaled: number } | { ok: false; reason: 'not_number' | 'bad_precision' | 'out_of_range' } {",
+				"  if (typeof value === 'string') {",
+				"    if (!_DEC_STR_RE.test(value)) return { ok: false, reason: 'not_number' };",
+				"    const neg = value.startsWith('-');",
+				"    const body = neg ? value.slice(1) : value;",
+				"    const dot = body.indexOf('.');",
+				"    const intPart = dot >= 0 ? body.slice(0, dot) : body;",
+				"    const fracPart = dot >= 0 ? body.slice(dot + 1) : '';",
+				"    const trimmedFrac = fracPart.replace(/0+$/, '');",
+				"    if (trimmedFrac.length > scale) return { ok: false, reason: 'bad_precision' };",
+				"    const trimmedInt = intPart.replace(/^0+/, '') || '0';",
+				"    if (trimmedInt.length > 30) return { ok: false, reason: 'out_of_range' };",
+				"    const digits = trimmedInt + trimmedFrac + '0'.repeat(scale - trimmedFrac.length);",
+				"    const bv = BigInt((neg && (trimmedInt !== '0' || trimmedFrac !== '')) ? ('-' + digits) : digits);",
+				"    if (bv < -9223372036854775808n || bv > 9223372036854775807n) return { ok: false, reason: 'out_of_range' };",
+				"    return { ok: true, scaled: Number(bv) };",
+				"  }",
 				"  if (typeof value !== 'number' || !Number.isFinite(value)) return { ok: false, reason: 'not_number' };",
 				"  const raw = value * 10 ** scale;",
 				"  const rounded = Math.round(raw);",
-				"  if (!Number.isFinite(raw) || Math.abs(raw - rounded) > 1e-4) return { ok: false, reason: 'bad_precision' };",
+				"  const tol = Math.max(1e-9, Math.abs(raw) * 1e-12);",
+				"  if (!Number.isFinite(raw) || Math.abs(raw - rounded) > tol) return { ok: false, reason: 'bad_precision' };",
+				"  if (!Number.isSafeInteger(rounded)) return { ok: false, reason: 'out_of_range' };",
 				"  return { ok: true, scaled: rounded };",
+				"}",
+				"",
+				"function decScaled(value: unknown, scale: number): number {",
+				"  if (typeof value === 'string') {",
+				"    const r = toDecimal(value, scale);",
+				"    return r.ok ? r.scaled : 0;",
+				"  }",
+				"  return Math.round((value as number) * 10 ** scale);",
 				"}",
 				"",
 				"const fromDecimal = (scaled: number, scale: number): number => Math.round(scaled) / 10 ** scale;",
@@ -693,15 +1168,238 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 		} else {
 			out = append(out,
 				"",
+				"const _DEC_STR_RE = /^-?\\d+(?:\\.\\d+)?$/;",
 				"function toDecimal(value, scale) {",
+				"  if (typeof value === 'string') {",
+				"    if (!_DEC_STR_RE.test(value)) return { ok: false, reason: 'not_number' };",
+				"    const neg = value.startsWith('-');",
+				"    const body = neg ? value.slice(1) : value;",
+				"    const dot = body.indexOf('.');",
+				"    const intPart = dot >= 0 ? body.slice(0, dot) : body;",
+				"    const fracPart = dot >= 0 ? body.slice(dot + 1) : '';",
+				"    const trimmedFrac = fracPart.replace(/0+$/, '');",
+				"    if (trimmedFrac.length > scale) return { ok: false, reason: 'bad_precision' };",
+				"    const trimmedInt = intPart.replace(/^0+/, '') || '0';",
+				"    if (trimmedInt.length > 30) return { ok: false, reason: 'out_of_range' };",
+				"    const digits = trimmedInt + trimmedFrac + '0'.repeat(scale - trimmedFrac.length);",
+				"    const bv = BigInt((neg && (trimmedInt !== '0' || trimmedFrac !== '')) ? ('-' + digits) : digits);",
+				"    if (bv < -9223372036854775808n || bv > 9223372036854775807n) return { ok: false, reason: 'out_of_range' };",
+				"    return { ok: true, scaled: Number(bv) };",
+				"  }",
 				"  if (typeof value !== 'number' || !Number.isFinite(value)) return { ok: false, reason: 'not_number' };",
 				"  const raw = value * 10 ** scale;",
 				"  const rounded = Math.round(raw);",
-				"  if (!Number.isFinite(raw) || Math.abs(raw - rounded) > 1e-4) return { ok: false, reason: 'bad_precision' };",
+				"  const tol = Math.max(1e-9, Math.abs(raw) * 1e-12);",
+				"  if (!Number.isFinite(raw) || Math.abs(raw - rounded) > tol) return { ok: false, reason: 'bad_precision' };",
+				"  if (!Number.isSafeInteger(rounded)) return { ok: false, reason: 'out_of_range' };",
 				"  return { ok: true, scaled: rounded };",
 				"}",
 				"",
+				"function decScaled(value, scale) {",
+				"  if (typeof value === 'string') {",
+				"    const r = toDecimal(value, scale);",
+				"    return r.ok ? r.scaled : 0;",
+				"  }",
+				"  return Math.round(value * 10 ** scale);",
+				"}",
+				"",
 				"const fromDecimal = (scaled, scale) => Math.round(scaled) / 10 ** scale;",
+			)
+		}
+	}
+
+	needBigInt := astUsesBigInt(ast)
+	if needBigInt {
+		if typed {
+			out = append(out,
+				"",
+				"const _INT_STR_RE = /^-?\\d+$/;",
+				"function toBigInt64(value: unknown): { ok: true; val: bigint } | { ok: false; reason: 'not_integer' } {",
+				"  if (typeof value === 'bigint') return { ok: true, val: value };",
+				"  if (typeof value === 'number') {",
+				"    if (!Number.isSafeInteger(value)) return { ok: false, reason: 'not_integer' };",
+				"    return { ok: true, val: BigInt(value) };",
+				"  }",
+				"  if (typeof value === 'string' && _INT_STR_RE.test(value)) return { ok: true, val: BigInt(value) };",
+				"  return { ok: false, reason: 'not_integer' };",
+				"}",
+				"function asBigInt(v: bigint | number | string): bigint { return typeof v === 'bigint' ? v : BigInt(v); }",
+				"function alangAddBig(a: bigint, b: bigint): bigint {",
+				"  const r = a + b;",
+				"  if (r < -9223372036854775808n || r > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+				"function alangSubBig(a: bigint, b: bigint): bigint {",
+				"  const r = a - b;",
+				"  if (r < -9223372036854775808n || r > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+				"function alangAbsBig(v: bigint): bigint {",
+				"  if (v === -9223372036854775808n) throw new Error('E_INT64_OVERFLOW');",
+				"  return v < 0n ? -v : v;",
+				"}",
+				"function alangMinBig(a: bigint, b: bigint): bigint { return a < b ? a : b; }",
+				"function alangMaxBig(a: bigint, b: bigint): bigint { return a > b ? a : b; }",
+			)
+		} else {
+			out = append(out,
+				"",
+				"const _INT_STR_RE = /^-?\\d+$/;",
+				"function toBigInt64(value) {",
+				"  if (typeof value === 'bigint') return { ok: true, val: value };",
+				"  if (typeof value === 'number') {",
+				"    if (!Number.isSafeInteger(value)) return { ok: false, reason: 'not_integer' };",
+				"    return { ok: true, val: BigInt(value) };",
+				"  }",
+				"  if (typeof value === 'string' && _INT_STR_RE.test(value)) return { ok: true, val: BigInt(value) };",
+				"  return { ok: false, reason: 'not_integer' };",
+				"}",
+				"function asBigInt(v) { return typeof v === 'bigint' ? v : BigInt(v); }",
+				"function alangAddBig(a, b) {",
+				"  const r = a + b;",
+				"  if (r < -9223372036854775808n || r > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+				"function alangSubBig(a, b) {",
+				"  const r = a - b;",
+				"  if (r < -9223372036854775808n || r > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+				"function alangAbsBig(v) {",
+				"  if (v === -9223372036854775808n) throw new Error('E_INT64_OVERFLOW');",
+				"  return v < 0n ? -v : v;",
+				"}",
+				"function alangMinBig(a, b) { return a < b ? a : b; }",
+				"function alangMaxBig(a, b) { return a > b ? a : b; }",
+			)
+		}
+	}
+
+	if astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"+": true, "vec_sum": true, "vec_map_sum": true}) }) {
+		if typed {
+			out = append(out,
+				"",
+				"function alangAdd(a: number, b: number): number {",
+				"  const r = a + b;",
+				"  if (!Number.isSafeInteger(r)) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+			)
+		} else {
+			out = append(out,
+				"",
+				"function alangAdd(a, b) {",
+				"  const r = a + b;",
+				"  if (!Number.isSafeInteger(r)) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+			)
+		}
+	}
+	if astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"-": true}) }) {
+		if typed {
+			out = append(out,
+				"",
+				"function alangSub(a: number, b: number): number {",
+				"  const r = a - b;",
+				"  if (!Number.isSafeInteger(r)) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+			)
+		} else {
+			out = append(out,
+				"",
+				"function alangSub(a, b) {",
+				"  const r = a - b;",
+				"  if (!Number.isSafeInteger(r)) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+			)
+		}
+	}
+	if astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"abs": true}) }) {
+		if typed {
+			out = append(out,
+				"",
+				"function alangAbs(v: number): number {",
+				"  const r = Math.abs(v);",
+				"  if (!Number.isSafeInteger(r)) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+			)
+		} else {
+			out = append(out,
+				"",
+				"function alangAbs(v) {",
+				"  const r = Math.abs(v);",
+				"  if (!Number.isSafeInteger(r)) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+			)
+		}
+	}
+	if astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"at": true}) }) {
+		if typed {
+			out = append(out,
+				"",
+				"function alangAt<T>(xs: T[], idx: number | bigint): T {",
+				"  if (typeof idx === 'bigint') {",
+				"    if (idx < 0n || idx >= BigInt(xs.length)) throw new Error('E_INDEX_OUT_OF_BOUNDS');",
+				"    return xs[Number(idx)];",
+				"  }",
+				"  if (!Number.isInteger(idx) || idx < 0 || idx >= xs.length) throw new Error('E_INDEX_OUT_OF_BOUNDS');",
+				"  return xs[idx];",
+				"}",
+			)
+		} else {
+			out = append(out,
+				"",
+				"function alangAt(xs, idx) {",
+				"  if (typeof idx === 'bigint') {",
+				"    if (idx < 0n || idx >= BigInt(xs.length)) throw new Error('E_INDEX_OUT_OF_BOUNDS');",
+				"    return xs[Number(idx)];",
+				"  }",
+				"  if (!Number.isInteger(idx) || idx < 0 || idx >= xs.length) throw new Error('E_INDEX_OUT_OF_BOUNDS');",
+				"  return xs[idx];",
+				"}",
+			)
+		}
+	}
+	if astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"promote_verified": true}) }) {
+		if typed {
+			out = append(out,
+				"",
+				"function alangCheckVerified(guard: boolean): true {",
+				"  if (!guard) throw new Error('E_UNPROVEN_PROMOTION_GATE');",
+				"  return true;",
+				"}",
+			)
+		} else {
+			out = append(out,
+				"",
+				"function alangCheckVerified(guard) {",
+				"  if (!guard) throw new Error('E_UNPROVEN_PROMOTION_GATE');",
+				"  return true;",
+				"}",
+			)
+		}
+	}
+	if astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"promote_quorum": true}) }) {
+		if typed {
+			out = append(out,
+				"",
+				"function alangCheckQuorum(op: AlangOpinion, minB: number | bigint, maxU: number | bigint): true {",
+				"  if (BigInt(op.b) < BigInt(minB) || BigInt(op.u) > BigInt(maxU)) throw new Error('E_UNPROVEN_PROMOTION_GATE');",
+				"  return true;",
+				"}",
+			)
+		} else {
+			out = append(out,
+				"",
+				"function alangCheckQuorum(op, minB, maxU) {",
+				"  if (BigInt(op.b) < BigInt(minB) || BigInt(op.u) > BigInt(maxU)) throw new Error('E_UNPROVEN_PROMOTION_GATE');",
+				"  return true;",
+				"}",
 			)
 		}
 	}
@@ -715,7 +1413,7 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 		out = append(out,
 			"",
 			sig,
-			"  if (denom <= 0) return 0;",
+			"  if (denom <= 0) throw new Error('E_INT64_OVERFLOW');",
 			"  const p = BigInt(Math.trunc(val)) * BigInt(Math.trunc(num));",
 			"  const d = BigInt(Math.trunc(denom));",
 			"  const r = ((p % d) + d) % d;",
@@ -727,9 +1425,34 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 			"    if (twoR > d) q += 1n;",
 			"    else if (twoR === d && (q & 1n) !== 0n) q += 1n;",
 			"  }",
+			"  if (q < -9223372036854775808n || q > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
 			"  return Number(q);",
 			"}",
 		)
+		if needBigInt {
+			sigBig := "function scaleMulBig(val: bigint, num: bigint, denom: bigint, mode: string): bigint {"
+			if !typed {
+				sigBig = "function scaleMulBig(val, num, denom, mode) {"
+			}
+			out = append(out,
+				"",
+				sigBig,
+				"  if (denom <= 0n) throw new Error('E_INT64_OVERFLOW');",
+				"  const p = val * num;",
+				"  const r = ((p % denom) + denom) % denom;",
+				"  let q = (p - r) / denom;",
+				"  if (mode === 'round_ceil') {",
+				"    if (r !== 0n) q += 1n;",
+				"  } else if (mode === 'round_half_even') {",
+				"    const twoR = r * 2n;",
+				"    if (twoR > denom) q += 1n;",
+				"    else if (twoR === denom && (q & 1n) !== 0n) q += 1n;",
+				"  }",
+				"  if (q < -9223372036854775808n || q > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
+				"  return q;",
+				"}",
+			)
+		}
 	}
 
 	needOpinion := usesOpinionAst(ast)
@@ -748,9 +1471,26 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 				"function isValidOpinion(v: unknown): v is AlangOpinion {",
 				"  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;",
 				"  const o = v as Record<string, unknown>;",
-				"  const okInt = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0 && x <= 1_000_000;",
+				"  const okInt = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 && x <= 1_000_000;",
 				"  if (!okInt(o.b) || !okInt(o.d) || !okInt(o.u) || !okInt(o.a)) return false;",
+				"  if (o.ancestry !== undefined && o.ancestry !== null) {",
+				"    const a = o.ancestry;",
+				"    if (!((typeof a === 'number' && Number.isSafeInteger(a) && a >= 0) || (typeof a === 'bigint' && a >= 0n))) return false;",
+				"  }",
 				"  return o.b + o.d + o.u === 1_000_000;",
+				"}",
+				"",
+				"function withDefaultAncestry(o: AlangOpinion, slot: number): AlangOpinion {",
+				"  const anc = o.ancestry;",
+				"  if (anc !== undefined && anc !== null && anc !== 0) return { b: o.b, d: o.d, u: o.u, a: o.a, ancestry: anc };",
+				"  return { b: o.b, d: o.d, u: o.u, a: o.a, ancestry: 2 ** (slot % 53) };",
+				"}",
+				"",
+				"function makeOpinion(b: number | bigint, d: number | bigint, u: number | bigint, a: number | bigint): AlangOpinion {",
+				"  const nb = Number(b), nd = Number(d), nu = Number(u), na = Number(a);",
+				"  const o: AlangOpinion = { b: nb, d: nd, u: nu, a: na };",
+				"  if (!isValidOpinion(o)) throw new Error('E_OPINION_SIMPLEX');",
+				"  return o;",
 				"}",
 			)
 		} else {
@@ -758,11 +1498,44 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 				"",
 				"function isValidOpinion(v) {",
 				"  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;",
-				"  const okInt = (x) => typeof x === 'number' && Number.isInteger(x) && x >= 0 && x <= 1_000_000;",
+				"  const okInt = (x) => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 && x <= 1_000_000;",
 				"  if (!okInt(v.b) || !okInt(v.d) || !okInt(v.u) || !okInt(v.a)) return false;",
+				"  if (v.ancestry !== undefined && v.ancestry !== null) {",
+				"    const a = v.ancestry;",
+				"    if (!((typeof a === 'number' && Number.isSafeInteger(a) && a >= 0) || (typeof a === 'bigint' && a >= 0n))) return false;",
+				"  }",
 				"  return v.b + v.d + v.u === 1_000_000;",
 				"}",
+				"",
+				"function withDefaultAncestry(o, slot) {",
+				"  const anc = o.ancestry;",
+				"  if (anc !== undefined && anc !== null && anc !== 0) return { b: o.b, d: o.d, u: o.u, a: o.a, ancestry: anc };",
+				"  return { b: o.b, d: o.d, u: o.u, a: o.a, ancestry: 2 ** (slot % 53) };",
+				"}",
+				"",
+				"function makeOpinion(b, d, u, a) {",
+				"  const o = { b: Number(b), d: Number(d), u: Number(u), a: Number(a) };",
+				"  if (!isValidOpinion(o)) throw new Error('E_OPINION_SIMPLEX');",
+				"  return o;",
+				"}",
 			)
+		}
+		if usesOpinionEqAst(ast) {
+			if typed {
+				out = append(out,
+					"",
+					"function opinionEqual(a: AlangOpinion, b: AlangOpinion): boolean {",
+					"  return a.b === b.b && a.d === b.d && a.u === b.u && a.a === b.a;",
+					"}",
+				)
+			} else {
+				out = append(out,
+					"",
+					"function opinionEqual(a, b) {",
+					"  return a.b === b.b && a.d === b.d && a.u === b.u && a.a === b.a;",
+					"}",
+				)
+			}
 		}
 		if astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"expected_prob": true}) }) {
 			sig := "function opinionExpectedProb(o: AlangOpinion): number {"
@@ -784,7 +1557,7 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 			out = append(out,
 				"",
 				sig,
-				"  const f = Math.max(0, Math.min(1_000_000, Math.trunc(factor)));",
+				"  const f = Math.max(0, Math.min(1_000_000, Math.trunc(Number(factor))));",
 				"  const nb = Number((BigInt(Math.trunc(o.b)) * BigInt(f)) / 1_000_000n);",
 				"  const nd = Number((BigInt(Math.trunc(o.d)) * BigInt(f)) / 1_000_000n);",
 				"  const nu = Math.max(0, 1_000_000 - nb - nd);",
@@ -835,7 +1608,7 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 		}
 	}
 
-	if astAnyEmittedExpr(ast, usesCompositeEq) {
+	if astAnyEmittedExpr(ast, usesPlainCompositeEq) {
 		sig := "function deepEqual(a: unknown, b: unknown): boolean {"
 		if !typed {
 			sig = "function deepEqual(a, b) {"
@@ -889,12 +1662,14 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 		for _, f := range resolved {
 			if f.Ty.Kind == TyDecimal {
 				out = append(out, "  let _dec_"+f.Name+" = 0;")
+			} else if tsIntNeedsBigInt(f.Ty) {
+				out = append(out, "  let _bi_"+f.Name+" = 0n;")
 			}
 		}
 		seq := 0
 		for _, f := range resolved {
 			capName := ""
-			if f.Ty.Kind == TyDecimal {
+			if f.Ty.Kind == TyDecimal || tsIntNeedsBigInt(f.Ty) {
 				capName = f.Name
 			}
 			for _, l := range tsTypeChecksDyn("input."+f.Name, jsonQ(f.Name), f.Name, f.Ty, capName, typed, &seq) {
@@ -902,20 +1677,32 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 			}
 		}
 		out = append(out, "  if (errors.length > 0) return { ok: false, errors };")
-		if unitUsesConsensus(clauses, nil) {
-			out = append(out, "  try {")
-			for _, req := range clauses {
-				out = append(out, "    if (!"+tsJsCtx(req.Expr, typed, nil, &seq)+") errors.push("+jsonQ(req.Code)+");")
+		baseBound := map[string]string{}
+		hasOpInput := false
+		for _, f := range resolved {
+			if typeHasKind(f.Ty, TyOpinion) {
+				if !hasOpInput {
+					out = append(out, "  let _opSlot = 0;")
+					hasOpInput = true
+				}
+				normVar := "_op_" + f.Name
+				normExpr := tsNormAncestryExpr("input."+f.Name, f.Ty, typed, &seq)
+				out = append(out, "  const "+normVar+" = "+normExpr+";")
+				baseBound[f.Name] = normVar
 			}
-			out = append(out,
-				"  } catch (e) {",
-				"    errors.push(e instanceof Error ? e.message : String(e));",
-				"    return { ok: false, errors };",
-				"  }",
-			)
-		} else {
-			for _, req := range clauses {
-				out = append(out, "  if (!"+tsJsCtx(req.Expr, typed, nil, &seq)+") errors.push("+jsonQ(req.Code)+");")
+		}
+		for _, req := range clauses {
+			exprJS := tsJsCtx(req.Expr, typed, baseBound, &seq)
+			if exprCanRuntimeFail(req.Expr) {
+				out = append(out,
+					"  try {",
+					"    if (!"+exprJS+") errors.push("+jsonQ(req.Code)+");",
+					"  } catch (_e) {",
+					"    errors.push(_e instanceof Error ? _e.message : String(_e));",
+					"  }",
+				)
+			} else {
+				out = append(out, "  if (!"+exprJS+") errors.push("+jsonQ(req.Code)+");")
 			}
 		}
 		out = append(out, "  return errors.length === 0 ? { ok: true } : { ok: false, errors };", "}")
@@ -949,12 +1736,14 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 		for _, f := range tr.ResolvedInputs {
 			if f.Ty.Kind == TyDecimal {
 				out = append(out, "  let _dec_"+f.Name+" = 0;")
+			} else if tsIntNeedsBigInt(f.Ty) {
+				out = append(out, "  let _bi_"+f.Name+" = 0n;")
 			}
 		}
 		seq := 0
 		for _, f := range tr.ResolvedInputs {
 			capName := ""
-			if f.Ty.Kind == TyDecimal {
+			if f.Ty.Kind == TyDecimal || tsIntNeedsBigInt(f.Ty) {
 				capName = f.Name
 			}
 			for _, l := range tsTypeChecksDyn("input."+f.Name, jsonQ(f.Name), f.Name, f.Ty, capName, typed, &seq) {
@@ -962,42 +1751,124 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 			}
 		}
 		out = append(out, "  if (errors.length > 0) return { ok: false, errors };")
-		hasCons := unitUsesConsensus(tr.Requires, tr.Emits)
-		ind := "  "
-		if hasCons {
-			out = append(out, "  try {")
-			ind = "    "
+		baseBound := map[string]string{}
+		hasOpInput := false
+		for _, f := range tr.ResolvedInputs {
+			if typeHasKind(f.Ty, TyOpinion) {
+				if !hasOpInput {
+					out = append(out, "  let _opSlot = 0;")
+					hasOpInput = true
+				}
+				normVar := "_op_" + f.Name
+				normExpr := tsNormAncestryExpr("input."+f.Name, f.Ty, typed, &seq)
+				out = append(out, "  const "+normVar+" = "+normExpr+";")
+				baseBound[f.Name] = normVar
+			}
 		}
 		for _, req := range tr.Requires {
-			out = append(out, ind+"if (!"+tsJsCtx(req.Expr, typed, nil, &seq)+") errors.push("+jsonQ(req.Code)+");")
+			exprJS := tsJsCtx(req.Expr, typed, baseBound, &seq)
+			if exprCanRuntimeFail(req.Expr) {
+				out = append(out,
+					"  try {",
+					"    if (!"+exprJS+") errors.push("+jsonQ(req.Code)+");",
+					"  } catch (_e) {",
+					"    errors.push(_e instanceof Error ? _e.message : String(_e));",
+					"  }",
+				)
+			} else {
+				out = append(out, "  if (!"+exprJS+") errors.push("+jsonQ(req.Code)+");")
+			}
 		}
+		out = append(out, "  if (errors.length > 0) return { ok: false, errors };")
 		outTypes := map[string]RType{}
 		for _, f := range tr.ResolvedOutputs {
 			outTypes[f.Name] = f.Ty
+		}
+		emitsCanFail := false
+		for _, em := range tr.Emits {
+			if exprCanRuntimeFail(em.Expr) {
+				emitsCanFail = true
+				break
+			}
+		}
+		ind := "  "
+		if emitsCanFail {
+			out = append(out, "  try {")
+			ind = "    "
+		}
+		emittedDecFields := map[string]bool{}
+		for _, em := range tr.Emits {
+			if oTy, ok := outTypes[em.Field]; ok && oTy.Kind == TyDecimal {
+				emittedDecFields[em.Field] = true
+				body := tsJsCtx(em.Expr, typed, baseBound, &seq)
+				out = append(out, fmt.Sprintf("%sconst _out_dec_%s = %s;", ind, em.Field, body))
+			}
 		}
 		valDecl := "const value: " + P + "Output = {"
 		if !typed {
 			valDecl = "const value = {"
 		}
-		out = append(out, ind+"if (errors.length > 0) return { ok: false, errors };", ind+valDecl)
+		out = append(out, ind+valDecl)
 		for _, em := range tr.Emits {
-			body := tsJsCtx(em.Expr, typed, nil, &seq)
-			if oTy, ok := outTypes[em.Field]; ok && oTy.Kind == TyDecimal {
-				body = fmt.Sprintf("fromDecimal(%s, %d)", body, oTy.Scale)
+			if emittedDecFields[em.Field] {
+				oTy := outTypes[em.Field]
+				out = append(out, fmt.Sprintf("%s  %s: fromDecimal(_out_dec_%s, %d),", ind, em.Field, em.Field, oTy.Scale))
+				continue
+			}
+			body := tsJsCtx(em.Expr, typed, baseBound, &seq)
+			if oTy, ok := outTypes[em.Field]; ok {
+				if tsIntNeedsBigInt(oTy) && !exprUsesBigInt(em.Expr) {
+					body = "BigInt(" + body + ")"
+				} else if oTy.Kind == TyInt && !tsIntNeedsBigInt(oTy) && exprUsesBigInt(em.Expr) {
+					body = "Number(" + body + ")"
+				}
 			}
 			out = append(out, ind+"  "+em.Field+": "+body+",")
 		}
 		out = append(out, ind+"};")
 		for _, f := range tr.ResolvedOutputs {
+			if emittedDecFields[f.Name] {
+				out = append(out, fmt.Sprintf("%sif (_out_dec_%s < %d || _out_dec_%s > %d) errors.push(%s);",
+					ind, f.Name, f.Ty.Min, f.Name, f.Ty.Max, jsonQ("output:"+f.Name+":out_of_range")))
+				continue
+			}
 			for _, l := range tsTypeChecksDyn("value."+f.Name, jsonQ("output:"+f.Name), "out_"+f.Name, f.Ty, "", typed, &seq) {
 				out = append(out, ind+l)
 			}
 		}
+		if len(tr.Ensures) > 0 {
+			out = append(out, ind+"if (errors.length > 0) return { ok: false, errors };")
+			ensBound := make(map[string]string, len(baseBound)+len(tr.ResolvedOutputs))
+			for k, v := range baseBound {
+				ensBound[k] = v
+			}
+			for _, f := range tr.ResolvedOutputs {
+				if emittedDecFields[f.Name] {
+					ensBound[f.Name] = "_out_dec_" + f.Name
+				} else {
+					ensBound[f.Name] = "value." + f.Name
+				}
+			}
+			for _, ens := range tr.Ensures {
+				ensJS := tsJsCtx(ens.Expr, typed, ensBound, &seq)
+				if exprCanRuntimeFail(ens.Expr) {
+					out = append(out,
+						ind+"try {",
+						ind+"  if (!"+ensJS+") errors.push("+jsonQ(ens.Code)+");",
+						ind+"} catch (_e) {",
+						ind+"  errors.push(_e instanceof Error ? _e.message : String(_e));",
+						ind+"}",
+					)
+				} else {
+					out = append(out, ind+"if (!"+ensJS+") errors.push("+jsonQ(ens.Code)+");")
+				}
+			}
+		}
 		out = append(out, ind+"return errors.length === 0 ? { ok: true, value } : { ok: false, errors };")
-		if hasCons {
+		if emitsCanFail {
 			out = append(out,
-				"  } catch (e) {",
-				"    errors.push(e instanceof Error ? e.message : String(e));",
+				"  } catch (_e) {",
+				"    errors.push(_e instanceof Error ? _e.message : String(_e));",
 				"    return { ok: false, errors };",
 				"  }",
 			)
@@ -1094,9 +1965,18 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 		for _, rr := range flow.RequireRules {
 			rulesByEff[rr.Effect] = append(rulesByEff[rr.Effect], rr.Rule)
 		}
+		gatePrincipals := map[string]string{}
+		for _, g := range flow.Gates {
+			p := strings.ToLower(strings.TrimSpace(flow.GatePrincipals[g]))
+			if p == "" {
+				p = "any"
+			}
+			gatePrincipals[g] = p
+		}
 		if typed {
 			out = append(out, "];", "",
 				"const "+U+"_BUDGETS: Record<string, number> = "+jsonQ(budgetLimits)+";",
+				"const "+U+"_GATE_PRINCIPALS: Record<string, string> = "+jsonQ(gatePrincipals)+";",
 				"const "+U+"_EFFECT_GATES: Record<string, string[]> = "+jsonQ(gatesByEff)+";",
 				"const "+U+"_EFFECT_RULES: Record<string, string[]> = "+jsonQ(rulesByEff)+";",
 				"const "+U+"_RULE_CHECKERS: Record<string, (input: never) => { ok: boolean; errors?: string[] }> = {")
@@ -1106,14 +1986,19 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 				}
 			}
 			out = append(out, "};", "",
+				"export interface "+P+"StepOptions {",
+				"  principal?: string;",
+				"  authorizeGate?: (gate: string, requiredPrincipal: string) => boolean;",
+				"}", "",
 				"export type "+P+"Step = { ok: true; ctx: "+P+"Context; effects: string[] } | { ok: false; error: string; ruleErrors?: string[] };", "",
 				"export function create_"+flow.Name+"(): "+P+"Context {",
 				"  return { state: "+jsonQ(flow.Start)+", passedGates: [], passedRules: [], loopCounts: {}, history: [] };",
 				"}", "",
-				"export function step_"+flow.Name+"(ctx: "+P+"Context, action: string, ruleInputs?: Record<string, unknown>): "+P+"Step {")
+				"export function step_"+flow.Name+"(ctx: "+P+"Context, action: string, ruleInputs?: Record<string, unknown>, opts?: "+P+"StepOptions): "+P+"Step {")
 		} else {
 			out = append(out, "];", "",
 				"const "+U+"_BUDGETS = "+jsonQ(budgetLimits)+";",
+				"const "+U+"_GATE_PRINCIPALS = "+jsonQ(gatePrincipals)+";",
 				"const "+U+"_EFFECT_GATES = "+jsonQ(gatesByEff)+";",
 				"const "+U+"_EFFECT_RULES = "+jsonQ(rulesByEff)+";",
 				"const "+U+"_RULE_CHECKERS = {")
@@ -1126,7 +2011,7 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 				"export function create_"+flow.Name+"() {",
 				"  return { state: "+jsonQ(flow.Start)+", passedGates: [], passedRules: [], loopCounts: {}, history: [] };",
 				"}", "",
-				"export function step_"+flow.Name+"(ctx, action, ruleInputs) {")
+				"export function step_"+flow.Name+"(ctx, action, ruleInputs, opts) {")
 		}
 		rawCall := "fn(raw as never)"
 		nextLoopsDecl := "  const nextLoops: Record<string, number> = { ...ctx.loopCounts, [key]: used + 1 };"
@@ -1142,6 +2027,14 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 			"  if (edge.maxLoops !== null && used >= edge.maxLoops) return { ok: false, error: 'loop_limit_exceeded' };",
 			"  for (const b of edge.usesBudgets) {",
 			"    if ((ctx.loopCounts['budget:' + b] ?? 0) >= ("+U+"_BUDGETS[b] ?? 0)) return { ok: false, error: 'loop_limit_exceeded' };",
+			"  }",
+			"  const callerPrincipal = (opts?.principal ?? 'agent').trim().toLowerCase() || 'agent';",
+			"  for (const gate of edge.passes) {",
+			"    const reqP = "+U+"_GATE_PRINCIPALS[gate] ?? 'any';",
+			"    if (reqP !== '' && reqP !== 'any') {",
+			"      const allowed = opts?.authorizeGate ? Boolean(opts.authorizeGate(gate, reqP)) : (callerPrincipal === reqP);",
+			"      if (!allowed) return { ok: false, error: 'principal_forbidden:' + gate + ':requires_' + reqP };",
+			"    }",
 			"  }",
 			"  for (const rn of edge.requiresRules) {",
 			"    const fn = "+U+"_RULE_CHECKERS[rn];",
