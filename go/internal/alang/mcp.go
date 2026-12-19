@@ -47,6 +47,10 @@ type MCPServerOptions struct {
 	// DisableDefaultRoots 為 true 且未指定 AllowedRoots / ALANG_ALLOWED_ROOTS 時，
 	// 不回退至 CWD + os.TempDir()，僅允許透過 MCP roots/list 動態宣告的工作區根目錄。
 	DisableDefaultRoots bool
+	// KeyringFiles 為啟動時唯讀預載之 Ed25519 鑰匙圈 JSON 檔清單（或由 ALANG_MCP_KEYRING 指定），供 key_ref 零外洩簽章使用（Phase C4）。
+	KeyringFiles []string
+	// KeyringKeys 為程式化預先註冊的記憶體鑰匙圈金鑰對（key_ref -> 128-hex priv_key）。
+	KeyringKeys map[string]string
 }
 
 type mcpFlowSession struct {
@@ -69,6 +73,8 @@ type mcpServer struct {
 	mu                  sync.Mutex
 	flowSessions        map[string]*mcpFlowSession
 	flowSessionOrder    []string
+	keyring             map[string]mcpKeyringEntry
+	keyringInitErr      error
 }
 
 func mcpCanonicalizePath(raw string) (string, error) {
@@ -164,6 +170,7 @@ func newMCPServer(version string, opts MCPServerOptions) *mcpServer {
 		allowWrite:   allowWrite,
 		flowSessions: make(map[string]*mcpFlowSession),
 	}
+	srv.keyringInitErr = srv.initKeyring(opts)
 	if len(opts.AllowedRoots) > 0 {
 		for _, r := range opts.AllowedRoots {
 			srv.explicitRoots = mcpAddCanonicalRoot(srv.explicitRoots, r)
@@ -631,12 +638,12 @@ const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.3.1）
 5. **alang_ir**：執行 .alang ↔ .alir ↔ .albc 轉換並量測詞元精簡率與括號深度。
 6. **alang_run**：以零 LLM 原生 Go VM（支援暫存器位元組碼加速）直接執行 rule / memory / transform / flow 單步（支援 Capability Token）。
 7. **alang_memory**：結晶記憶演化（evolve）、半格合併（merge）、區間索引查詢（query）與 E-Graph 原語合成（synthesize）。
-8. **alang_a2a**：跨 Agent 符號殘差部分求值（partial_eval，預設自動淨空 known 私密欄位）、Z3 零 Token 最優解求解（solve）、Ed25519 金鑰產生（keygen）與能力憑證簽發（sign_token）。
+8. **alang_a2a**：跨 Agent 符號殘差部分求值（partial_eval，預設自動淨空 known 私密欄位）、Z3 零 Token 最優解求解（solve）、Ed25519 金鑰與鑰匙圈管理（keygen 支援 use_keyring/key_ref 零私鑰外洩、list_keys、delete_key）與能力憑證簽發（sign_token，支援 key_ref）。
 9. **alang_grammar**：匯出 .alir 受約束解碼文法（gbnf / lark / json_schema），可依規格特化符號集。
 10. **alang_complete**：以有狀態型別堆疊前綴自動機驗證 .alir 前綴並回傳嚴格型別過濾之合法下一個詞元（AllowedTokens）。
-11. **alang_cert**：簽發（issue）與零 Z3 重驗（verify）含 Ed25519 簽章與 Farkas 對偶證明的 Proof Certificate。
-12. **alang_cas**：操作持久化內容定址儲存庫與 RFC-6962 Merkle 透明稽核日誌（commit / audit / verify_proof）。
-13. **alang_bus**：零信任多 Agent 協商匯流排客戶端（open / join / send / inbox / transcript），支援 Ed25519 角色金鑰釘選、自動 AL2A 二進位簽章封包與 RFC-6962 Merkle 對話稽核。`
+11. **alang_cert**：簽發（issue，支援 key_ref 鑰匙圈簽章）與零 Z3 重驗（verify）含 Ed25519 簽章與 Farkas 對偶證明的 Proof Certificate。
+12. **alang_cas**：操作持久化內容定址儲存庫與 RFC-6962 Merkle 透明稽核日誌（commit 支援 key_ref / audit / verify_proof）。
+13. **alang_bus**：零信任多 Agent 協商匯流排客戶端（open 支援 bind_cas_memory 綁定 CAS 結晶記憶與 role_key_refs / join / send 支援 key_ref 鑰匙圈自動簽章 / inbox / transcript），支援 Ed25519 角色金鑰釘選、自動 AL2A 二進位簽章封包與 RFC-6962 Merkle 對話稽核。`
 
 func mcpMarshalPretty(v any) string {
 	var buf bytes.Buffer
@@ -1001,11 +1008,11 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_a2a",
-			Description: "Prepare negotiation data locally without sending messages or saving keys. Use partial_eval with source or path and known inputs to produce a residual packet. Redaction removes known by default but thresholds may remain visible. Pass residual and a peer spec to solve for a Z3 solution. keygen returns Ed25519 pub_key and secret priv_key. Keep secrets out of logs. sign_token takes priv, principal, id and gates and returns a signed capability. Use alang_bus for delivery.",
+			Description: "Prepare negotiation data locally without sending messages. Use partial_eval with source or path and known inputs to produce a residual packet. Pass residual and a peer spec to solve for a Z3 solution. keygen supports use_keyring=true or key_ref to store private keys exclusively inside the server keyring and return only key_ref and pub_key. list_keys and delete_key manage keyring handles. sign_token accepts key_ref (or legacy priv) to sign agent capability tokens. Use alang_bus for delivery.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"op":          map[string]any{"type": "string", "enum": []string{"partial_eval", "solve", "keygen", "sign_token"}, "description": "Agent-to-agent operation."},
+					"op":          map[string]any{"type": "string", "enum": []string{"partial_eval", "solve", "keygen", "sign_token", "list_keys", "delete_key"}, "description": "Agent-to-agent or keyring operation."},
 					"source":      map[string]any{"type": "string", "description": "Specification source for partial_eval or as a fallback for solve."},
 					"path":        map[string]any{"type": "string", "description": "Specification file path for partial_eval or as a fallback for solve."},
 					"peer_source": map[string]any{"type": "string", "description": "Peer specification source for solve."},
@@ -1017,7 +1024,10 @@ func mcpToolDefs() []mcpToolDef {
 					"residual":     map[string]any{"description": "ResidualPacket for solve as a JSON object, JSON string, or file path."},
 					"objective":    map[string]any{"description": "Optional optimization objectives for solve, e.g. {\"price\":\"minimize\"} or {\"minimize\":\"price\"}."},
 					"priority":     map[string]any{"description": "Lexicographic priority for multiple solve objectives as an array or comma-separated string, e.g. \"price,lead_days\"."},
-					"priv":        map[string]any{"type": "string", "description": "Ed25519 private key in hexadecimal for sign_token."},
+					"use_keyring": map[string]any{"type": "boolean", "description": "For keygen, store the generated Ed25519 private key in the MCP keyring and omit priv_key from the response. Defaults to false unless key_ref is supplied."},
+					"key_ref":     map[string]any{"type": "string", "description": "Keyring handle for keygen (optional name or 'auto'), sign_token, or delete_key. Keeps private keys out of LLM context."},
+					"label":       map[string]any{"type": "string", "description": "Optional human-readable label for a keyring entry created by keygen."},
+					"priv":        map[string]any{"type": "string", "description": "Ed25519 private key in hexadecimal for sign_token (prefer key_ref instead)."},
 					"principal":   map[string]any{"type": "string", "enum": []string{"agent"}, "description": "Principal type for MCP sign_token (agent-only; human/verifier tokens must be signed offline via CLI)."},
 					"id":          map[string]any{"type": "string", "description": "Principal identifier for sign_token, e.g. worker-1."},
 					"gates":       map[string]any{"description": "Gates authorized by sign_token as a string array or comma-separated string."},
@@ -1061,7 +1071,8 @@ func mcpToolDefs() []mcpToolDef {
 					"source":            map[string]any{"type": "string", "description": "Specification source. Provide either source or path."},
 					"path":              map[string]any{"type": "string", "description": "Specification file path. Provide either path or source."},
 					"strict":            map[string]any{"type": "boolean", "description": "Treat warnings as failures during issue. Defaults to true."},
-					"priv_hex":          map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing during issue. Omit for unsigned certificates."},
+					"key_ref":           map[string]any{"type": "string", "description": "Optional MCP keyring reference for signing during issue without exposing private key hex."},
+					"priv_hex":          map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing during issue (prefer key_ref instead). Omit for unsigned certificates."},
 					"cert_json":         map[string]any{"description": "One ProofCertificate or an array of certificates for verify, supplied as JSON, a JSON string, or a file path within allowed roots."},
 					"require_signature": map[string]any{"type": "boolean", "description": "For verify, require every certificate to carry a valid Ed25519 signature. Defaults to false."},
 					"trusted_pub_keys":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For verify, list of trusted 64-hex Ed25519 public keys authorized to sign certificates."},
@@ -1086,7 +1097,8 @@ func mcpToolDefs() []mcpToolDef {
 					"human_authorized": map[string]any{"type": "boolean", "description": "Whether a human authorized relaxing memory constraints for commit. If human.pub is pinned, supply cap_token instead."},
 					"cap_token":        map[string]any{"description": "Ed25519-signed human CapabilityToken JSON for commit. Required when human.pub is pinned."},
 					"author":           map[string]any{"type": "string", "description": "Identity of the committer."},
-					"priv_hex":         map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing repository certificates during commit."},
+					"key_ref":          map[string]any{"type": "string", "description": "Optional MCP keyring reference for signing repository certificates during commit."},
+					"priv_hex":         map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing repository certificates during commit (prefer key_ref instead)."},
 					"index":            map[string]any{"type": "integer", "description": "Leaf index for an RFC 6962 inclusion proof. Leave diff false because audit processes diff before index."},
 					"proof_json":       map[string]any{"description": "MerkleInclusionProof for verify_proof as a JSON object, JSON string, or a file path within allowed roots."},
 				},
@@ -1095,7 +1107,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_bus",
-			Description: "Coordinate a stateful negotiation. Use open with source or file to create a session. Reuse its session_id to join with role and pub_key_hex, then send as that role. These operations persist locally in store_dir unless server selects a remote HTTP endpoint. Supply priv_key_hex to sign sends locally. Use inbox with since_seq for new messages or transcript for the log and Merkle root. Check JSON errors before retrying a send. Use alang_a2a for local solving or key generation.",
+			Description: "Coordinate a stateful negotiation. Use open with source or file to create a session (optionally bind_cas_memory=true to bind verified CAS memories and role_key_refs for keyring-backed role keys). Reuse its session_id to join and send using key_ref (or priv_key_hex). These operations persist locally in store_dir unless server selects a remote HTTP endpoint. Use inbox with since_seq for new messages or transcript for the log and Merkle root.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1108,10 +1120,14 @@ func mcpToolDefs() []mcpToolDef {
 					"base_dir":            map[string]any{"type": "string", "description": "Base directory for resolving imports during open. Defaults to the directory containing file when supplied."},
 					"protocol_name":       map[string]any{"type": "string", "description": "Protocol name for open."},
 					"require_signed_al2a": map[string]any{"type": "boolean", "description": "Require signed AL2A envelopes and type checks for every step when opening a session. Defaults to false."},
+					"bind_cas_memory":     map[string]any{"type": "boolean", "description": "For open, verify and bind committed CAS memories from the CAS store into the protocol session."},
+					"bind_cas_units":      map[string]any{"description": "Optional list (array or comma-separated string) of specific CAS memory unit names to bind during open (implies bind_cas_memory)."},
 					"role_pub_keys":       map[string]any{"description": "Optional map of roles to pinned public keys for open. Each key must contain 64 hexadecimal characters."},
+					"role_key_refs":       map[string]any{"description": "Optional map of roles to MCP keyring key_ref handles for open; resolves public keys server-side without exposing private keys."},
 					"role":                map[string]any{"type": "string", "description": "Required for join and send. Optional role filter for inbox."},
-					"pub_key_hex":         map[string]any{"type": "string", "description": "Role's Ed25519 public key for join as 64 hexadecimal characters (auto-derived from priv_key_hex when omitted)."},
-					"priv_key_hex":        map[string]any{"type": "string", "description": "Role's Ed25519 private key as 128 hexadecimal characters. In join, automatically computes Proof-of-Possession (pop_sig_hex). In send, wraps and signs the binary AL2A envelope."},
+					"key_ref":             map[string]any{"type": "string", "description": "MCP keyring handle for join or send; derives pub_key_hex, Proof-of-Possession, and AL2A signatures server-side without exposing private keys."},
+					"pub_key_hex":         map[string]any{"type": "string", "description": "Role's Ed25519 public key for join as 64 hexadecimal characters (auto-derived from key_ref or priv_key_hex when omitted)."},
+					"priv_key_hex":        map[string]any{"type": "string", "description": "Role's Ed25519 private key as 128 hexadecimal characters (prefer key_ref instead). In join, automatically computes Proof-of-Possession (pop_sig_hex). In send, wraps and signs the binary AL2A envelope."},
 					"pop_sig_hex":         map[string]any{"type": "string", "description": "Optional 128-hex Ed25519 Proof-of-Possession signature for join (auto-computed when priv_key_hex is supplied)."},
 					"step_id":             map[string]any{"type": "string", "description": "Optional step ID for send."},
 					"branch":              map[string]any{"type": "string", "description": "Branch name to select at a choice node during send."},
@@ -2268,6 +2284,9 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		Residual      json.RawMessage `json:"residual"`
 		Objective     json.RawMessage `json:"objective"`
 		Priority      json.RawMessage `json:"priority"`
+		UseKeyring    bool            `json:"use_keyring"`
+		KeyRef        string          `json:"key_ref"`
+		Label         string          `json:"label"`
 		Priv          string          `json:"priv"`
 		PrivKey       string          `json:"priv_key"`
 		Principal     string          `json:"principal"`
@@ -2365,6 +2384,20 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(sol)
 
 	case "keygen":
+		if in.UseKeyring || strings.TrimSpace(in.KeyRef) != "" {
+			info, err := s.generateKeyInKeyring(in.KeyRef, in.Label)
+			if err != nil {
+				return mcpErrResult(err.Error())
+			}
+			return mcpJSONResult(map[string]any{
+				"ok":                true,
+				"key_ref":           info.KeyRef,
+				"pub_key":           info.PubKeyHex,
+				"label":             info.Label,
+				"source":            info.Source,
+				"stored_in_keyring": true,
+			})
+		}
 		pubHex, privHex, err := GenerateEd25519KeyPair()
 		if err != nil {
 			return mcpErrResult("金鑰產生失敗：" + err.Error())
@@ -2375,13 +2408,40 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 			"priv_key": privHex,
 		})
 
+	case "list_keys":
+		keys, err := s.listKeyringKeys()
+		if err != nil {
+			return mcpErrResult(err.Error())
+		}
+		return mcpJSONResult(map[string]any{
+			"ok":    true,
+			"count": len(keys),
+			"keys":  keys,
+		})
+
+	case "delete_key":
+		if strings.TrimSpace(in.KeyRef) == "" {
+			return mcpErrResult("delete_key 需要 key_ref")
+		}
+		if err := s.deleteKeyringKey(in.KeyRef); err != nil {
+			return mcpErrResult(err.Error())
+		}
+		return mcpJSONResult(map[string]any{
+			"ok":      true,
+			"deleted": strings.TrimSpace(in.KeyRef),
+		})
+
 	case "sign_token":
-		priv := in.Priv
-		if priv == "" {
-			priv = in.PrivKey
+		rawPriv := in.Priv
+		if rawPriv == "" {
+			rawPriv = in.PrivKey
+		}
+		priv, err := s.resolveEffectivePrivHex(rawPriv, in.KeyRef)
+		if err != nil {
+			return mcpErrResult(err.Error())
 		}
 		if strings.TrimSpace(priv) == "" {
-			return mcpErrResult("sign_token 需要 priv（Ed25519 私鑰 hex）")
+			return mcpErrResult("sign_token 需要 key_ref（或 priv）Ed25519 私鑰")
 		}
 		principal := strings.ToLower(strings.TrimSpace(in.Principal))
 		if principal == "" {
@@ -2430,7 +2490,7 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(signed)
 
 	default:
-		return mcpErrResult("不支援的 alang_a2a op：" + in.Op + "（僅支援 partial_eval | solve | keygen | sign_token）")
+		return mcpErrResult("不支援的 alang_a2a op：" + in.Op + "（僅支援 partial_eval | solve | keygen | sign_token | list_keys | delete_key）")
 	}
 }
 
@@ -2540,6 +2600,7 @@ func (s *mcpServer) runCert(rawArgs json.RawMessage) mcpCallResult {
 		Source           string          `json:"source"`
 		Path             string          `json:"path"`
 		Strict           *bool           `json:"strict"`
+		KeyRef           string          `json:"key_ref"`
 		PrivHex          string          `json:"priv_hex"`
 		Priv             string          `json:"priv"`
 		CertJSON         json.RawMessage `json:"cert_json"`
@@ -2567,9 +2628,13 @@ func (s *mcpServer) runCert(rawArgs json.RawMessage) mcpCallResult {
 		if !res.Ok {
 			return mcpJSONResult(mcpCheckReport(sourceName, res, true))
 		}
-		priv := in.PrivHex
-		if priv == "" {
-			priv = in.Priv
+		rawPriv := in.PrivHex
+		if rawPriv == "" {
+			rawPriv = in.Priv
+		}
+		priv, err := s.resolveEffectivePrivHex(rawPriv, in.KeyRef)
+		if err != nil {
+			return mcpErrResult(err.Error())
 		}
 		certs, err := IssueAllProofCertificates(res.Ast, res.Proofs, priv)
 		if err != nil {
@@ -2664,6 +2729,7 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		HumanAuthorized bool            `json:"human_authorized"`
 		CapToken        json.RawMessage `json:"cap_token"`
 		Author          string          `json:"author"`
+		KeyRef          string          `json:"key_ref"`
 		PrivHex         string          `json:"priv_hex"`
 		Index           *int            `json:"index"`
 		ProofJSON       json.RawMessage `json:"proof_json"`
@@ -2752,7 +2818,11 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 			}
 			capTok = &parsed
 		}
-		receipt, err := store.CommitModuleWithAuth(src, baseDir, in.HumanAuthorized, capTok, in.Author, in.PrivHex)
+		privHex, err := s.resolveEffectivePrivHex(in.PrivHex, in.KeyRef)
+		if err != nil {
+			return mcpErrResult(err.Error())
+		}
+		receipt, err := store.CommitModuleWithAuth(src, baseDir, in.HumanAuthorized, capTok, in.Author, privHex)
 		if err != nil {
 			return mcpErrResult(sanitizeMCPError("CAS 提交失敗", err))
 		}
@@ -2969,8 +3039,12 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		BaseDir           string          `json:"base_dir"`
 		ProtocolName      string          `json:"protocol_name"`
 		RequireSignedAL2A bool            `json:"require_signed_al2a"`
+		BindCASMemory     bool            `json:"bind_cas_memory"`
+		BindCASUnits      json.RawMessage `json:"bind_cas_units"`
 		RolePubKeys       json.RawMessage `json:"role_pub_keys"`
+		RoleKeyRefs       json.RawMessage `json:"role_key_refs"`
 		Role              string          `json:"role"`
+		KeyRef            string          `json:"key_ref"`
 		PubKeyHex         string          `json:"pub_key_hex"`
 		PrivKeyHex        string          `json:"priv_key_hex"`
 		PopSigHex         string          `json:"pop_sig_hex"`
@@ -3059,11 +3133,40 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult("role_pub_keys 解析失敗：" + err.Error())
 		}
+		roleKeyRefs, err := mcpDecodeStringMap(in.RoleKeyRefs)
+		if err != nil {
+			return mcpErrResult("role_key_refs 解析失敗：" + err.Error())
+		}
+		if len(roleKeyRefs) > 0 {
+			if rolePubKeys == nil {
+				rolePubKeys = make(map[string]string, len(roleKeyRefs))
+			}
+			for rName, kRef := range roleKeyRefs {
+				resolvedPub, rErr := s.resolveKeyRefPubHex(kRef)
+				if rErr != nil {
+					return mcpErrResult(rErr.Error())
+				}
+				if existingPub, hasExisting := rolePubKeys[rName]; hasExisting && !strings.EqualFold(strings.TrimSpace(existingPub), resolvedPub) {
+					return mcpErrResult(fmt.Sprintf("E_AMBIGUOUS_KEY_SOURCE: role %q specifies conflicting role_pub_keys and role_key_refs", rName))
+				}
+				rolePubKeys[rName] = resolvedPub
+			}
+		}
+		bindCASUnits, err := mcpDecodeGates(in.BindCASUnits)
+		if err != nil {
+			return mcpErrResult("bind_cas_units 解析失敗：" + err.Error())
+		}
 		reqBody := map[string]any{
 			"source":              src,
 			"base_dir":            baseDir,
 			"protocol_name":       strings.TrimSpace(in.ProtocolName),
 			"require_signed_al2a": in.RequireSignedAL2A,
+		}
+		if in.BindCASMemory || len(bindCASUnits) > 0 {
+			reqBody["bind_cas_memory"] = true
+			if len(bindCASUnits) > 0 {
+				reqBody["bind_cas_units"] = bindCASUnits
+			}
 		}
 		if len(rolePubKeys) > 0 {
 			reqBody["role_pub_keys"] = rolePubKeys
@@ -3081,7 +3184,10 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		sessID := strings.TrimSpace(in.SessionID)
 		role := strings.TrimSpace(in.Role)
 		pubHex := strings.TrimSpace(in.PubKeyHex)
-		privHex := strings.TrimSpace(in.PrivKeyHex)
+		privHex, err := s.resolveEffectivePrivHex(in.PrivKeyHex, in.KeyRef)
+		if err != nil {
+			return mcpErrResult(err.Error())
+		}
 		popSigHex := strings.TrimSpace(in.PopSigHex)
 		if privHex != "" {
 			privBytes, err := hex.DecodeString(privHex)
@@ -3092,14 +3198,14 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 			if pubHex == "" {
 				pubHex = derivedPub
 			} else if !strings.EqualFold(pubHex, derivedPub) {
-				return mcpErrResult("pub_key_hex 與 priv_key_hex 對應之公鑰不一致")
+				return mcpErrResult("pub_key_hex 與 key_ref/priv_key_hex 對應之公鑰不一致")
 			}
 			if popSigHex == "" {
 				popSigHex = autoPop
 			}
 		}
 		if sessID == "" || role == "" || pubHex == "" {
-			return mcpErrResult("bus join 需要 session_id、role 與 pub_key_hex（或 priv_key_hex）")
+			return mcpErrResult("bus join 需要 session_id、role 與 pub_key_hex（或 key_ref / priv_key_hex）")
 		}
 		reqBody := map[string]any{
 			"session_id":  sessID,
@@ -3179,7 +3285,10 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 			reqBody["rule_inputs"] = ruleInputsVal
 		}
 
-		privHex := strings.TrimSpace(in.PrivKeyHex)
+		privHex, err := s.resolveEffectivePrivHex(in.PrivKeyHex, in.KeyRef)
+		if err != nil {
+			return mcpErrResult(err.Error())
+		}
 		if privHex != "" {
 			privBytes, err := hex.DecodeString(privHex)
 			if err != nil || len(privBytes) != ed25519.PrivateKeySize {
@@ -3457,6 +3566,9 @@ func ServeMCP(in io.Reader, out io.Writer, version string) error {
 // ServeMCPWithOptions 以指定多根工作區隔離與寫入權限選項執行標準 MCP stdio JSON-RPC 2.0 Server（R12）。
 func ServeMCPWithOptions(in io.Reader, out io.Writer, version string, opts MCPServerOptions) error {
 	srv := newMCPServer(version, opts)
+	if srv.keyringInitErr != nil {
+		return srv.keyringInitErr
+	}
 	reader := bufio.NewReader(in)
 	for {
 		line, tooLarge, err := readMCPBoundedLine(reader, maxMCPLineBytes)

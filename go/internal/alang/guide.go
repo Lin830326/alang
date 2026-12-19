@@ -248,16 +248,17 @@ func AlangSubcommandHelp(sub string) string {
 	case "bus":
 		return `用法：alang bus <open|join|send|inbox|transcript> [--store <dir> | --server <url>] ...
 子命令：
-  open       <spec.alang> [--store <dir>] [--protocol <name>] [--require-signed] [--role-key role=pubhex]...
+  open       <spec.alang> [--store <dir>] [--protocol <name>] [--require-signed] [--bind-cas-memory[=u1,u2]] [--cas-memory <u1,u2>] [--role-key role=pubhex]...
   join       --session <id> --role <role> (--pub <64-hex> | --priv <128-hex> | --key-file <json>) [--pop-sig <128-hex>]
   send       --session <id> --role <role> [--step-id <id>] [--branch <name>] [--performative P] [--payload <json|@file|file>] [--rule-inputs <json|@file|file>] [--residual <json|@file|file>] [--farkas <json|@file|file>] (--key-file <json> | --priv <128-hex>) [--fencing N] [--proto-hash <64-hex>] [--kind <0..3>]
   inbox      --session <id> [--role <role>] [--since N] [--wait-ms N]
   transcript --session <id> [--out <file.json>]
 說明：
   - 省略 --server 時自動使用本地原子鎖 .alang-cas 無伺服器匯流排（預設 --store .alang-cas）。
+  - bus open 加上 --bind-cas-memory（或 --cas-memory u1,u2）可將 CAS 儲存庫已提交之結晶記憶與內容定址雜湊釘選綁入協商會話。
   - bus join 傳入含私鑰的 --key-file 或 --priv 時，會自動計算並附帶 Ed25519 Join PoP（pop_sig_hex）。`
 	case "bus open":
-		return `用法：alang bus open <spec.alang> [--store <dir> | --server <url>] [--protocol <name>] [--require-signed] [--role-key role=pubhex]...`
+		return `用法：alang bus open <spec.alang> [--store <dir> | --server <url>] [--protocol <name>] [--require-signed] [--bind-cas-memory[=u1,u2]] [--cas-memory <u1,u2>] [--role-key role=pubhex]...`
 	case "bus join":
 		return `用法：alang bus join --session <id> --role <role> (--pub <64-hex> | --priv <128-hex> | --key-file <json>) [--pop-sig <128-hex>] [--store <dir> | --server <url>]`
 	case "bus send":
@@ -274,14 +275,15 @@ func AlangSubcommandHelp(sub string) string {
   - cert issue 預設以嚴格模式（strict=true）驗證並簽發包含 rule / memory / transform / flow / protocol / world 之全量憑證；加上 --allow-warnings 可放寬警告。
   - cert verify 獨立回報 integrity_ok 與 signature_verified 布林狀態。`
 	case "mcp":
-		return `用法：alang mcp [--allow-root <dir>]... [--allow-write]
-說明：啟動標準 stdio JSON-RPC 2.0 MCP 伺服器，內建多根工作區隔離與寫入邊界。
+		return `用法：alang mcp [--allow-root <dir>]... [--allow-write] [--keyring <file.json>]...
+說明：啟動標準 stdio JSON-RPC 2.0 MCP 伺服器，內建多根工作區隔離、寫入邊界與 key_ref 鑰匙圈。
 旗標與環境變數：
   --allow-root <dir>     可重複指定多個允許存取的工作區根目錄（亦支援環境變數 ALANG_ALLOWED_ROOTS 以系統路徑分隔符串接；若未指定則優先接受 MCP roots/list 動態根目錄）
   --allow-write          開啟受控根目錄內的檔案寫入能力（預設為唯讀；無論是否開啟均永遠禁止寫入 .git / .ssh / trust/）
+  --keyring <file.json>  唯讀掛載 Ed25519 鑰匙圈檔案（亦支援 ALANG_MCP_KEYRING），供 key_ref 簽章與零私鑰外洩運作
 範例：
   alang mcp --allow-root ./proj-a --allow-root ./proj-b
-  alang mcp --allow-root ./proj-a --allow-write`
+  alang mcp --allow-root ./proj-a --allow-write --keyring ./keys.json`
 	case "complete":
 		return `用法：alang complete --prefix <alir_text_or_@file>`
 	case "serve":
@@ -303,7 +305,7 @@ func AlangSubcommandHelp(sub string) string {
   alang cert     <issue|verify> <spec_file> ...
   alang ir       <file> [--to alir|alang|albc] [--stats]
   alang explain  <file> [--z3] [--strict] [--out <file.md>]
-  alang mcp      [--allow-root <dir>]... [--allow-write]
+  alang mcp      [--allow-root <dir>]... [--allow-write] [--keyring <file.json>]...
   alang serve | lsp | version
 
 提示：任何子指令加 --help 可查看專屬旗標與範例（例如 alang cas --help）。`

@@ -1346,7 +1346,7 @@ func runBusCmd(args []string) {
 
 	switch sub {
 	case "open":
-		valFlags := map[string]bool{"--server": true, "--store": true, "--file": true, "--protocol": true, "--role-key": true}
+		valFlags := map[string]bool{"--server": true, "--store": true, "--file": true, "--protocol": true, "--role-key": true, "--cas-memory": true, "--bind-cas-units": true}
 		pos := positionalArgs(rest, valFlags)
 		filePath := argVal(rest, "--file")
 		if filePath == "" && len(pos) >= 1 {
@@ -1354,7 +1354,7 @@ func runBusCmd(args []string) {
 		}
 		protoName := strings.TrimSpace(argVal(rest, "--protocol"))
 		if filePath == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus open --server <url> --file <spec.alang> --protocol <name> [--require-signed] [--role-key role=hex ...]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus open [--store <dir> | --server <url>] --file <spec.alang> --protocol <name> [--require-signed] [--bind-cas-memory[=u1,u2]] [--cas-memory <u1,u2>] [--role-key role=hex ...]"})
 			os.Exit(2)
 		}
 		src, isAlbc, err := readSpecSource(filePath)
@@ -1372,6 +1372,26 @@ func runBusCmd(args []string) {
 		}
 		baseDir := filepath.Dir(absPath)
 		requireSigned := hasFlag(rest, "--require-signed")
+		bindCASMemory := hasFlag(rest, "--bind-cas-memory")
+		var bindCASUnits []string
+		for _, a := range rest {
+			if strings.HasPrefix(a, "--bind-cas-memory=") {
+				bindCASMemory = true
+				for _, part := range strings.Split(strings.TrimPrefix(a, "--bind-cas-memory="), ",") {
+					if u := strings.TrimSpace(part); u != "" {
+						bindCASUnits = append(bindCASUnits, u)
+					}
+				}
+			}
+		}
+		for _, val := range append(argVals(rest, "--cas-memory"), argVals(rest, "--bind-cas-units")...) {
+			bindCASMemory = true
+			for _, part := range strings.Split(val, ",") {
+				if u := strings.TrimSpace(part); u != "" {
+					bindCASUnits = append(bindCASUnits, u)
+				}
+			}
+		}
 
 		rolePubKeys := map[string]string{}
 		for _, rk := range argVals(rest, "--role-key") {
@@ -1395,6 +1415,12 @@ func runBusCmd(args []string) {
 			"source":              src,
 			"protocol_name":       protoName,
 			"require_signed_al2a": requireSigned,
+		}
+		if bindCASMemory {
+			reqBody["bind_cas_memory"] = true
+			if len(bindCASUnits) > 0 {
+				reqBody["bind_cas_units"] = bindCASUnits
+			}
 		}
 		// R2-SURF-8：僅對本地或本機回環匯流排傳送 base_dir，避免向遠端伺服器洩漏本機絕對路徑
 		if isTrustedBus {
@@ -2810,6 +2836,7 @@ func main() {
 			printHelpAndExit("mcp")
 		}
 		allowRoots := argVals(args[1:], "--allow-root")
+		keyringFiles := argVals(args[1:], "--keyring")
 		allowWrite := hasFlag(args[1:], "--allow-write")
 		if !allowWrite {
 			envW := strings.ToLower(strings.TrimSpace(os.Getenv("ALANG_MCP_ALLOW_WRITE")))
@@ -2818,6 +2845,7 @@ func main() {
 		if err := alang.ServeMCPWithOptions(os.Stdin, os.Stdout, version, alang.MCPServerOptions{
 			AllowedRoots: allowRoots,
 			AllowWrite:   &allowWrite,
+			KeyringFiles: keyringFiles,
 		}); err != nil {
 			fmt.Fprintln(os.Stderr, "alang mcp error:", err)
 			os.Exit(1)
