@@ -163,6 +163,8 @@ type Expr struct {
 	Ty             *RType
 	Epistemic      EpistemicLevel
 	OpinionSources []string
+	decLitOrigin   *Expr
+	decLitScope    map[string]RType
 }
 
 // PromotionObligation 記錄 transform / rule / memory 內的認知晉升證明義務（由 Z3 驗證）。

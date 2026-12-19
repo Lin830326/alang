@@ -1084,7 +1084,7 @@ func wasmExprSupported(e *Expr) bool {
 		case "date":
 			return len(e.Args) == 1 && e.Args[0] != nil && e.Args[0].Kind == ExprStr
 		case "date_diff", "get", "record_lit",
-			"=", "!=", "<", "<=", ">", ">=", "+", "-",
+			"=", "!=", "<", "<=", ">", ">=", "+", "-", "mul_bounded", "let",
 			"and", "or", "not", "implies", "if",
 			"min", "max", "abs", "in", "scale_mul",
 			"opinion", "belief", "disbelief", "uncertainty",
@@ -1396,6 +1396,10 @@ func exprIsBool(e *Expr) bool {
 			if len(e.Args) >= 2 {
 				return exprIsBool(e.Args[1])
 			}
+		case "let":
+			if len(e.Args) >= 2 {
+				return exprIsBool(e.Args[1])
+			}
 		case "promote_quorum", "promote_verified":
 			if len(e.Args) >= 1 {
 				return exprIsBool(e.Args[0])
@@ -1412,6 +1416,31 @@ func decimalLiteralScaled(e *Expr) int64 {
 	scale := max(fracLength(e.Str), 1)
 	v, _ := scaleDecimalRaw(e.Str, scale)
 	return v
+}
+
+// withLetBinding 計算區域綁定 (let ((name valExpr)) body) 並於作用域內綁定區域變數，執行完畢後還原外層同名變數。
+func (cg *wasmCodegen) withLetBinding(name string, valExpr *Expr, emitBody func() error) error {
+	var ty RType
+	if valExpr != nil && valExpr.Ty != nil {
+		ty = *valExpr.Ty
+	} else if exprIsBool(valExpr) {
+		ty = RType{Kind: TyBool}
+	} else {
+		ty = RType{Kind: TyInt}
+	}
+	b := bindLocalRecursive(ty, cg.fb)
+	if err := cg.emitExprToBinding(valExpr, b, ty); err != nil {
+		return err
+	}
+	prev, hadPrev := cg.vars[name]
+	cg.vars[name] = b
+	err := emitBody()
+	if hadPrev {
+		cg.vars[name] = prev
+	} else {
+		delete(cg.vars, name)
+	}
+	return err
 }
 
 // resolveBinding 嘗試將純靜態路徑（變數或巢狀 get）直接對應到已繫結的 wasmBinding。
@@ -1532,6 +1561,10 @@ func (cg *wasmCodegen) emitRecordField(recExpr *Expr, path []string, expectBool 
 			}
 			cg.fb.endOp()
 			return nil
+		case "let":
+			return cg.withLetBinding(recExpr.Name, recExpr.Args[0], func() error {
+				return cg.emitRecordField(recExpr.Args[1], path, expectBool)
+			})
 		case "promote_quorum", "promote_verified":
 			if err := cg.emitPromoGate(recExpr); err != nil {
 				return err
@@ -1607,6 +1640,10 @@ func (cg *wasmCodegen) emitRecordOpinionToLocalsAnc(recExpr *Expr, path []string
 			}
 			cg.fb.endOp()
 			return nil
+		case "let":
+			return cg.withLetBinding(recExpr.Name, recExpr.Args[0], func() error {
+				return cg.emitRecordOpinionToLocalsAnc(recExpr.Args[1], path, lb, ld, lu, la, lanc)
+			})
 		case "promote_quorum", "promote_verified":
 			if err := cg.emitPromoGate(recExpr); err != nil {
 				return err
@@ -1942,6 +1979,11 @@ func (cg *wasmCodegen) emitOpinionToLocalsAnc(e *Expr, lb, ld, lu, la uint32, la
 		cg.fb.endOp()
 		return nil
 
+	case "let":
+		return cg.withLetBinding(e.Name, e.Args[0], func() error {
+			return cg.emitOpinionToLocalsAnc(e.Args[1], lb, ld, lu, la, lanc)
+		})
+
 	case "promote_quorum", "promote_verified":
 		if err := cg.emitPromoGate(e); err != nil {
 			return err
@@ -2028,6 +2070,10 @@ func (cg *wasmCodegen) emitI64(e *Expr) error {
 			}
 			cg.fb.op(wasmOpI64Sub)
 			return nil
+		case "let":
+			return cg.withLetBinding(e.Name, e.Args[0], func() error {
+				return cg.emitI64(e.Args[1])
+			})
 		case "get":
 			return cg.emitRecordField(e.Args[0], []string{e.Name}, false)
 		case "+":
@@ -2035,15 +2081,60 @@ func (cg *wasmCodegen) emitI64(e *Expr) error {
 				if err := cg.emitI64(e.Args[0]); err != nil {
 					return err
 				}
-				if err := cg.emitI64(e.Args[1]); err != nil {
-					return err
+				for i := 1; i < len(e.Args); i++ {
+					if err := cg.emitI64(e.Args[i]); err != nil {
+						return err
+					}
+					cg.fb.op(wasmOpI64Add)
 				}
-				cg.fb.op(wasmOpI64Add)
 				return nil
 			}
 			la := cg.fb.allocLocal(wasmValI64)
 			lb := cg.fb.allocLocal(wasmValI64)
 			ls := cg.fb.allocLocal(wasmValI64)
+			if err := cg.emitI64(e.Args[0]); err != nil {
+				return err
+			}
+			cg.fb.localSet(la)
+			for i := 1; i < len(e.Args); i++ {
+				if err := cg.emitI64(e.Args[i]); err != nil {
+					return err
+				}
+				cg.fb.localSet(lb)
+				cg.fb.localGet(la)
+				cg.fb.localGet(lb)
+				cg.fb.op(wasmOpI64Add)
+				cg.fb.localSet(ls)
+				// signed add overflow <=> ((a ^ s) & (b ^ s)) < 0
+				cg.fb.localGet(la)
+				cg.fb.localGet(ls)
+				cg.fb.op(wasmOpI64Xor)
+				cg.fb.localGet(lb)
+				cg.fb.localGet(ls)
+				cg.fb.op(wasmOpI64Xor)
+				cg.fb.op(wasmOpI64And)
+				cg.fb.i64Const(0)
+				cg.fb.op(wasmOpI64GeS)
+				cg.clearPromoOkIfFalse()
+				cg.fb.localGet(ls)
+				cg.fb.localSet(la)
+			}
+			cg.fb.localGet(la)
+			return nil
+		case "mul_bounded":
+			if !cg.trackPromoOk {
+				if err := cg.emitI64(e.Args[0]); err != nil {
+					return err
+				}
+				if err := cg.emitI64(e.Args[1]); err != nil {
+					return err
+				}
+				cg.fb.op(wasmOpI64Mul)
+				return nil
+			}
+			la := cg.fb.allocLocal(wasmValI64)
+			lb := cg.fb.allocLocal(wasmValI64)
+			lp := cg.fb.allocLocal(wasmValI64)
 			if err := cg.emitI64(e.Args[0]); err != nil {
 				return err
 			}
@@ -2054,20 +2145,42 @@ func (cg *wasmCodegen) emitI64(e *Expr) error {
 			cg.fb.localSet(lb)
 			cg.fb.localGet(la)
 			cg.fb.localGet(lb)
-			cg.fb.op(wasmOpI64Add)
-			cg.fb.localSet(ls)
-			// signed add overflow <=> ((a ^ s) & (b ^ s)) < 0
-			cg.fb.localGet(la)
-			cg.fb.localGet(ls)
-			cg.fb.op(wasmOpI64Xor)
+			cg.fb.op(wasmOpI64Mul)
+			cg.fb.localSet(lp)
+			// 零 trap 有號 64-bit 乘法溢位檢查：
+			// 若 lb == 0 -> ok; 否則若 la == MinInt64 && lb == -1 -> overflow; 否則 (lp / lb) == la
 			cg.fb.localGet(lb)
-			cg.fb.localGet(ls)
-			cg.fb.op(wasmOpI64Xor)
-			cg.fb.op(wasmOpI64And)
-			cg.fb.i64Const(0)
-			cg.fb.op(wasmOpI64GeS)
+			cg.fb.op(wasmOpI64Eqz)
+			cg.fb.ifI32()
+			{
+				cg.fb.i32Const(1)
+			}
+			cg.fb.elseOp()
+			{
+				cg.fb.localGet(la)
+				cg.fb.i64Const(math.MinInt64)
+				cg.fb.op(wasmOpI64Eq)
+				cg.fb.localGet(lb)
+				cg.fb.i64Const(-1)
+				cg.fb.op(wasmOpI64Eq)
+				cg.fb.op(wasmOpI32And)
+				cg.fb.ifI32()
+				{
+					cg.fb.i32Const(0)
+				}
+				cg.fb.elseOp()
+				{
+					cg.fb.localGet(lp)
+					cg.fb.localGet(lb)
+					cg.fb.op(wasmOpI64DivS)
+					cg.fb.localGet(la)
+					cg.fb.op(wasmOpI64Eq)
+				}
+				cg.fb.endOp()
+			}
+			cg.fb.endOp()
 			cg.clearPromoOkIfFalse()
-			cg.fb.localGet(ls)
+			cg.fb.localGet(lp)
 			return nil
 		case "-":
 			if !cg.trackPromoOk {
@@ -2393,6 +2506,10 @@ func (cg *wasmCodegen) emitBool(e *Expr) error {
 		return nil
 	case ExprCall:
 		switch e.Op {
+		case "let":
+			return cg.withLetBinding(e.Name, e.Args[0], func() error {
+				return cg.emitBool(e.Args[1])
+			})
 		case "get":
 			return cg.emitRecordField(e.Args[0], []string{e.Name}, true)
 		case "=":
@@ -2521,6 +2638,11 @@ func (cg *wasmCodegen) emitBool(e *Expr) error {
 
 // emitExprToBinding 將運算式求值並寫入對應的輸出繫結（支援標量、布林、opinion、巢狀 record）。
 func (cg *wasmCodegen) emitExprToBinding(e *Expr, b *wasmBinding, ty RType) error {
+	if e != nil && e.Kind == ExprCall && e.Op == "let" && len(e.Args) == 2 {
+		return cg.withLetBinding(e.Name, e.Args[0], func() error {
+			return cg.emitExprToBinding(e.Args[1], b, ty)
+		})
+	}
 	switch ty.Kind {
 	case TyBool:
 		if err := cg.emitBool(e); err != nil {

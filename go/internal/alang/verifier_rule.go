@@ -178,6 +178,13 @@ func pow10(scale int) int64 {
 }
 
 func termOf(e *Expr) (dTerm, bool) {
+	return termOfEnv(e, nil)
+}
+
+func termOfEnv(e *Expr, letEnv map[string]dTerm) (dTerm, bool) {
+	if e == nil {
+		return dTerm{}, false
+	}
 	switch e.Kind {
 	case ExprInt:
 		return dTerm{node: dZero, off: big.NewInt(e.Int)}, true
@@ -187,6 +194,14 @@ func termOf(e *Expr) (dTerm, bool) {
 		}
 		return dTerm{}, false
 	case ExprVar:
+		if letEnv != nil {
+			if dt, exists := letEnv[e.Name]; exists {
+				if dt.node == "" {
+					return dTerm{}, false
+				}
+				return dTerm{node: dt.node, off: new(big.Int).Set(dt.off)}, true
+			}
+		}
 		if e.Ty == nil {
 			return dTerm{}, false
 		}
@@ -202,6 +217,20 @@ func termOf(e *Expr) (dTerm, bool) {
 		return dTerm{}, false
 	case ExprCall:
 		switch e.Op {
+		case "let":
+			if len(e.Args) == 2 {
+				vt, okV := termOfEnv(e.Args[0], letEnv)
+				next := make(map[string]dTerm, len(letEnv)+1)
+				for k, v := range letEnv {
+					next[k] = v
+				}
+				if okV {
+					next[e.Name] = vt
+				} else {
+					next[e.Name] = dTerm{node: ""}
+				}
+				return termOfEnv(e.Args[1], next)
+			}
 		case "date":
 			if e.Args[0].Kind == ExprStr {
 				return dTerm{node: dZero, off: big.NewInt(IsoToDay(e.Args[0].Str))}, true
@@ -209,28 +238,47 @@ func termOf(e *Expr) (dTerm, bool) {
 		case "len":
 			a := e.Args[0]
 			if a.Kind == ExprVar && a.Ty != nil && a.Ty.Kind == TyStr {
-				return dTerm{node: "len:" + a.Name, off: big.NewInt(0)}, true
+				if letEnv == nil {
+					return dTerm{node: "len:" + a.Name, off: big.NewInt(0)}, true
+				}
+				if _, shadowed := letEnv[a.Name]; !shadowed {
+					return dTerm{node: "len:" + a.Name, off: big.NewInt(0)}, true
+				}
 			}
 			if a.Kind == ExprStr {
 				return dTerm{node: dZero, off: big.NewInt(int64(utf8.RuneCountInString(a.Str)))}, true
 			}
-		case "+", "-":
-			l, okL := termOf(e.Args[0])
-			r, okR := termOf(e.Args[1])
-			if !okL || !okR {
-				return dTerm{}, false
+		case "+":
+			acc := dTerm{node: dZero, off: big.NewInt(0)}
+			for _, arg := range e.Args {
+				t, ok := termOfEnv(arg, letEnv)
+				if !ok {
+					return dTerm{}, false
+				}
+				if t.node == dZero {
+					acc.off.Add(acc.off, t.off)
+				} else if acc.node == dZero {
+					acc.node = t.node
+					acc.off.Add(acc.off, t.off)
+				} else {
+					return dTerm{}, false
+				}
 			}
-			if e.Op == "+" {
-				if r.node == dZero {
-					return dTerm{node: l.node, off: new(big.Int).Add(l.off, r.off)}, true
-				}
-				if l.node == dZero {
-					return dTerm{node: r.node, off: new(big.Int).Add(l.off, r.off)}, true
-				}
+			return acc, true
+		case "-":
+			l, okL := termOfEnv(e.Args[0], letEnv)
+			r, okR := termOfEnv(e.Args[1], letEnv)
+			if !okL || !okR {
 				return dTerm{}, false
 			}
 			if r.node == dZero {
 				return dTerm{node: l.node, off: new(big.Int).Sub(l.off, r.off)}, true
+			}
+		case "mul_bounded":
+			l, okL := termOfEnv(e.Args[0], letEnv)
+			r, okR := termOfEnv(e.Args[1], letEnv)
+			if okL && okR && l.node == dZero && r.node == dZero {
+				return dTerm{node: dZero, off: new(big.Int).Mul(l.off, r.off)}, true
 			}
 		}
 	}
@@ -452,6 +500,8 @@ func canSmtRecordExprOpt(e *Expr, allowConsensus bool) bool {
 			return true
 		case "if":
 			return canSmtOpt(e.Args[0], allowConsensus) && canSmtRecordExprOpt(e.Args[1], allowConsensus) && canSmtRecordExprOpt(e.Args[2], allowConsensus)
+		case "let":
+			return canSmtElemOpt(e.Args[0], allowConsensus) && canSmtRecordExprOpt(e.Args[1], allowConsensus)
 		case "promote_quorum", "promote_verified":
 			return canSmtRecordExprOpt(e.Args[0], allowConsensus)
 		}
@@ -480,6 +530,8 @@ func canSmtVecLenOpt(e *Expr, allowConsensus bool) bool {
 			return canSmtVecOpt(e.Args[0], allowConsensus) && canSmtOpt(e.Args[1], allowConsensus)
 		case "if":
 			return canSmtOpt(e.Args[0], allowConsensus) && canSmtVecLenOpt(e.Args[1], allowConsensus) && canSmtVecLenOpt(e.Args[2], allowConsensus)
+		case "let":
+			return canSmtElemOpt(e.Args[0], allowConsensus) && canSmtVecLenOpt(e.Args[1], allowConsensus)
 		case "promote_quorum", "promote_verified":
 			return canSmtVecLenOpt(e.Args[0], allowConsensus)
 		}
@@ -516,6 +568,8 @@ func canSmtVecOpt(e *Expr, allowConsensus bool) bool {
 			return canSmtVecOpt(e.Args[0], allowConsensus) && canSmtOpt(e.Args[1], allowConsensus)
 		case "if":
 			return canSmtOpt(e.Args[0], allowConsensus) && canSmtVecOpt(e.Args[1], allowConsensus) && canSmtVecOpt(e.Args[2], allowConsensus)
+		case "let":
+			return canSmtElemOpt(e.Args[0], allowConsensus) && canSmtVecOpt(e.Args[1], allowConsensus)
 		case "promote_quorum", "promote_verified":
 			return canSmtVecOpt(e.Args[0], allowConsensus)
 		}
@@ -616,6 +670,8 @@ func canSmtOpt(e *Expr, allowConsensus bool) bool {
 		return canSmtVecOpt(e.Args[0], allowConsensus)
 	case "forall_vec", "exists_vec":
 		return canSmtVecOpt(e.Args[0], allowConsensus) && canSmtOpt(e.Args[1], allowConsensus)
+	case "let":
+		return canSmtElemOpt(e.Args[0], allowConsensus) && canSmtOpt(e.Args[1], allowConsensus)
 	}
 	for _, a := range e.Args {
 		if !canSmtOpt(a, allowConsensus) {
@@ -950,6 +1006,38 @@ func smtDefaultVal(ty *RType) string {
 	}
 }
 
+func (c *smtCtx) withBoundExpr(name string, val *Expr) *smtCtx {
+	nc := c.clone()
+	delete(nc.sym, name)
+	delete(nc.path, name)
+	nc.expr[name] = boundExpr{e: val, ctx: c}
+	return nc
+}
+
+func isSmtScalarExpr(e *Expr) bool {
+	if e == nil {
+		return false
+	}
+	if e.Ty != nil {
+		switch e.Ty.Kind {
+		case TyRecord, TyVec, TyOpinion:
+			return false
+		default:
+			return true
+		}
+	}
+	switch e.Kind {
+	case ExprInt, ExprDec, ExprStr, ExprBool:
+		return true
+	case ExprCall:
+		switch e.Op {
+		case "record_lit", "vec_lit", "opinion", "consensus", "decay":
+			return false
+		}
+	}
+	return true
+}
+
 func resolveVecExpr(e *Expr, ctx *smtCtx) (*Expr, *smtCtx) {
 	return resolveVecExprCtx(e, ctx, 0)
 }
@@ -959,6 +1047,14 @@ func resolveVecExprCtx(e *Expr, ctx *smtCtx, depth int) (*Expr, *smtCtx) {
 		if e.Kind == ExprCall && (e.Op == "promote_quorum" || e.Op == "promote_verified") {
 			e = e.Args[0]
 			continue
+		}
+		if e.Kind == ExprCall && e.Op == "let" && len(e.Args) == 2 {
+			// 若主體並非純量（或為複合結構相等比較），展開 let 閉包讓內層複合型別與變數得以直接解析
+			if !isSmtScalarExpr(e.Args[1]) || !isSmtScalarExpr(e.Args[0]) {
+				ctx = ctx.withBoundExpr(e.Name, e.Args[0])
+				e = e.Args[1]
+				continue
+			}
 		}
 		if e.Kind == ExprVar {
 			if be, ok := ctx.lookupExpr(e.Name); ok {
@@ -1254,6 +1350,8 @@ func smtFieldAccessCtx(e *Expr, fields []string, resTy *RType, ctx *smtCtx, dept
 				smtFieldAccessCtx(e.Args[1], fields, resTy, ctx, depth+1),
 				smtFieldAccessCtx(e.Args[2], fields, resTy, ctx, depth+1),
 			)
+		case "let":
+			return smtFieldAccessCtx(e.Args[1], fields, resTy, ctx.withBoundExpr(e.Name, e.Args[0]), depth+1)
 		case "promote_quorum", "promote_verified":
 			return smtFieldAccessCtx(e.Args[0], fields, resTy, ctx, depth+1)
 		}
@@ -1569,6 +1667,8 @@ func smtOpinionCompCtxD(e *Expr, comp string, ctx *smtCtx, depth int) string {
 			t := smtOpinionCompCtxD(e.Args[1], comp, ctx, depth+1)
 			el := smtOpinionCompCtxD(e.Args[2], comp, ctx, depth+1)
 			return fmt.Sprintf("(ite %s %s %s)", c, t, el)
+		case "let":
+			return smtOpinionCompCtxD(e.Args[1], comp, ctx.withBoundExpr(e.Name, e.Args[0]), depth+1)
 		case "promote_quorum", "promote_verified":
 			return smtOpinionCompCtxD(e.Args[0], comp, ctx, depth+1)
 		}
@@ -1781,6 +1881,24 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 		switch e.Op {
 		case "date":
 			return smtInt(IsoToDay(e.Args[0].Str))
+		case "let":
+			valExpr := e.Args[0]
+			if isSmtScalarExpr(valExpr) {
+				valSmt := smtExprCtxD(valExpr, ctx, depth+1)
+				letSym := "__let_" + e.Name
+				if ctx.isNamespaced() {
+					letSym = smtQuoteSym(fmt.Sprintf("l:%d:%s", depth, e.Name))
+				} else {
+					letSym = fmt.Sprintf("__let_%d_%s", depth, e.Name)
+				}
+				next := ctx.clone()
+				delete(next.expr, e.Name)
+				delete(next.path, e.Name)
+				next.sym[e.Name] = letSym
+				bodySmt := smtExprCtxD(e.Args[1], next, depth+1)
+				return fmt.Sprintf("(let ((%s %s)) %s)", letSym, valSmt, bodySmt)
+			}
+			return smtExprCtxD(e.Args[1], ctx.withBoundExpr(e.Name, valExpr), depth+1)
 		case "get":
 			return smtFieldAccessCtx(e.Args[0], []string{e.Name}, e.Ty, ctx, depth+1)
 		case "at":
@@ -1837,8 +1955,12 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 			a[i] = smtExprCtxD(arg, ctx, depth+1)
 		}
 		switch e.Op {
-		case "<", "<=", ">", ">=", "+", "-":
+		case "<", "<=", ">", ">=", "-":
 			return "(" + e.Op + " " + a[0] + " " + a[1] + ")"
+		case "+":
+			return "(+ " + strings.Join(a, " ") + ")"
+		case "mul_bounded":
+			return "(* " + a[0] + " " + a[1] + ")"
 		case "date_diff":
 			return "(- " + a[0] + " " + a[1] + ")"
 		case "min":
@@ -2420,7 +2542,7 @@ func exprFreeVarsDefined(e *Expr, allowed map[string]bool) bool {
 	case ExprVar:
 		return allowed[e.Name]
 	case ExprCall:
-		if e.Op == "forall_vec" || e.Op == "exists_vec" {
+		if e.Op == "forall_vec" || e.Op == "exists_vec" || e.Op == "let" {
 			if !exprFreeVarsDefined(e.Args[0], allowed) {
 				return false
 			}
@@ -2447,6 +2569,7 @@ type oobCheck struct {
 	field  string
 	ty     RType
 	expr   *Expr
+	ctx    *smtCtx
 	sym    string
 	kind   string // "num" | "str" | "opinion"
 	guards []string
@@ -2521,6 +2644,10 @@ func collectEmitRangeChecks(
 	for expr.Kind == ExprCall && (expr.Op == "promote_quorum" || expr.Op == "promote_verified") {
 		expr = expr.Args[0]
 	}
+	if expr.Kind == ExprCall && expr.Op == "let" && len(expr.Args) == 2 {
+		collectEmitRangeChecks(prefix, expr.Args[1], target, ctx.withBoundExpr(expr.Name, expr.Args[0]), guards, checks, runtimeEnforced, seenRE, allowConsensus, isTopScalar)
+		return
+	}
 	if expr.Kind == ExprCall && expr.Op == "if" {
 		if canSmtOpt(expr.Args[0], allowConsensus) {
 			condSmt := smtExprCtx(expr.Args[0], ctx)
@@ -2536,7 +2663,9 @@ func collectEmitRangeChecks(
 	case TyInt, TyDecimal:
 		if canSmtOpt(expr, allowConsensus) {
 			if !isTopScalar && expr.Kind == ExprVar && expr.Ty != nil && staticBoundsSubset(*expr.Ty, target) {
-				return
+				if _, shadowed := ctx.lookupExpr(expr.Name); !shadowed {
+					return
+				}
 			}
 			idx := len(*checks)
 			*checks = append(*checks, oobCheck{
@@ -2544,6 +2673,7 @@ func collectEmitRangeChecks(
 				field:  prefix,
 				ty:     target,
 				expr:   expr,
+				ctx:    ctx,
 				sym:    smtQuoteSym(fmt.Sprintf("s:oob:%d", idx)),
 				kind:   "num",
 				guards: slices.Clone(guards),
@@ -2554,7 +2684,12 @@ func collectEmitRangeChecks(
 	case TyStr:
 		if canSmtOpt(expr, allowConsensus) {
 			if expr.Ty != nil && staticBoundsSubset(*expr.Ty, target) {
-				return
+				if expr.Kind != ExprVar {
+					return
+				}
+				if _, shadowed := ctx.lookupExpr(expr.Name); !shadowed {
+					return
+				}
 			}
 			idx := len(*checks)
 			*checks = append(*checks, oobCheck{
@@ -2562,6 +2697,7 @@ func collectEmitRangeChecks(
 				field:  prefix,
 				ty:     target,
 				expr:   expr,
+				ctx:    ctx,
 				sym:    smtQuoteSym(fmt.Sprintf("s:oob:%d", idx)),
 				kind:   "str",
 				guards: slices.Clone(guards),
@@ -2578,6 +2714,7 @@ func collectEmitRangeChecks(
 					field:  prefix,
 					ty:     target,
 					expr:   expr,
+					ctx:    ctx,
 					sym:    smtQuoteSym(fmt.Sprintf("s:oob:%d", idx)),
 					kind:   "opinion",
 					guards: slices.Clone(guards),
@@ -2643,6 +2780,7 @@ func collectEmitRangeChecks(
 					field:  prefix + ".len",
 					ty:     RType{Kind: TyInt, Min: target.Min, Max: target.Max},
 					expr:   lenExpr,
+					ctx:    ctx,
 					sym:    smtQuoteSym(fmt.Sprintf("s:oob:%d", idx)),
 					kind:   "num",
 					guards: slices.Clone(guards),
@@ -2933,6 +3071,10 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				fmt.Sprintf("(assert (= %s %s))", sym, condSmt),
 			)
 			ovfChecks = append(ovfChecks, ovfCheck{ob: ob, idx: idx, sym: sym, assump: assumpBase})
+		} else {
+			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, ob.Span,
+				"乘法／縮放溢位義務無法編碼為 SMT 約束，Z3 未能證明不溢位（將於執行期驗證）",
+				"將運算式改為 Z3 可驗證形式或縮小輸入範圍", "warning", nil))
 		}
 	}
 
@@ -2940,20 +3082,24 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		bodyLines = append(bodyLines, "(declare-const "+r.sym+" Bool)", "(assert (= "+r.sym+" "+smtExprCtx(r.req.Expr, inputCtx)+"))")
 	}
 	for _, oob := range outChecks {
+		oobCtx := inputCtx
+		if oob.ctx != nil {
+			oobCtx = oob.ctx
+		}
 		var violCond string
 		switch oob.kind {
 		case "str":
-			e := smtExprCtx(oob.expr, inputCtx)
+			e := smtExprCtx(oob.expr, oobCtx)
 			violCond = fmt.Sprintf("(or (< (str.len %s) %d) (> (str.len %s) %d))", e, oob.ty.Min, e, oob.ty.Max)
 		case "opinion":
-			b := smtOpinionCompCtx(oob.expr, "b", inputCtx)
-			d := smtOpinionCompCtx(oob.expr, "d", inputCtx)
-			uc := smtOpinionCompCtx(oob.expr, "u", inputCtx)
-			a := smtOpinionCompCtx(oob.expr, "a", inputCtx)
+			b := smtOpinionCompCtx(oob.expr, "b", oobCtx)
+			d := smtOpinionCompCtx(oob.expr, "d", oobCtx)
+			uc := smtOpinionCompCtx(oob.expr, "u", oobCtx)
+			a := smtOpinionCompCtx(oob.expr, "a", oobCtx)
 			violCond = fmt.Sprintf("(or (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (not (= (+ %s (+ %s %s)) %d)))",
 				b, b, OpinionScale, d, d, OpinionScale, uc, uc, OpinionScale, a, a, OpinionScale, b, d, uc, OpinionScale)
 		default:
-			e := smtExprCtx(oob.expr, inputCtx)
+			e := smtExprCtx(oob.expr, oobCtx)
 			violCond = fmt.Sprintf("(or (< %s %s) (> %s %s))", e, smtInt(oob.ty.Min), e, smtInt(oob.ty.Max))
 		}
 		if len(oob.guards) > 0 {
@@ -3293,8 +3439,16 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			if len(varNames) > 0 {
 				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_ovf_%d__", oc.idx)], u.inputs, leafTypes)
 			}
+			opLabel := "scale_mul"
+			cur := oc.ob.Expr
+			for cur != nil && cur.Kind == ExprCall && cur.Op == "let" && len(cur.Args) == 2 {
+				cur = cur.Args[1]
+			}
+			if cur != nil && cur.Kind == ExprCall && cur.Op == "mul_bounded" {
+				opLabel = "mul_bounded"
+			}
 			*diags = append(*diags, makeDiag("E_INT64_OVERFLOW", u.unit, oc.ob.Span,
-				"scale_mul 計算結果在合法輸入下可能超出 64 位元整數範圍（Z3 找到溢位反例）",
+				opLabel+" 計算結果在合法輸入下可能超出 64 位元整數範圍（Z3 找到溢位反例）",
 				"補上 (require ...) 限制輸入上限或縮小乘數避免 int64 溢位", "error",
 				map[string]any{"input": badInput}))
 		} else if ovfAns != "unsat" {

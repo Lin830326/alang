@@ -22,7 +22,7 @@ type PrefixValidation struct {
 var allALIRValidOpcodes = []string{
 	"var", "int", "dec", "str", "bool",
 	"eq", "ne", "lt", "le", "gt", "ge",
-	"add", "sub", "min", "max", "abs", "scale_mul",
+	"add", "sub", "mul_bounded", "min", "max", "abs", "scale_mul", "let",
 	"and", "or", "not", "imp", "if", "in",
 	"len", "trim", "upper", "lower", "date", "date_diff",
 	"get", "record_lit",
@@ -204,6 +204,7 @@ ssa-op ::= "var " var-ref
          | binary-op " " ssa-ref " " ssa-ref
          | variadic-op " " ssa-ref " " ssa-ref (" " ssa-ref)*
          | "if " ssa-ref " " ssa-ref " " ssa-ref
+         | "let " ident " " ssa-ref " " ssa-ref
          | "get " ssa-ref " " field-name
          | "scale_mul " ssa-ref " " ssa-ref " " ssa-ref " " round-mode
          | "record_lit " type-name (" " field-name "=" ssa-ref)+
@@ -212,7 +213,7 @@ ssa-op ::= "var " var-ref
          | "promote_verified " ssa-ref " " ssa-ref
 
 unary-op ::= "not" | "len" | "abs" | "trim" | "upper" | "lower" | "date" | "belief" | "disbelief" | "uncertainty" | "expected_prob"
-binary-op ::= "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "add" | "sub" | "imp" | "date_diff" | "min" | "max" | "consensus" | "decay"
+binary-op ::= "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "add" | "sub" | "mul_bounded" | "imp" | "date_diff" | "min" | "max" | "consensus" | "decay"
 variadic-op ::= "and" | "or" | "in"
 round-mode ::= "round_floor" | "round_ceil" | "round_half_even"
 
@@ -311,6 +312,7 @@ ssa_op: "var " var_ref
       | binary_op " " SSA_REF " " SSA_REF
       | variadic_op " " SSA_REF " " SSA_REF (" " SSA_REF)*
       | "if " SSA_REF " " SSA_REF " " SSA_REF
+      | "let " IDENT " " SSA_REF " " SSA_REF
       | "get " SSA_REF " " field_name
       | "scale_mul " SSA_REF " " SSA_REF " " SSA_REF " " round_mode
       | "record_lit " type_name (" " field_name "=" SSA_REF)+
@@ -319,7 +321,7 @@ ssa_op: "var " var_ref
       | "promote_verified " SSA_REF " " SSA_REF
 
 unary_op: "not" | "len" | "abs" | "trim" | "upper" | "lower" | "date" | "belief" | "disbelief" | "uncertainty" | "expected_prob"
-binary_op: "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "add" | "sub" | "imp" | "date_diff" | "min" | "max" | "consensus" | "decay"
+binary_op: "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "add" | "sub" | "mul_bounded" | "imp" | "date_diff" | "min" | "max" | "consensus" | "decay"
 variadic_op: "and" | "or" | "in"
 round_mode: "round_floor" | "round_ceil" | "round_half_even"
 
@@ -433,7 +435,7 @@ func exportALIRJSONSchema(syms specializedSymbols) (string, error) {
 	}
 
 	unaryOps := []string{"not", "len", "abs", "trim", "upper", "lower", "date", "belief", "disbelief", "uncertainty", "expected_prob"}
-	binaryOps := []string{"eq", "ne", "lt", "le", "gt", "ge", "add", "sub", "imp", "date_diff", "min", "max", "consensus", "decay"}
+	binaryOps := []string{"eq", "ne", "lt", "le", "gt", "ge", "add", "sub", "mul_bounded", "imp", "date_diff", "min", "max", "consensus", "decay"}
 	variadicOps := []string{"and", "or", "in"}
 
 	schema := map[string]any{
@@ -646,6 +648,17 @@ func exportALIRJSONSchema(syms specializedSymbols) (string, error) {
 						"properties": map[string]any{
 							"id":   map[string]any{"$ref": "#/$defs/ssa_ref"},
 							"op":   map[string]any{"const": "promote_verified"},
+							"args": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/$defs/ssa_ref"}, "minItems": 2, "maxItems": 2},
+						},
+						"additionalProperties": false,
+					},
+					map[string]any{
+						"type":     "object",
+						"required": []string{"id", "op", "name", "args"},
+						"properties": map[string]any{
+							"id":   map[string]any{"$ref": "#/$defs/ssa_ref"},
+							"op":   map[string]any{"const": "let"},
+							"name": map[string]any{"type": "string", "pattern": `^[a-z][a-z0-9_]*$`},
 							"args": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/$defs/ssa_ref"}, "minItems": 2, "maxItems": 2},
 						},
 						"additionalProperties": false,
@@ -940,6 +953,35 @@ func (st *alirAutomatonState) consumeCompletedLine(rawLine string) {
 					tk = t
 				}
 				full = st.ssaFullTypes[argIDs[0]]
+			}
+			full.Epistemic = joinedEp
+			st.addSSANode(id, tk, full, joinedEp)
+		case "mul_bounded":
+			tk := TyInt
+			var full TypeRef
+			for _, aid := range argIDs {
+				if t, ok := st.ssaTypes[aid]; ok && t == TyDecimal {
+					tk = t
+					full = st.ssaFullTypes[aid]
+					break
+				}
+			}
+			if full.Spec.Kind == "" && len(argIDs) > 0 {
+				if t, ok := st.ssaTypes[argIDs[0]]; ok && t != "" {
+					tk = t
+				}
+				full = st.ssaFullTypes[argIDs[0]]
+			}
+			full.Epistemic = joinedEp
+			st.addSSANode(id, tk, full, joinedEp)
+		case "let":
+			tk := TyInt
+			var full TypeRef
+			if len(argIDs) >= 2 {
+				if t, ok := st.ssaTypes[argIDs[1]]; ok && t != "" {
+					tk = t
+				}
+				full = st.ssaFullTypes[argIDs[1]]
 			}
 			full.Epistemic = joinedEp
 			st.addSSANode(id, tk, full, joinedEp)
@@ -1847,6 +1889,63 @@ func (st *alirAutomatonState) validateSSAInstruction(toks []string, trailingSpac
 		}
 		if len(args) > 3 {
 			return PrefixValidation{ValidPrefix: false, ExpectedCategory: "eol", AllowedTokens: []string{}, Reason: "if takes exactly 3 operands"}
+		}
+		return PrefixValidation{ValidPrefix: true, CompleteLine: true, ExpectedCategory: "eol", AllowedTokens: []string{}}
+
+	case "mul_bounded":
+		numAllowed := st.numericSSATokens(false)
+		if len(args) == 0 {
+			return PrefixValidation{ValidPrefix: true, CompleteLine: false, ExpectedCategory: "numeric_ssa_ref", AllowedTokens: numAllowed}
+		}
+		ok0, partial0 := st.validateSSASlot(args[0], trailingSpace, len(args) == 1, numAllowed, "numeric (int/decimal) SSA ref for mul_bounded", "numeric_ssa_ref")
+		if !ok0 {
+			return *partial0
+		}
+		id0, _ := st.parseSSAID(args[0])
+		secondAllowed := numAllowed
+		desc1 := "numeric (int/decimal) SSA ref for mul_bounded"
+		cat1 := "numeric_ssa_ref"
+		if st.ssaTypes[id0] == TyDecimal {
+			secondAllowed = st.intSSATokens()
+			desc1 = "int SSA ref for decimal mul_bounded"
+			cat1 = "int_ssa_ref"
+		}
+		if len(args) == 1 {
+			return PrefixValidation{ValidPrefix: true, CompleteLine: false, ExpectedCategory: cat1, AllowedTokens: secondAllowed}
+		}
+		ok1, partial1 := st.validateSSASlot(args[1], trailingSpace, len(args) == 2, secondAllowed, desc1, cat1)
+		if !ok1 {
+			return *partial1
+		}
+		if len(args) > 2 {
+			return PrefixValidation{ValidPrefix: false, ExpectedCategory: "eol", AllowedTokens: []string{}, Reason: "mul_bounded takes exactly 2 operands"}
+		}
+		return PrefixValidation{ValidPrefix: true, CompleteLine: true, ExpectedCategory: "eol", AllowedTokens: []string{}}
+
+	case "let":
+		if len(args) == 0 {
+			return PrefixValidation{ValidPrefix: true, CompleteLine: false, ExpectedCategory: "identifier", AllowedTokens: []string{}}
+		}
+		if !reIdent.MatchString(args[0]) || reservedWords[args[0]] {
+			return PrefixValidation{ValidPrefix: false, ExpectedCategory: "identifier", AllowedTokens: []string{}, Reason: fmt.Sprintf("invalid let variable name %q", args[0])}
+		}
+		allRefs := st.allSSATokens()
+		if len(args) == 1 {
+			return PrefixValidation{ValidPrefix: true, CompleteLine: false, ExpectedCategory: "ssa_ref", AllowedTokens: allRefs}
+		}
+		ok1, partial1 := st.validateSSASlot(args[1], trailingSpace, len(args) == 2, allRefs, "value SSA ref for let", "ssa_ref")
+		if !ok1 {
+			return *partial1
+		}
+		if len(args) == 2 {
+			return PrefixValidation{ValidPrefix: true, CompleteLine: false, ExpectedCategory: "ssa_ref", AllowedTokens: allRefs}
+		}
+		ok2, partial2 := st.validateSSASlot(args[2], trailingSpace, len(args) == 3, allRefs, "body SSA ref for let", "ssa_ref")
+		if !ok2 {
+			return *partial2
+		}
+		if len(args) > 3 {
+			return PrefixValidation{ValidPrefix: false, ExpectedCategory: "eol", AllowedTokens: []string{}, Reason: "let takes 3 arguments (<ident> <val_ssa> <body_ssa>)"}
 		}
 		return PrefixValidation{ValidPrefix: true, CompleteLine: true, ExpectedCategory: "eol", AllowedTokens: []string{}}
 

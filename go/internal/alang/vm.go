@@ -355,6 +355,20 @@ func checkedAbsInt64(v int64) (int64, error) {
 	return v, nil
 }
 
+func checkedMulInt64(a, b int64) (int64, error) {
+	if a == 0 || b == 0 {
+		return 0, nil
+	}
+	if (a == math.MinInt64 && b == -1) || (b == math.MinInt64 && a == -1) {
+		return 0, fmt.Errorf("E_INT64_OVERFLOW")
+	}
+	p := a * b
+	if p/b != a {
+		return 0, fmt.Errorf("E_INT64_OVERFLOW")
+	}
+	return p, nil
+}
+
 func scaleMulChecked(val, num, denom int64, mode string) (int64, error) {
 	if denom <= 0 {
 		return 0, fmt.Errorf("scale_mul denominator must be positive, got %d", denom)
@@ -829,6 +843,17 @@ func evalExprVMWithScale(e *Expr, env map[string]any, targetScale int) (any, err
 		}
 		if e.Kind == ExprCall {
 			switch e.Op {
+			case "let":
+				val, err := evalExprVM(e.Args[0], env)
+				if err != nil {
+					return nil, err
+				}
+				subEnv := maps.Clone(env)
+				if subEnv == nil {
+					subEnv = map[string]any{}
+				}
+				subEnv[e.Name] = val
+				return evalExprVMWithScale(e.Args[1], subEnv, targetScale)
 			case "promote_verified":
 				guard, err := evalBoolVM(e.Args[1], env)
 				if err != nil {
@@ -989,16 +1014,58 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		return false, nil
 
 	// 整數／定點小數算術（含 64-bit 有號溢位防護）
+	case "let":
+		val, err := evalExprVM(e.Args[0], env)
+		if err != nil {
+			return nil, err
+		}
+		subEnv := maps.Clone(env)
+		if subEnv == nil {
+			subEnv = map[string]any{}
+		}
+		subEnv[e.Name] = val
+		return evalExprVM(e.Args[1], subEnv)
+
 	case "+":
-		l, err := evalIntVM(e.Args[0], env)
+		targetScale := 0
+		for _, a := range e.Args {
+			if a != nil && a.Ty != nil && a.Ty.Kind == TyDecimal {
+				targetScale = a.Ty.Scale
+				break
+			}
+		}
+		evalAddArg := func(arg *Expr) (int64, error) {
+			var v any
+			var err error
+			if targetScale > 0 {
+				v, err = evalExprVMWithScale(arg, env, targetScale)
+			} else {
+				v, err = evalExprVM(arg, env)
+			}
+			if err != nil {
+				return 0, err
+			}
+			n, ok := v.(int64)
+			if !ok {
+				return 0, fmt.Errorf("expected int64, got %T", v)
+			}
+			return n, nil
+		}
+		acc, err := evalAddArg(e.Args[0])
 		if err != nil {
 			return nil, err
 		}
-		r, err := evalIntVM(e.Args[1], env)
-		if err != nil {
-			return nil, err
+		for i := 1; i < len(e.Args); i++ {
+			rhs, err := evalAddArg(e.Args[i])
+			if err != nil {
+				return nil, err
+			}
+			acc, err = checkedAddInt64(acc, rhs)
+			if err != nil {
+				return nil, err
+			}
 		}
-		return checkedAddInt64(l, r)
+		return acc, nil
 
 	case "-":
 		l, err := evalIntVM(e.Args[0], env)
@@ -1010,6 +1077,17 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 			return nil, err
 		}
 		return checkedSubInt64(l, r)
+
+	case "mul_bounded":
+		l, err := evalIntVM(e.Args[0], env)
+		if err != nil {
+			return nil, err
+		}
+		r, err := evalIntVM(e.Args[1], env)
+		if err != nil {
+			return nil, err
+		}
+		return checkedMulInt64(l, r)
 
 	case "min":
 		l, err := evalIntVM(e.Args[0], env)

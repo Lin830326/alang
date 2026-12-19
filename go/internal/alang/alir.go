@@ -61,6 +61,8 @@ const (
 	OpVecMapSum
 	OpForallVec
 	OpExistsVec
+	OpLet
+	OpMulBounded
 )
 
 var opToName = map[AlirOpcode]string{
@@ -76,6 +78,7 @@ var opToName = map[AlirOpcode]string{
 	OpPromoteVerified: "promote_verified",
 	OpVecLit: "vec_lit", OpAt: "at", OpVecSum: "vec_sum",
 	OpVecMapSum: "vec_map_sum", OpForallVec: "forall_vec", OpExistsVec: "exists_vec",
+	OpLet: "let", OpMulBounded: "mul_bounded",
 }
 
 var nameToOp = func() map[string]AlirOpcode {
@@ -98,6 +101,7 @@ var sexprOpToAlir = map[string]AlirOpcode{
 	"promote_verified": OpPromoteVerified,
 	"vec_lit": OpVecLit, "at": OpAt, "vec_sum": OpVecSum,
 	"vec_map_sum": OpVecMapSum, "forall_vec": OpForallVec, "exists_vec": OpExistsVec,
+	"let": OpLet, "mul_bounded": OpMulBounded,
 }
 
 var alirOpToSexpr = func() map[AlirOpcode]string {
@@ -110,7 +114,7 @@ var alirOpToSexpr = func() map[AlirOpcode]string {
 
 func isCommutativeOp(op AlirOpcode) bool {
 	switch op {
-	case OpEq, OpNe, OpAdd, OpMin, OpMax, OpConsensus:
+	case OpEq, OpNe, OpAdd, OpMin, OpMax, OpConsensus, OpMulBounded:
 		return true
 	}
 	return false
@@ -281,13 +285,29 @@ func (b *unitBuilder) lowerExpr(e *Expr) uint32 {
 		}
 
 		// AC-Canonicalization：交換律算子依子節點結構雜湊排序，使 (+ a b) 與 (+ b a) 產生完全相同 DAG 與雜湊
-		if isCommutativeOp(op) && len(argIDs) >= 2 {
+		if isCommutativeOp(op) && len(argIDs) == 2 {
 			sort.SliceStable(argIDs, func(i, j int) bool {
 				return b.nodeDigests[argIDs[i]] < b.nodeDigests[argIDs[j]]
 			})
 		}
 
 		switch op {
+		case OpAdd:
+			if len(argIDs) > 2 {
+				acc := argIDs[0]
+				for i := 1; i < len(argIDs); i++ {
+					l, r := acc, argIDs[i]
+					if b.nodeDigests[r] < b.nodeDigests[l] {
+						l, r = r, l
+					}
+					key := fmt.Sprintf("add:%s,%s", b.nodeDigests[l], b.nodeDigests[r])
+					acc = b.addNode(key, AlirNode{Opcode: OpAdd, Epistemic: e.Epistemic, Arg0: l, Arg1: r})
+				}
+				return acc
+			}
+			key := fmt.Sprintf("add:%s,%s", b.nodeDigests[argIDs[0]], b.nodeDigests[argIDs[1]])
+			return b.addNode(key, AlirNode{Opcode: OpAdd, Epistemic: e.Epistemic, Arg0: argIDs[0], Arg1: argIDs[1]})
+
 		case OpGet:
 			fIdx := b.internStr(e.Name)
 			key := fmt.Sprintf("get:%s:%s", b.nodeDigests[argIDs[0]], e.Name)
@@ -313,7 +333,7 @@ func (b *unitBuilder) lowerExpr(e *Expr) uint32 {
 			key := fmt.Sprintf("vec_lit:%s:%s", elemFlat, strings.Join(parts, ","))
 			return b.addNode(key, AlirNode{Opcode: OpVecLit, Epistemic: e.Epistemic, Arg0: off, Arg1: uint32(len(argIDs)), Arg2: typeIdx})
 
-		case OpForallVec, OpExistsVec:
+		case OpForallVec, OpExistsVec, OpLet:
 			vIdx := b.internStr(e.Name)
 			key := fmt.Sprintf("%s:%s:%s:%s", opToName[op], e.Name, b.nodeDigests[argIDs[0]], b.nodeDigests[argIDs[1]])
 			return b.addNode(key, AlirNode{Opcode: op, Epistemic: e.Epistemic, Arg0: argIDs[0], Arg1: argIDs[1], Arg2: vIdx})
@@ -432,7 +452,7 @@ func (b *unitBuilder) canonicalize() {
 			out.Arg0 = off
 			out.Arg1 = n.Arg1
 			out.Arg2 = typeIdx
-		case OpForallVec, OpExistsVec:
+		case OpForallVec, OpExistsVec, OpLet:
 			out.Arg0 = emit(n.Arg0)
 			out.Arg1 = emit(n.Arg1)
 			out.Arg2 = nb.internStr(b.u.StrPool[n.Arg2])
@@ -829,7 +849,7 @@ func formatALIRUnit(u AlirUnit) string {
 				}
 				fmt.Fprintf(&sb, "  @%d vec_lit %s %s\n", id, safeStrPool(u, n.Arg2), strings.Join(refs, " "))
 			}
-		case OpForallVec, OpExistsVec:
+		case OpForallVec, OpExistsVec, OpLet:
 			fmt.Fprintf(&sb, "  @%d %s %s @%d @%d\n", id, opToName[n.Opcode], u.StrPool[n.Arg2], n.Arg0, n.Arg1)
 		case OpScaleMul:
 			fmt.Fprintf(&sb, "  @%d scale_mul @%d @%d @%d %s\n", id, n.Arg0, n.Arg1, n.Arg2, flagToRoundMode(n.Flags))
@@ -1350,7 +1370,7 @@ func alirNodeToExprDepth(u AlirUnit, id uint32, depth int, visiting map[uint32]b
 			args = append(args, alirNodeToExprDepth(u, ref, depth+1, visiting))
 		}
 		return &Expr{Kind: ExprCall, Op: "vec_lit", VecElemRef: &elemRef, Args: args}
-	case OpForallVec, OpExistsVec:
+	case OpForallVec, OpExistsVec, OpLet:
 		return &Expr{Kind: ExprCall, Op: alirOpToSexpr[n.Opcode], Name: safeStrPool(u, n.Arg2), Args: []*Expr{alirNodeToExprDepth(u, n.Arg0, depth+1, visiting), alirNodeToExprDepth(u, n.Arg1, depth+1, visiting)}}
 	case OpScaleMul:
 		return &Expr{Kind: ExprCall, Op: "scale_mul", RoundMode: flagToRoundMode(n.Flags), Args: []*Expr{
@@ -1597,7 +1617,7 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 				}
 				node.Arg0 = off
 				node.Arg1 = uint32(len(f[3:]))
-			case OpForallVec, OpExistsVec:
+			case OpForallVec, OpExistsVec, OpLet:
 				if len(f) < 5 {
 					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR "+f[1]+" 缺少運算元參數", "", "error", nil))
 					continue
@@ -1921,6 +1941,8 @@ func FormatExprSExpr(e *Expr) string {
 			return "(vec_lit " + elemStr + " " + strings.Join(parts, " ") + ")"
 		case "forall_vec", "exists_vec":
 			return fmt.Sprintf("(%s %s %s %s)", e.Op, e.Name, FormatExprSExpr(e.Args[0]), FormatExprSExpr(e.Args[1]))
+		case "let":
+			return fmt.Sprintf("(let ((%s %s)) %s)", e.Name, FormatExprSExpr(e.Args[0]), FormatExprSExpr(e.Args[1]))
 		case "scale_mul":
 			return fmt.Sprintf("(scale_mul %s %s %s %s)", FormatExprSExpr(e.Args[0]), FormatExprSExpr(e.Args[1]), FormatExprSExpr(e.Args[2]), e.RoundMode)
 		case "record_lit":

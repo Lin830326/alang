@@ -335,10 +335,10 @@ func CompileBytecodeFromALIR(prog *AlirProgram, ast ProgramAst, unitName string)
 		}
 	}
 
-	// 預解析有界量詞（OpForallVec / OpExistsVec）各自的主體子 DAG 拓撲節點清單
+	// 預解析有界量詞（OpForallVec / OpExistsVec）與區域綁定（OpLet）各自的主體子 DAG 拓撲節點清單
 	quantBodyNodes := make([][]int, nNodes)
 	for i, n := range unit.Nodes {
-		if n.Opcode == OpForallVec || n.Opcode == OpExistsVec {
+		if n.Opcode == OpForallVec || n.Opcode == OpExistsVec || n.Opcode == OpLet {
 			quantBodyNodes[i] = collectQuantBodyNodes(unit, n.Arg1)
 		}
 	}
@@ -492,7 +492,7 @@ func validateAlirUnitBounds(u AlirUnit) error {
 					return err
 				}
 			}
-		case OpForallVec, OpExistsVec:
+		case OpForallVec, OpExistsVec, OpLet:
 			if err := checkNode(id, n.Arg0); err != nil {
 				return err
 			}
@@ -592,7 +592,7 @@ func markReachable(u AlirUnit, root uint32, mask []bool) {
 		n := u.Nodes[id]
 		switch n.Opcode {
 		case OpInt, OpDec, OpStr, OpBool, OpVar:
-		case OpGet, OpVecSum, OpVecMapSum, OpForallVec, OpExistsVec,
+		case OpGet, OpVecSum, OpVecMapSum, OpForallVec, OpExistsVec, OpLet,
 			OpLen, OpNot, OpDate, OpTrim, OpUpper, OpLower, OpAbs, OpBelief, OpDisbelief, OpUncertainty, OpExpectedProb:
 			stack = append(stack, n.Arg0)
 		case OpScaleMul, OpIf:
@@ -651,7 +651,7 @@ func collectQuantVarNodes(u AlirUnit, root uint32, varName string) []int {
 		case OpInt, OpDec, OpStr, OpBool:
 		case OpGet, OpVecSum, OpVecMapSum, OpLen, OpNot, OpDate, OpTrim, OpUpper, OpLower, OpAbs, OpBelief, OpDisbelief, OpUncertainty, OpExpectedProb:
 			stack = append(stack, n.Arg0)
-		case OpForallVec, OpExistsVec:
+		case OpForallVec, OpExistsVec, OpLet:
 			stack = append(stack, n.Arg0)
 			if u.StrPool[n.Arg2] != varName {
 				stack = append(stack, n.Arg1)
@@ -781,11 +781,23 @@ func resolveUnitDecimals(
 						}
 					}
 				}
+			case OpLet:
+				valT := nodeTy[n.Arg0]
+				if valT.Kind != "" {
+					varName := u.StrPool[n.Arg2]
+					for _, vid := range collectQuantVarNodes(u, n.Arg1, varName) {
+						if boundVarTy[vid].Kind != valT.Kind || boundVarTy[vid].Scale != valT.Scale || boundVarTy[vid].Name != valT.Name {
+							boundVarTy[vid] = valT
+							changed = true
+						}
+					}
+				}
+				ty = nodeTy[n.Arg1]
 			case OpScaleMul, OpAbs, OpPromoteVerified:
 				ty = nodeTy[n.Arg0]
 			case OpPromoteQuorum:
 				ty = nodeTy[u.ExtraArgs[n.Arg0]]
-			case OpAdd, OpSub, OpMin, OpMax:
+			case OpAdd, OpSub, OpMin, OpMax, OpMulBounded:
 				t0, t1 := nodeTy[n.Arg0], nodeTy[n.Arg1]
 				if t0.Kind == TyDecimal {
 					ty = t0
@@ -902,12 +914,18 @@ func resolveUnitDecimals(
 			nodeScale[id] = scale
 		}
 		switch n.Opcode {
-		case OpAdd, OpSub, OpMin, OpMax:
+		case OpAdd, OpSub, OpMin, OpMax, OpMulBounded:
 			if nodeTy[n.Arg0].Kind == TyDecLit {
 				if cIdx, split := demandScale(n.Arg0, scale); split {
 					rewrites = append(rewrites, edgeRewrite{kind: 0, index: int(id), cloneI: cIdx})
 				}
 			}
+			if nodeTy[n.Arg1].Kind == TyDecLit {
+				if cIdx, split := demandScale(n.Arg1, scale); split {
+					rewrites = append(rewrites, edgeRewrite{kind: 1, index: int(id), cloneI: cIdx})
+				}
+			}
+		case OpLet:
 			if nodeTy[n.Arg1].Kind == TyDecLit {
 				if cIdx, split := demandScale(n.Arg1, scale); split {
 					rewrites = append(rewrites, edgeRewrite{kind: 1, index: int(id), cloneI: cIdx})
@@ -961,6 +979,21 @@ func resolveUnitDecimals(
 	for i := nNodes - 1; i >= 0; i-- {
 		n := u.Nodes[i]
 		switch n.Opcode {
+		case OpLet:
+			if nodeTy[n.Arg0].Kind == TyDecLit {
+				sc := 0
+				for _, vid := range collectQuantVarNodes(u, n.Arg1, u.StrPool[n.Arg2]) {
+					if nodeScale[vid] > sc {
+						sc = nodeScale[vid]
+					}
+				}
+				if sc == 0 && nodeScale[i] > 0 && nodeTy[n.Arg1].Kind == TyDecLit {
+					sc = nodeScale[i]
+				}
+				if sc > 0 {
+					applyDemand(n.Arg0, sc, 0, i)
+				}
+			}
 		case OpEq, OpNe, OpLt, OpLe, OpGt, OpGe, OpAdd, OpSub, OpMin, OpMax:
 			t0, t1 := nodeTy[n.Arg0], nodeTy[n.Arg1]
 			if t0.Kind == TyDecimal && t1.Kind == TyDecLit {
@@ -1044,6 +1077,35 @@ func resolveUnitDecimals(
 					}
 				}
 			}
+		}
+	}
+
+	// 2c. OpLet 延遲規模回推：確保主體內 (OpAdd/OpEq 等) 決定的 scale 能反向收斂至 let 綁定初始式（含巢狀 let）
+	lastLetScale := make([]int, nNodes)
+	for pass := 0; pass < nNodes; pass++ {
+		progressed := false
+		for i := 0; i < nNodes; i++ {
+			n := u.Nodes[i]
+			if n.Opcode != OpLet || nodeTy[n.Arg0].Kind != TyDecLit {
+				continue
+			}
+			sc := 0
+			for _, vid := range collectQuantVarNodes(u, n.Arg1, u.StrPool[n.Arg2]) {
+				if nodeScale[vid] > sc {
+					sc = nodeScale[vid]
+				}
+			}
+			if sc == 0 && nodeScale[i] > 0 && nodeTy[n.Arg1].Kind == TyDecLit {
+				sc = nodeScale[i]
+			}
+			if sc > 0 && lastLetScale[i] != sc {
+				lastLetScale[i] = sc
+				applyDemand(n.Arg0, sc, 0, i)
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
 		}
 	}
 
@@ -1512,6 +1574,31 @@ func execBytecodeNode(
 			return
 		}
 		regs[id] = regSlot{kind: regInt, i64: d}
+
+	case OpMulBounded:
+		l, r := regs[n.Arg0], regs[n.Arg1]
+		if l.err != nil {
+			regs[id] = regSlot{err: l.err}
+			return
+		}
+		if r.err != nil {
+			regs[id] = regSlot{err: r.err}
+			return
+		}
+		if l.kind != regInt {
+			regs[id] = regSlot{err: fmt.Errorf("expected int64, got %s", l.kind)}
+			return
+		}
+		if r.kind != regInt {
+			regs[id] = regSlot{err: fmt.Errorf("expected int64, got %s", r.kind)}
+			return
+		}
+		p, err := checkedMulInt64(l.i64, r.i64)
+		if err != nil {
+			regs[id] = regSlot{err: err}
+			return
+		}
+		regs[id] = regSlot{kind: regInt, i64: p}
 
 	case OpMin:
 		l, r := regs[n.Arg0], regs[n.Arg1]
@@ -2100,6 +2187,24 @@ func execBytecodeNode(
 			}
 		}
 		regs[id] = regSlot{kind: regInt, i64: sum}
+
+	case OpLet:
+		v := regs[n.Arg0]
+		if v.err != nil {
+			regs[id] = regSlot{err: v.err}
+			return
+		}
+		varName := bc.Unit.StrPool[n.Arg2]
+		bodyID := int(n.Arg1)
+		bodyNodes := bc.quantBodyNodes[id]
+		subRegs := make([]regSlot, bodyID+1)
+		childLocals := make([]bcLocalBinding, len(locals)+1)
+		copy(childLocals, locals)
+		childLocals[len(locals)] = bcLocalBinding{name: varName, val: v}
+		for _, nid := range bodyNodes {
+			execBytecodeNode(bc, nid, subRegs, inRegs, outRegs, useOutputs, childLocals)
+		}
+		regs[id] = subRegs[bodyID]
 
 	case OpForallVec, OpExistsVec:
 		v := regs[n.Arg0]

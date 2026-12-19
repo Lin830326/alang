@@ -454,6 +454,33 @@ func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
 			return &cp
 		}
 
+		if e.Op == "let" && len(e.Args) == 2 {
+			val := a2aPartialEvalExpr(e.Args[0], env)
+			subEnv := &peEnv{
+				vars:      map[string]*Expr{},
+				recFields: map[string]map[string]*Expr{},
+			}
+			if env != nil {
+				for k, v := range env.vars {
+					subEnv.vars[k] = v
+				}
+				for k, v := range env.recFields {
+					subEnv.recFields[k] = v
+				}
+			}
+			delete(subEnv.recFields, e.Name)
+			// 若 val 已完全求值為常數，直接代入；否則保留 let 並避免外層同名 known 污染內層綁定
+			if val.Kind == ExprInt || val.Kind == ExprDec || val.Kind == ExprStr || val.Kind == ExprBool {
+				subEnv.vars[e.Name] = val
+				return a2aPartialEvalExpr(e.Args[1], subEnv)
+			}
+			delete(subEnv.vars, e.Name)
+			body := a2aPartialEvalExpr(e.Args[1], subEnv)
+			cp := *e
+			cp.Args = []*Expr{val, body}
+			return &cp
+		}
+
 		args := make([]*Expr, len(e.Args))
 		for i, a := range e.Args {
 			args[i] = a2aPartialEvalExpr(a, env)
@@ -587,46 +614,79 @@ func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
 				return norm
 			}
 
-		case "+", "-":
+		case "+":
+			if len(args) > 2 {
+				acc := args[0]
+				for i := 1; i < len(args); i++ {
+					acc = a2aPartialEvalExpr(&Expr{Kind: ExprCall, Op: "+", Args: []*Expr{acc, args[i]}, Ty: e.Ty}, nil)
+				}
+				return acc
+			}
 			if args[0].Kind == ExprInt && args[1].Kind == ExprInt {
-				if e.Op == "+" {
-					if sum, ok := a2aAddInt64(args[0].Int, args[1].Int); ok {
-						return intExpr(sum)
-					}
-				} else {
-					if diff, ok := a2aSubInt64(args[0].Int, args[1].Int); ok {
-						return intExpr(diff)
-					}
+				if sum, ok := a2aAddInt64(args[0].Int, args[1].Int); ok {
+					return intExpr(sum)
 				}
 			}
 			if args[0].Kind == ExprDec && args[1].Kind == ExprDec {
 				va, sa, oka := a2aConstDecVal(args[0])
 				vb, sb, okb := a2aConstDecVal(args[1])
 				if oka && okb && sa == sb {
-					if e.Op == "+" {
-						if sum, ok := a2aAddInt64(va, vb); ok {
-							return decExpr(sum, sa)
-						}
-					} else {
-						if diff, ok := a2aSubInt64(va, vb); ok {
-							return decExpr(diff, sa)
-						}
+					if sum, ok := a2aAddInt64(va, vb); ok {
+						return decExpr(sum, sa)
 					}
 				}
 			}
-			// 代數零元簡化
-			if e.Op == "+" {
-				if (args[1].Kind == ExprInt && args[1].Int == 0) || (args[1].Kind == ExprDec && egIsZeroDec(args[1].Str)) {
-					return args[0]
-				}
-				if (args[0].Kind == ExprInt && args[0].Int == 0) || (args[0].Kind == ExprDec && egIsZeroDec(args[0].Str)) {
-					return args[1]
-				}
-			} else if (args[1].Kind == ExprInt && args[1].Int == 0) || (args[1].Kind == ExprDec && egIsZeroDec(args[1].Str)) {
+			if (args[1].Kind == ExprInt && args[1].Int == 0) || (args[1].Kind == ExprDec && egIsZeroDec(args[1].Str)) {
 				return args[0]
 			}
-			if folded := a2aFoldLinearArith(e.Op, args[0], args[1]); folded != nil {
+			if (args[0].Kind == ExprInt && args[0].Int == 0) || (args[0].Kind == ExprDec && egIsZeroDec(args[0].Str)) {
+				return args[1]
+			}
+			if folded := a2aFoldLinearArith("+", args[0], args[1]); folded != nil {
 				return folded
+			}
+
+		case "-":
+			if args[0].Kind == ExprInt && args[1].Kind == ExprInt {
+				if diff, ok := a2aSubInt64(args[0].Int, args[1].Int); ok {
+					return intExpr(diff)
+				}
+			}
+			if args[0].Kind == ExprDec && args[1].Kind == ExprDec {
+				va, sa, oka := a2aConstDecVal(args[0])
+				vb, sb, okb := a2aConstDecVal(args[1])
+				if oka && okb && sa == sb {
+					if diff, ok := a2aSubInt64(va, vb); ok {
+						return decExpr(diff, sa)
+					}
+				}
+			}
+			if (args[1].Kind == ExprInt && args[1].Int == 0) || (args[1].Kind == ExprDec && egIsZeroDec(args[1].Str)) {
+				return args[0]
+			}
+			if folded := a2aFoldLinearArith("-", args[0], args[1]); folded != nil {
+				return folded
+			}
+
+		case "mul_bounded":
+			if args[0].Kind == ExprInt && args[1].Kind == ExprInt {
+				if p, err := checkedMulInt64(args[0].Int, args[1].Int); err == nil {
+					return intExpr(p)
+				}
+			}
+			if args[0].Kind == ExprDec && args[1].Kind == ExprInt {
+				if va, sa, oka := a2aConstDecVal(args[0]); oka {
+					if p, err := checkedMulInt64(va, args[1].Int); err == nil {
+						return decExpr(p, sa)
+					}
+				}
+			}
+			if args[0].Kind == ExprInt && args[1].Kind == ExprDec {
+				if vb, sb, okb := a2aConstDecVal(args[1]); okb {
+					if p, err := checkedMulInt64(args[0].Int, vb); err == nil {
+						return decExpr(p, sb)
+					}
+				}
 			}
 
 		case "min", "max":

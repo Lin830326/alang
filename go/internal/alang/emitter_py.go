@@ -175,6 +175,18 @@ func pyExprCtx(e *Expr, bound map[string]string, seq *int) string {
 		}
 		return "_in_" + e.Name
 	case ExprCall:
+		if e.Op == "let" {
+			valPy := pyExprCtx(e.Args[0], bound, seq)
+			*seq++
+			varName := fmt.Sprintf("_l%d_%s", *seq, e.Name)
+			nextBound := make(map[string]string, len(bound)+1)
+			for k, v := range bound {
+				nextBound[k] = v
+			}
+			nextBound[e.Name] = varName
+			bodyPy := pyExprCtx(e.Args[1], nextBound, seq)
+			return fmt.Sprintf("(lambda %s: %s)(%s)", varName, bodyPy, valPy)
+		}
 		if e.Op == "forall_vec" || e.Op == "exists_vec" {
 			vecPy := pyExprCtx(e.Args[0], bound, seq)
 			*seq++
@@ -218,9 +230,15 @@ func pyExprCtx(e *Expr, bound map[string]string, seq *int) string {
 		case "<", "<=", ">", ">=":
 			return "(" + a[0] + " " + e.Op + " " + a[1] + ")"
 		case "+":
-			return "_chk_i64(" + a[0] + " + " + a[1] + ")"
+			acc := a[0]
+			for i := 1; i < len(a); i++ {
+				acc = "_chk_i64(" + acc + " + " + a[i] + ")"
+			}
+			return acc
 		case "-":
 			return "_chk_i64(" + a[0] + " - " + a[1] + ")"
+		case "mul_bounded":
+			return "_chk_i64(" + a[0] + " * " + a[1] + ")"
 		case "len":
 			return "len(" + a[0] + ")"
 		case "trim":
@@ -523,7 +541,7 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 	needVecMapSumInt := astAnyEmittedExpr(ast, func(e *Expr) bool { return usesVecMapSumKind(e, false) })
 	needVecMapSumDec := astAnyEmittedExpr(ast, func(e *Expr) bool { return usesVecMapSumKind(e, true) })
 	needChkI64 := needScaleMul || needVecSumInt || needVecSumDec || needVecMapSumInt || needVecMapSumDec ||
-		astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"+": true, "-": true, "abs": true}) })
+		astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"+": true, "-": true, "abs": true, "mul_bounded": true}) })
 	needAt := astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"at": true}) })
 	needPromoteVerified := astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"promote_verified": true}) })
 	needPromoteQuorum := astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"promote_quorum": true}) })

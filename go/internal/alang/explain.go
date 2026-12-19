@@ -177,8 +177,18 @@ func explainFormatExpr(e *Expr, wrapComplex bool) string {
 			return wrap(explainFormatExpr(e.Args[0], false) + " > " + explainFormatExpr(e.Args[1], false))
 		case ">=":
 			return wrap(explainFormatExpr(e.Args[0], false) + " ≥ " + explainFormatExpr(e.Args[1], false))
-		case "+", "-":
-			return wrap(explainFormatExpr(e.Args[0], true) + " " + e.Op + " " + explainFormatExpr(e.Args[1], true))
+		case "+":
+			parts := make([]string, len(e.Args))
+			for i, a := range e.Args {
+				parts[i] = explainFormatExpr(a, true)
+			}
+			return wrap(strings.Join(parts, " + "))
+		case "-":
+			return wrap(explainFormatExpr(e.Args[0], true) + " - " + explainFormatExpr(e.Args[1], true))
+		case "mul_bounded":
+			return wrap(explainFormatExpr(e.Args[0], true) + " × " + explainFormatExpr(e.Args[1], true))
+		case "let":
+			return fmt.Sprintf("設 %s = %s，則 %s", e.Name, explainFormatExpr(e.Args[0], false), explainFormatExpr(e.Args[1], false))
 		case "and":
 			parts := make([]string, len(e.Args))
 			for i, a := range e.Args {

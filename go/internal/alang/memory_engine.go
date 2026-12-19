@@ -182,6 +182,13 @@ func (env *meSmtEnv) clone() *meSmtEnv {
 	return ne
 }
 
+func (env *meSmtEnv) withBoundExpr(name string, val *Expr) *meSmtEnv {
+	ne := env.clone()
+	delete(ne.sym, name)
+	ne.expr[name] = meBoundExpr{e: val, env: env}
+	return ne
+}
+
 func (env *meSmtEnv) lookupSym(name string) (string, bool) {
 	if env == nil || env.sym == nil {
 		return "", false
@@ -436,6 +443,11 @@ func meResolveVecExpr(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	for steps := depth; e != nil && steps < maxSmtDepth; steps++ {
 		if e.Kind == ExprCall && (e.Op == "promote_quorum" || e.Op == "promote_verified") && len(e.Args) >= 1 {
 			e = e.Args[0]
+			continue
+		}
+		if e.Kind == ExprCall && e.Op == "let" && len(e.Args) == 2 {
+			env = env.withBoundExpr(e.Name, e.Args[0])
+			e = e.Args[1]
 			continue
 		}
 		if e.Kind == ExprVar {
@@ -973,8 +985,29 @@ func meEmitNumericAtScale(e *Expr, targetScale int, env *meSmtEnv, depth int) st
 		case "at":
 			idxSmt := meSmtExprD(e.Args[1], env, depth+1)
 			return meSmtAtFieldAccess(e.Args[0], idxSmt, nil, e.Ty, targetScale, env, depth+1)
-		case "+", "-":
-			return "(" + e.Op + " " + meEmitNumericAtScale(e.Args[0], targetScale, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], targetScale, env, depth+1) + ")"
+		case "let":
+			if len(e.Args) == 2 {
+				return meEmitNumericAtScale(e.Args[1], targetScale, env.withBoundExpr(e.Name, e.Args[0]), depth+1)
+			}
+		case "+":
+			parts := make([]string, len(e.Args))
+			for i, arg := range e.Args {
+				parts[i] = meEmitNumericAtScale(arg, targetScale, env, depth+1)
+			}
+			return "(+ " + strings.Join(parts, " ") + ")"
+		case "-":
+			return "(- " + meEmitNumericAtScale(e.Args[0], targetScale, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], targetScale, env, depth+1) + ")"
+		case "mul_bounded":
+			isDec0 := e.Args[0].Ty != nil && (e.Args[0].Ty.Kind == TyDecimal || e.Args[0].Ty.Kind == TyDecLit)
+			isDec1 := e.Args[1].Ty != nil && (e.Args[1].Ty.Kind == TyDecimal || e.Args[1].Ty.Kind == TyDecLit)
+			if isDec0 && !isDec1 {
+				return "(* " + meEmitNumericAtScale(e.Args[0], targetScale, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], 0, env, depth+1) + ")"
+			}
+			if isDec1 && !isDec0 {
+				return "(* " + meEmitNumericAtScale(e.Args[0], 0, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], targetScale, env, depth+1) + ")"
+			}
+			prod := "(* " + meEmitNumericAtScale(e.Args[0], 0, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], 0, env, depth+1) + ")"
+			return meScaleSmtIntExpr(prod, targetScale)
 		case "min":
 			a0 := meEmitNumericAtScale(e.Args[0], targetScale, env, depth+1)
 			a1 := meEmitNumericAtScale(e.Args[1], targetScale, env, depth+1)
@@ -1176,6 +1209,8 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 		switch e.Op {
 		case "date":
 			return smtInt(IsoToDay(e.Args[0].Str))
+		case "let":
+			return meSmtExprD(e.Args[1], env.withBoundExpr(e.Name, e.Args[0]), depth+1)
 		case "get":
 			return meSmtFieldAccess(e.Args[0], []string{e.Name}, e.Ty, -1, env, depth+1)
 		case "at":
@@ -1232,9 +1267,24 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 				return "(" + e.Op + " " + meEmitNumericAtScale(e.Args[0], ts, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], ts, env, depth+1) + ")"
 			}
 			return "(" + e.Op + " " + meSmtExprD(e.Args[0], env, depth+1) + " " + meSmtExprD(e.Args[1], env, depth+1) + ")"
-		case "+", "-":
+		case "+":
+			ts := 0
+			for _, arg := range e.Args {
+				if s := meMaxScaleInExpr(arg, env, depth+1); s > ts {
+					ts = s
+				}
+			}
+			parts := make([]string, len(e.Args))
+			for i, arg := range e.Args {
+				parts[i] = meEmitNumericAtScale(arg, ts, env, depth+1)
+			}
+			return "(+ " + strings.Join(parts, " ") + ")"
+		case "-":
 			ts := max(meMaxScaleInExpr(e.Args[0], env, depth+1), meMaxScaleInExpr(e.Args[1], env, depth+1))
-			return "(" + e.Op + " " + meEmitNumericAtScale(e.Args[0], ts, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], ts, env, depth+1) + ")"
+			return "(- " + meEmitNumericAtScale(e.Args[0], ts, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], ts, env, depth+1) + ")"
+		case "mul_bounded":
+			ts := meMaxScaleInExpr(e, env, depth+1)
+			return meEmitNumericAtScale(e, ts, env, depth+1)
 		case "date_diff":
 			return "(- " + meSmtExprD(e.Args[0], env, depth+1) + " " + meSmtExprD(e.Args[1], env, depth+1) + ")"
 		case "min":
@@ -2428,7 +2478,36 @@ func meEvalExpr(e *Expr, env map[string]any) (any, bool) {
 			case ">=":
 				return li >= ri, true
 			}
-		case "+", "-":
+		case "let":
+			vv, ok := meEvalExpr(e.Args[0], env)
+			if !ok {
+				return nil, false
+			}
+			sub := make(map[string]any, len(env)+1)
+			for k, v := range env {
+				sub[k] = v
+			}
+			sub[e.Name] = vv
+			return meEvalExpr(e.Args[1], sub)
+		case "+":
+			var acc int64
+			for _, arg := range e.Args {
+				v, ok := meEvalExpr(arg, env)
+				if !ok {
+					return nil, false
+				}
+				n, nok := v.(int64)
+				if !nok {
+					return nil, false
+				}
+				s, err := checkedAddInt64(acc, n)
+				if err != nil {
+					return nil, false
+				}
+				acc = s
+			}
+			return acc, true
+		case "-":
 			lv, ok1 := meEvalExpr(e.Args[0], env)
 			rv, ok2 := meEvalExpr(e.Args[1], env)
 			if !ok1 || !ok2 {
@@ -2439,10 +2518,27 @@ func meEvalExpr(e *Expr, env map[string]any) (any, bool) {
 			if !lok || !rok {
 				return nil, false
 			}
-			if e.Op == "+" {
-				return li + ri, true
+			d, err := checkedSubInt64(li, ri)
+			if err != nil {
+				return nil, false
 			}
-			return li - ri, true
+			return d, true
+		case "mul_bounded":
+			lv, ok1 := meEvalExpr(e.Args[0], env)
+			rv, ok2 := meEvalExpr(e.Args[1], env)
+			if !ok1 || !ok2 {
+				return nil, false
+			}
+			li, lok := lv.(int64)
+			ri, rok := rv.(int64)
+			if !lok || !rok {
+				return nil, false
+			}
+			p, err := checkedMulInt64(li, ri)
+			if err != nil {
+				return nil, false
+			}
+			return p, true
 		case "min", "max":
 			lv, ok1 := meEvalExpr(e.Args[0], env)
 			rv, ok2 := meEvalExpr(e.Args[1], env)

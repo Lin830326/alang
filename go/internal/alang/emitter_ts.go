@@ -235,7 +235,7 @@ func unitUsesConsensus(reqs []RequireClause, emits []EmitClause) bool {
 func exprCanRuntimeFail(e *Expr) bool {
 	failOps := map[string]bool{
 		"consensus": true, "opinion": true, "promote_quorum": true, "promote_verified": true,
-		"at": true, "+": true, "-": true, "abs": true, "scale_mul": true,
+		"at": true, "+": true, "-": true, "abs": true, "scale_mul": true, "mul_bounded": true,
 		"vec_sum": true, "vec_map_sum": true,
 	}
 	return usesExprOp(e, failOps)
@@ -318,11 +318,21 @@ func exprUsesBigInt(e *Expr) bool {
 				}
 			}
 			return false
-		case "+", "-", "min", "max":
+		case "+", "-", "min", "max", "mul_bounded":
 			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
 				return true
 			}
-			return (len(e.Args) >= 1 && exprUsesBigInt(e.Args[0])) || (len(e.Args) >= 2 && exprUsesBigInt(e.Args[1]))
+			for _, a := range e.Args {
+				if exprUsesBigInt(a) {
+					return true
+				}
+			}
+			return false
+		case "let":
+			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
+				return true
+			}
+			return len(e.Args) >= 2 && exprUsesBigInt(e.Args[1])
 		case "abs":
 			if e.Ty != nil && tsIntNeedsBigInt(*e.Ty) {
 				return true
@@ -580,6 +590,18 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 		}
 		return "input." + e.Name
 	case ExprCall:
+		if e.Op == "let" {
+			valJs := tsJsCtx(e.Args[0], typed, bound, seq)
+			*seq++
+			varName := fmt.Sprintf("_l%d_%s", *seq, e.Name)
+			nextBound := make(map[string]string, len(bound)+1)
+			for k, v := range bound {
+				nextBound[k] = v
+			}
+			nextBound[e.Name] = varName
+			bodyJs := tsJsCtx(e.Args[1], typed, nextBound, seq)
+			return fmt.Sprintf("((() => { const %s = %s; return %s; })())", varName, valJs, bodyJs)
+		}
 		if e.Op == "forall_vec" || e.Op == "exists_vec" {
 			vecJs := tsJsCtx(e.Args[0], typed, bound, seq)
 			*seq++
@@ -636,14 +658,25 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 				r := tsExprAsBigInt(e.Args[1], typed, bound, seq)
 				return "(" + l + " " + e.Op + " " + r + ")"
 			}
-		case "+", "-":
+		case "+":
+			if len(e.Args) >= 2 && exprUsesBigInt(e) {
+				acc := tsExprAsBigInt(e.Args[0], typed, bound, seq)
+				for i := 1; i < len(e.Args); i++ {
+					acc = "alangAddBig(" + acc + ", " + tsExprAsBigInt(e.Args[i], typed, bound, seq) + ")"
+				}
+				return acc
+			}
+		case "-":
 			if len(e.Args) == 2 && exprUsesBigInt(e) {
 				l := tsExprAsBigInt(e.Args[0], typed, bound, seq)
 				r := tsExprAsBigInt(e.Args[1], typed, bound, seq)
-				if e.Op == "+" {
-					return "alangAddBig(" + l + ", " + r + ")"
-				}
 				return "alangSubBig(" + l + ", " + r + ")"
+			}
+		case "mul_bounded":
+			if len(e.Args) == 2 && exprUsesBigInt(e) {
+				l := tsExprAsBigInt(e.Args[0], typed, bound, seq)
+				r := tsExprAsBigInt(e.Args[1], typed, bound, seq)
+				return "alangMulBig(" + l + ", " + r + ")"
 			}
 		case "min", "max":
 			if len(e.Args) == 2 && exprUsesBigInt(e) {
@@ -717,9 +750,15 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 		case "<", "<=", ">", ">=":
 			return "(" + a[0] + " " + e.Op + " " + a[1] + ")"
 		case "+":
-			return "alangAdd(" + a[0] + ", " + a[1] + ")"
+			acc := a[0]
+			for i := 1; i < len(a); i++ {
+				acc = "alangAdd(" + acc + ", " + a[i] + ")"
+			}
+			return acc
 		case "-":
 			return "alangSub(" + a[0] + ", " + a[1] + ")"
+		case "mul_bounded":
+			return "alangMul(" + a[0] + ", " + a[1] + ")"
 		case "len":
 			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
 				return "(" + a[0] + ".length)"
@@ -1234,6 +1273,11 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 				"  if (r < -9223372036854775808n || r > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
 				"  return r;",
 				"}",
+				"function alangMulBig(a: bigint, b: bigint): bigint {",
+				"  const r = a * b;",
+				"  if (r < -9223372036854775808n || r > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
 				"function alangAbsBig(v: bigint): bigint {",
 				"  if (v === -9223372036854775808n) throw new Error('E_INT64_OVERFLOW');",
 				"  return v < 0n ? -v : v;",
@@ -1262,6 +1306,11 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 				"}",
 				"function alangSubBig(a, b) {",
 				"  const r = a - b;",
+				"  if (r < -9223372036854775808n || r > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+				"function alangMulBig(a, b) {",
+				"  const r = a * b;",
 				"  if (r < -9223372036854775808n || r > 9223372036854775807n) throw new Error('E_INT64_OVERFLOW');",
 				"  return r;",
 				"}",
@@ -1311,6 +1360,27 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 				"",
 				"function alangSub(a, b) {",
 				"  const r = a - b;",
+				"  if (!Number.isSafeInteger(r)) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+			)
+		}
+	}
+	if astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"mul_bounded": true}) }) {
+		if typed {
+			out = append(out,
+				"",
+				"function alangMul(a: number, b: number): number {",
+				"  const r = a * b;",
+				"  if (!Number.isSafeInteger(r)) throw new Error('E_INT64_OVERFLOW');",
+				"  return r;",
+				"}",
+			)
+		} else {
+			out = append(out,
+				"",
+				"function alangMul(a, b) {",
+				"  const r = a * b;",
 				"  if (!Number.isSafeInteger(r)) throw new Error('E_INT64_OVERFLOW');",
 				"  return r;",
 				"}",
