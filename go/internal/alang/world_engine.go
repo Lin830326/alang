@@ -1056,10 +1056,36 @@ func FormatWorldLens(w WorldDecl, actorFilter string, compact bool) string {
 		factMap[f.ID] = f
 	}
 
+	// 當指定 --actor 時，除目標角色本身外，同時保留 HANDOFF 依賴（must_keep/forbid_leak）與直接關聯實體，避免喚醒卡漏掉關鍵上下文
+	relevantEntities := map[string]bool{}
+	if actorFilter != "" {
+		relevantEntities[actorFilter] = true
+		for _, ho := range w.Handoffs {
+			for _, kp := range ho.MustKeep {
+				if kp.Entity != "" {
+					relevantEntities[kp.Entity] = true
+				}
+			}
+			for _, lk := range ho.ForbidLeaks {
+				if lk.Entity != "" {
+					relevantEntities[lk.Entity] = true
+				}
+			}
+		}
+		for _, rel := range w.Rels {
+			if rel.From == actorFilter && rel.To != "" {
+				relevantEntities[rel.To] = true
+			}
+			if rel.To == actorFilter && rel.From != "" {
+				relevantEntities[rel.From] = true
+			}
+		}
+	}
+
 	if len(w.Entities) > 0 {
-		sb.WriteString("ENTITIES:\n")
+		var entLines []string
 		for _, e := range w.Entities {
-			if actorFilter != "" && e.ID != actorFilter {
+			if actorFilter != "" && !relevantEntities[e.ID] {
 				continue
 			}
 			var parts []string
@@ -1070,21 +1096,58 @@ func FormatWorldLens(w WorldDecl, actorFilter string, compact bool) string {
 			if e.Kind != "" {
 				kindTag = "(" + e.Kind + ")"
 			}
-			fmt.Fprintf(&sb, "  %s%s: %s\n", e.ID, kindTag, strings.Join(parts, ", "))
+			entLines = append(entLines, fmt.Sprintf("  %s%s: %s\n", e.ID, kindTag, strings.Join(parts, ", ")))
+		}
+		if len(entLines) > 0 {
+			sb.WriteString("ENTITIES:\n")
+			for _, line := range entLines {
+				sb.WriteString(line)
+			}
+		}
+	}
+
+	if len(w.Facts) > 0 {
+		sb.WriteString("FACTS:\n")
+		for _, f := range w.Facts {
+			if f.Summary != "" {
+				fmt.Fprintf(&sb, "  %s: %s\n", f.ID, f.Summary)
+			} else {
+				fmt.Fprintf(&sb, "  %s\n", f.ID)
+			}
+		}
+	}
+
+	if len(w.Rels) > 0 {
+		var relLines []string
+		for _, rel := range w.Rels {
+			if actorFilter != "" && !relevantEntities[rel.From] && !relevantEntities[rel.To] {
+				continue
+			}
+			note := ""
+			if rel.Note != "" {
+				note = " ; " + rel.Note
+			}
+			relLines = append(relLines, fmt.Sprintf("  %s: %s -> %s%s\n", rel.Kind, rel.From, rel.To, note))
+		}
+		if len(relLines) > 0 {
+			sb.WriteString("RELATIONS:\n")
+			for _, line := range relLines {
+				sb.WriteString(line)
+			}
 		}
 	}
 
 	if len(w.Lenses) > 0 {
-		sb.WriteString("EPISTEMIC_LENS:\n")
+		var lensLines []string
 		for _, ln := range w.Lenses {
 			if actorFilter != "" && ln.Entity != actorFilter {
 				continue
 			}
 			if len(ln.Knows) > 0 {
-				fmt.Fprintf(&sb, "  %s KNOWS: %s\n", ln.Entity, strings.Join(ln.Knows, ", "))
+				lensLines = append(lensLines, fmt.Sprintf("  %s KNOWS: %s\n", ln.Entity, strings.Join(ln.Knows, ", ")))
 			}
 			if len(ln.Suspects) > 0 {
-				fmt.Fprintf(&sb, "  %s SUSPECTS: %s\n", ln.Entity, strings.Join(ln.Suspects, ", "))
+				lensLines = append(lensLines, fmt.Sprintf("  %s SUSPECTS: %s\n", ln.Entity, strings.Join(ln.Suspects, ", ")))
 			}
 			if len(ln.BlindTo) > 0 {
 				var blindDescs []string
@@ -1097,7 +1160,13 @@ func FormatWorldLens(w WorldDecl, actorFilter string, compact bool) string {
 					}
 					blindDescs = append(blindDescs, fid)
 				}
-				fmt.Fprintf(&sb, "  %s BLIND_TO [!DO_NOT_LEAK]: %s\n", ln.Entity, strings.Join(blindDescs, ", "))
+				lensLines = append(lensLines, fmt.Sprintf("  %s BLIND_TO [!DO_NOT_LEAK]: %s\n", ln.Entity, strings.Join(blindDescs, ", ")))
+			}
+		}
+		if len(lensLines) > 0 {
+			sb.WriteString("EPISTEMIC_LENS:\n")
+			for _, line := range lensLines {
+				sb.WriteString(line)
 			}
 		}
 	}

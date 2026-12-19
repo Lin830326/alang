@@ -61,6 +61,10 @@ type meUnitSpec struct {
 }
 
 func meParseAndCheck(src string) (ProgramAst, error) {
+	return meParseAndCheckWithBaseDir(src, "")
+}
+
+func meParseAndCheckWithBaseDir(src, baseDir string) (ProgramAst, error) {
 	clean := strings.TrimPrefix(src, "\uFEFF")
 	var ast ProgramAst
 	var diags []Diagnostic
@@ -68,6 +72,9 @@ func meParseAndCheck(src string) (ProgramAst, error) {
 		ast, _, diags = ParseALIR(clean)
 	} else {
 		ast, diags = ParseProgram(clean)
+	}
+	if !HasError(diags) && len(ast.Imports) > 0 {
+		diags = append(diags, ResolveImports(&ast, strings.TrimSpace(baseDir))...)
 	}
 	if !HasError(diags) {
 		diags = append(diags, CheckProgram(&ast)...)
@@ -214,8 +221,61 @@ func meCollectDeclsAndDomain(name string, ty RType, declMap map[string]string, d
 			return err
 		}
 		*domConds = append(*domConds, fmt.Sprintf("(and (>= %s %d) (<= %s %d))", ln, ty.Min, ln, ty.Max))
+		if ty.Elem != nil && ty.Max > 0 {
+			unrollN := ty.Max
+			if unrollN > maxVecUnroll {
+				// 超過展開上限時仍檢查首元素型別值域，防元素上下界被靜默放寬
+				unrollN = 1
+			}
+			for i := int64(0); i < unrollN; i++ {
+				elemName := fmt.Sprintf("%s__elem_%d", name, i)
+				var elemConds []string
+				if err := meCollectDeclsAndDomain(elemName, *ty.Elem, declMap, &elemConds, leaves); err != nil {
+					return err
+				}
+				if len(elemConds) > 0 {
+					*domConds = append(*domConds, fmt.Sprintf("(=> (< %d %s) %s)", i, ln, meAndExpr(elemConds)))
+				}
+			}
+		}
 	}
 	return nil
+}
+
+func meZ3SectionHasError(section string) bool {
+	for _, line := range strings.Split(section, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "(error ") || strings.HasPrefix(trimmed, "(error\"") {
+			return true
+		}
+	}
+	return false
+}
+
+func meExprUsesVar(e *Expr, varName string) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case ExprVar:
+		return e.Name == varName
+	case ExprCall:
+		for _, a := range e.Args {
+			if meExprUsesVar(a, varName) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func meClausesUseVar(clauses []RequireClause, varName string) bool {
+	for _, c := range clauses {
+		if meExprUsesVar(c.Expr, varName) {
+			return true
+		}
+	}
+	return false
 }
 
 func meAndExpr(parts []string) string {
@@ -257,6 +317,9 @@ func meCheckUnitSat(u meUnitSpec) (bool, []string, error) {
 		return false, nil, err
 	}
 	sec := splitSections(stdout)
+	if meZ3SectionHasError(sec[""]) || meZ3SectionHasError(sec["__Q_sat__"]) {
+		return false, nil, fmt.Errorf("z3 reported solver error during satisfiability check: %s", strings.TrimSpace(sec[""]+"\n"+sec["__Q_sat__"]))
+	}
 	ans := firstWord(sec["__Q_sat__"])
 	if ans == "unsat" {
 		var core []string
@@ -283,11 +346,16 @@ func meCheckUnitSat(u meUnitSpec) (bool, []string, error) {
 // 3) 嚴格收緊時估算領域存活率，崩塌超過 95%（存活率 < 0.05）附加 W_OVERCONSTRAINED_COLLAPSE
 // 4) 放寬時檢查 evolution == "relax" 且 humanAuthorized == true，否則阻擋並回報 E_MEMORY_ILLEGAL_RELAXATION。
 func EvolveMemory(oldSrc, newSrc, unitName string, humanAuthorized bool) (MemoryEvolutionReport, error) {
-	oldAst, err := meParseAndCheck(oldSrc)
+	return EvolveMemoryWithBaseDir(oldSrc, "", newSrc, "", unitName, humanAuthorized)
+}
+
+// EvolveMemoryWithBaseDir 與 EvolveMemory 相同，並支援對含 (import ...) 之新舊規格傳入各自的 baseDir。
+func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName string, humanAuthorized bool) (MemoryEvolutionReport, error) {
+	oldAst, err := meParseAndCheckWithBaseDir(oldSrc, oldBaseDir)
 	if err != nil {
 		return MemoryEvolutionReport{}, fmt.Errorf("old source error: %w", err)
 	}
-	newAst, err := meParseAndCheck(newSrc)
+	newAst, err := meParseAndCheckWithBaseDir(newSrc, newBaseDir)
 	if err != nil {
 		return MemoryEvolutionReport{}, fmt.Errorf("new source error: %w", err)
 	}
@@ -332,7 +400,16 @@ func EvolveMemory(oldSrc, newSrc, unitName string, humanAuthorized bool) (Memory
 	declMap := map[string]string{}
 	var oldDom, newDom []string
 	var newLeaves []smtLeafVar
+	newInputSet := make(map[string]bool, len(newUnit.resolved))
+	for _, f := range newUnit.resolved {
+		newInputSet[f.Name] = true
+	}
 	for _, f := range oldUnit.resolved {
+		// 若舊欄位已從新版移除且從未被任何舊不變量引用（純冗餘遺留欄位），則予以投影略過避免誤判放寬；
+		// 凡被舊不變量引用或零不變量單元之欄位，仍嚴格保留其舊值域約束以防偷刪受約欄位。
+		if !newInputSet[f.Name] && len(oldUnit.clauses) > 0 && !meClausesUseVar(oldUnit.clauses, f.Name) {
+			continue
+		}
 		if err := meCollectDeclsAndDomain(f.Name, f.Ty, declMap, &oldDom, nil); err != nil {
 			return MemoryEvolutionReport{}, err
 		}
@@ -401,6 +478,9 @@ func EvolveMemory(oldSrc, newSrc, unitName string, humanAuthorized bool) (Memory
 		return MemoryEvolutionReport{}, err
 	}
 	sec := splitSections(stdout)
+	if meZ3SectionHasError(sec[""]) || meZ3SectionHasError(sec["__Q_relax__"]) || meZ3SectionHasError(sec["__Q_tight__"]) {
+		return MemoryEvolutionReport{}, fmt.Errorf("z3 reported solver error during memory evolution check: %s", strings.TrimSpace(sec[""]+"\n"+sec["__Q_relax__"]+"\n"+sec["__Q_tight__"]))
+	}
 	relaxAns := firstWord(sec["__Q_relax__"])
 	tightAns := firstWord(sec["__Q_tight__"])
 
@@ -650,10 +730,76 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 		}
 	}
 
+	// 1b. 對新版新增的輸入欄位，以宣告值域為分母、新版 Z3 緊界為分子計入 boxRatio（避免漏算或假 0 崩塌）
+	oldLeafSet := make(map[string]bool, len(oldLeaves))
+	for _, olf := range oldLeaves {
+		oldLeafSet[olf.smtName] = true
+	}
+	for _, nlf := range newLeaves {
+		if oldLeafSet[nlf.smtName] {
+			continue
+		}
+		if probedCount >= 8 {
+			break
+		}
+		switch nlf.ty.Kind {
+		case TyInt, TyDecimal, TyDate:
+			nLo, nHi := nlf.ty.Min, nlf.ty.Max
+			if nlf.ty.Kind == TyDate {
+				nLo, nHi = dayMin, dayMax
+			}
+			newMin, ok3 := meZ3OptimizeLeaf(newLines, nlf.smtName, nLo, nHi, false)
+			newMax, ok4 := meZ3OptimizeLeaf(newLines, nlf.smtName, nLo, nHi, true)
+			if ok3 && ok4 && nHi >= nLo && newMax >= newMin {
+				// 對新欄位在抽樣盒使用完整宣告區間 [nLo, nHi]，以真實反映新約束篩除比例
+				probed = append(probed, meNumBound{
+					name: nlf.smtName, oldMin: nLo, oldMax: nHi, newMin: newMin, newMax: newMax,
+				})
+				fullSpan := float64(nHi-nLo) + 1.0
+				newSpan := float64(newMax-newMin) + 1.0
+				if fullSpan > 0 {
+					r := newSpan / fullSpan
+					if r > 1.0 {
+						r = 1.0
+					}
+					boxRatio *= r
+				}
+				probedCount++
+			}
+		case TyEnum:
+			if len(nlf.ty.Values) > 0 {
+				newFeas := meCountFeasibleEnumValues(newLines, nlf.smtName, nlf.ty.Values)
+				r := float64(newFeas) / float64(len(nlf.ty.Values))
+				if r > 1.0 {
+					r = 1.0
+				}
+				boxRatio *= r
+			}
+		case TyBool:
+			newFeas := meCountFeasibleBoolValues(newLines, nlf.smtName)
+			r := float64(newFeas) / 2.0
+			if r > 1.0 {
+				r = 1.0
+			}
+			boxRatio *= r
+		}
+	}
+
 	// 2. 在舊版緊界包圍盒內執行確定性抽樣，捕捉對角線或耦合約束崩塌（例如 x = y）
 	boundByName := make(map[string]meNumBound, len(probed))
 	for _, pb := range probed {
 		boundByName[pb.name] = pb
+	}
+
+	oldFieldSet := make(map[string]bool, len(oldUnit.resolved))
+	for _, f := range oldUnit.resolved {
+		oldFieldSet[f.Name] = true
+	}
+	var newOnlyFields []ResolvedField
+	for _, f := range newUnit.resolved {
+		if !oldFieldSet[f.Name] {
+			newOnlyFields = append(newOnlyFields, f)
+		}
 	}
 
 	const sampleCount = 256
@@ -669,10 +815,10 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 
 	oldSat := 0
 	bothSat := 0
-	// 若只有單一數值變數，採用均勻格點覆蓋整個 [oldMin, oldMax]
-	singleNumeric := len(oldUnit.resolved) == 1 && len(probed) == 1
+	// 若只有單一數值變數（且無新增欄位），採用均勻格點覆蓋整個 [oldMin, oldMax]
+	singleNumeric := len(oldUnit.resolved) == 1 && len(newOnlyFields) == 0 && len(probed) == 1
 	for i := 0; i < sampleCount; i++ {
-		env := make(map[string]any, len(oldUnit.resolved))
+		env := make(map[string]any, len(oldUnit.resolved)+len(newOnlyFields))
 		for _, f := range oldUnit.resolved {
 			if singleNumeric {
 				pb := probed[0]
@@ -687,6 +833,9 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 			} else {
 				env[f.Name] = meSampleFieldVal(f.Name, f.Ty, boundByName, nextRand)
 			}
+		}
+		for _, nf := range newOnlyFields {
+			env[nf.Name] = meSampleFieldVal(nf.Name, nf.Ty, boundByName, nextRand)
 		}
 		if meEvalAllClauses(oldUnit, env) {
 			oldSat++
@@ -1398,6 +1547,31 @@ func meRTypeToTypeRef(ty RType) TypeRef {
 	return ref
 }
 
+func meRTypeIdentical(a, b RType) bool {
+	if a.Kind != b.Kind || a.Min != b.Min || a.Max != b.Max || a.Scale != b.Scale ||
+		a.Epistemic != b.Epistemic || a.ExplicitEpistemic != b.ExplicitEpistemic {
+		return false
+	}
+	if !slices.Equal(a.Values, b.Values) {
+		return false
+	}
+	if (a.Elem == nil) != (b.Elem == nil) {
+		return false
+	}
+	if a.Elem != nil && !meRTypeIdentical(*a.Elem, *b.Elem) {
+		return false
+	}
+	if len(a.Fields) != len(b.Fields) {
+		return false
+	}
+	for i := range a.Fields {
+		if a.Fields[i].Name != b.Fields[i].Name || !meRTypeIdentical(a.Fields[i].Ty, b.Fields[i].Ty) {
+			return false
+		}
+	}
+	return true
+}
+
 func meMergeInputs(a, b meUnitSpec) ([]InputDecl, []ResolvedField, []string) {
 	declA := make(map[string]InputDecl, len(a.inputs))
 	for _, in := range a.inputs {
@@ -1432,8 +1606,8 @@ func meMergeInputs(a, b meUnitSpec) ([]InputDecl, []ResolvedField, []string) {
 				Epistemic:         inter.Epistemic,
 				ExplicitEpistemic: inter.ExplicitEpistemic,
 			}
-			// 若兩側未縮減且 A 使用具名型別，保留原本 TypeRef 提升可讀性
-			if orig, has := declA[rfa.Name]; has && orig.Type.IsNamed && sameStrictType(rfa.Ty, tyb) && rfa.Ty.Min == inter.Min && rfa.Ty.Max == inter.Max {
+			// 僅在交集與雙側所有內部值域／欄位／列舉完全一致時才沿用具名 TypeRef，防止遺失具名 Record 收緊後的欄位界限
+			if orig, has := declA[rfa.Name]; has && orig.Type.IsNamed && meRTypeIdentical(rfa.Ty, inter) && meRTypeIdentical(tyb, inter) {
 				inDecl.Type = orig.Type
 			}
 			mergedDecls = append(mergedDecls, inDecl)
@@ -1466,11 +1640,16 @@ func meMergeInputs(a, b meUnitSpec) ([]InputDecl, []ResolvedField, []string) {
 // 3) 可滿足時逐條偵測蘊含冗餘（subsumption），剪除被其餘不變量吸收的條件並回填 PrunedRedundant
 // 4) 產出合併後的 .alang 與 .alir。
 func MergeMemoriesSemilattice(branchASrc, branchBSrc, unitName string) (SemilatticeMergeReport, error) {
-	astA, err := meParseAndCheck(branchASrc)
+	return MergeMemoriesSemilatticeWithBaseDir(branchASrc, "", branchBSrc, "", unitName)
+}
+
+// MergeMemoriesSemilatticeWithBaseDir 與 MergeMemoriesSemilattice 相同，並支援對含 (import ...) 之分支傳入 baseDir。
+func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc, branchBBaseDir, unitName string) (SemilatticeMergeReport, error) {
+	astA, err := meParseAndCheckWithBaseDir(branchASrc, branchABaseDir)
 	if err != nil {
 		return SemilatticeMergeReport{}, fmt.Errorf("branch A error: %w", err)
 	}
-	astB, err := meParseAndCheck(branchBSrc)
+	astB, err := meParseAndCheckWithBaseDir(branchBSrc, branchBBaseDir)
 	if err != nil {
 		return SemilatticeMergeReport{}, fmt.Errorf("branch B error: %w", err)
 	}
@@ -1539,13 +1718,14 @@ func MergeMemoriesSemilattice(branchASrc, branchBSrc, unitName string) (Semilatt
 	bySym := map[string]string{}
 	var allSyms []string
 	for i, c := range combined {
-		if canSmt(c.Expr) {
-			sym := fmt.Sprintf("__m%d", i)
-			smtClauses = append(smtClauses, clauseSym{idx: i, sym: sym})
-			bySym[sym] = c.Code
-			allSyms = append(allSyms, sym)
-			baseLines = append(baseLines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" "+smtExpr(c.Expr)+"))")
+		if !canSmt(c.Expr) {
+			return SemilatticeMergeReport{}, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: clause %q in %s cannot be formally encoded for Z3 merge", c.Code, targetName)
 		}
+		sym := fmt.Sprintf("__m%d", i)
+		smtClauses = append(smtClauses, clauseSym{idx: i, sym: sym})
+		bySym[sym] = c.Code
+		allSyms = append(allSyms, sym)
+		baseLines = append(baseLines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" "+smtExpr(c.Expr)+"))")
 	}
 
 	checkLines := slices.Clone(baseLines)
@@ -1573,6 +1753,14 @@ func MergeMemoriesSemilattice(branchASrc, branchBSrc, unitName string) (Semilatt
 		return SemilatticeMergeReport{}, err
 	}
 	sec := splitSections(stdout)
+	if meZ3SectionHasError(sec[""]) || meZ3SectionHasError(sec["__Q_sat__"]) {
+		return SemilatticeMergeReport{}, fmt.Errorf("z3 reported solver error during memory merge: %s", strings.TrimSpace(sec[""]+"\n"+sec["__Q_sat__"]))
+	}
+	for _, cs := range smtClauses {
+		if meZ3SectionHasError(sec[fmt.Sprintf("__Q_sub_%d__", cs.idx)]) {
+			return SemilatticeMergeReport{}, fmt.Errorf("z3 reported solver error during merge subsumption check: %s", strings.TrimSpace(sec[fmt.Sprintf("__Q_sub_%d__", cs.idx)]))
+		}
+	}
 	satAns := firstWord(sec["__Q_sat__"])
 	if satAns == "unsat" {
 		var core []string

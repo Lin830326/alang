@@ -30,11 +30,20 @@ func farkasErr(format string, args ...any) error {
 	return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: "+format, args...)
 }
 
+const (
+	maxFarkasConstraints = 4096
+	maxFarkasIntDigits   = 256
+	maxFarkasBitLen      = 1024
+)
+
 // VerifyFarkasProof 為極小、可審計、零 Z3 信任的純數學驗證器，
 // 僅使用 math/big.Int 的 Add/Mul/Cmp 檢查 Farkas 對偶證明的四項代數公理。
 func VerifyFarkasProof(fp FarkasProof) error {
 	if len(fp.Constraints) == 0 || len(fp.Multipliers) != len(fp.Constraints) {
 		return farkasErr("constraints/multipliers length invalid (%d vs %d)", len(fp.Constraints), len(fp.Multipliers))
+	}
+	if len(fp.Constraints) > maxFarkasConstraints {
+		return farkasErr("too many constraints (%d > %d)", len(fp.Constraints), maxFarkasConstraints)
 	}
 
 	zero := big.NewInt(0)
@@ -44,9 +53,15 @@ func VerifyFarkasProof(fp FarkasProof) error {
 		if raw == "" || strings.TrimSpace(raw) != raw {
 			return farkasErr("invalid multiplier[%d]: %q", i, raw)
 		}
+		if len(raw) > maxFarkasIntDigits {
+			return farkasErr("multiplier[%d] exceeds max digit length (%d > %d)", i, len(raw), maxFarkasIntDigits)
+		}
 		lam, ok := new(big.Int).SetString(raw, 10)
 		if !ok {
 			return farkasErr("non-integer multiplier[%d]: %q", i, raw)
+		}
+		if lam.BitLen() > maxFarkasBitLen {
+			return farkasErr("multiplier[%d] exceeds max bit length (%d > %d)", i, lam.BitLen(), maxFarkasBitLen)
 		}
 		if lam.Cmp(zero) < 0 {
 			return farkasErr("negative multiplier[%d]: %s", i, raw)
@@ -63,9 +78,15 @@ func VerifyFarkasProof(fp FarkasProof) error {
 	if fp.ContradictionRHS == "" || strings.TrimSpace(fp.ContradictionRHS) != fp.ContradictionRHS {
 		return farkasErr("invalid contradiction_rhs: %q", fp.ContradictionRHS)
 	}
+	if len(fp.ContradictionRHS) > maxFarkasIntDigits+1 {
+		return farkasErr("contradiction_rhs exceeds max digit length (%d > %d)", len(fp.ContradictionRHS), maxFarkasIntDigits+1)
+	}
 	claimedRHS, ok := new(big.Int).SetString(fp.ContradictionRHS, 10)
 	if !ok {
 		return farkasErr("non-integer contradiction_rhs: %q", fp.ContradictionRHS)
+	}
+	if claimedRHS.BitLen() > maxFarkasBitLen+64 {
+		return farkasErr("contradiction_rhs exceeds max bit length (%d)", claimedRHS.BitLen())
 	}
 	if claimedRHS.Cmp(zero) >= 0 {
 		return farkasErr("contradiction_rhs must be < 0, got %s", fp.ContradictionRHS)
@@ -1587,6 +1608,9 @@ func ValidateFarkasConstraintsAgainstStep(
 		addAstUnitConstraints(lb, ast, want)
 	}
 	if residual != nil {
+		if err := VerifyResidualPacketIntegrity(*residual); err != nil {
+			return farkasErr("residual integrity check failed: %v", err)
+		}
 		resSrc := strings.TrimSpace(residual.ResidualAlang)
 		if resSrc == "" && strings.TrimSpace(residual.ResidualAlir) != "" {
 			resSrc = residual.ResidualAlir

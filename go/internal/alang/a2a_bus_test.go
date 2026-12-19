@@ -275,6 +275,21 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 	seller := newBusTestAgent(t, "seller")
 	rogue := newBusTestAgent(t, "rogue")
 
+	// CRYPTO-6：未經伺服器端 AllowImportRoot 註冊之客戶端 base_dir 必回 403 E_FORBIDDEN_BASE_DIR
+	var untrustedBaseOpen a2aSessionOpenResponse
+	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
+		"source":              importedProtoSrc,
+		"base_dir":            importDir,
+		"protocol_name":       "trade_proto",
+		"require_signed_al2a": true,
+		"role_pub_keys":       map[string]string{"buyer": buyer.pubHex},
+	}, &untrustedBaseOpen); st != http.StatusForbidden || untrustedBaseOpen.Code != "E_FORBIDDEN_BASE_DIR" {
+		t.Fatalf("expected 403 E_FORBIDDEN_BASE_DIR for unregistered client base_dir, got status=%d resp=%+v", st, untrustedBaseOpen)
+	}
+
+	// 伺服器端顯式註冊受信任匯入根目錄後，允許展開 (import ...) 模組
+	daemon.AllowImportRoot(importDir)
+
 	// /open 預綁定未知角色 -> 400 E_PROTOCOL_UNKNOWN_ROLE
 	var badOpen a2aSessionOpenResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
@@ -495,8 +510,10 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected buyer_agent s1 with signed bundle override to succeed, got status=%d resp=%+v", st, step1)
 	}
 
-	// 8) 獨立每角色 FencingToken：seller_agent 也能以 FencingToken=1 送出 counter 分支（自動 loop_to s1）
+	// 8) 獨立每角色 FencingToken：seller_agent 也能以 FencingToken=1 送出 counter 分支（自動 loop_to s1；CRYPTO-7 簽章綁定 session_id 與 branch）
 	wireSeller1 := seller.signBundle(t, protoHash, 1, 2, map[string]any{
+		"session_id":   openResp.SessionID,
+		"branch":       "counter",
 		"performative": "PROPOSE",
 		"payload":      175.50,
 	})
@@ -653,6 +670,8 @@ func TestA2ABusMandatoryRequiresRulesEnforcement(t *testing.T) {
 		"role":       "seller_agent",
 		"branch":     "accept",
 		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
+			"session_id":   openResp.SessionID,
+			"branch":       "accept",
 			"performative": "ACCEPT_WITNESS",
 			"payload":      validQuote,
 		}),
@@ -667,6 +686,8 @@ func TestA2ABusMandatoryRequiresRulesEnforcement(t *testing.T) {
 		"role":       "seller_agent",
 		"branch":     "accept",
 		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
+			"session_id":   openResp.SessionID,
+			"branch":       "accept",
 			"performative": "ACCEPT_WITNESS",
 			"payload":      validQuote,
 			"rule_inputs": map[string]any{
@@ -688,6 +709,8 @@ func TestA2ABusMandatoryRequiresRulesEnforcement(t *testing.T) {
 		"role":       "seller_agent",
 		"branch":     "accept",
 		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
+			"session_id":   openResp.SessionID,
+			"branch":       "accept",
 			"performative": "ACCEPT_WITNESS",
 			"payload":      validQuote,
 			"rule_inputs": map[string]any{
@@ -809,6 +832,8 @@ func TestA2ABusFarkasProofVerification(t *testing.T) {
 		"role":       "seller_agent",
 		"branch":     "abort",
 		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
+			"session_id":   openResp.SessionID,
+			"branch":       "abort",
 			"performative": "REFUTE_FARKAS",
 			"payload":      "infeasible price window",
 			"farkas_proof": tampered,
@@ -824,6 +849,8 @@ func TestA2ABusFarkasProofVerification(t *testing.T) {
 		"role":       "seller_agent",
 		"branch":     "abort",
 		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
+			"session_id":   openResp.SessionID,
+			"branch":       "abort",
 			"performative": "REFUTE_FARKAS",
 			"payload":      "infeasible price window proven via Farkas",
 			"farkas_proof": *fp,
@@ -936,6 +963,8 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 		"role":       "seller_agent",
 		"branch":     "accept",
 		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
+			"session_id":   openResp.SessionID,
+			"branch":       "accept",
 			"performative": "ACCEPT_WITNESS",
 			"payload":      validQuote,
 			"rule_inputs": map[string]any{
@@ -1113,6 +1142,8 @@ func TestA2ABusServerlessLocalStoreAndRestartRecovery(t *testing.T) {
 		"role":       "seller_agent",
 		"branch":     "accept",
 		"al2a_wire_base64": seller.signBundle(t, protoHash, 1, 2, map[string]any{
+			"session_id":   openResp.SessionID,
+			"branch":       "accept",
 			"performative": "ACCEPT_WITNESS",
 			"payload":      validQuote,
 			"rule_inputs": map[string]any{
