@@ -87,15 +87,31 @@ type mpstSession struct {
 	waiters           map[chan struct{}]struct{}
 }
 
+type localBusCtxKey struct{}
+
+func isLocalBusRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	v, _ := r.Context().Value(localBusCtxKey{}).(bool)
+	return v
+}
+
+// localBusLockStaleAge 控制本機匯流排過期鎖判定門檻（預設 120 秒，僅供單元測試調整）。
+var localBusLockStaleAge = 120 * time.Second
+
 // OmegaDaemon 為高併發多 Agent HTTP + 二進位 AL2A 執行期與 MPST 會話常駐服務。
 type OmegaDaemon struct {
 	store     *CASStore
 	fencing   *FencingTracker
 	authToken string
 
-	mu       sync.RWMutex
-	sessions map[string]*mpstSession
-	flows    map[string]FlowRuntimeCtx
+	mu                 sync.RWMutex
+	sessions           map[string]*mpstSession
+	flows              map[string]FlowRuntimeCtx
+	flowFencing        map[string]*FencingTracker
+	seenEnvelopes      map[string]string // wireSHA256 -> sessionID（防跨會話重放）
+	allowedImportRoots []string
 }
 
 // NewOmegaDaemon 建立具備持久化 CASStore、FencingTracker、MPST 會話註冊表與 Flow 狀態註冊表的 OmegaDaemon，
@@ -111,14 +127,107 @@ func NewOmegaDaemonWithAuth(storeDir, authToken string) (*OmegaDaemon, error) {
 		return nil, err
 	}
 	d := &OmegaDaemon{
-		store:     store,
-		fencing:   NewFencingTracker(),
-		authToken: strings.TrimSpace(authToken),
-		sessions:  make(map[string]*mpstSession),
-		flows:     make(map[string]FlowRuntimeCtx),
+		store:         store,
+		fencing:       NewFencingTracker(),
+		authToken:     strings.TrimSpace(authToken),
+		sessions:      make(map[string]*mpstSession),
+		flows:         make(map[string]FlowRuntimeCtx),
+		flowFencing:   make(map[string]*FencingTracker),
+		seenEnvelopes: make(map[string]string),
 	}
 	_ = d.loadPersistedSessions()
 	return d, nil
+}
+
+// AllowImportRoot 由伺服器端顯式註冊允許 HTTP API 透過 base_dir 解析 (import ...) 的受信任根目錄（CRYPTO-6）。
+func (d *OmegaDaemon) AllowImportRoot(dir string) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return
+	}
+	if resolved, rErr := filepath.EvalSymlinks(abs); rErr == nil {
+		abs = resolved
+	}
+	clean := filepath.Clean(abs)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !slices.Contains(d.allowedImportRoots, clean) {
+		d.allowedImportRoots = append(d.allowedImportRoots, clean)
+	}
+}
+
+func pathWithinRoot(candidate, root string) bool {
+	if candidate == "" || root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." && !filepath.IsAbs(rel)
+}
+
+func (d *OmegaDaemon) validateClientBaseDir(r *http.Request, rawBaseDir string) (string, error) {
+	trimmed := strings.TrimSpace(rawBaseDir)
+	if trimmed == "" {
+		return "", nil
+	}
+	// 免 Server 本機匯流排（進程內呼叫）仍允許本地 CLI 傳遞規格所在目錄
+	if isLocalBusRequest(r) {
+		return filepath.Clean(trimmed), nil
+	}
+	absReq, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("E_FORBIDDEN_BASE_DIR: invalid base_dir: %w", err)
+	}
+	if resolved, rErr := filepath.EvalSymlinks(absReq); rErr == nil {
+		absReq = resolved
+	}
+	absReq = filepath.Clean(absReq)
+
+	// 僅允許位於 storeDir 內，或伺服器端經 AllowImportRoot 顯式註冊的受信任目錄內
+	var roots []string
+	if d.store != nil && strings.TrimSpace(d.store.dir) != "" {
+		if absStore, sErr := filepath.Abs(d.store.dir); sErr == nil {
+			if rs, rErr := filepath.EvalSymlinks(absStore); rErr == nil {
+				absStore = rs
+			}
+			roots = append(roots, filepath.Clean(absStore))
+		}
+	}
+	d.mu.RLock()
+	roots = append(roots, d.allowedImportRoots...)
+	d.mu.RUnlock()
+
+	for _, root := range roots {
+		if pathWithinRoot(absReq, root) {
+			return absReq, nil
+		}
+	}
+	return "", fmt.Errorf("E_FORBIDDEN_BASE_DIR: client-supplied base_dir %q is not within store directory or server AllowImportRoot", trimmed)
+}
+
+func (d *OmegaDaemon) flowFencingForSessionLocked(sessionID string) *FencingTracker {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return NewFencingTracker()
+	}
+	if d.flowFencing == nil {
+		d.flowFencing = make(map[string]*FencingTracker)
+	}
+	ft, ok := d.flowFencing[sid]
+	if !ok {
+		ft = NewFencingTracker()
+		d.flowFencing[sid] = ft
+	}
+	return ft
 }
 
 // SetAuthToken 設定或更新 HTTP API Bearer 驗證權杖（空字串表示關閉驗證）。
@@ -319,7 +428,17 @@ func (d *OmegaDaemon) handleCASCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	receipt, err := d.store.CommitModuleWithAuth(req.Source, req.BaseDir, req.HumanAuthorized, req.CapToken, req.Author, req.PrivHex)
+	baseDir, bErr := d.validateClientBaseDir(r, req.BaseDir)
+	if bErr != nil {
+		writeJSON(w, http.StatusForbidden, CASCommitReceipt{
+			Ok:        false,
+			ErrorCode: "E_FORBIDDEN_BASE_DIR",
+			Message:   bErr.Error(),
+		})
+		return
+	}
+
+	receipt, err := d.store.CommitModuleWithAuth(req.Source, baseDir, req.HumanAuthorized, req.CapToken, req.Author, req.PrivHex)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, receipt)
 		return
@@ -415,7 +534,8 @@ func (d *OmegaDaemon) handleCASAudit(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			newSz = len(d.store.ListAuditLeaves())
+			snapLeaves, _ := d.store.SnapshotAudit()
+			newSz = len(snapLeaves)
 		}
 		cp, err := d.store.GenerateConsistencyProof(oldSz, newSz)
 		if err != nil {
@@ -434,10 +554,10 @@ func (d *OmegaDaemon) handleCASAudit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if inclProof == nil && consProof == nil {
-		leaves := d.store.ListAuditLeaves()
+		leaves, snapRoot := d.store.SnapshotAudit()
 		writeJSON(w, http.StatusOK, casAuditResponse{
 			Ok:         true,
-			MerkleRoot: d.store.ComputeMerkleRoot(),
+			MerkleRoot: snapRoot,
 			TreeSize:   len(leaves),
 			Leaves:     leaves,
 		})
@@ -568,9 +688,12 @@ func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range ast.Flows {
 		if ast.Flows[i].Name == unit {
-			var flowCtx FlowRuntimeCtx
+			flowDecl := ast.Flows[i]
+			sid := strings.TrimSpace(req.SessionID)
+
+			// 驗證客戶端 Ctx：有 session_id 時一律禁止；無 session_id 時禁止預先通過閘門/規則、禁止瞬移至非 start 狀態、禁止竄改 loop_counts（CRYPTO-8）
 			if req.Ctx != nil {
-				if strings.TrimSpace(req.SessionID) != "" {
+				if sid != "" {
 					writeJSON(w, http.StatusForbidden, vmRunResponse{
 						Ok:    false,
 						Kind:  "flow",
@@ -588,7 +711,7 @@ func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
 					})
 					return
 				}
-				if !slices.Contains(ast.Flows[i].States, req.Ctx.State) {
+				if !slices.Contains(flowDecl.States, req.Ctx.State) {
 					writeJSON(w, http.StatusBadRequest, vmRunResponse{
 						Ok:    false,
 						Kind:  "flow",
@@ -597,26 +720,44 @@ func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
 					})
 					return
 				}
+				if req.Ctx.State != flowDecl.Start {
+					writeJSON(w, http.StatusForbidden, vmRunResponse{
+						Ok:    false,
+						Kind:  "flow",
+						Unit:  unit,
+						Error: fmt.Sprintf("E_FORBIDDEN_CTX_OVERRIDE: stateless ctx cannot jump to non-start state %q (use server-managed session_id)", req.Ctx.State),
+					})
+					return
+				}
+				for _, cnt := range req.Ctx.LoopCounts {
+					if cnt != 0 {
+						writeJSON(w, http.StatusForbidden, vmRunResponse{
+							Ok:    false,
+							Kind:  "flow",
+							Unit:  unit,
+							Error: "E_FORBIDDEN_CTX_OVERRIDE: stateless ctx cannot tamper with loop_counts",
+						})
+						return
+					}
+				}
+			}
+
+			// 持有 d.mu 橫跨讀取、驗鑰、StepFlowVM 與寫回，消除 max_loops 併發 TOCTOU 競態（CRYPTO-8）
+			d.mu.Lock()
+			var flowCtx FlowRuntimeCtx
+			if req.Ctx != nil {
 				flowCtx = *req.Ctx
-				if flowCtx.PassedGates == nil {
-					flowCtx.PassedGates = []string{}
-				}
-				if flowCtx.PassedRules == nil {
-					flowCtx.PassedRules = []string{}
-				}
-				if flowCtx.LoopCounts == nil {
-					flowCtx.LoopCounts = map[string]int64{}
-				}
-			} else if req.SessionID != "" {
-				d.mu.RLock()
-				saved, ok := d.flows[req.SessionID]
-				d.mu.RUnlock()
-				if ok {
+				flowCtx.PassedGates = []string{}
+				flowCtx.PassedRules = []string{}
+				flowCtx.LoopCounts = map[string]int64{}
+			} else if sid != "" {
+				if saved, ok := d.flows[sid]; ok {
 					flowCtx = cloneFlowRuntimeCtx(saved)
 				} else {
 					var cErr error
 					flowCtx, cErr = CreateFlowCtxVM(ast, unit)
 					if cErr != nil {
+						d.mu.Unlock()
 						writeJSON(w, http.StatusBadRequest, vmRunResponse{Ok: false, Kind: "flow", Unit: unit, Error: cErr.Error()})
 						return
 					}
@@ -625,17 +766,17 @@ func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
 				var cErr error
 				flowCtx, cErr = CreateFlowCtxVM(ast, unit)
 				if cErr != nil {
+					d.mu.Unlock()
 					writeJSON(w, http.StatusBadRequest, vmRunResponse{Ok: false, Kind: "flow", Unit: unit, Error: cErr.Error()})
 					return
 				}
 			}
 
 			if strings.TrimSpace(req.Action) == "" {
-				if req.SessionID != "" {
-					d.mu.Lock()
-					d.flows[req.SessionID] = cloneFlowRuntimeCtx(flowCtx)
-					d.mu.Unlock()
+				if sid != "" {
+					d.flows[sid] = cloneFlowRuntimeCtx(flowCtx)
 				}
+				d.mu.Unlock()
 				writeJSON(w, http.StatusOK, vmRunResponse{
 					Ok:   true,
 					Kind: "flow",
@@ -645,12 +786,45 @@ func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			stepRes := StepFlowVM(ast, unit, flowCtx, req.Action, req.RuleInputs, req.Token, d.fencing)
-			if stepRes.Ok && req.SessionID != "" {
-				d.mu.Lock()
-				d.flows[req.SessionID] = cloneFlowRuntimeCtx(stepRes.Ctx)
-				d.mu.Unlock()
+			// 若 CAS store 已釘選 trust/human.pub，針對 human 閘門或 human 憑證嚴格核對公鑰，阻斷自簽冒充（CRYPTO-8）
+			if d.store != nil && d.store.HasHumanTrust() {
+				pinnedRaw, pErr := os.ReadFile(d.store.humanTrustPath())
+				pinnedPub := strings.ToLower(strings.TrimSpace(string(pinnedRaw)))
+				if pErr == nil && pinnedPub != "" {
+					edgeNeedsHuman := false
+					for _, e := range flowDecl.Edges {
+						if e.From == flowCtx.State && e.Action == req.Action {
+							for _, g := range e.Passes {
+								if flowDecl.GatePrincipals[g] == "human" {
+									edgeNeedsHuman = true
+									break
+								}
+							}
+							break
+						}
+					}
+					if edgeNeedsHuman || (req.Token != nil && strings.TrimSpace(req.Token.PrincipalKind) == "human") {
+						if req.Token == nil || !strings.EqualFold(strings.TrimSpace(req.Token.PubKeyHex), pinnedPub) {
+							d.mu.Unlock()
+							writeJSON(w, http.StatusOK, vmRunResponse{
+								Ok:    false,
+								Kind:  "flow",
+								Unit:  unit,
+								Error: "E_PRINCIPAL_UNAUTHORIZED: human capability token public key does not match pinned trust/human.pub",
+							})
+							return
+						}
+					}
+				}
 			}
+
+			sessFencing := d.flowFencingForSessionLocked(sid)
+			stepRes := StepFlowVM(ast, unit, flowCtx, req.Action, req.RuleInputs, req.Token, sessFencing)
+			if stepRes.Ok && sid != "" {
+				d.flows[sid] = cloneFlowRuntimeCtx(stepRes.Ctx)
+			}
+			d.mu.Unlock()
+
 			var outCtx *FlowRuntimeCtx
 			if stepRes.Ok {
 				c := stepRes.Ctx
@@ -836,6 +1010,8 @@ func normalizeEd25519PubKeyHex(raw string) (string, error) {
 	return norm, nil
 }
 
+const validA2APerformativesList = "PROPOSE, ASK_RESIDUAL, REFUTE_FARKAS, ACCEPT_WITNESS, COMMIT_RECEIPT"
+
 func isValidA2APerformative(p string) bool {
 	switch p {
 	case "PROPOSE", "ASK_RESIDUAL", "REFUTE_FARKAS", "ACCEPT_WITNESS", "COMMIT_RECEIPT":
@@ -890,22 +1066,15 @@ func propagatePayloadOpinionAncestry(val any, ty RType, roleBit uint64, headerAn
 	case TyOpinion:
 		switch ov := val.(type) {
 		case OpinionVal:
-			if ov.Ancestry == 0 {
-				ov.Ancestry = roleBit | headerAncestry
-			} else {
-				ov.Ancestry |= headerAncestry
-			}
+			// CRYPTO-11：無條件 OR 發送角色位元 roleBit 與標頭血統遮罩，防止自帶非零 ancestry 規避回音室偵測
+			ov.Ancestry |= roleBit | headerAncestry
 			return ov, ov.Ancestry
 		case *OpinionVal:
 			if ov == nil {
 				return val, 0
 			}
 			cp := *ov
-			if cp.Ancestry == 0 {
-				cp.Ancestry = roleBit | headerAncestry
-			} else {
-				cp.Ancestry |= headerAncestry
-			}
+			cp.Ancestry |= roleBit | headerAncestry
 			return cp, cp.Ancestry
 		case map[string]any:
 			cp := make(map[string]any, len(ov)+1)
@@ -916,11 +1085,7 @@ func propagatePayloadOpinionAncestry(val any, ty RType, roleBit uint64, headerAn
 					anc = u
 				}
 			}
-			if anc == 0 {
-				anc = roleBit | headerAncestry
-			} else {
-				anc |= headerAncestry
-			}
+			anc |= roleBit | headerAncestry
 			cp["ancestry"] = anc
 			return cp, anc
 		default:
@@ -1407,11 +1572,17 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 靜態編譯、匯入模組展開（支援 base_dir）與 MPST 因果／有界迴圈驗證
+	baseDir, bErr := d.validateClientBaseDir(r, req.BaseDir)
+	if bErr != nil {
+		writeOpenError(w, http.StatusForbidden, "E_FORBIDDEN_BASE_DIR", bErr.Error())
+		return
+	}
+
+	// 靜態編譯、匯入模組展開（僅限受信任 base_dir）與 MPST 因果／有界迴圈驗證
 	compRes := Compile(req.Source, CompileOptions{
 		Z3:      false,
 		Strict:  false,
-		BaseDir: strings.TrimSpace(req.BaseDir),
+		BaseDir: baseDir,
 	})
 	if !compRes.Ok {
 		errCode := "E_PROTOCOL_INVALID"
@@ -1498,7 +1669,7 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 	sess := &mpstSession{
 		id:                sessID,
 		source:            req.Source,
-		baseDir:           strings.TrimSpace(req.BaseDir),
+		baseDir:           baseDir,
 		ast:               compRes.Ast,
 		protocol:          *proto,
 		protocolHash:      protoHash,
@@ -1512,13 +1683,21 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 		waiters:           make(map[chan struct{}]struct{}),
 	}
 
+	// 先完成持久化落盤再發布至 d.sessions，避免未落盤即對外可見且絕不吞掉寫檔錯誤（CRYPTO-14 / R2-CRYPTO-2）
+	sess.mu.Lock()
+	if err := d.saveSessionLocked(sess); err != nil {
+		sess.mu.Unlock()
+		writeOpenError(w, http.StatusInternalServerError, "E_SESSION_PERSIST_FAILED", "failed to persist session: "+err.Error())
+		return
+	}
+	state := sess.snapshotLocked()
+	boundRoles := sess.boundRolesCopyLocked()
+	sess.mu.Unlock()
+
 	d.mu.Lock()
 	d.sessions[sessID] = sess
 	d.mu.Unlock()
 
-	_ = d.saveSessionLocked(sess)
-
-	state := sess.snapshotLocked()
 	protoHashHex := hex.EncodeToString(protoHash[:])
 	writeJSON(w, http.StatusOK, a2aSessionOpenResponse{
 		Ok:                true,
@@ -1527,7 +1706,7 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 		ProtocolName:      state.ProtocolName,
 		ProtocolHash:      protoHashHex,
 		RequireSignedAL2A: sess.requireSignedAL2A,
-		BoundRoles:        sess.boundRolesCopyLocked(),
+		BoundRoles:        boundRoles,
 		ExpectedRole:      state.ExpectedRole,
 		CurrentStepID:     state.CurrentStepID,
 		AvailableBranches: state.AvailableBranches,
@@ -1630,7 +1809,11 @@ func (d *OmegaDaemon) handleA2ASessionJoin(w http.ResponseWriter, r *http.Reques
 	}
 
 	sess.roleKeys[role] = pubHex
-	_ = d.saveSessionLocked(sess)
+	if err := d.saveSessionLocked(sess); err != nil {
+		delete(sess.roleKeys, role)
+		writeJoinError(w, http.StatusInternalServerError, sess.id, "E_SESSION_PERSIST_FAILED", "failed to persist role binding: "+err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, a2aSessionJoinResponse{
 		Ok:           true,
 		SessionID:    sess.id,
@@ -1781,10 +1964,11 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 3. 驗證 HTTP 傳入的 performative（若非空）
+	// 3. 驗證 HTTP 傳入的 performative（若非空；F22 附上合法清單）
 	effectivePerformative := strings.TrimSpace(req.Performative)
 	if effectivePerformative != "" && !isValidA2APerformative(effectivePerformative) {
-		writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE", fmt.Sprintf("invalid performative %q", effectivePerformative), nil)
+		writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE",
+			fmt.Sprintf("invalid performative %q (valid: %s; or omit performative to use step msg)", effectivePerformative, validA2APerformativesList), nil)
 		return
 	}
 
@@ -1795,7 +1979,276 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 5. 於候選副本上識別並推進 MPST 步進／分支（所有前置檢查未通過前絕不汙染會話狀態）
+	// 5. 角色公鑰綁定與 AL2A 簽章信封、ProtocolHash、跨會話防重放、單調 FencingToken 及簽章負載解包驗證（CRYPTO-7）
+	//    必須於步進／分支決策前解包，確保嚴格模式下的 choice branch、step_id 與所有欄位完全源自已簽章封包。
+	effectivePayload := req.Payload
+	effectiveResidual := req.Residual
+	effectiveFarkas := req.FarkasProof
+	effectiveRuleInputs := req.RuleInputs
+	effectivePeerUnit := strings.TrimSpace(req.PeerUnit)
+	effectivePeerSource := strings.TrimSpace(req.PeerSource)
+	effectiveObjective := req.Objective
+	effectiveBranch := strings.TrimSpace(req.Branch)
+	effectiveStepID := strings.TrimSpace(req.StepID)
+	hasSignedBranch := false
+
+	boundKeyHex, roleIsBound := sess.roleKeys[role]
+	strictRole := sess.requireSignedAL2A || (roleIsBound && boundKeyHex != "")
+	fencingScope := sess.id
+	if strictRole {
+		fencingScope = sess.id + ":" + role
+	}
+
+	var verifiedEnv *A2AEnvelope
+	var rawWireBytes []byte
+	var wireHashHex string
+
+	if strictRole && strings.TrimSpace(req.AL2AWireBase64) == "" {
+		writeStepError(w, http.StatusForbidden, sess.id, curState, "E_PROTOCOL_ROLE_IMPERSONATION", "signed AL2A envelope required", nil)
+		return
+	}
+
+	if strings.TrimSpace(req.AL2AWireBase64) != "" {
+		wire, err := decodeBase64Flexible(req.AL2AWireBase64)
+		if err != nil {
+			writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_A2A_SIGNATURE", "invalid base64 for al2a_wire_base64: "+err.Error(), nil)
+			return
+		}
+		env, err := DecodeAndVerifyA2AEnvelope(wire)
+		if err != nil {
+			writeStepError(w, http.StatusUnauthorized, sess.id, curState, "E_INVALID_A2A_SIGNATURE", err.Error(), nil)
+			return
+		}
+		if strictRole {
+			if !roleIsBound || boundKeyHex == "" {
+				writeStepError(w, http.StatusForbidden, sess.id, curState, "E_PROTOCOL_ROLE_UNBOUND", fmt.Sprintf("role %q has no bound Ed25519 public key (call /v1/a2a/session/join first)", role), nil)
+				return
+			}
+			actualPubHex := strings.ToLower(hex.EncodeToString(env.PubKey))
+			if actualPubHex != boundKeyHex {
+				writeStepError(w, http.StatusForbidden, sess.id, curState, "E_PROTOCOL_ROLE_IMPERSONATION",
+					fmt.Sprintf("envelope public key %s does not match bound key for role %q", actualPubHex, role), nil)
+				return
+			}
+		}
+
+		// ProtocolHash 綁定檢核：嚴格模式必須完全等於 sess.protocolHash（拒絕全零與舊版僅名雜湊）；
+		// 非嚴格舊模式保留與既有 sha256(protocolName) 測試之相容，但仍拒絕錯誤雜湊。
+		var zeroHash [32]byte
+		legacyNameHash := sha256.Sum256([]byte(sess.protocol.Name))
+		if strictRole {
+			if env.ProtocolHash == zeroHash || env.ProtocolHash != sess.protocolHash {
+				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_HASH_MISMATCH",
+					fmt.Sprintf("envelope protocol_hash %x does not match session protocol_hash %x", env.ProtocolHash, sess.protocolHash), nil)
+				return
+			}
+		} else {
+			if env.ProtocolHash != zeroHash && env.ProtocolHash != sess.protocolHash && env.ProtocolHash != legacyNameHash {
+				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_HASH_MISMATCH",
+					fmt.Sprintf("envelope protocol_hash %x does not match session protocol_hash %x", env.ProtocolHash, sess.protocolHash), nil)
+				return
+			}
+		}
+
+		// 跨會話重放防護（CRYPTO-7）：
+		// 1) 若標頭帶 SessionHash，必與目前 sess.id 相符；
+		// 2) 全域已用信封雜湊表攔截任何已於同會話或他會話消耗過的簽章封包。
+		var zeroSessHash [16]byte
+		if env.SessionHash != zeroSessHash && env.SessionHash != ComputeSessionHash16(sess.id) {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_SESSION_MISMATCH", "AL2A envelope session_hash does not match target session_id", nil)
+			return
+		}
+		sumWire := sha256.Sum256(wire)
+		wireHashHex = hex.EncodeToString(sumWire[:])
+		d.mu.RLock()
+		prevSessID, alreadySpent := d.seenEnvelopes[wireHashHex]
+		d.mu.RUnlock()
+		if alreadySpent {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_STALE_FENCING_TOKEN",
+				fmt.Sprintf("AL2A envelope already spent in session %q (replay blocked)", prevSessID), nil)
+			return
+		}
+
+		// 預檢 FencingToken（尚未提交，避免後續驗證失敗汙染 FencingTracker）
+		if err := d.fencing.checkStale(fencingScope, env.FencingToken); err != nil {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_STALE_FENCING_TOKEN", err.Error(), nil)
+			return
+		}
+
+		// 嚴格模式下檢查 TurnCounter 必須符合預期下一回合（防跳回合／重排封包）
+		if strictRole && env.TurnCounter != 0 && int(env.TurnCounter) != sess.turnCount+1 {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_TURN_MISMATCH",
+				fmt.Sprintf("envelope turn_counter %d does not match expected turn %d", env.TurnCounter, sess.turnCount+1), nil)
+			return
+		}
+
+		// 嚴格模式下先全面清空未簽章 HTTP 外溢欄位（peer_unit/peer_source/objective/residual/farkas/rule_inputs/payload/performative/branch/step_id），
+		// 杜絕非 bundle、空負載或部分欄位回退至未簽章 HTTP 內容（CRYPTO-7）。
+		if strictRole {
+			effectivePerformative = ""
+			effectivePayload = nil
+			effectiveResidual = nil
+			effectiveFarkas = nil
+			effectiveRuleInputs = nil
+			effectivePeerUnit = ""
+			effectivePeerSource = ""
+			effectiveObjective = nil
+			effectiveBranch = ""
+			effectiveStepID = ""
+		}
+
+		// 從已驗章的 env.Payload 提取權威負載：
+		if len(env.Payload) == 0 {
+			if strictRole {
+				writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_A2A_SIGNATURE", "strict signed AL2A envelope requires non-empty JSON payload", nil)
+				return
+			}
+		} else {
+			rawObj, decErr := decodeJSONValueUseNumber(env.Payload)
+			if decErr != nil {
+				if strictRole {
+					writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_A2A_SIGNATURE", "strict signed AL2A envelope payload must be valid JSON: "+decErr.Error(), nil)
+					return
+				}
+			} else if bundleMap, isMap := rawObj.(map[string]any); isMap {
+				if isBundle, _ := bundleMap["_al2a_bundle"].(bool); isBundle {
+					// 簽章內若含 session_id，必嚴格等於當前會話 ID
+					if sidRaw, hasSID := bundleMap["session_id"]; hasSID && sidRaw != nil {
+						sidStr, okS := sidRaw.(string)
+						if !okS || strings.TrimSpace(sidStr) != sess.id {
+							writeStepError(w, http.StatusConflict, sess.id, curState, "E_SESSION_MISMATCH",
+								fmt.Sprintf("signed bundle session_id %q does not match target session %q", sidStr, sess.id), nil)
+							return
+						}
+					}
+
+					// 簽章內若含 branch / step_id，必覆寫並檢核與未簽章 HTTP 參數一致（防中間人翻轉分支）
+					if brRaw, hasBr := bundleMap["branch"]; hasBr && brRaw != nil {
+						brStr, okB := brRaw.(string)
+						if !okB {
+							writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_PROTOCOL_INVALID_BRANCH", "bundle branch must be a string", nil)
+							return
+						}
+						brStr = strings.TrimSpace(brStr)
+						if reqBr := strings.TrimSpace(req.Branch); reqBr != "" && brStr != "" && reqBr != brStr {
+							writeStepError(w, http.StatusConflict, sess.id, curState, "E_SIGNED_FIELD_MISMATCH",
+								fmt.Sprintf("unsigned HTTP branch %q disagrees with signed bundle branch %q", reqBr, brStr), nil)
+							return
+						}
+						if brStr != "" {
+							effectiveBranch = brStr
+							hasSignedBranch = true
+						}
+					}
+					if stRaw, hasSt := bundleMap["step_id"]; hasSt && stRaw != nil {
+						stStr, okSt := stRaw.(string)
+						if !okSt {
+							writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_PROTOCOL_STEP_MISMATCH", "bundle step_id must be a string", nil)
+							return
+						}
+						stStr = strings.TrimSpace(stStr)
+						if reqSt := strings.TrimSpace(req.StepID); reqSt != "" && stStr != "" && reqSt != stStr {
+							writeStepError(w, http.StatusConflict, sess.id, curState, "E_SIGNED_FIELD_MISMATCH",
+								fmt.Sprintf("unsigned HTTP step_id %q disagrees with signed bundle step_id %q", reqSt, stStr), nil)
+							return
+						}
+						effectiveStepID = stStr
+					} else if !strictRole {
+						effectiveStepID = strings.TrimSpace(req.StepID)
+					}
+
+					if pRaw, ok := bundleMap["performative"]; ok && pRaw != nil {
+						ps, okS := pRaw.(string)
+						if !okS {
+							writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE", "bundle performative must be a string", nil)
+							return
+						}
+						effectivePerformative = strings.TrimSpace(ps)
+					} else {
+						effectivePerformative = ""
+					}
+
+					if v, ok := bundleMap["payload"]; ok {
+						effectivePayload = v
+					} else {
+						effectivePayload = nil
+					}
+
+					if v, ok := bundleMap["residual"]; ok && v != nil {
+						var rp ResidualPacket
+						if err := remarshalInto(v, &rp); err != nil {
+							writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle residual: "+err.Error(), nil)
+							return
+						}
+						effectiveResidual = &rp
+					} else {
+						effectiveResidual = nil
+					}
+
+					if v, ok := bundleMap["farkas_proof"]; ok && v != nil {
+						var fp FarkasProof
+						if err := remarshalInto(v, &fp); err != nil {
+							writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle farkas_proof: "+err.Error(), nil)
+							return
+						}
+						effectiveFarkas = &fp
+					} else {
+						effectiveFarkas = nil
+					}
+
+					if v, ok := bundleMap["rule_inputs"]; ok && v != nil {
+						var ri map[string]map[string]any
+						if err := remarshalInto(v, &ri); err != nil {
+							writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle rule_inputs: "+err.Error(), nil)
+							return
+						}
+						effectiveRuleInputs = ri
+					} else {
+						effectiveRuleInputs = nil
+					}
+
+					// CRYPTO-7：bundle 未攜帶 peer_unit / peer_source / objective 時強制歸零，絕不沿用未簽章 HTTP 欄位
+					if v, ok := bundleMap["peer_unit"].(string); ok && strings.TrimSpace(v) != "" {
+						effectivePeerUnit = strings.TrimSpace(v)
+					} else {
+						effectivePeerUnit = ""
+					}
+					if v, ok := bundleMap["peer_source"].(string); ok && strings.TrimSpace(v) != "" {
+						effectivePeerSource = strings.TrimSpace(v)
+					} else {
+						effectivePeerSource = ""
+					}
+					if v, ok := bundleMap["objective"]; ok && v != nil {
+						var obj map[string]string
+						if err := remarshalInto(v, &obj); err != nil {
+							writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle objective: "+err.Error(), nil)
+							return
+						}
+						effectiveObjective = obj
+					} else {
+						effectiveObjective = nil
+					}
+				} else if strictRole {
+					// 嚴格模式下非 _al2a_bundle 之已簽章 JSON 僅能作為 payload，禁止夾帶任何未簽章 HTTP residual/farkas/objective
+					effectivePayload = rawObj
+				}
+			} else if strictRole {
+				effectivePayload = rawObj
+			}
+		}
+
+		// 若簽章 bundle 覆寫了 performative，重新驗證合法性
+		if effectivePerformative != "" && !isValidA2APerformative(effectivePerformative) {
+			writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE",
+				fmt.Sprintf("invalid performative %q (valid: %s; or omit performative to use step msg)", effectivePerformative, validA2APerformativesList), nil)
+			return
+		}
+
+		verifiedEnv = &env
+		rawWireBytes = wire
+	}
+
+	// 6. 於候選副本上識別並推進 MPST 步進／分支（所有前置檢查未通過前絕不汙染會話狀態）
 	candStack := cloneProtoStack(normalizeProtoStack(sess.stack))
 	candBudgets := make(map[string]int64, len(sess.remainingBudgets))
 	maps.Copy(candBudgets, sess.remainingBudgets)
@@ -1809,7 +2262,10 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 
 	switch node.Kind {
 	case "step":
-		wantStep := strings.TrimSpace(req.StepID)
+		wantStep := effectiveStepID
+		if wantStep == "" && !strictRole {
+			wantStep = strings.TrimSpace(req.StepID)
+		}
 		if wantStep != "" && wantStep != node.ID {
 			writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_STEP_MISMATCH", fmt.Sprintf("expected step_id %q, got %q", node.ID, wantStep), nil)
 			return
@@ -1819,8 +2275,13 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		top.idx++
 
 	case "choice":
-		wantBranch := strings.TrimSpace(req.Branch)
-		wantStep := strings.TrimSpace(req.StepID)
+		wantBranch := effectiveBranch
+		wantStep := effectiveStepID
+		if strictRole && !hasSignedBranch {
+			writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_BRANCH_REQUIRED",
+				fmt.Sprintf("strict signed AL2A mode requires choice branch inside signed _al2a_bundle (available: %s)", strings.Join(curState.AvailableBranches, ", ")), nil)
+			return
+		}
 		var chosen *ProtoBranch
 		if wantBranch != "" {
 			for i := range node.Branches {
@@ -1880,164 +2341,15 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 6. 角色公鑰綁定與 AL2A 簽章信封、ProtocolHash、單調 FencingToken 及簽章負載解包驗證
-	effectivePayload := req.Payload
-	effectiveResidual := req.Residual
-	effectiveFarkas := req.FarkasProof
-	effectiveRuleInputs := req.RuleInputs
-	effectivePeerUnit := strings.TrimSpace(req.PeerUnit)
-	effectivePeerSource := strings.TrimSpace(req.PeerSource)
-	effectiveObjective := req.Objective
-
-	boundKeyHex, roleIsBound := sess.roleKeys[role]
-	strictRole := sess.requireSignedAL2A || (roleIsBound && boundKeyHex != "")
-	fencingScope := sess.id
-	if strictRole {
-		fencingScope = sess.id + ":" + role
-	}
-
-	var verifiedEnv *A2AEnvelope
-	var rawWireBytes []byte
-
-	if strictRole && strings.TrimSpace(req.AL2AWireBase64) == "" {
-		writeStepError(w, http.StatusForbidden, sess.id, curState, "E_PROTOCOL_ROLE_IMPERSONATION", "signed AL2A envelope required", nil)
-		return
-	}
-
-	if strings.TrimSpace(req.AL2AWireBase64) != "" {
-		wire, err := decodeBase64Flexible(req.AL2AWireBase64)
-		if err != nil {
-			writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_A2A_SIGNATURE", "invalid base64 for al2a_wire_base64: "+err.Error(), nil)
+	// 6a. 若附帶 ResidualPacket，先行驗證 WorldHash / ALANG-ALIR 一致性（R2-CRYPTO-3），再強制淨空 known 私密欄位（CRYPTO-10）
+	if effectiveResidual != nil {
+		if err := VerifyResidualPacketIntegrity(*effectiveResidual); err != nil {
+			writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_RESIDUAL_HASH_MISMATCH", err.Error(), nil)
 			return
 		}
-		env, err := DecodeAndVerifyA2AEnvelope(wire)
-		if err != nil {
-			writeStepError(w, http.StatusUnauthorized, sess.id, curState, "E_INVALID_A2A_SIGNATURE", err.Error(), nil)
-			return
+		if cleaned, ok := SanitizeResidualKnownAny(effectiveResidual).(*ResidualPacket); ok && cleaned != nil {
+			effectiveResidual = cleaned
 		}
-		if strictRole {
-			if !roleIsBound || boundKeyHex == "" {
-				writeStepError(w, http.StatusForbidden, sess.id, curState, "E_PROTOCOL_ROLE_UNBOUND", fmt.Sprintf("role %q has no bound Ed25519 public key (call /v1/a2a/session/join first)", role), nil)
-				return
-			}
-			actualPubHex := strings.ToLower(hex.EncodeToString(env.PubKey))
-			if actualPubHex != boundKeyHex {
-				writeStepError(w, http.StatusForbidden, sess.id, curState, "E_PROTOCOL_ROLE_IMPERSONATION",
-					fmt.Sprintf("envelope public key %s does not match bound key for role %q", actualPubHex, role), nil)
-				return
-			}
-		}
-
-		// ProtocolHash 綁定檢核：嚴格模式必須完全等於 sess.protocolHash（拒絕全零與舊版僅名雜湊）；
-		// 非嚴格舊模式保留與既有 sha256(protocolName) 測試之相容，但仍拒絕錯誤雜湊。
-		var zeroHash [32]byte
-		legacyNameHash := sha256.Sum256([]byte(sess.protocol.Name))
-		if strictRole {
-			if env.ProtocolHash == zeroHash || env.ProtocolHash != sess.protocolHash {
-				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_HASH_MISMATCH",
-					fmt.Sprintf("envelope protocol_hash %x does not match session protocol_hash %x", env.ProtocolHash, sess.protocolHash), nil)
-				return
-			}
-		} else {
-			if env.ProtocolHash != zeroHash && env.ProtocolHash != sess.protocolHash && env.ProtocolHash != legacyNameHash {
-				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_HASH_MISMATCH",
-					fmt.Sprintf("envelope protocol_hash %x does not match session protocol_hash %x", env.ProtocolHash, sess.protocolHash), nil)
-				return
-			}
-		}
-
-		// 預檢 FencingToken（尚未提交，避免後續驗證失敗汙染 FencingTracker）
-		if err := d.fencing.checkStale(fencingScope, env.FencingToken); err != nil {
-			writeStepError(w, http.StatusConflict, sess.id, curState, "E_STALE_FENCING_TOKEN", err.Error(), nil)
-			return
-		}
-
-		// 從已驗章的 env.Payload 提取權威負載：
-		// - 若為 {"_al2a_bundle": true, ...} 則以簽章內欄位完全覆寫未簽章 HTTP 欄位，防止夾帶與篡改
-		// - 否則於嚴格模式下以已簽章 JSON 負載作為權威 payload
-		if len(env.Payload) > 0 {
-			if rawObj, decErr := decodeJSONValueUseNumber(env.Payload); decErr == nil {
-				if bundleMap, isMap := rawObj.(map[string]any); isMap {
-					if isBundle, _ := bundleMap["_al2a_bundle"].(bool); isBundle {
-						if pRaw, ok := bundleMap["performative"]; ok && pRaw != nil {
-							ps, okS := pRaw.(string)
-							if !okS {
-								writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE", "bundle performative must be a string", nil)
-								return
-							}
-							effectivePerformative = strings.TrimSpace(ps)
-						} else {
-							effectivePerformative = ""
-						}
-
-						if v, ok := bundleMap["payload"]; ok {
-							effectivePayload = v
-						} else {
-							effectivePayload = nil
-						}
-
-						if v, ok := bundleMap["residual"]; ok && v != nil {
-							var rp ResidualPacket
-							if err := remarshalInto(v, &rp); err != nil {
-								writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle residual: "+err.Error(), nil)
-								return
-							}
-							effectiveResidual = &rp
-						} else {
-							effectiveResidual = nil
-						}
-
-						if v, ok := bundleMap["farkas_proof"]; ok && v != nil {
-							var fp FarkasProof
-							if err := remarshalInto(v, &fp); err != nil {
-								writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle farkas_proof: "+err.Error(), nil)
-								return
-							}
-							effectiveFarkas = &fp
-						} else {
-							effectiveFarkas = nil
-						}
-
-						if v, ok := bundleMap["rule_inputs"]; ok && v != nil {
-							var ri map[string]map[string]any
-							if err := remarshalInto(v, &ri); err != nil {
-								writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_BAD_JSON", "invalid signed bundle rule_inputs: "+err.Error(), nil)
-								return
-							}
-							effectiveRuleInputs = ri
-						} else {
-							effectiveRuleInputs = nil
-						}
-
-						if v, ok := bundleMap["peer_unit"].(string); ok && strings.TrimSpace(v) != "" {
-							effectivePeerUnit = strings.TrimSpace(v)
-						}
-						if v, ok := bundleMap["peer_source"].(string); ok && strings.TrimSpace(v) != "" {
-							effectivePeerSource = strings.TrimSpace(v)
-						}
-						if v, ok := bundleMap["objective"]; ok && v != nil {
-							var obj map[string]string
-							if err := remarshalInto(v, &obj); err == nil {
-								effectiveObjective = obj
-							}
-						}
-					} else if strictRole && effectiveResidual == nil {
-						effectivePayload = rawObj
-					}
-				} else if strictRole && effectiveResidual == nil {
-					effectivePayload = rawObj
-				}
-			}
-		}
-
-		// 若簽章 bundle 覆寫了 performative，重新驗證合法性
-		if effectivePerformative != "" && !isValidA2APerformative(effectivePerformative) {
-			writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE", fmt.Sprintf("invalid performative %q", effectivePerformative), nil)
-			return
-		}
-
-		verifiedEnv = &env
-		rawWireBytes = wire
 	}
 
 	// 6b. 條件式 Performative 校驗（V6）：若步驟宣告的 msg 名稱本身為保留 A2A 語用原語（如 ASK_RESIDUAL / PROPOSE），
@@ -2076,7 +2388,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 8. 強制檢核步驟宣告的 requires_rule / requires_memory（Payload-wins merge + 嚴格模式缺輸入必回 409）
+	// 8. 強制檢核步驟宣告的 requires_rule / requires_memory（Payload-wins merge + 嚴格與非嚴格模式缺輸入皆必回 409，CRYPTO-14）
 	if hasExecutedStep && len(executedStep.RequiresRules) > 0 {
 		payloadMap, payloadIsMap := effectivePayload.(map[string]any)
 		for _, rn := range executedStep.RequiresRules {
@@ -2088,8 +2400,16 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 			if provided != nil {
 				inMap = mergePayloadIntoRuleInputs(sess.ast, executedStep, rn, effectivePayload, provided)
 			} else if payloadIsMap {
-				if reqInputs, found := requiredUnitInputNames(sess.ast, rn); found && payloadMatchesRuleInputs(payloadMap, reqInputs) {
-					inMap = payloadMap
+				if reqInputs, resolved, found := requiredUnitInputs(sess.ast, rn); found {
+					names := make([]string, len(reqInputs))
+					for idx, in := range reqInputs {
+						names[idx] = in.Name
+					}
+					if payloadMatchesRuleInputs(payloadMap, names) {
+						inMap = payloadMap
+					} else if len(resolved) == 1 && resolved[0].Ty.Kind == TyRecord && recordFieldSetMatch(resolved[0].Ty, payloadMap) {
+						inMap = map[string]any{resolved[0].Name: payloadMap}
+					}
 				}
 			}
 			if inMap != nil {
@@ -2098,7 +2418,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 						fmt.Sprintf("step %s failed required rule/memory %s: %v", executedStep.ID, rn, rErrs), rErrs)
 					return
 				}
-			} else if sess.requireSignedAL2A {
+			} else {
 				writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_RULE_MISSING", "missing required rule input for "+rn, nil)
 				return
 			}
@@ -2153,7 +2473,16 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		witness = res.Witness
 	}
 
-	// 12. 全部檢核通過後，原子推進 FencingToken、會話狀態、入箱訊息並喚醒所有長輪詢等待者
+	// 12. 全部檢核通過後，原子推進 FencingToken、會話狀態、持久化落盤並喚醒等待者；
+	//     若 saveSessionLocked 失敗，完整回退記憶體狀態與 FencingToken 並回傳 500（R2-CRYPTO-2）。
+	prevStack := sess.stack
+	prevBudgets := sess.remainingBudgets
+	prevTurnCount := sess.turnCount
+	prevHistory := sess.history
+	prevMailbox := sess.mailbox
+	prevFencing := d.fencing.lastSeen(fencingScope)
+	hadPrevFencing := prevFencing > 0
+
 	var envSummary *a2aEnvelopeSummary
 	var envMap map[string]any
 	if verifiedEnv != nil {
@@ -2203,8 +2532,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 	var wireSHA256 string
 	if len(rawWireBytes) > 0 {
 		wireBytes = len(rawWireBytes)
-		sum := sha256.Sum256(rawWireBytes)
-		wireSHA256 = hex.EncodeToString(sum[:])
+		wireSHA256 = wireHashHex
 	} else {
 		fallbackWire, _ := json.Marshal(map[string]any{
 			"performative": effectivePerformative,
@@ -2248,7 +2576,27 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		TimestampMicro:   time.Now().UnixMicro(),
 	})
 	sess.mailbox = append(sess.mailbox, mailboxMsg)
-	_ = d.saveSessionLocked(sess)
+	if err := d.saveSessionLocked(sess); err != nil {
+		// 持久化失敗：嚴格回滾記憶體狀態與 FencingToken，絕不靜默吞錯回傳 200 OK
+		sess.stack = prevStack
+		sess.remainingBudgets = prevBudgets
+		sess.turnCount = prevTurnCount
+		sess.history = prevHistory
+		sess.mailbox = prevMailbox
+		if verifiedEnv != nil {
+			d.fencing.rollbackSessionToken(fencingScope, prevFencing, hadPrevFencing)
+		}
+		writeStepError(w, http.StatusInternalServerError, sess.id, curState, "E_SESSION_PERSIST_FAILED", "failed to persist session step: "+err.Error(), nil)
+		return
+	}
+	if verifiedEnv != nil && wireHashHex != "" {
+		d.mu.Lock()
+		if d.seenEnvelopes == nil {
+			d.seenEnvelopes = make(map[string]string)
+		}
+		d.seenEnvelopes[wireHashHex] = sess.id
+		d.mu.Unlock()
+	}
 	sess.notifyWaitersLocked()
 
 	nextState := sess.snapshotLocked()
@@ -2278,19 +2626,83 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 // ---------- 8. GET /v1/a2a/session/inbox ----------
 
 type a2aSessionInboxResponse struct {
-	Ok        bool                `json:"ok"`
-	SessionID string              `json:"session_id,omitempty"`
-	Role      string              `json:"role,omitempty"`
-	SinceSeq  int                 `json:"since_seq"`
-	LatestSeq int                 `json:"latest_seq"`
-	YourTurn  bool                `json:"your_turn"`
-	Completed bool                `json:"completed"`
-	State     MPSTSessionState    `json:"state,omitempty"`
-	Messages  []A2AMailboxMessage `json:"messages"`
-	Code      string              `json:"code,omitempty"`
-	ErrorCode string              `json:"error_code,omitempty"`
-	Error     string              `json:"error,omitempty"`
-	Message   string              `json:"message,omitempty"`
+	Ok                bool                `json:"ok"`
+	SessionID         string              `json:"session_id,omitempty"`
+	ProtocolHash      string              `json:"protocol_hash,omitempty"`
+	Role              string              `json:"role,omitempty"`
+	SinceSeq          int                 `json:"since_seq"`
+	LatestSeq         int                 `json:"latest_seq"`
+	YourTurn          bool                `json:"your_turn"`
+	Completed         bool                `json:"completed"`
+	NextFencingByRole map[string]uint64   `json:"next_fencing_by_role,omitempty"`
+	NextStepSchema    map[string]any      `json:"next_step_schema,omitempty"`
+	State             MPSTSessionState    `json:"state,omitempty"`
+	Messages          []A2AMailboxMessage `json:"messages"`
+	Code              string              `json:"code,omitempty"`
+	ErrorCode         string              `json:"error_code,omitempty"`
+	Error             string              `json:"error,omitempty"`
+	Message           string              `json:"message,omitempty"`
+}
+
+func (d *OmegaDaemon) buildNextFencingByRoleLocked(sess *mpstSession) map[string]uint64 {
+	out := make(map[string]uint64, len(sess.protocol.Roles))
+	for _, rName := range sess.protocol.Roles {
+		scope := sess.id
+		if sess.requireSignedAL2A || sess.roleKeys[rName] != "" {
+			scope = sess.id + ":" + rName
+		}
+		out[rName] = d.fencing.lastSeen(scope) + 1
+	}
+	return out
+}
+
+func describeProtoStepSchema(n ProtoNode) map[string]any {
+	m := map[string]any{
+		"step_id":  n.ID,
+		"from":     n.From,
+		"to":       n.To,
+		"msg_name": n.MsgName,
+	}
+	if n.ResolvedPayload != nil {
+		m["payload_type"] = explainFormatType(*n.ResolvedPayload)
+	}
+	if len(n.RequiresRules) > 0 {
+		m["requires_rules"] = slices.Clone(n.RequiresRules)
+	}
+	return m
+}
+
+func buildNextStepSchemaLocked(sess *mpstSession) map[string]any {
+	stack := normalizeProtoStack(sess.stack)
+	if len(stack) == 0 {
+		return nil
+	}
+	top := stack[len(stack)-1]
+	node := top.nodes[top.idx]
+	schema := map[string]any{
+		"kind":                node.Kind,
+		"require_signed_al2a": sess.requireSignedAL2A,
+		"valid_performatives": []string{"PROPOSE", "ASK_RESIDUAL", "REFUTE_FARKAS", "ACCEPT_WITNESS", "COMMIT_RECEIPT"},
+	}
+	switch node.Kind {
+	case "step":
+		schema["expected_role"] = node.From
+		for k, v := range describeProtoStepSchema(node) {
+			schema[k] = v
+		}
+	case "choice":
+		schema["expected_role"] = node.AtRole
+		branches := make(map[string]any, len(node.Branches))
+		for _, br := range node.Branches {
+			if len(br.Nodes) > 0 && br.Nodes[0].Kind == "step" {
+				branches[br.Name] = describeProtoStepSchema(br.Nodes[0])
+			} else {
+				branches[br.Name] = map[string]any{"kind": "branch"}
+			}
+		}
+		schema["branches"] = branches
+	}
+	return schema
 }
 
 func writeInboxError(w http.ResponseWriter, status int, sessID, code, msg string) {
@@ -2363,34 +2775,46 @@ func (d *OmegaDaemon) handleA2ASessionInbox(w http.ResponseWriter, r *http.Reque
 		yourTurn := !state.Completed && role != "" && state.ExpectedRole == role
 
 		if len(msgs) > 0 || waitMs <= 0 || state.Completed || (role != "" && state.ExpectedRole == role) {
+			protoHashHex := hex.EncodeToString(sess.protocolHash[:])
+			nextFencing := d.buildNextFencingByRoleLocked(sess)
+			nextSchema := buildNextStepSchemaLocked(sess)
 			sess.mu.Unlock()
 			writeJSON(w, http.StatusOK, a2aSessionInboxResponse{
-				Ok:        true,
-				SessionID: sess.id,
-				Role:      role,
-				SinceSeq:  sinceSeq,
-				LatestSeq: latestSeq,
-				YourTurn:  yourTurn,
-				Completed: state.Completed,
-				State:     state,
-				Messages:  msgs,
+				Ok:                true,
+				SessionID:         sess.id,
+				ProtocolHash:      protoHashHex,
+				Role:              role,
+				SinceSeq:          sinceSeq,
+				LatestSeq:         latestSeq,
+				YourTurn:          yourTurn,
+				Completed:         state.Completed,
+				NextFencingByRole: nextFencing,
+				NextStepSchema:    nextSchema,
+				State:             state,
+				Messages:          msgs,
 			})
 			return
 		}
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
+			protoHashHex := hex.EncodeToString(sess.protocolHash[:])
+			nextFencing := d.buildNextFencingByRoleLocked(sess)
+			nextSchema := buildNextStepSchemaLocked(sess)
 			sess.mu.Unlock()
 			writeJSON(w, http.StatusOK, a2aSessionInboxResponse{
-				Ok:        true,
-				SessionID: sess.id,
-				Role:      role,
-				SinceSeq:  sinceSeq,
-				LatestSeq: latestSeq,
-				YourTurn:  yourTurn,
-				Completed: state.Completed,
-				State:     state,
-				Messages:  msgs,
+				Ok:                true,
+				SessionID:         sess.id,
+				ProtocolHash:      protoHashHex,
+				Role:              role,
+				SinceSeq:          sinceSeq,
+				LatestSeq:         latestSeq,
+				YourTurn:          yourTurn,
+				Completed:         state.Completed,
+				NextFencingByRole: nextFencing,
+				NextStepSchema:    nextSchema,
+				State:             state,
+				Messages:          msgs,
 			})
 			return
 		}
@@ -2703,6 +3127,11 @@ func (d *OmegaDaemon) loadPersistedSessions() error {
 		}
 		d.sessions[rec.ID] = sess
 		d.fencing.importTokens(rec.FencingTokens)
+		for _, m := range mailbox {
+			if m.WireSHA256 != "" && len(m.VerifiedEnvelope) > 0 {
+				d.seenEnvelopes[m.WireSHA256] = rec.ID
+			}
+		}
 	}
 	return nil
 }
@@ -2734,36 +3163,7 @@ func withLocalBusLock(storeDir string, fn func() error) error {
 		return fmt.Errorf("create local bus dir: %w", err)
 	}
 	lockDir := filepath.Join(busDir, ".lock")
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		err := os.Mkdir(lockDir, 0o755)
-		if err == nil {
-			ownerFile := filepath.Join(lockDir, "owner.json")
-			ownerBytes, _ := json.Marshal(map[string]any{
-				"pid":       os.Getpid(),
-				"unix_nano": time.Now().UnixNano(),
-			})
-			_ = os.WriteFile(ownerFile, ownerBytes, 0o600)
-			defer os.RemoveAll(lockDir)
-			return fn()
-		}
-		if !os.IsExist(err) {
-			return fmt.Errorf("acquire local bus lock: %w", err)
-		}
-		ownerFile := filepath.Join(lockDir, "owner.json")
-		statInfo, statErr := os.Stat(ownerFile)
-		if statErr != nil {
-			statInfo, statErr = os.Stat(lockDir)
-		}
-		if statErr == nil && time.Since(statInfo.ModTime()) > 120*time.Second {
-			_ = os.RemoveAll(lockDir)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("timeout acquiring local bus lock at %s", lockDir)
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	return withAtomicDirLock(lockDir, 15*time.Second, localBusLockStaleAge, fn)
 }
 
 func runLocalBusOnce(storeDir, method, pathAndQuery string, reqBody any) (int, []byte, error) {
@@ -2778,7 +3178,8 @@ func runLocalBusOnce(storeDir, method, pathAndQuery string, reqBody any) (int, [
 	var status int
 	var respBytes []byte
 	err := withLocalBusLock(storeDir, func() error {
-		d, err := NewOmegaDaemon(storeDir)
+		// CRYPTO-14：免 Server 本地檔案鎖匯流排不經網路監聽，應不受 ALANG_DAEMON_TOKEN 誤觸發 401
+		d, err := NewOmegaDaemonWithAuth(storeDir, "")
 		if err != nil {
 			return err
 		}
@@ -2790,6 +3191,7 @@ func runLocalBusOnce(storeDir, method, pathAndQuery string, reqBody any) (int, [
 		if err != nil {
 			return err
 		}
+		req = req.WithContext(context.WithValue(req.Context(), localBusCtxKey{}, true))
 		if len(bodyBytes) > 0 {
 			req.Header.Set("Content-Type", "application/json")
 		}

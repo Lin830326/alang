@@ -153,6 +153,9 @@ func VerifyCapabilityToken(tok CapabilityToken, requiredPrincipal, requiredGate,
 		return fmt.Errorf("E_INVALID_CAPABILITY_SIG: Ed25519 signature verification failed")
 	}
 
+	if tok.ExpiresUnixMicro < 0 {
+		return fmt.Errorf("E_EXPIRED_CAPABILITY: invalid negative expires_unix_micro %d", tok.ExpiresUnixMicro)
+	}
 	if tok.ExpiresUnixMicro > 0 && time.Now().UnixMicro() > tok.ExpiresUnixMicro {
 		return fmt.Errorf("E_EXPIRED_CAPABILITY: capability token expired at %d", tok.ExpiresUnixMicro)
 	}
@@ -240,6 +243,33 @@ func (f *FencingTracker) ValidateAndAdvance(sessionID string, token uint64) erro
 	}
 	f.last[sessionID] = token
 	return nil
+}
+
+// lastSeen 回傳指定作用域目前最新見過的隔離權杖值（唯讀，供 inbox 提示 next_fencing_by_role）。
+func (f *FencingTracker) lastSeen(scope string) uint64 {
+	if f == nil {
+		return 0
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.last[scope]
+}
+
+// rollbackSessionToken 在持久化失敗時回退單一作用域的隔離權杖至先前記錄值，防止狀態與持久化分裂。
+func (f *FencingTracker) rollbackSessionToken(scope string, prev uint64, hadPrev bool) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.last == nil {
+		return
+	}
+	if hadPrev {
+		f.last[scope] = prev
+	} else {
+		delete(f.last, scope)
+	}
 }
 
 // exportSessionTokens 匯出指定 sessionID（含 "<sessionID>:<role>" 子作用域）的隔離權杖快照，供持久化會話落盤。

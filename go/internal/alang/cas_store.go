@@ -3,6 +3,7 @@ package alang
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -119,6 +120,14 @@ func (s *CASStore) sourcePath(hashHex string) string {
 	return filepath.Join(s.dir, "sources", hashHex+".alang")
 }
 
+func (s *CASStore) sourceHashPath(hashHex string) string {
+	return filepath.Join(s.dir, "sources", hashHex+".sha256")
+}
+
+func (s *CASStore) commitLockPath() string {
+	return filepath.Join(s.dir, "audit", ".commit.lock")
+}
+
 func (s *CASStore) certPath(hashHex string) string {
 	return filepath.Join(s.dir, "certs", hashHex+".json")
 }
@@ -162,6 +171,9 @@ func isValidSHA256Hex(h string) bool {
 }
 
 func (s *CASStore) loadAuditLogLocked() error {
+	s.leaves = nil
+	s.leafHashes = nil
+
 	path := s.auditLogPath()
 	f, err := os.Open(path)
 	if err != nil {
@@ -185,6 +197,9 @@ func (s *CASStore) loadAuditLogLocked() error {
 		if err := json.Unmarshal([]byte(line), &leaf); err != nil {
 			return fmt.Errorf("corrupted audit log at line %d: %w", lineNo, err)
 		}
+		if leaf.Index != len(s.leaves) {
+			return fmt.Errorf("corrupted audit log at line %d: expected leaf index %d, got %d", lineNo, len(s.leaves), leaf.Index)
+		}
 		h, err := hashAuditLeaf(leaf)
 		if err != nil {
 			return fmt.Errorf("hash audit leaf at line %d: %w", lineNo, err)
@@ -196,6 +211,128 @@ func (s *CASStore) loadAuditLogLocked() error {
 		return fmt.Errorf("scan audit log: %w", err)
 	}
 	return nil
+}
+
+// withAtomicDirLock 以跨進程原子目錄建立＋唯一擁有者權杖檔（owner-<token>）實作防誤刪互斥鎖（R2-CRYPTO-1 / R2-CRYPTO-2）：
+// 1. 取得鎖後立即建立 owner-<token> 與 owner.json；
+// 2. 釋放鎖時先核對自己仍為 owner-<token>，再刪除自身標記並執行非遞迴 os.Remove(lockDir)——即使舊鎖已逾時被他者接管，也絕不會刪除活鎖；
+// 3. 逾時接管時以原子 os.Rename 將過期鎖移至專屬回收目錄再清理，避免多等待者互刪新鎖。
+func withAtomicDirLock(lockDir string, timeout time.Duration, staleAge time.Duration, fn func() error) error {
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o755); err != nil {
+		return fmt.Errorf("create lock parent dir: %w", err)
+	}
+	var tokBuf [16]byte
+	if _, err := rand.Read(tokBuf[:]); err != nil {
+		return fmt.Errorf("generate lock token: %w", err)
+	}
+	myToken := hex.EncodeToString(tokBuf[:])
+	deadline := time.Now().Add(timeout)
+
+	type lockOwnerMeta struct {
+		Token    string `json:"token"`
+		PID      int    `json:"pid"`
+		UnixNano int64  `json:"unix_nano"`
+	}
+
+	for {
+		err := os.Mkdir(lockDir, 0o755)
+		if err == nil {
+			markerPath := filepath.Join(lockDir, "owner-"+myToken)
+			ownerPath := filepath.Join(lockDir, "owner.json")
+			metaBytes, _ := json.Marshal(lockOwnerMeta{
+				Token:    myToken,
+				PID:      os.Getpid(),
+				UnixNano: time.Now().UnixNano(),
+			})
+			_ = os.WriteFile(markerPath, metaBytes, 0o600)
+			_ = os.WriteFile(ownerPath, metaBytes, 0o600)
+
+			defer func() {
+				// 僅當自身專屬標記仍存在且 owner.json 屬於自己時才釋放，且採非遞迴 os.Remove 杜絕誤刪他者活鎖
+				if _, mErr := os.Stat(markerPath); mErr != nil {
+					return
+				}
+				if rawOwner, oErr := os.ReadFile(ownerPath); oErr == nil {
+					var cur lockOwnerMeta
+					if json.Unmarshal(rawOwner, &cur) == nil && cur.Token != "" && cur.Token != myToken {
+						return
+					}
+					_ = os.Remove(ownerPath)
+				}
+				_ = os.Remove(markerPath)
+				_ = os.Remove(lockDir)
+			}()
+			return fn()
+		}
+		if !os.IsExist(err) {
+			return fmt.Errorf("acquire dir lock %s: %w", lockDir, err)
+		}
+
+		ownerPath := filepath.Join(lockDir, "owner.json")
+		statInfo, statErr := os.Stat(ownerPath)
+		if statErr != nil {
+			// 若剛建立尚未寫完 owner.json，避免過早判定過期；僅在 lockDir 自身亦超過 staleAge 時才回收
+			statInfo, statErr = os.Stat(lockDir)
+		}
+		if statErr == nil && staleAge > 0 && time.Since(statInfo.ModTime()) > staleAge {
+			reapDir := lockDir + ".reap-" + myToken
+			if rErr := os.Rename(lockDir, reapDir); rErr == nil {
+				_ = os.RemoveAll(reapDir)
+			}
+			continue
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timeout acquiring lock at %s", lockDir)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func isPureSyntaxErrorCode(code string) bool {
+	switch strings.TrimSpace(code) {
+	case "E_SYNTAX", "E_LEX", "E_UNKNOWN_TOPLEVEL", "E_PARSE":
+		return true
+	default:
+		return false
+	}
+}
+
+// readVerifiedSourceLocked 讀取 sources/<hash>.alang 並強制校驗完整性（R2-CRYPTO-4）：
+// 1) 若存在 sources/<hash>.sha256，先比對原始位元組 SHA-256（偵測任何位元竄改）；
+// 2) 同步將原始碼重新編譯為 ALIR/ALBC 並核對內容定址雜湊 == hashHex（防刪除 .sha256 或舊儲存庫竄改）。
+func (s *CASStore) readVerifiedSourceLocked(hashHex string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(hashHex))
+	if !isValidSHA256Hex(norm) {
+		return "", fmt.Errorf("E_CAS_INVALID_HASH: invalid SHA-256 hex %q", hashHex)
+	}
+	raw, err := os.ReadFile(s.sourcePath(norm))
+	if err != nil {
+		return "", err
+	}
+	if sidecar, sErr := os.ReadFile(s.sourceHashPath(norm)); sErr == nil {
+		wantSrcHash := strings.ToLower(strings.TrimSpace(string(sidecar)))
+		gotSum := sha256.Sum256(raw)
+		gotSrcHash := hex.EncodeToString(gotSum[:])
+		if wantSrcHash != "" && gotSrcHash != wantSrcHash {
+			return "", fmt.Errorf("E_CAS_SOURCE_TAMPERED: source %s SHA-256 mismatch (got %s, expected %s)", norm, gotSrcHash, wantSrcHash)
+		}
+	}
+	comp := Compile(string(raw), CompileOptions{Z3: false, Strict: false})
+	if !comp.Ok {
+		return "", fmt.Errorf("E_CAS_SOURCE_TAMPERED: stored source %s failed integrity re-compile", norm)
+	}
+	alirProg, aErr := CompileToALIR(comp.Ast)
+	if aErr != nil {
+		return "", fmt.Errorf("E_CAS_SOURCE_TAMPERED: stored source %s ALIR re-compile failed: %w", norm, aErr)
+	}
+	_, albcSum, eErr := EncodeALBC(alirProg)
+	if eErr != nil {
+		return "", fmt.Errorf("E_CAS_SOURCE_TAMPERED: stored source %s ALBC re-encode failed: %w", norm, eErr)
+	}
+	if hex.EncodeToString(albcSum[:]) != norm {
+		return "", fmt.Errorf("E_CAS_SOURCE_TAMPERED: source %s compiled ALBC digest %x does not match content hash", norm, albcSum)
+	}
+	return string(raw), nil
 }
 
 // writeFileAtomic 先寫入同目錄暫存檔並 fsync，再原子替換目標路徑，確保崩潰不產生半寫入檔案。
@@ -255,10 +392,37 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 		}, nil
 	}
 
-	// 1. 以 Z3 + Strict 編譯驗證（為避免併發提交導致記憶演化競態條件，整個演化檢核到寫入提交在寫鎖下原子執行。）
+	// 1. 以 Z3 + Strict 編譯驗證（為避免同進程與跨進程併發提交導致記憶演化與稽核索引競態，
+	// 同時持有進程內寫鎖與跨進程檔案鎖，並在鎖內重載 audit/log.jsonl。）
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	var finalReceipt CASCommitReceipt
+	var finalErr error
+	lockErr := withAtomicDirLock(s.commitLockPath(), 15*time.Second, 120*time.Second, func() error {
+		if err := s.loadAuditLogLocked(); err != nil {
+			finalReceipt = CASCommitReceipt{
+				Ok:        false,
+				ErrorCode: "E_CAS_CORRUPT_AUDIT",
+				Message:   err.Error(),
+			}
+			finalErr = err
+			return nil
+		}
+		finalReceipt, finalErr = s.commitModuleWithAuthLocked(src, baseDir, humanAuthorized, capToken, author, privHex)
+		return nil
+	})
+	if lockErr != nil {
+		return CASCommitReceipt{
+			Ok:        false,
+			ErrorCode: "E_CAS_LOCK_TIMEOUT",
+			Message:   lockErr.Error(),
+		}, lockErr
+	}
+	return finalReceipt, finalErr
+}
+
+func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthorized bool, capToken *CapabilityToken, author string, privHex string) (CASCommitReceipt, error) {
 	res := Compile(src, CompileOptions{Z3: true, Strict: true, BaseDir: baseDir})
 	if !res.Ok {
 		errCode := "E_COMPILE_FAILED"
@@ -277,14 +441,17 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 			msg = res.Diagnostics[0].Message
 			unit = res.Diagnostics[0].Unit
 		}
-		s.appendRejectedEventLocked(CASRejectedEvent{
-			Module:         res.Ast.Module,
-			Unit:           unit,
-			Author:         author,
-			ErrorCode:      errCode,
-			Classification: "COMPILE_REJECTED",
-			Message:        msg,
-		})
+		// F23：純語法／詞法編輯筆誤不寫入 audit/rejected.jsonl，避免稀釋真正安全與反放寬攔截告警
+		if !isPureSyntaxErrorCode(errCode) {
+			s.appendRejectedEventLocked(CASRejectedEvent{
+				Module:         res.Ast.Module,
+				Unit:           unit,
+				Author:         author,
+				ErrorCode:      errCode,
+				Classification: "COMPILE_REJECTED",
+				Message:        msg,
+			})
+		}
 		return CASCommitReceipt{
 			Ok:        false,
 			Module:    res.Ast.Module,
@@ -314,6 +481,7 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 	// 2. 針對所有 MemoryDecl 檢查是否已有先前版本，並以 Z3 驗證邏輯演化規則
 	type pendingRefUpdate struct {
 		unit       string
+		module     string
 		epoch      int64
 		parentHash string
 	}
@@ -339,6 +507,7 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 			}
 			pendingRefs = append(pendingRefs, pendingRefUpdate{
 				unit:       mem.Name,
+				module:     strings.TrimSpace(res.Ast.Module),
 				epoch:      mem.Epoch,
 				parentHash: parentHash,
 			})
@@ -355,12 +524,16 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 			}, err
 		}
 
-		oldSrcBytes, err := os.ReadFile(s.sourcePath(prevRef.HeadHash))
+		oldSrc, err := s.readVerifiedSourceLocked(prevRef.HeadHash)
 		if err != nil {
+			errCode := "E_CAS_MISSING_PARENT"
+			if strings.Contains(err.Error(), "E_CAS_SOURCE_TAMPERED") {
+				errCode = "E_CAS_SOURCE_TAMPERED"
+			}
 			return CASCommitReceipt{
 				Ok:        false,
 				Module:    res.Ast.Module,
-				ErrorCode: "E_CAS_MISSING_PARENT",
+				ErrorCode: errCode,
 				Message:   fmt.Sprintf("read previous source %s for memory %s: %v", prevRef.HeadHash, mem.Name, err),
 			}, err
 		}
@@ -392,7 +565,32 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 			}
 		}
 
-		rep, err := EvolveMemory(string(oldSrcBytes), effectiveSrc, mem.Name, effectiveHumanAuth)
+		// CRYPTO-2：禁止透過省略 (module "...") 將已歸屬具名模組的記憶改寫為空模組名以進行兩步洗白刪除
+		trimmedMod := strings.TrimSpace(res.Ast.Module)
+		if prevRef.Module != "" && trimmedMod == "" && !effectiveHumanAuth {
+			errCode := "E_MEMORY_ILLEGAL_DELETION"
+			msg := fmt.Sprintf("memory %q belongs to module %q and cannot be committed with empty module name without human authorization", mem.Name, prevRef.Module)
+			if hasTrust {
+				errCode = "E_CAPABILITY_TOKEN_REQUIRED"
+				msg = fmt.Sprintf("human trust key is pinned; clearing module name %q on memory %q requires a signed --cap-token", prevRef.Module, mem.Name)
+			}
+			s.appendRejectedEventLocked(CASRejectedEvent{
+				Module:         prevRef.Module,
+				Unit:           mem.Name,
+				Author:         author,
+				ErrorCode:      errCode,
+				Classification: "MEMORY_MODULE_LAUNDERING",
+				Message:        msg,
+			})
+			return CASCommitReceipt{
+				Ok:        false,
+				Module:    res.Ast.Module,
+				ErrorCode: errCode,
+				Message:   msg,
+			}, nil
+		}
+
+		rep, err := EvolveMemory(oldSrc, effectiveSrc, mem.Name, effectiveHumanAuth)
 		if err != nil {
 			return CASCommitReceipt{
 				Ok:        false,
@@ -431,8 +629,13 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 		if mem.Epoch > nextEpoch {
 			nextEpoch = mem.Epoch
 		}
+		refMod := trimmedMod
+		if refMod == "" {
+			refMod = prevRef.Module
+		}
 		pendingRefs = append(pendingRefs, pendingRefUpdate{
 			unit:       mem.Name,
+			module:     refMod,
 			epoch:      nextEpoch,
 			parentHash: prevRef.HeadHash,
 		})
@@ -485,6 +688,7 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 				continue
 			}
 			sameLineage := (existingRef.Module != "" && linkedModules[existingRef.Module]) ||
+				(existingRef.Module == "" && strings.TrimSpace(res.Ast.Module) == "") ||
 				presentParentHashes[existingRef.HeadHash]
 			if !sameLineage {
 				continue
@@ -521,6 +725,8 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 
 	// 2b. 針對所有 WorldDecl 檢查跨代語意連續性（防伏筆遺忘、屬性吃書與視角穿幫）
 	pendingWorldRefs := make([]pendingRefUpdate, 0, len(res.Ast.Worlds))
+	var worldDetailParts []string
+	worldEvolved := false
 	for _, w := range res.Ast.Worlds {
 		wRefPath := s.worldRefPath(w.Name)
 		rawWRef, err := os.ReadFile(wRefPath)
@@ -537,22 +743,27 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 			if ph == "" {
 				ph = "genesis"
 			}
-			pendingWorldRefs = append(pendingWorldRefs, pendingRefUpdate{unit: w.Name, epoch: w.Epoch, parentHash: ph})
+			pendingWorldRefs = append(pendingWorldRefs, pendingRefUpdate{unit: w.Name, module: strings.TrimSpace(res.Ast.Module), epoch: w.Epoch, parentHash: ph})
+			worldDetailParts = append(worldDetailParts, fmt.Sprintf("world:%s:GENESIS", w.Name))
 			continue
 		}
 		var prevWRef MemoryRef
 		if err := json.Unmarshal(rawWRef, &prevWRef); err != nil {
 			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_CORRUPT_REF", Message: err.Error()}, err
 		}
-		oldWSrc, err := os.ReadFile(s.sourcePath(prevWRef.HeadHash))
+		oldWSrc, err := s.readVerifiedSourceLocked(prevWRef.HeadHash)
 		if err != nil {
-			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_MISSING_PARENT", Message: err.Error()}, err
+			errCode := "E_CAS_MISSING_PARENT"
+			if strings.Contains(err.Error(), "E_CAS_SOURCE_TAMPERED") {
+				errCode = "E_CAS_SOURCE_TAMPERED"
+			}
+			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: errCode, Message: err.Error()}, err
 		}
 		effectiveHumanAuth := humanAuthorized
 		if s.hasHumanTrustLocked() {
 			effectiveHumanAuth = capToken != nil && s.verifyHumanCapTokenLocked(capToken) == nil
 		}
-		wRep, err := EvolveWorld(string(oldWSrc), effectiveSrc, w.Name, effectiveHumanAuth)
+		wRep, err := EvolveWorld(oldWSrc, effectiveSrc, w.Name, effectiveHumanAuth)
 		if err != nil {
 			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_WORLD_EVOLUTION_ERROR", Message: err.Error()}, err
 		}
@@ -582,11 +793,19 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 		if w.Epoch > nextEpoch {
 			nextEpoch = w.Epoch
 		}
-		pendingWorldRefs = append(pendingWorldRefs, pendingRefUpdate{unit: w.Name, epoch: nextEpoch, parentHash: prevWRef.HeadHash})
+		wMod := strings.TrimSpace(res.Ast.Module)
+		if wMod == "" {
+			wMod = prevWRef.Module
+		}
+		worldEvolved = true
+		worldDetailParts = append(worldDetailParts, fmt.Sprintf("world:%s:EVOLVED", w.Name))
+		pendingWorldRefs = append(pendingWorldRefs, pendingRefUpdate{unit: w.Name, module: wMod, epoch: nextEpoch, parentHash: prevWRef.HeadHash})
 	}
 
 	// 3. 編譯正規化 ALIR 與 .albc，並簽發 ProofCertificate
-	alirProg, err := CompileToALIR(res.Ast)
+	alirAst := res.Ast
+	alirAst.Imports = nil
+	alirProg, err := CompileToALIR(alirAst)
 	if err != nil {
 		return CASCommitReceipt{
 			Ok:        false,
@@ -625,11 +844,16 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 		}, err
 	}
 
-	// 4. 寫入不可變內容定址物件（objects / sources / certs）
+	// 4. 寫入不可變內容定址物件（objects / sources / sources.sha256 / certs）
 	if err := writeFileAtomic(s.objectPath(objectHash), albcBytes); err != nil {
 		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
 	}
-	if err := writeFileAtomic(s.sourcePath(objectHash), []byte(effectiveSrc)); err != nil {
+	effSrcBytes := []byte(effectiveSrc)
+	if err := writeFileAtomic(s.sourcePath(objectHash), effSrcBytes); err != nil {
+		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
+	}
+	effSrcSum := sha256.Sum256(effSrcBytes)
+	if err := writeFileAtomic(s.sourceHashPath(objectHash), []byte(hex.EncodeToString(effSrcSum[:])+"\n")); err != nil {
 		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
 	}
 	if err := writeFileAtomic(s.certPath(objectHash), certsJSON); err != nil {
@@ -642,7 +866,7 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 	for _, upd := range pendingRefs {
 		ref := MemoryRef{
 			Unit:       upd.unit,
-			Module:     res.Ast.Module,
+			Module:     upd.module,
 			Epoch:      upd.epoch,
 			HeadHash:   objectHash,
 			ParentHash: upd.parentHash,
@@ -660,7 +884,7 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 		_ = os.MkdirAll(filepath.Dir(s.worldRefPath(upd.unit)), 0o755)
 		ref := MemoryRef{
 			Unit:       upd.unit,
-			Module:     res.Ast.Module,
+			Module:     upd.module,
 			Epoch:      upd.epoch,
 			HeadHash:   objectHash,
 			ParentHash: upd.parentHash,
@@ -687,6 +911,13 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 		} else {
 			kind = "memory_commit"
 		}
+	} else if len(res.Ast.Worlds) > 0 {
+		primaryUnit = res.Ast.Worlds[0].Name
+		if worldEvolved {
+			kind = "world_evolve"
+		} else {
+			kind = "world_commit"
+		}
 	} else if len(res.Ast.Rules) > 0 {
 		primaryUnit = res.Ast.Rules[0].Name
 	} else if len(res.Ast.Transforms) > 0 {
@@ -701,6 +932,7 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 	for _, er := range evoReports {
 		detailParts = append(detailParts, fmt.Sprintf("%s:%s", er.Unit, er.Status))
 	}
+	detailParts = append(detailParts, worldDetailParts...)
 
 	leafIndex := len(s.leaves)
 	leaf := AuditLeaf{
@@ -776,21 +1008,11 @@ func (s *CASStore) GetObjectALBC(hashHex string) ([]byte, error) {
 	return data, nil
 }
 
-// GetSource 依內容雜湊讀取對應的原始 .alang 原始碼。
+// GetSource 依內容雜湊讀取並校驗對應的原始 .alang 原始碼（R2-CRYPTO-4）。
 func (s *CASStore) GetSource(hashHex string) (string, error) {
-	norm := strings.ToLower(strings.TrimSpace(hashHex))
-	if !isValidSHA256Hex(norm) {
-		return "", fmt.Errorf("E_CAS_INVALID_HASH: invalid SHA-256 hex %q", hashHex)
-	}
 	s.mu.RLock()
-	path := s.sourcePath(norm)
-	s.mu.RUnlock()
-
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
+	defer s.mu.RUnlock()
+	return s.readVerifiedSourceLocked(hashHex)
 }
 
 // ListAuditLeaves 回傳目前透明稽核日誌所有葉節點的不可變副本。
@@ -800,6 +1022,16 @@ func (s *CASStore) ListAuditLeaves() []AuditLeaf {
 	out := make([]AuditLeaf, len(s.leaves))
 	copy(out, s.leaves)
 	return out
+}
+
+// SnapshotAudit 在單一鎖區間內原子取得一致的稽核葉節點副本與對應 RFC-6962 Merkle Root（R2-CRYPTO-4），避免併發讀取撕裂。
+func (s *CASStore) SnapshotAudit() ([]AuditLeaf, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]AuditLeaf, len(s.leaves))
+	copy(out, s.leaves)
+	root := merkleTreeHash(s.leafHashes)
+	return out, hex.EncodeToString(root[:])
 }
 
 // ---------- RFC-6962 Certificate Transparency Merkle Tree ----------
@@ -1040,12 +1272,22 @@ type CASStoreStatus struct {
 
 // Status 驗證透明稽核日誌完整性並輸出所有作用中結晶記憶（memory）與最新模組摘要，供 AI 毫秒級喚醒左腦記憶。
 func (s *CASStore) Status() (CASStoreStatus, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	integrityOk := len(s.leaves) == len(s.leafHashes)
+	integrityOk := true
+	if err := s.loadAuditLogLocked(); err != nil {
+		integrityOk = false
+	}
+	if integrityOk && len(s.leaves) != len(s.leafHashes) {
+		integrityOk = false
+	}
 	if integrityOk {
 		for i, leaf := range s.leaves {
+			if leaf.Index != i {
+				integrityOk = false
+				break
+			}
 			h, err := hashAuditLeaf(leaf)
 			if err != nil || !bytes.Equal(h[:], s.leafHashes[i][:]) {
 				integrityOk = false
@@ -1056,7 +1298,7 @@ func (s *CASStore) Status() (CASStoreStatus, error) {
 	root := merkleTreeHash(s.leafHashes)
 	rootHex := hex.EncodeToString(root[:])
 
-	// 1. 讀取所有 refs/memories/*.json 並解析對應記憶不變量
+	// 1. 讀取所有 refs/memories/*.json 並驗證與解析對應記憶不變量
 	refsDir := filepath.Join(s.dir, "refs", "memories")
 	entries, err := os.ReadDir(refsDir)
 	if err != nil && !os.IsNotExist(err) {
@@ -1073,6 +1315,7 @@ func (s *CASStore) Status() (CASStoreStatus, error) {
 		}
 		var ref MemoryRef
 		if err := json.Unmarshal(rawRef, &ref); err != nil {
+			integrityOk = false
 			continue
 		}
 		digest := CASMemoryDigest{
@@ -1083,8 +1326,11 @@ func (s *CASStore) Status() (CASStoreStatus, error) {
 			ParentHash:         ref.ParentHash,
 			UpdatedAtUnixMicro: ref.UpdatedAt,
 		}
-		if srcBytes, err := os.ReadFile(s.sourcePath(ref.HeadHash)); err == nil {
-			comp := Compile(string(srcBytes), CompileOptions{Z3: false, Strict: false})
+		srcText, sErr := s.readVerifiedSourceLocked(ref.HeadHash)
+		if sErr != nil {
+			integrityOk = false
+		} else {
+			comp := Compile(srcText, CompileOptions{Z3: false, Strict: false})
 			if comp.Ok {
 				for _, m := range comp.Ast.Memories {
 					if m.Name != ref.Unit {
@@ -1128,7 +1374,7 @@ func (s *CASStore) Status() (CASStoreStatus, error) {
 	latestModules := make([]CASModuleDigest, 0)
 	for i := len(s.leaves) - 1; i >= 0; i-- {
 		leaf := s.leaves[i]
-		if (leaf.Kind != "module_commit" && leaf.Kind != "memory_commit" && leaf.Kind != "memory_evolve") || leaf.Module == "" {
+		if (leaf.Kind != "module_commit" && leaf.Kind != "memory_commit" && leaf.Kind != "memory_evolve" && leaf.Kind != "world_commit" && leaf.Kind != "world_evolve") || leaf.Module == "" {
 			continue
 		}
 		if seenModules[leaf.Module] {
@@ -1142,8 +1388,11 @@ func (s *CASStore) Status() (CASStoreStatus, error) {
 			Author:             leaf.Author,
 			TimestampUnixMicro: leaf.TimestampUnixMicro,
 		}
-		if srcBytes, err := os.ReadFile(s.sourcePath(leaf.ObjectHash)); err == nil {
-			comp := Compile(string(srcBytes), CompileOptions{Z3: false, Strict: false})
+		srcText, sErr := s.readVerifiedSourceLocked(leaf.ObjectHash)
+		if sErr != nil {
+			integrityOk = false
+		} else {
+			comp := Compile(srcText, CompileOptions{Z3: false, Strict: false})
 			if comp.Ok {
 				for _, r := range comp.Ast.Rules {
 					mod.Rules = append(mod.Rules, r.Name)
@@ -1200,7 +1449,7 @@ func VerifyMerkleConsistency(proof MerkleConsistencyProof) bool {
 		if second == 0 {
 			return bytes.Equal(secondHash[:], empty[:])
 		}
-		return true
+		return !bytes.Equal(secondHash[:], empty[:])
 	}
 	if first == second {
 		return len(proof.ProofHashes) == 0 && bytes.Equal(firstHash[:], secondHash[:])

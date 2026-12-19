@@ -32,9 +32,21 @@ type A2AEnvelope struct {
 	TurnCounter    uint16   `json:"turn_counter"`
 	DeadlineMicros uint32   `json:"deadline_micros"`
 	AncestryMask   uint64   `json:"ancestry_mask,omitempty"`
+	SessionHash    [16]byte `json:"session_hash,omitempty"`
 	PubKey         []byte   `json:"pub_key"`
 	Payload        []byte   `json:"payload"`
 	Signature      []byte   `json:"signature"`
+}
+
+// ComputeSessionHash16 計算會話 ID 的 16-byte 雜湊摘要，供寫入 AL2A 128-byte 標頭保留區 [100:116] 綁定會話防止跨會話重放。
+func ComputeSessionHash16(sessionID string) [16]byte {
+	var out [16]byte
+	if strings.TrimSpace(sessionID) == "" {
+		return out
+	}
+	sum := sha256.Sum256([]byte("alang-sess-v1:" + strings.TrimSpace(sessionID)))
+	copy(out[:], sum[:16])
+	return out
 }
 
 // EncodeA2AEnvelope 將 A2AEnvelope 編碼為 128-byte 標頭 + Ed25519 簽章 + 公鑰 + 負載之線材格式。
@@ -74,7 +86,8 @@ func EncodeA2AEnvelope(env A2AEnvelope, priv ed25519.PrivateKey) ([]byte, error)
 	copy(header[56:88], env.MemoryHash[:])
 	binary.LittleEndian.PutUint32(header[88:92], uint32(len(env.Payload)))
 	binary.LittleEndian.PutUint64(header[92:100], env.AncestryMask)
-	// header[100:128] 保留區固定為 0
+	copy(header[100:116], env.SessionHash[:])
+	// header[116:128] 保留區固定為 0
 
 	// 組合簽章原文：Header(128) || PubKey(32) || Payload
 	signed := make([]byte, 0, a2aHeaderSize+len(pub)+len(env.Payload))
@@ -115,6 +128,8 @@ func DecodeAndVerifyA2AEnvelope(wire []byte) (A2AEnvelope, error) {
 	copy(memHash[:], header[56:88])
 	payloadLen := binary.LittleEndian.Uint32(header[88:92])
 	ancestryMask := binary.LittleEndian.Uint64(header[92:100])
+	var sessionHash [16]byte
+	copy(sessionHash[:], header[100:116])
 
 	if int(pubLen) != ed25519.PublicKeySize {
 		return A2AEnvelope{}, fmt.Errorf("E_INVALID_A2A_SIGNATURE: invalid public key length %d", pubLen)
@@ -149,6 +164,7 @@ func DecodeAndVerifyA2AEnvelope(wire []byte) (A2AEnvelope, error) {
 		TurnCounter:    turn,
 		DeadlineMicros: deadline,
 		AncestryMask:   ancestryMask,
+		SessionHash:    sessionHash,
 		PubKey:         pub,
 		Payload:        payload,
 		Signature:      sig,
@@ -175,6 +191,7 @@ type ResidualSolveResult struct {
 	Ok                bool           `json:"ok"`
 	Status            string         `json:"status"`
 	Witness           map[string]any `json:"witness,omitempty"`
+	PublicProposal    map[string]any `json:"public_proposal,omitempty"`
 	UnsatCore         []string       `json:"unsat_core,omitempty"`
 	UnboundPeerInputs []string       `json:"unbound_peer_inputs,omitempty"`
 }
@@ -508,6 +525,9 @@ func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
 			if FormatExprSExpr(args[0]) == FormatExprSExpr(args[1]) {
 				return boolExpr(e.Op == "=")
 			}
+			if norm := a2aNormalizeLinearComparison(e.Op, args[0], args[1]); norm != nil {
+				return norm
+			}
 
 		case "<", "<=", ">", ">=":
 			if l, r, ok := a2aConstOrd(args[0], args[1]); ok {
@@ -522,22 +542,35 @@ func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
 					return boolExpr(l >= r)
 				}
 			}
+			if norm := a2aNormalizeLinearComparison(e.Op, args[0], args[1]); norm != nil {
+				return norm
+			}
 
 		case "+", "-":
 			if args[0].Kind == ExprInt && args[1].Kind == ExprInt {
 				if e.Op == "+" {
-					return intExpr(args[0].Int + args[1].Int)
+					if sum, ok := a2aAddInt64(args[0].Int, args[1].Int); ok {
+						return intExpr(sum)
+					}
+				} else {
+					if diff, ok := a2aSubInt64(args[0].Int, args[1].Int); ok {
+						return intExpr(diff)
+					}
 				}
-				return intExpr(args[0].Int - args[1].Int)
 			}
 			if args[0].Kind == ExprDec && args[1].Kind == ExprDec {
 				va, sa, oka := a2aConstDecVal(args[0])
 				vb, sb, okb := a2aConstDecVal(args[1])
 				if oka && okb && sa == sb {
 					if e.Op == "+" {
-						return decExpr(va+vb, sa)
+						if sum, ok := a2aAddInt64(va, vb); ok {
+							return decExpr(sum, sa)
+						}
+					} else {
+						if diff, ok := a2aSubInt64(va, vb); ok {
+							return decExpr(diff, sa)
+						}
 					}
-					return decExpr(va-vb, sa)
 				}
 			}
 			// 代數零元簡化
@@ -550,6 +583,9 @@ func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
 				}
 			} else if (args[1].Kind == ExprInt && args[1].Int == 0) || (args[1].Kind == ExprDec && egIsZeroDec(args[1].Str)) {
 				return args[0]
+			}
+			if folded := a2aFoldLinearArith(e.Op, args[0], args[1]); folded != nil {
+				return folded
 			}
 
 		case "min", "max":
@@ -687,26 +723,372 @@ func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
 	return egCloneExpr(e)
 }
 
-func a2aCanonicalWorldHash(residualAlir string, known map[string]any) string {
+func a2aAddInt64(a, b int64) (int64, bool) {
+	if (b > 0 && a > math.MaxInt64-b) || (b < 0 && a < math.MinInt64-b) {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func a2aSubInt64(a, b int64) (int64, bool) {
+	if (b < 0 && a > math.MaxInt64+b) || (b > 0 && a < math.MinInt64+b) {
+		return 0, false
+	}
+	return a - b, true
+}
+
+type a2aLinTerm struct {
+	key  string
+	expr *Expr
+	sign int64 // +1 or -1
+}
+
+type a2aLinForm struct {
+	terms    []a2aLinTerm
+	constVal int64
+	constCnt int
+	isDec    bool
+	scale    int
+	hasArith bool
+}
+
+func a2aExprNumericKind(e *Expr) (isNum bool, isDec bool, scale int) {
+	if e == nil {
+		return false, false, 0
+	}
+	switch e.Kind {
+	case ExprInt:
+		return true, false, 0
+	case ExprDec:
+		_, sc, ok := a2aConstDecVal(e)
+		if ok {
+			return true, true, sc
+		}
+		if e.Ty != nil && e.Ty.Kind == TyDecimal {
+			return true, true, e.Ty.Scale
+		}
+		return false, false, 0
+	default:
+		if e.Ty == nil {
+			return false, false, 0
+		}
+		if e.Ty.Kind == TyInt {
+			return true, false, 0
+		}
+		if e.Ty.Kind == TyDecimal {
+			return true, true, e.Ty.Scale
+		}
+		return false, false, 0
+	}
+}
+
+func a2aExtractLinearForm(e *Expr, sign int64, form *a2aLinForm) bool {
+	if e == nil {
+		return false
+	}
+	if e.Kind == ExprInt {
+		if form.isDec {
+			return false
+		}
+		delta := e.Int
+		if sign < 0 {
+			if delta == math.MinInt64 {
+				return false
+			}
+			delta = -delta
+		}
+		sum, ok := a2aAddInt64(form.constVal, delta)
+		if !ok {
+			return false
+		}
+		form.constVal = sum
+		form.constCnt++
+		return true
+	}
+	if e.Kind == ExprDec {
+		v, sc, ok := a2aConstDecVal(e)
+		if !ok || !form.isDec || sc != form.scale {
+			return false
+		}
+		delta := v
+		if sign < 0 {
+			if delta == math.MinInt64 {
+				return false
+			}
+			delta = -delta
+		}
+		sum, okAdd := a2aAddInt64(form.constVal, delta)
+		if !okAdd {
+			return false
+		}
+		form.constVal = sum
+		form.constCnt++
+		return true
+	}
+	if e.Kind == ExprCall && (e.Op == "+" || e.Op == "-") && len(e.Args) == 2 {
+		form.hasArith = true
+		if !a2aExtractLinearForm(e.Args[0], sign, form) {
+			return false
+		}
+		rhsSign := sign
+		if e.Op == "-" {
+			rhsSign = -sign
+		}
+		return a2aExtractLinearForm(e.Args[1], rhsSign, form)
+	}
+	form.terms = append(form.terms, a2aLinTerm{
+		key:  FormatExprSExpr(e),
+		expr: egCloneExpr(e),
+		sign: sign,
+	})
+	return true
+}
+
+func a2aCancelLinearTerms(terms []a2aLinTerm) ([]*Expr, []*Expr) {
+	// 合併相同子表達式正負係數（支援 x - x 抵銷）
+	counts := map[string]int64{}
+	exprByKey := map[string]*Expr{}
+	order := make([]string, 0, len(terms))
+	for _, t := range terms {
+		if _, seen := exprByKey[t.key]; !seen {
+			exprByKey[t.key] = t.expr
+			order = append(order, t.key)
+		}
+		counts[t.key] += t.sign
+	}
+	var pos, neg []*Expr
+	for _, k := range order {
+		c := counts[k]
+		for c > 0 {
+			pos = append(pos, egCloneExpr(exprByKey[k]))
+			c--
+		}
+		for c < 0 {
+			neg = append(neg, egCloneExpr(exprByKey[k]))
+			c++
+		}
+	}
+	return pos, neg
+}
+
+func a2aMakeNumConst(val int64, isDec bool, scale int) *Expr {
+	if isDec {
+		return &Expr{
+			Kind: ExprDec,
+			Str:  meFormatScaledDecimal(val, scale),
+			Ty:   &RType{Kind: TyDecimal, Min: val, Max: val, Scale: scale},
+		}
+	}
+	return &Expr{Kind: ExprInt, Int: val, Ty: &RType{Kind: TyInt, Min: val, Max: val}}
+}
+
+func a2aMakeArithNode(op string, l, r *Expr, isDec bool, scale int) *Expr {
+	ty := &RType{Kind: TyInt, Min: math.MinInt64 / 4, Max: math.MaxInt64 / 4}
+	if isDec {
+		ty = &RType{Kind: TyDecimal, Min: math.MinInt64 / 4, Max: math.MaxInt64 / 4, Scale: scale}
+	}
+	return &Expr{Kind: ExprCall, Op: op, Args: []*Expr{l, r}, Ty: ty}
+}
+
+func a2aBuildSignedSum(pos, neg []*Expr, constVal int64, isDec bool, scale int) *Expr {
+	var cur *Expr
+	if len(pos) > 0 {
+		cur = pos[0]
+		for _, p := range pos[1:] {
+			cur = a2aMakeArithNode("+", cur, p, isDec, scale)
+		}
+		for _, n := range neg {
+			cur = a2aMakeArithNode("-", cur, n, isDec, scale)
+		}
+		if constVal > 0 {
+			cur = a2aMakeArithNode("+", cur, a2aMakeNumConst(constVal, isDec, scale), isDec, scale)
+		} else if constVal < 0 && constVal != math.MinInt64 {
+			cur = a2aMakeArithNode("-", cur, a2aMakeNumConst(-constVal, isDec, scale), isDec, scale)
+		} else if constVal == math.MinInt64 {
+			cur = a2aMakeArithNode("+", cur, a2aMakeNumConst(constVal, isDec, scale), isDec, scale)
+		}
+		return cur
+	}
+	// 僅有負項（無正項）
+	if len(neg) == 0 {
+		return a2aMakeNumConst(constVal, isDec, scale)
+	}
+	cur = a2aMakeNumConst(constVal, isDec, scale)
+	for _, n := range neg {
+		cur = a2aMakeArithNode("-", cur, n, isDec, scale)
+	}
+	return cur
+}
+
+// a2aFoldLinearArith 將巢狀加減中的常數項（如 (+ (- x 6900) 1500)）合併為單一常數，避免私密常數原文殘留於殘差中。
+func a2aFoldLinearArith(op string, lhs, rhs *Expr) *Expr {
+	okL, decL, scL := a2aExprNumericKind(lhs)
+	okR, decR, scR := a2aExprNumericKind(rhs)
+	if !okL || !okR || decL != decR || scL != scR {
+		return nil
+	}
+	form := a2aLinForm{isDec: decL, scale: scL}
+	if !a2aExtractLinearForm(lhs, 1, &form) {
+		return nil
+	}
+	rSign := int64(1)
+	if op == "-" {
+		rSign = -1
+	}
+	if !a2aExtractLinearForm(rhs, rSign, &form) {
+		return nil
+	}
+	// 僅在確實能合併多個常數或抵銷變數時重寫，避免無謂變形
+	pos, neg := a2aCancelLinearTerms(form.terms)
+	cancelled := len(pos)+len(neg) < len(form.terms)
+	if form.constCnt < 2 && !cancelled {
+		return nil
+	}
+	return a2aBuildSignedSum(pos, neg, form.constVal, decL, scL)
+}
+
+func a2aFlipCmpOp(op string) string {
+	switch op {
+	case "<":
+		return ">"
+	case "<=":
+		return ">="
+	case ">":
+		return "<"
+	case ">=":
+		return "<="
+	default:
+		return op
+	}
+}
+
+// a2aNormalizeLinearComparison 將線性比較式中的已知常數全部移項並合併至右式（例如 (>= (- price 6900) 1500) -> (>= price 8400)），
+// 消除減法／移項形式對單獨私密常數（如 secret_cost=6900）的拆解洩露（CRYPTO-10）。
+func a2aNormalizeLinearComparison(op string, lhs, rhs *Expr) *Expr {
+	okL, decL, scL := a2aExprNumericKind(lhs)
+	okR, decR, scR := a2aExprNumericKind(rhs)
+	if !okL || !okR || decL != decR || scL != scR {
+		return nil
+	}
+	form := a2aLinForm{isDec: decL, scale: scL}
+	if !a2aExtractLinearForm(lhs, 1, &form) || !a2aExtractLinearForm(rhs, -1, &form) {
+		return nil
+	}
+	// 只有存在加減運算且含至少一個常數，或可抵銷變數項時才進行線性正規化
+	pos, neg := a2aCancelLinearTerms(form.terms)
+	cancelled := len(pos)+len(neg) < len(form.terms)
+	if !(form.hasArith && form.constCnt >= 1) && !cancelled {
+		return nil
+	}
+	// 目前 form 表示： (Σ pos - Σ neg) + constVal <op> 0  <=>  (Σ pos - Σ neg) <op> -constVal
+	if form.constVal == math.MinInt64 {
+		return nil
+	}
+	rhsConst := -form.constVal
+	if len(pos) == 0 && len(neg) == 0 {
+		var res bool
+		switch op {
+		case "=":
+			res = 0 == rhsConst
+		case "!=":
+			res = 0 != rhsConst
+		case "<":
+			res = 0 < rhsConst
+		case "<=":
+			res = 0 <= rhsConst
+		case ">":
+			res = 0 > rhsConst
+		case ">=":
+			res = 0 >= rhsConst
+		}
+		return &Expr{Kind: ExprBool, Bool: res, Ty: &RType{Kind: TyBool}}
+	}
+	effOp := op
+	if len(pos) == 0 && len(neg) > 0 {
+		// (-x) op c  <=>  x flippedOp (-c)
+		if rhsConst == math.MinInt64 {
+			return nil
+		}
+		pos, neg = neg, nil
+		rhsConst = -rhsConst
+		effOp = a2aFlipCmpOp(op)
+	}
+	lhsExpr := a2aBuildSignedSum(pos, neg, 0, decL, scL)
+	rhsExpr := a2aMakeNumConst(rhsConst, decL, scL)
+	return &Expr{
+		Kind: ExprCall,
+		Op:   effOp,
+		Args: []*Expr{lhsExpr, rhsExpr},
+		Ty:   &RType{Kind: TyBool},
+	}
+}
+
+func a2aCanonicalWorldHash(residualAlang, residualAlir string, known map[string]any) string {
+	if known == nil {
+		known = map[string]any{}
+	}
 	kb, _ := json.Marshal(known)
-	h := sha256.Sum256([]byte(residualAlir + "\x00" + string(kb)))
+	h := sha256.Sum256([]byte(residualAlang + "\x00" + residualAlir + "\x00" + string(kb)))
 	return hex.EncodeToString(h[:])
+}
+
+// VerifyResidualPacketIntegrity 校驗 ResidualPacket 的 WorldHash 是否同時覆蓋 ResidualAlang、ResidualAlir 與 Known，
+// 且當兩者並存時驗證其語意與正規化 ALIR 完全一致，防止 ResidualAlang vs ResidualAlir 分裂腦竄改（R2-CRYPTO-3）。
+func VerifyResidualPacketIntegrity(pkt ResidualPacket) error {
+	alangStr := pkt.ResidualAlang
+	alirStr := pkt.ResidualAlir
+	hasAlang := strings.TrimSpace(alangStr) != ""
+	hasAlir := strings.TrimSpace(alirStr) != ""
+	wantHash := strings.TrimSpace(pkt.WorldHash)
+
+	if wantHash != "" {
+		computed := a2aCanonicalWorldHash(alangStr, alirStr, pkt.Known)
+		if !strings.EqualFold(wantHash, computed) {
+			return fmt.Errorf("E_RESIDUAL_HASH_MISMATCH: residual world_hash %s does not match computed %s", wantHash, computed)
+		}
+	} else if hasAlang && hasAlir {
+		return errors.New("E_RESIDUAL_HASH_MISMATCH: residual packet containing both residual_alang and residual_alir must include world_hash")
+	}
+
+	if hasAlang && hasAlir {
+		astAlang, errA := meParseAndCheck(alangStr)
+		if errA != nil {
+			return fmt.Errorf("E_RESIDUAL_MISMATCH: invalid residual_alang: %w", errA)
+		}
+		astAlir, errR := meParseAndCheck(alirStr)
+		if errR != nil {
+			return fmt.Errorf("E_RESIDUAL_MISMATCH: invalid residual_alir: %w", errR)
+		}
+		progA, errCA := CompileToALIR(astAlang)
+		if errCA != nil {
+			return fmt.Errorf("E_RESIDUAL_MISMATCH: compile residual_alang: %w", errCA)
+		}
+		progR, errCR := CompileToALIR(astAlir)
+		if errCR != nil {
+			return fmt.Errorf("E_RESIDUAL_MISMATCH: compile residual_alir: %w", errCR)
+		}
+		if FormatALIR(progA) != FormatALIR(progR) {
+			return errors.New("E_RESIDUAL_MISMATCH: residual_alang and residual_alir diverge in canonical ALIR")
+		}
+	}
+	return nil
 }
 
 // PartialEvalOptions 控制部分求值殘差封包的輸出行為。
 type PartialEvalOptions struct {
 	KeepKnown bool
+	BaseDir   string
 }
 
 // SanitizeResidualKnownAny 清除殘差封包外殼中的 known 私密欄位（縱深防禦），
-// 若存在 residual_alir 亦同步重算 world_hash 以維持封包一致性。
+// 若存在 residual_alir 或 residual_alang 亦同步重算 world_hash 以維持封包一致性。
 func SanitizeResidualKnownAny(raw any) any {
 	switch v := raw.(type) {
 	case ResidualPacket:
 		cp := v
 		cp.Known = map[string]any{}
-		if strings.TrimSpace(cp.ResidualAlir) != "" {
-			cp.WorldHash = a2aCanonicalWorldHash(cp.ResidualAlir, cp.Known)
+		if strings.TrimSpace(cp.ResidualAlir) != "" || strings.TrimSpace(cp.ResidualAlang) != "" {
+			cp.WorldHash = a2aCanonicalWorldHash(cp.ResidualAlang, cp.ResidualAlir, cp.Known)
 		}
 		return cp
 	case *ResidualPacket:
@@ -715,8 +1097,8 @@ func SanitizeResidualKnownAny(raw any) any {
 		}
 		cp := *v
 		cp.Known = map[string]any{}
-		if strings.TrimSpace(cp.ResidualAlir) != "" {
-			cp.WorldHash = a2aCanonicalWorldHash(cp.ResidualAlir, cp.Known)
+		if strings.TrimSpace(cp.ResidualAlir) != "" || strings.TrimSpace(cp.ResidualAlang) != "" {
+			cp.WorldHash = a2aCanonicalWorldHash(cp.ResidualAlang, cp.ResidualAlir, cp.Known)
 		}
 		return &cp
 	case map[string]any:
@@ -734,8 +1116,10 @@ func SanitizeResidualKnownAny(raw any) any {
 		}
 		cp["known"] = map[string]any{}
 		if hadKnown {
-			if resAlir, ok := cp["residual_alir"].(string); ok && strings.TrimSpace(resAlir) != "" {
-				cp["world_hash"] = a2aCanonicalWorldHash(resAlir, map[string]any{})
+			resAlang, _ := cp["residual_alang"].(string)
+			resAlir, _ := cp["residual_alir"].(string)
+			if strings.TrimSpace(resAlir) != "" || strings.TrimSpace(resAlang) != "" {
+				cp["world_hash"] = a2aCanonicalWorldHash(resAlang, resAlir, map[string]any{})
 			}
 		}
 		return cp
@@ -753,9 +1137,9 @@ func PartialEvalResidual(src, unitName string, known map[string]any) (ResidualPa
 	return PartialEvalResidualWithOptions(src, unitName, known, PartialEvalOptions{KeepKnown: false})
 }
 
-// PartialEvalResidualWithOptions 執行部分求值並依選項決定是否保留 Known 欄位。
+// PartialEvalResidualWithOptions 執行部分求值並依選項決定是否保留 Known 欄位與設定匯入基準目錄。
 func PartialEvalResidualWithOptions(src, unitName string, known map[string]any, opts PartialEvalOptions) (ResidualPacket, error) {
-	ast, err := meParseAndCheck(src)
+	ast, err := meParseAndCheckWithBaseDir(src, opts.BaseDir)
 	if err != nil {
 		return ResidualPacket{}, err
 	}
@@ -916,7 +1300,7 @@ func PartialEvalResidualWithOptions(src, unitName string, known map[string]any, 
 	if opts.KeepKnown {
 		outKnown = knownCopy
 	}
-	worldHash := a2aCanonicalWorldHash(resAlir, outKnown)
+	worldHash := a2aCanonicalWorldHash(resAlang, resAlir, outKnown)
 
 	privacyNotice := ""
 	if !unsatNow && len(known) > 0 && len(residualClauses) > 0 {
@@ -994,6 +1378,41 @@ func SolveResidualA2A(peerSrc, peerUnit string, residual ResidualPacket, objecti
 // SolveResidualA2AWithKnown 支援直接代入本方私密輸入（peerKnown）與指定多目標最佳化順序（priority），
 // 並偵測未綁定的非協商自由變數回報於 UnboundPeerInputs。
 func SolveResidualA2AWithKnown(peerSrc, peerUnit string, peerKnown map[string]any, residual ResidualPacket, objective map[string]string, priority []string) (ResidualSolveResult, error) {
+	return SolveResidualA2AWithBaseDir(peerSrc, "", peerUnit, peerKnown, residual, objective, priority)
+}
+
+func a2aBuildPublicProposal(witness map[string]any, peerKnown map[string]any) map[string]any {
+	if len(witness) == 0 {
+		return nil
+	}
+	pub := make(map[string]any, len(witness))
+	for k, v := range witness {
+		if _, isPrivate := peerKnown[k]; isPrivate {
+			continue
+		}
+		if recMap, isMap := v.(map[string]any); isMap {
+			prefix := k + "."
+			filtered := make(map[string]any, len(recMap))
+			for fk, fv := range recMap {
+				if _, isSubPriv := peerKnown[prefix+fk]; isSubPriv {
+					continue
+				}
+				filtered[fk] = fv
+			}
+			pub[k] = filtered
+			continue
+		}
+		pub[k] = v
+	}
+	return pub
+}
+
+// SolveResidualA2AWithBaseDir 在 SolveResidualA2AWithKnown 基礎上支援對含 (import ...) 之對等規格傳入 peerBaseDir，
+// 並強制驗證 ResidualPacket 的 WorldHash 與 ALANG/ALIR 一致性（R2-CRYPTO-3），同時於 PublicProposal 排除呼叫方私密 known 鍵（F24）。
+func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnown map[string]any, residual ResidualPacket, objective map[string]string, priority []string) (ResidualSolveResult, error) {
+	if err := VerifyResidualPacketIntegrity(residual); err != nil {
+		return ResidualSolveResult{}, err
+	}
 	if residual.UnsatImmediately {
 		var core []string
 		if residual.ViolatedCode != "" {
@@ -1006,7 +1425,7 @@ func SolveResidualA2AWithKnown(peerSrc, peerUnit string, peerKnown map[string]an
 		}, nil
 	}
 
-	peerAst, err := meParseAndCheck(peerSrc)
+	peerAst, err := meParseAndCheckWithBaseDir(peerSrc, peerBaseDir)
 	if err != nil {
 		return ResidualSolveResult{}, fmt.Errorf("peer source error: %w", err)
 	}
@@ -1178,6 +1597,7 @@ func SolveResidualA2AWithKnown(peerSrc, peerUnit string, peerKnown map[string]an
 			Ok:                true,
 			Status:            "sat",
 			Witness:           witness,
+			PublicProposal:    a2aBuildPublicProposal(witness, peerKnown),
 			UnboundPeerInputs: unboundPeer,
 		}, nil
 	}
@@ -1337,6 +1757,7 @@ func SolveResidualA2AWithKnown(peerSrc, peerUnit string, peerKnown map[string]an
 		Ok:                true,
 		Status:            status,
 		Witness:           witness,
+		PublicProposal:    a2aBuildPublicProposal(witness, peerKnown),
 		UnboundPeerInputs: unboundPeer,
 	}, nil
 }

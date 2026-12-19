@@ -199,6 +199,40 @@ func casShortHash(h string) string {
 	return h
 }
 
+func casSanitizeLine(s string) string {
+	if s == "" {
+		return ""
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\r', '\n', '\u2028', '\u2029', '\x00':
+			sb.WriteByte(' ')
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func casCompactStorePath(storeDir string) string {
+	clean := filepath.ToSlash(filepath.Clean(storeDir))
+	if wd, err := os.Getwd(); err == nil {
+		if rel, rErr := filepath.Rel(wd, storeDir); rErr == nil {
+			relSlash := filepath.ToSlash(rel)
+			if !strings.HasPrefix(relSlash, "..") && len(relSlash) < len(clean) {
+				return relSlash
+			}
+		}
+	}
+	parts := strings.Split(strings.Trim(clean, "/"), "/")
+	if len(parts) > 2 {
+		return ".../" + parts[len(parts)-2] + "/" + parts[len(parts)-1]
+	}
+	return clean
+}
+
 // CompactStatus 輸出極簡高密度單行文字摘要（300 條紅線下比 Markdown 表格更精簡），供 AI 毫秒級低 Token 喚醒。
 func (s *CASStore) CompactStatus() (string, error) {
 	st, err := s.Status()
@@ -214,23 +248,22 @@ func (s *CASStore) CompactStatus() (string, error) {
 	if hasTrust {
 		trustTag = " trust=pinned"
 	}
-	fmt.Fprintf(&sb, "# CAS %s | tree=%d root=%s ok=%v%s\n", st.StoreDir, st.TreeSize, casShortHash(st.MerkleRoot), st.IntegrityOk, trustTag)
+	fmt.Fprintf(&sb, "# CAS %s | tree=%d root=%s ok=%v%s\n", casSanitizeLine(casCompactStorePath(st.StoreDir)), st.TreeSize, casShortHash(st.MerkleRoot), st.IntegrityOk, trustTag)
 
 	// 讀取每個 active memory 的精簡不變量（避免 verbose JSON 與重複中繼欄位）
-	refsDir := filepath.Join(s.dir, "refs", "memories")
 	for _, mem := range st.ActiveMemories {
-		fmt.Fprintf(&sb, "@mem %s e%d (%s)\n", mem.Unit, mem.Epoch, casShortHash(mem.HeadHash))
-		srcBytes, err := os.ReadFile(s.sourcePath(mem.HeadHash))
+		fmt.Fprintf(&sb, "@mem %s e%d (%s)\n", casSanitizeLine(mem.Unit), mem.Epoch, casShortHash(mem.HeadHash))
+		srcText, err := s.GetSource(mem.HeadHash)
 		if err != nil {
 			for _, inv := range mem.Invariants {
-				fmt.Fprintf(&sb, "  %s\n", inv)
+				fmt.Fprintf(&sb, "  %s\n", casSanitizeLine(inv))
 			}
 			continue
 		}
-		comp := Compile(string(srcBytes), CompileOptions{Z3: false, Strict: false})
+		comp := Compile(srcText, CompileOptions{Z3: false, Strict: false})
 		if !comp.Ok {
 			for _, inv := range mem.Invariants {
-				fmt.Fprintf(&sb, "  %s\n", inv)
+				fmt.Fprintf(&sb, "  %s\n", casSanitizeLine(inv))
 			}
 			continue
 		}
@@ -244,24 +277,23 @@ func (s *CASStore) CompactStatus() (string, error) {
 				expr = strings.ReplaceAll(expr, "≥", ">=")
 				expr = strings.ReplaceAll(expr, "≠", "!=")
 				if inv.Note != "" {
-					fmt.Fprintf(&sb, "  %s ; %s\n", expr, inv.Note)
+					fmt.Fprintf(&sb, "  %s ; %s\n", casSanitizeLine(expr), casSanitizeLine(inv.Note))
 				} else if inv.Code != "" {
-					fmt.Fprintf(&sb, "  %s [%s]\n", expr, inv.Code)
+					fmt.Fprintf(&sb, "  %s [%s]\n", casSanitizeLine(expr), casSanitizeLine(inv.Code))
 				} else {
-					fmt.Fprintf(&sb, "  %s\n", expr)
+					fmt.Fprintf(&sb, "  %s\n", casSanitizeLine(expr))
 				}
 			}
 			break
 		}
 	}
-	_ = refsDir
 
 	for _, mod := range st.LatestModules {
-		srcBytes, err := os.ReadFile(s.sourcePath(mod.ObjectHash))
+		srcText, err := s.GetSource(mod.ObjectHash)
 		if err != nil {
 			continue
 		}
-		comp := Compile(string(srcBytes), CompileOptions{Z3: false, Strict: false})
+		comp := Compile(srcText, CompileOptions{Z3: false, Strict: false})
 		if !comp.Ok {
 			continue
 		}
@@ -271,11 +303,43 @@ func (s *CASStore) CompactStatus() (string, error) {
 				ins = append(ins, f.Name+":"+casCompactType(f.Ty))
 			}
 			fmt.Fprintf(&sb, "@rule %s(%s) requires=%d (%s)\n",
-				r.Name, strings.Join(ins, ", "), len(r.Requires), casShortHash(mod.ObjectHash))
+				casSanitizeLine(r.Name), strings.Join(ins, ", "), len(r.Requires), casShortHash(mod.ObjectHash))
+		}
+		for _, tr := range comp.Ast.Transforms {
+			fmt.Fprintf(&sb, "@transform %s inputs=%d outputs=%d (%s)\n",
+				casSanitizeLine(tr.Name), len(tr.Inputs), len(tr.Outputs), casShortHash(mod.ObjectHash))
+		}
+		for _, fl := range comp.Ast.Flows {
+			fmt.Fprintf(&sb, "@flow %s states=%d gates=%d (%s)\n",
+				casSanitizeLine(fl.Name), len(fl.States), len(fl.Gates), casShortHash(mod.ObjectHash))
+		}
+		for _, pr := range comp.Ast.Protocols {
+			fmt.Fprintf(&sb, "@protocol %s roles=[%s] (%s)\n",
+				casSanitizeLine(pr.Name), strings.Join(pr.Roles, ","), casShortHash(mod.ObjectHash))
 		}
 		for _, w := range comp.Ast.Worlds {
 			fmt.Fprintf(&sb, "@world %s e%d entities=%d facts=%d threads=%d (%s)\n",
-				w.Name, w.Epoch, len(w.Entities), len(w.Facts), len(w.Threads), casShortHash(mod.ObjectHash))
+				casSanitizeLine(w.Name), w.Epoch, len(w.Entities), len(w.Facts), len(w.Threads), casShortHash(mod.ObjectHash))
+		}
+	}
+
+	// 列出本機匯流排尚在進行中的 A2A 會話（F19：讓冷啟動 Agent 一眼看見活動協商）
+	busSessDir := filepath.Join(s.dir, "bus", "sessions")
+	if entries, err := os.ReadDir(busSessDir); err == nil {
+		for _, ent := range entries {
+			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") || strings.HasPrefix(ent.Name(), ".cas-tmp-") {
+				continue
+			}
+			raw, rErr := os.ReadFile(filepath.Join(busSessDir, ent.Name()))
+			if rErr != nil {
+				continue
+			}
+			var rec persistedMPSTSession
+			if json.Unmarshal(raw, &rec) != nil || rec.ID == "" {
+				continue
+			}
+			fmt.Fprintf(&sb, "@bus %s proto=%s turns=%d signed=%v\n",
+				casSanitizeLine(rec.ID), casSanitizeLine(rec.ProtocolName), rec.TurnCount, rec.RequireSignedAL2A)
 		}
 	}
 	return sb.String(), nil
@@ -306,13 +370,14 @@ func casUnitEvoStatus(detail, unit string) string {
 	return ""
 }
 
-// HistoryDiff 重建每個記憶單元的跨 Epoch 變更歷程（逐條比對新增、刪除、收緊、放寬）並附上被拒嘗試紀錄。
+// HistoryDiff 重建每個記憶與世界單元的跨 Epoch 變更歷程（逐條比對新增、刪除、收緊、放寬與世界連續性變化）並附上被拒嘗試紀錄。
 func (s *CASStore) HistoryDiff(unitFilter string) (CASHistoryReport, error) {
-	s.mu.RLock()
+	s.mu.Lock()
+	_ = s.loadAuditLogLocked()
 	leaves := make([]AuditLeaf, len(s.leaves))
 	copy(leaves, s.leaves)
 	rejected := s.loadRejectedEventsLocked(unitFilter)
-	s.mu.RUnlock()
+	s.mu.Unlock()
 
 	type invSnap struct {
 		code string
@@ -320,17 +385,18 @@ func (s *CASStore) HistoryDiff(unitFilter string) (CASHistoryReport, error) {
 		note string
 	}
 	prevByUnit := map[string][]invSnap{}
+	prevWorldByUnit := map[string]WorldDecl{}
 	entries := make([]CASHistoryEntry, 0)
 
 	for _, leaf := range leaves {
-		if leaf.Kind != "memory_commit" && leaf.Kind != "memory_evolve" && leaf.Kind != "module_commit" {
+		if leaf.Kind != "memory_commit" && leaf.Kind != "memory_evolve" && leaf.Kind != "module_commit" && leaf.Kind != "world_commit" && leaf.Kind != "world_evolve" {
 			continue
 		}
-		srcBytes, err := os.ReadFile(s.sourcePath(leaf.ObjectHash))
+		srcText, err := s.GetSource(leaf.ObjectHash)
 		if err != nil {
 			continue
 		}
-		comp := Compile(string(srcBytes), CompileOptions{Z3: false, Strict: false})
+		comp := Compile(srcText, CompileOptions{Z3: false, Strict: false})
 		if !comp.Ok {
 			continue
 		}
@@ -430,6 +496,50 @@ func (s *CASStore) HistoryDiff(unitFilter string) (CASHistoryReport, error) {
 			})
 			prevByUnit[m.Name] = cur
 		}
+
+		// F23：同步納入 World 跨 Epoch 演化差異（實體屬性、伏筆狀態、持久禁令增刪）
+		for _, w := range comp.Ast.Worlds {
+			if unitFilter != "" && w.Name != unitFilter {
+				continue
+			}
+			prevW, existed := prevWorldByUnit[w.Name]
+			var wDiffs []CASInvariantDiff
+			evoStatus := "WORLD_GENESIS"
+			if !existed {
+				for _, fb := range w.Forbids {
+					wDiffs = append(wDiffs, CASInvariantDiff{
+						Code:    fb.Code,
+						Change:  "ADDED",
+						NewExpr: "forbid: " + fb.Description,
+					})
+				}
+				for _, th := range w.Threads {
+					wDiffs = append(wDiffs, CASInvariantDiff{
+						Code:    "thread:" + th.ID,
+						Change:  "ADDED",
+						NewExpr: th.Status,
+						Note:    th.Note,
+					})
+				}
+			} else {
+				evoStatus = "WORLD_EVOLVED"
+				wDiffs = casDiffWorlds(prevW, w)
+			}
+			if !existed || len(wDiffs) > 0 || prevW.Epoch != w.Epoch || unitFilter == w.Name {
+				entries = append(entries, CASHistoryEntry{
+					AuditIndex:         leaf.Index,
+					TimestampUnixMicro: leaf.TimestampUnixMicro,
+					Module:             leaf.Module,
+					Unit:               w.Name,
+					Epoch:              w.Epoch,
+					ObjectHash:         leaf.ObjectHash,
+					Author:             leaf.Author,
+					EvolutionStatus:    evoStatus,
+					Changes:            wDiffs,
+				})
+			}
+			prevWorldByUnit[w.Name] = w
+		}
 	}
 
 	return CASHistoryReport{
@@ -441,23 +551,101 @@ func (s *CASStore) HistoryDiff(unitFilter string) (CASHistoryReport, error) {
 	}, nil
 }
 
+func casDiffWorlds(oldW, newW WorldDecl) []CASInvariantDiff {
+	var diffs []CASInvariantDiff
+
+	// 1. 實體屬性變更
+	oldAttrs := map[string]string{}
+	for _, e := range oldW.Entities {
+		for _, a := range e.Attrs {
+			oldAttrs[e.ID+"."+a.Key] = a.Value
+		}
+	}
+	newAttrs := map[string]string{}
+	for _, e := range newW.Entities {
+		for _, a := range e.Attrs {
+			newAttrs[e.ID+"."+a.Key] = a.Value
+		}
+	}
+	for k, nv := range newAttrs {
+		if ov, ok := oldAttrs[k]; !ok {
+			diffs = append(diffs, CASInvariantDiff{Code: "attr:" + k, Change: "ADDED", NewExpr: nv})
+		} else if ov != nv {
+			diffs = append(diffs, CASInvariantDiff{Code: "attr:" + k, Change: "MODIFIED", OldExpr: ov, NewExpr: nv})
+		}
+	}
+	for k, ov := range oldAttrs {
+		if _, ok := newAttrs[k]; !ok {
+			diffs = append(diffs, CASInvariantDiff{Code: "attr:" + k, Change: "REMOVED", OldExpr: ov})
+		}
+	}
+
+	// 2. 伏筆狀態變更
+	oldThreads := map[string]string{}
+	for _, th := range oldW.Threads {
+		oldThreads[th.ID] = th.Status
+	}
+	newThreads := map[string]string{}
+	for _, th := range newW.Threads {
+		newThreads[th.ID] = th.Status
+	}
+	for id, ns := range newThreads {
+		if osStatus, ok := oldThreads[id]; !ok {
+			diffs = append(diffs, CASInvariantDiff{Code: "thread:" + id, Change: "ADDED", NewExpr: ns})
+		} else if osStatus != ns {
+			diffs = append(diffs, CASInvariantDiff{Code: "thread:" + id, Change: "MODIFIED", OldExpr: osStatus, NewExpr: ns})
+		}
+	}
+	for id, osStatus := range oldThreads {
+		if _, ok := newThreads[id]; !ok {
+			diffs = append(diffs, CASInvariantDiff{Code: "thread:" + id, Change: "REMOVED", OldExpr: osStatus})
+		}
+	}
+
+	// 3. World 頂層持久禁令增刪
+	oldForbids := map[string]string{}
+	for _, fb := range oldW.Forbids {
+		oldForbids[fb.Code] = fb.Description
+	}
+	newForbids := map[string]string{}
+	for _, fb := range newW.Forbids {
+		newForbids[fb.Code] = fb.Description
+	}
+	for code, desc := range newForbids {
+		if _, ok := oldForbids[code]; !ok {
+			diffs = append(diffs, CASInvariantDiff{Code: code, Change: "ADDED", NewExpr: "forbid: " + desc})
+		}
+	}
+	for code, desc := range oldForbids {
+		if _, ok := newForbids[code]; !ok {
+			diffs = append(diffs, CASInvariantDiff{Code: code, Change: "REMOVED", OldExpr: "forbid: " + desc})
+		}
+	}
+
+	slices.SortFunc(diffs, func(a, b CASInvariantDiff) int {
+		return strings.Compare(a.Code, b.Code)
+	})
+	return diffs
+}
+
 // FormatHistoryCompact 將 CASHistoryReport 轉成精簡可讀文字，便於 AI 一眼完成事後稽核。
 func FormatHistoryCompact(rep CASHistoryReport) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "# CAS HISTORY %s | commits=%d rejected=%d\n", rep.StoreDir, len(rep.Entries), len(rep.RejectedEvents))
+	fmt.Fprintf(&sb, "# CAS HISTORY %s | commits=%d rejected=%d\n", casSanitizeLine(rep.StoreDir), len(rep.Entries), len(rep.RejectedEvents))
 	for _, e := range rep.Entries {
-		fmt.Fprintf(&sb, "[#%d] %s e%d (%s) by=%s status=%s\n", e.AuditIndex, e.Unit, e.Epoch, casShortHash(e.ObjectHash), e.Author, e.EvolutionStatus)
+		fmt.Fprintf(&sb, "[#%d] %s e%d (%s) by=%s status=%s\n",
+			e.AuditIndex, casSanitizeLine(e.Unit), e.Epoch, casShortHash(e.ObjectHash), casSanitizeLine(e.Author), casSanitizeLine(e.EvolutionStatus))
 		for _, ch := range e.Changes {
 			switch ch.Change {
 			case "ADDED":
-				fmt.Fprintf(&sb, "  + [%s] %s", ch.Code, ch.NewExpr)
+				fmt.Fprintf(&sb, "  + [%s] %s", casSanitizeLine(ch.Code), casSanitizeLine(ch.NewExpr))
 			case "REMOVED":
-				fmt.Fprintf(&sb, "  - [%s] %s", ch.Code, ch.OldExpr)
+				fmt.Fprintf(&sb, "  - [%s] %s", casSanitizeLine(ch.Code), casSanitizeLine(ch.OldExpr))
 			default:
-				fmt.Fprintf(&sb, "  ~ [%s] (%s) %s -> %s", ch.Code, ch.Change, ch.OldExpr, ch.NewExpr)
+				fmt.Fprintf(&sb, "  ~ [%s] (%s) %s -> %s", casSanitizeLine(ch.Code), casSanitizeLine(ch.Change), casSanitizeLine(ch.OldExpr), casSanitizeLine(ch.NewExpr))
 			}
 			if ch.Note != "" {
-				fmt.Fprintf(&sb, " ; %s", ch.Note)
+				fmt.Fprintf(&sb, " ; %s", casSanitizeLine(ch.Note))
 			}
 			sb.WriteByte('\n')
 		}
@@ -465,7 +653,8 @@ func FormatHistoryCompact(rep CASHistoryReport) string {
 	if len(rep.RejectedEvents) > 0 {
 		sb.WriteString("# REJECTED ATTEMPTS\n")
 		for _, r := range rep.RejectedEvents {
-			fmt.Fprintf(&sb, "  ! unit=%s by=%s code=%s class=%s msg=%s\n", r.Unit, r.Author, r.ErrorCode, r.Classification, r.Message)
+			fmt.Fprintf(&sb, "  ! unit=%s by=%s code=%s class=%s msg=%s\n",
+				casSanitizeLine(r.Unit), casSanitizeLine(r.Author), casSanitizeLine(r.ErrorCode), casSanitizeLine(r.Classification), casSanitizeLine(r.Message))
 		}
 	}
 	return sb.String()
