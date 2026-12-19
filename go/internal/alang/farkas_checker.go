@@ -614,42 +614,118 @@ func (b *linBuilder) addBound(varName string, minVal, maxVal int64) {
 	}
 }
 
-func (b *linBuilder) addDomain(name string, ty RType) {
+// ---------- R1 結構化無碰撞變數鍵（u:<name> / f:<parent>.<field> / len:<base> / op:<base>.<comp> / elem:<base>.<i> / aux:<kind>:<n>） ----------
+
+func structuredUserKey(name string) string {
+	return "u:" + name
+}
+
+func structuredFieldKey(parentKey, field string) string {
+	return "f:" + parentKey + "." + field
+}
+
+func structuredLenKey(baseKey string) string {
+	return "len:" + baseKey
+}
+
+func structuredOpinionCompKey(baseKey, comp string) string {
+	return "op:" + baseKey + "." + comp
+}
+
+func structuredElemKey(baseKey string, idx int64) string {
+	return fmt.Sprintf("elem:%s.%d", baseKey, idx)
+}
+
+func structuredAuxKey(kind string, idx int) string {
+	return fmt.Sprintf("aux:%s:%d", kind, idx)
+}
+
+func isStructuredAuxKey(key string) bool {
+	return strings.HasPrefix(key, "aux:")
+}
+
+// extractStructuredKeyIdentifiers 從結構化鍵還原涉及的使用者識別字（供會話語境符號核對使用）。
+func extractStructuredKeyIdentifiers(key string) []string {
+	k := strings.TrimSpace(key)
+	if k == "" || isStructuredAuxKey(k) {
+		return nil
+	}
+	var out []string
+	var walk func(s string)
+	walk = func(s string) {
+		switch {
+		case strings.HasPrefix(s, "u:"):
+			if id := strings.TrimPrefix(s, "u:"); id != "" {
+				out = append(out, id)
+			}
+		case strings.HasPrefix(s, "f:"):
+			rest := strings.TrimPrefix(s, "f:")
+			if dot := strings.LastIndexByte(rest, '.'); dot > 0 {
+				walk(rest[:dot])
+				if fld := rest[dot+1:]; fld != "" {
+					out = append(out, fld)
+				}
+			}
+		case strings.HasPrefix(s, "op:"):
+			rest := strings.TrimPrefix(s, "op:")
+			if dot := strings.LastIndexByte(rest, '.'); dot > 0 {
+				walk(rest[:dot])
+			}
+		case strings.HasPrefix(s, "len:"):
+			walk(strings.TrimPrefix(s, "len:"))
+		case strings.HasPrefix(s, "elem:"):
+			rest := strings.TrimPrefix(s, "elem:")
+			if dot := strings.LastIndexByte(rest, '.'); dot > 0 {
+				walk(rest[:dot])
+			}
+		default:
+			out = append(out, s)
+		}
+	}
+	walk(k)
+	return out
+}
+
+func (b *linBuilder) addDomain(key string, ty RType) {
 	switch ty.Kind {
 	case TyInt, TyDecimal:
-		b.addBound(name, ty.Min, ty.Max)
+		b.addBound(key, ty.Min, ty.Max)
 	case TyDate:
-		b.addBound(name, dayMin, dayMax)
+		b.addBound(key, dayMin, dayMax)
 	case TyStr, TyVec:
-		b.addBound(name+"__len", ty.Min, ty.Max)
+		b.addBound(structuredLenKey(key), ty.Min, ty.Max)
 	case TyOpinion:
-		for _, comp := range []string{"b", "d", "u", "a"} {
-			b.addBound(name+"__"+comp, 0, OpinionScale)
+		bKey := structuredOpinionCompKey(key, "b")
+		dKey := structuredOpinionCompKey(key, "d")
+		uKey := structuredOpinionCompKey(key, "u")
+		aKey := structuredOpinionCompKey(key, "a")
+		for _, ck := range []string{bKey, dKey, uKey, aKey} {
+			b.addBound(ck, 0, OpinionScale)
 		}
 		// 主觀邏輯單純形公理：b + d + u = OpinionScale
 		b.constraints = append(b.constraints,
 			LinearConstraint{
-				Label: fmt.Sprintf("domain %s simplex_ub", name),
+				Label: fmt.Sprintf("domain %s simplex_ub", key),
 				Coeffs: map[string]int64{
-					name + "__b": 1,
-					name + "__d": 1,
-					name + "__u": 1,
+					bKey: 1,
+					dKey: 1,
+					uKey: 1,
 				},
 				RHS: OpinionScale,
 			},
 			LinearConstraint{
-				Label: fmt.Sprintf("domain %s simplex_lb", name),
+				Label: fmt.Sprintf("domain %s simplex_lb", key),
 				Coeffs: map[string]int64{
-					name + "__b": -1,
-					name + "__d": -1,
-					name + "__u": -1,
+					bKey: -1,
+					dKey: -1,
+					uKey: -1,
 				},
 				RHS: -OpinionScale,
 			},
 		)
 	case TyRecord:
 		for _, f := range ty.Fields {
-			b.addDomain(name+"__"+f.Name, f.Ty)
+			b.addDomain(structuredFieldKey(key, f.Name), f.Ty)
 		}
 	}
 }
@@ -659,14 +735,17 @@ func linearPath(e *Expr) (string, bool) {
 		return "", false
 	}
 	if e.Kind == ExprVar {
-		return e.Name, true
+		return structuredUserKey(e.Name), true
 	}
 	if e.Kind == ExprCall && e.Op == "get" && len(e.Args) == 1 {
 		parent, ok := linearPath(e.Args[0])
 		if !ok {
 			return "", false
 		}
-		return parent + "__" + e.Name, true
+		return structuredFieldKey(parent, e.Name), true
+	}
+	if e.Kind == ExprCall && (e.Op == "promote_quorum" || e.Op == "promote_verified") && len(e.Args) >= 1 {
+		return linearPath(e.Args[0])
 	}
 	return "", false
 }
@@ -676,7 +755,7 @@ func (b *linBuilder) addScaleMulAux(lx linExpr, num, denom int64, mode, tag stri
 	if denom <= 0 {
 		return linExpr{}, false
 	}
-	yName := fmt.Sprintf("__sm_%d", b.auxCounter)
+	yName := structuredAuxKey("sm", b.auxCounter)
 	b.auxCounter++
 	ly := linVar(yName)
 	dy := linScale(ly, denom)
@@ -716,7 +795,7 @@ func (b *linBuilder) linearizeOpinionComp(e *Expr, comp string, useEmits bool) (
 				return b.linearizeOpinionComp(emExpr, comp, false)
 			}
 		}
-		return linVar(e.Name + "__" + comp), true
+		return linVar(structuredOpinionCompKey(structuredUserKey(e.Name), comp)), true
 	}
 	if e.Kind == ExprCall {
 		switch e.Op {
@@ -725,7 +804,11 @@ func (b *linBuilder) linearizeOpinionComp(e *Expr, comp string, useEmits bool) (
 			if !ok {
 				return linExpr{}, false
 			}
-			return linVar(p + "__" + comp), true
+			return linVar(structuredOpinionCompKey(p, comp)), true
+		case "promote_quorum", "promote_verified":
+			if len(e.Args) >= 1 {
+				return b.linearizeOpinionComp(e.Args[0], comp, useEmits)
+			}
 		case "opinion":
 			if len(e.Args) != 4 {
 				return linExpr{}, false
@@ -799,7 +882,7 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 		if e.Ty != nil && e.Ty.Kind != TyInt && e.Ty.Kind != TyDecimal && e.Ty.Kind != TyDate {
 			return linExpr{}, false
 		}
-		return linVar(e.Name), true
+		return linVar(structuredUserKey(e.Name)), true
 	case ExprCall:
 		switch e.Op {
 		case "date":
@@ -823,7 +906,7 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 				return linConst(int64(utf8.RuneCountInString(e.Args[0].Str))), true
 			}
 			if p, ok := linearPath(e.Args[0]); ok {
-				return linVar(p + "__len"), true
+				return linVar(structuredLenKey(p)), true
 			}
 		case "+":
 			if len(e.Args) == 0 {
@@ -910,7 +993,7 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 				if !okL || !okR {
 					return linExpr{}, false
 				}
-				yName := fmt.Sprintf("__min_%d", b.auxCounter)
+				yName := structuredAuxKey("min", b.auxCounter)
 				b.auxCounter++
 				ly := linVar(yName)
 				c1, ok1 := linLeConstraint(ly, l, 0, "min_le_lhs")
@@ -928,7 +1011,7 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 				if !okL || !okR {
 					return linExpr{}, false
 				}
-				yName := fmt.Sprintf("__max_%d", b.auxCounter)
+				yName := structuredAuxKey("max", b.auxCounter)
 				b.auxCounter++
 				ly := linVar(yName)
 				c1, ok1 := linLeConstraint(l, ly, 0, "max_ge_lhs")
@@ -945,7 +1028,7 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 				if !ok {
 					return linExpr{}, false
 				}
-				yName := fmt.Sprintf("__abs_%d", b.auxCounter)
+				yName := structuredAuxKey("abs", b.auxCounter)
 				b.auxCounter++
 				ly := linVar(yName)
 				c1, ok1 := linLeConstraint(a, ly, 0, "abs_ge_pos")
@@ -1279,6 +1362,12 @@ func buildPositiveGoalBranches(base *linBuilder, expr *Expr, label string, useEm
 //   - postcondition_proven:<code>（transform ensures 後置條件）
 //   - epistemic_promotion_proven:quorum（主觀邏輯共識晉升門檻）
 func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
+	proofs, _ := inspectUnitFarkasObligations(ast, unitName)
+	return proofs
+}
+
+// inspectUnitFarkasObligations 回傳單元所有可線性證明的 Farkas 證明以及「線性化成功但無法證明（可能數學違規）」的義務清單（R8 / CRYPTO-5）。
+func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProof, []string) {
 	var u *verifiableUnit
 	for _, r := range ast.Rules {
 		if r.Name == unitName {
@@ -1327,12 +1416,12 @@ func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
 		}
 	}
 	if u == nil {
-		return nil
+		return nil, nil
 	}
 
 	base := newLinBuilder()
 	for _, f := range u.inputs {
-		base.addDomain(f.Name, f.Ty)
+		base.addDomain(structuredUserKey(f.Name), f.Ty)
 	}
 	for _, req := range u.requires {
 		label := `require "` + req.Code + `"`
@@ -1344,10 +1433,11 @@ func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
 
 	// 1. 檢查單元前置條件自身是否矛盾（rule_contradiction）
 	if fp, ok := ExtractFarkasProof("rule_contradiction", base.constraints); ok {
-		return []FarkasProof{pruneZeroMultipliers(fp)}
+		return []FarkasProof{pruneZeroMultipliers(fp)}, nil
 	}
 
 	var proofs []FarkasProof
+	var unproven []string
 
 	// 2. Transform：線性化所有 emit 綁定，證明 output_within_bounds:<field> 與 postcondition_proven:<code>
 	if u.kind == "transform" {
@@ -1393,6 +1483,8 @@ func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
 			fpHi, provenHi := ExtractFarkasProof("output_within_bounds:"+o.Name+":upper", hiSet)
 			if provenLo && provenHi {
 				proofs = append(proofs, pruneZeroMultipliers(fpLo), pruneZeroMultipliers(fpHi))
+			} else {
+				unproven = append(unproven, "output_within_bounds:"+o.Name)
 			}
 		}
 
@@ -1418,6 +1510,8 @@ func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
 			}
 			if allProven {
 				proofs = append(proofs, branchProofs...)
+			} else {
+				unproven = append(unproven, "postcondition_proven:"+ens.Code)
 			}
 		}
 	}
@@ -1462,6 +1556,7 @@ func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
 				proofs = append(proofs, pruneZeroMultipliers(fpB), pruneZeroMultipliers(fpU))
 			} else {
 				quorumCount--
+				unproven = append(unproven, prefix)
 			}
 		} else if p.Kind == "verified" && p.GuardExpr != nil {
 			branches, ok := buildNegatedGoalBranches(base, p.GuardExpr, "negated_promote_verified", false)
@@ -1491,11 +1586,12 @@ func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
 				proofs = append(proofs, branchProofs...)
 			} else {
 				verifiedCount--
+				unproven = append(unproven, prefix)
 			}
 		}
 	}
 
-	return proofs
+	return proofs, unproven
 }
 
 func gcdInt64(a, b int64) int64 {
@@ -1556,17 +1652,17 @@ func canonicalLinearConstraintKey(c LinearConstraint) string {
 	return sb.String()
 }
 
+// addAstUnitConstraints 僅萃取單元的正向前提約束與型別值域（R8 / CRYPTO-4：嚴禁同時加入 P 與 ¬P 造成萬能自相矛盾偽造）。
 func addAstUnitConstraints(lb *linBuilder, ast ProgramAst, unitFilter map[string]bool) {
 	for _, r := range ast.Rules {
 		if unitFilter != nil && !unitFilter[r.Name] {
 			continue
 		}
 		for _, rf := range r.Resolved {
-			lb.addDomain(rf.Name, rf.Ty)
+			lb.addDomain(structuredUserKey(rf.Name), rf.Ty)
 		}
 		for _, req := range r.Requires {
 			lb.addPremiseBool(req.Expr, false, req.Code, false)
-			lb.addPremiseBool(req.Expr, true, "not_"+req.Code, false)
 		}
 	}
 	for _, m := range ast.Memories {
@@ -1574,17 +1670,63 @@ func addAstUnitConstraints(lb *linBuilder, ast ProgramAst, unitFilter map[string
 			continue
 		}
 		for _, rf := range m.Resolved {
-			lb.addDomain(rf.Name, rf.Ty)
+			lb.addDomain(structuredUserKey(rf.Name), rf.Ty)
 		}
 		for _, inv := range m.Invariants {
 			lb.addPremiseBool(inv.Expr, false, inv.Code, false)
-			lb.addPremiseBool(inv.Expr, true, "not_"+inv.Code, false)
 		}
 	}
 }
 
+// GenerateFarkasRefutation 僅結合本方公開 rule/memory 約束與經驗真之對方 ResidualPacket，
+// 自動求解零 Z3 信任之 Farkas 不可行對偶反駁證明（供 `alang a2a refute` 使用，絕不納入私密規則或 known）（R8）。
+func GenerateFarkasRefutation(specSrc, unitName string, residual ResidualPacket, baseDir string) (*FarkasProof, error) {
+	if err := VerifyResidualPacketIntegrity(residual); err != nil {
+		return nil, err
+	}
+	specAst, err := meParseAndCheckWithBaseDir(specSrc, baseDir)
+	if err != nil {
+		return nil, fmt.Errorf("spec source error: %w", err)
+	}
+	targetUnit, ok := meFindUnit(specAst, unitName)
+	if !ok {
+		return nil, fmt.Errorf("unit %q not found in spec source", unitName)
+	}
+
+	lb := newLinBuilder()
+	addAstUnitConstraints(lb, specAst, map[string]bool{targetUnit.name: true})
+
+	resSrc := strings.TrimSpace(residual.ResidualAlang)
+	if resSrc == "" {
+		resSrc = strings.TrimSpace(residual.ResidualAlir)
+	}
+	if resSrc != "" {
+		resAst, rErr := meParseAndCheck(resSrc)
+		if rErr != nil {
+			return nil, fmt.Errorf("residual source error: %w", rErr)
+		}
+		addAstUnitConstraints(lb, resAst, nil)
+	} else if residual.UnsatImmediately {
+		lb.constraints = append(lb.constraints, LinearConstraint{
+			Label:  "residual_unsat:" + residual.ViolatedCode,
+			Coeffs: map[string]int64{},
+			RHS:    -1,
+		})
+	}
+
+	fp, found := ExtractFarkasProof("a2a_refutation:"+targetUnit.name, lb.constraints)
+	if !found || fp == nil {
+		return nil, fmt.Errorf("E_FARKAS_NOT_INFEASIBLE: public unit %q combined with peer residual is linearly feasible (or non-linear); no Farkas refutation exists", targetUnit.name)
+	}
+	pruned := pruneZeroMultipliers(fp)
+	if err := VerifyFarkasProof(pruned); err != nil {
+		return nil, err
+	}
+	return &pruned, nil
+}
+
 // ValidateFarkasConstraintsAgainstStep 驗證 Farkas 證明中的每條有效約束確實源自步驟綁定之 rule/memory、
-// 型別上下界、ResidualPacket 或已簽章 payload，防止借用真實變數名捏造假不等式繞過（V9b）。
+// 型別上下界、ResidualPacket 或已簽章 payload，防止借用真實變數名捏造假不等式或於無約束步驟提交偽造證明（V9b / R8）。
 func ValidateFarkasConstraintsAgainstStep(
 	ast ProgramAst,
 	step ProtoNode,
@@ -1593,15 +1735,17 @@ func ValidateFarkasConstraintsAgainstStep(
 	payloadInts map[string]int64,
 	fp FarkasProof,
 ) error {
-	if !(hasStep && len(step.RequiresRules) > 0) && residual == nil {
-		return nil
+	// R8 / CRYPTO-4：嚴格拒絕未綁定任何 requires_rule/requires_memory 之協定步驟提交 Farkas 證明
+	if hasStep && len(step.RequiresRules) == 0 {
+		return farkasErr("protocol step %q has no requires_rule or requires_memory to ground a Farkas proof", step.ID)
 	}
-	lb := &linBuilder{
-		emitMap:   map[string]linExpr{},
-		emitExprs: map[string]*Expr{},
+	if !hasStep && residual == nil {
+		return farkasErr("Farkas proof requires step requires_rule/requires_memory or a verified ResidualPacket")
 	}
+
+	lb := newLinBuilder()
+	want := make(map[string]bool, len(step.RequiresRules))
 	if hasStep && len(step.RequiresRules) > 0 {
-		want := make(map[string]bool, len(step.RequiresRules))
 		for _, rn := range step.RequiresRules {
 			want[rn] = true
 		}
@@ -1617,16 +1761,36 @@ func ValidateFarkasConstraintsAgainstStep(
 		}
 		if resSrc != "" {
 			resComp := Compile(resSrc, CompileOptions{Z3: false, Strict: false})
-			if resComp.Ok {
-				addAstUnitConstraints(lb, resComp.Ast, nil)
+			if !resComp.Ok {
+				return farkasErr("residual source failed compilation")
 			}
+			addAstUnitConstraints(lb, resComp.Ast, nil)
 		}
 	}
 	if hasStep && step.ResolvedPayload != nil && len(payloadInts) > 0 {
-		lb.addDomain("payload", *step.ResolvedPayload)
+		lb.addDomain(structuredUserKey("payload"), *step.ResolvedPayload)
 	}
 	for k, v := range payloadInts {
-		lb.addBound(k, v, v)
+		lb.addBound(structuredUserKey(k), v, v)
+		if hasStep && step.ResolvedPayload != nil && step.ResolvedPayload.Kind == TyRecord {
+			lb.addBound(structuredFieldKey(structuredUserKey("payload"), k), v, v)
+			// 同步對步驟綁定 rule/memory 之同名紀錄欄位建立已簽章 payload 綁定
+			for _, rn := range step.RequiresRules {
+				_, resolved, found := requiredUnitInputs(ast, rn)
+				if !found {
+					continue
+				}
+				for _, rf := range resolved {
+					if rf.Ty.Kind == TyRecord {
+						for _, sub := range rf.Ty.Fields {
+							if sub.Name == k {
+								lb.addBound(structuredFieldKey(structuredUserKey(rf.Name), k), v, v)
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 
 	allowed := make(map[string]bool, len(lb.constraints))

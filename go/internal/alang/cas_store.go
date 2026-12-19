@@ -74,6 +74,7 @@ type MemoryRef struct {
 type CASStore struct {
 	mu         sync.RWMutex
 	dir        string
+	readOnly   bool
 	leaves     []AuditLeaf
 	leafHashes [][32]byte
 }
@@ -101,6 +102,23 @@ func OpenCASStore(dir string) (*CASStore, error) {
 
 	s := &CASStore{
 		dir: cleanDir,
+	}
+	if err := s.loadAuditLogLocked(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// OpenCASStoreReadOnly 以純唯讀模式開啟指定目錄的 CASStore（R12 / F18）：
+// 檢視 status / history / audit 時絕不在磁碟建立任何 .alang-cas/ 目錄或檔案；若嘗試寫入將回傳 E_CAS_READ_ONLY。
+func OpenCASStoreReadOnly(storeDir string) (*CASStore, error) {
+	cleanDir := filepath.Clean(strings.TrimSpace(storeDir))
+	if cleanDir == "" || (cleanDir == "." && strings.TrimSpace(storeDir) == "") {
+		return nil, errors.New("CAS store directory must not be empty")
+	}
+	s := &CASStore{
+		dir:      cleanDir,
+		readOnly: true,
 	}
 	if err := s.loadAuditLogLocked(); err != nil {
 		return nil, err
@@ -384,6 +402,13 @@ func (s *CASStore) CommitModuleWithBaseDir(src, baseDir string, humanAuthorized 
 // CommitModuleWithAuth 在 CommitModuleWithBaseDir 基礎上支援 Ed25519 Capability Token 驗證，
 // 當 .alang-cas/trust/human.pub 已釘選時，記憶放寬必須提供有效的人類簽章憑證，且所有被擋下的嘗試會記入 audit/rejected.jsonl。
 func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized bool, capToken *CapabilityToken, author string, privHex string) (CASCommitReceipt, error) {
+	if s.readOnly {
+		return CASCommitReceipt{
+			Ok:        false,
+			ErrorCode: "E_CAS_READ_ONLY",
+			Message:   "E_CAS_READ_ONLY: CAS store opened read-only",
+		}, nil
+	}
 	if strings.TrimSpace(src) == "" {
 		return CASCommitReceipt{
 			Ok:        false,
@@ -478,6 +503,69 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		effectiveSrc = ProjectToAlang(flatAlir)
 	}
 
+	// 1c. 預先計算目標模組與單元之規範 ALIR/ALBC 雜湊，供 R7 CapabilityToken SpecHash 精準核對
+	alirAst := res.Ast
+	alirAst.Imports = nil
+	alirProg, err := CompileToALIR(alirAst)
+	if err != nil {
+		return CASCommitReceipt{
+			Ok:        false,
+			Module:    res.Ast.Module,
+			ErrorCode: "E_ALIR_COMPILE",
+			Message:   err.Error(),
+		}, err
+	}
+	albcBytes, albcSum, err := EncodeALBC(alirProg)
+	if err != nil {
+		return CASCommitReceipt{
+			Ok:        false,
+			Module:    res.Ast.Module,
+			ErrorCode: "E_ALBC_ENCODE",
+			Message:   err.Error(),
+		}, err
+	}
+	objectHash := hex.EncodeToString(albcSum[:])
+	alirModHash := hex.EncodeToString(alirProg.Digest[:])
+	rawSrcSum := sha256.Sum256([]byte(src))
+	effSrcSum := sha256.Sum256([]byte(effectiveSrc))
+	baseTargetHashes := []string{
+		alirModHash,
+		objectHash,
+		hex.EncodeToString(effSrcSum[:]),
+		hex.EncodeToString(rawSrcSum[:]),
+	}
+	targetHashesForUnit := func(unitKind, unitName string) []string {
+		out := slices.Clone(baseTargetHashes)
+		if unitKind == "memory" {
+			for _, u := range alirProg.Units {
+				if u.Kind == "memory" && u.Name == unitName {
+					out = append(out, hex.EncodeToString(u.Digest[:]))
+					break
+				}
+			}
+		} else if unitKind == "world" {
+			for _, w := range res.Ast.Worlds {
+				if w.Name == unitName {
+					if wh, wErr := worldStructDigestHex(w); wErr == nil && wh != "" {
+						out = append(out, wh)
+					}
+					break
+				}
+			}
+		}
+		return out
+	}
+	capTokenErrCode := func(err error) string {
+		if err != nil && strings.Contains(err.Error(), "E_CAPABILITY_TOKEN_REPLAYED") {
+			return "E_CAPABILITY_TOKEN_REPLAYED"
+		}
+		if err != nil && strings.Contains(err.Error(), "E_EXPIRED_CAPABILITY") {
+			return "E_EXPIRED_CAPABILITY"
+		}
+		return "E_CAPABILITY_TOKEN_REQUIRED"
+	}
+	capTokenAuthorized := false
+
 	// 2. 針對所有 MemoryDecl 檢查是否已有先前版本，並以 Z3 驗證邏輯演化規則
 	type pendingRefUpdate struct {
 		unit       string
@@ -539,29 +627,32 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		}
 
 		// 若已釘選 .alang-cas/trust/human.pub，放寬演化絕不可僅憑 --human-authorized 旗標通過，
-		// 必須通過 Ed25519 Capability Token 驗簽才允許 humanAuthorized=true。
+		// 必須通過 Ed25519 Capability Token 驗簽、目標 SpecHash 綁定、有限有效期與一次性防重放檢查才允許 humanAuthorized=true（R7）。
 		effectiveHumanAuth := humanAuthorized
 		hasTrust := s.hasHumanTrustLocked()
 		if hasTrust {
 			effectiveHumanAuth = false
 			if capToken != nil {
-				if err := s.verifyHumanCapTokenLocked(capToken); err != nil {
+				memGates := []string{"relax_memory:" + mem.Name, "relax_memory", "*"}
+				if err := s.verifyHumanCapTokenLocked(capToken, targetHashesForUnit("memory", mem.Name), memGates); err != nil {
+					ec := capTokenErrCode(err)
 					s.appendRejectedEventLocked(CASRejectedEvent{
 						Module:         res.Ast.Module,
 						Unit:           mem.Name,
 						Author:         author,
-						ErrorCode:      "E_CAPABILITY_TOKEN_REQUIRED",
+						ErrorCode:      ec,
 						Classification: "INVALID_CAPABILITY_TOKEN",
 						Message:        err.Error(),
 					})
 					return CASCommitReceipt{
 						Ok:        false,
 						Module:    res.Ast.Module,
-						ErrorCode: "E_CAPABILITY_TOKEN_REQUIRED",
+						ErrorCode: ec,
 						Message:   err.Error(),
 					}, nil
 				}
 				effectiveHumanAuth = true
+				capTokenAuthorized = true
 			}
 		}
 
@@ -695,15 +786,30 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 			}
 			effectiveHumanAuth := humanAuthorized
 			hasTrust := s.hasHumanTrustLocked()
+			var capErr error
 			if hasTrust {
-				effectiveHumanAuth = capToken != nil && s.verifyHumanCapTokenLocked(capToken) == nil
+				effectiveHumanAuth = false
+				if capToken != nil {
+					memGates := []string{"relax_memory:" + existingRef.Unit, "relax_memory", "*"}
+					if err := s.verifyHumanCapTokenLocked(capToken, baseTargetHashes, memGates); err != nil {
+						capErr = err
+					} else {
+						effectiveHumanAuth = true
+						capTokenAuthorized = true
+					}
+				}
 			}
 			if !effectiveHumanAuth {
 				errCode := "E_MEMORY_ILLEGAL_DELETION"
 				msg := fmt.Sprintf("memory %q (module %q) cannot be omitted or renamed without human authorization", existingRef.Unit, existingRef.Module)
 				if hasTrust {
-					errCode = "E_CAPABILITY_TOKEN_REQUIRED"
-					msg = fmt.Sprintf("human trust key is pinned; omitting or renaming memory %q requires a signed --cap-token", existingRef.Unit)
+					if capErr != nil {
+						errCode = capTokenErrCode(capErr)
+						msg = capErr.Error()
+					} else {
+						errCode = "E_CAPABILITY_TOKEN_REQUIRED"
+						msg = fmt.Sprintf("human trust key is pinned; omitting or renaming memory %q requires a signed --cap-token", existingRef.Unit)
+					}
 				}
 				s.appendRejectedEventLocked(CASRejectedEvent{
 					Module:         res.Ast.Module,
@@ -760,8 +866,31 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: errCode, Message: err.Error()}, err
 		}
 		effectiveHumanAuth := humanAuthorized
-		if s.hasHumanTrustLocked() {
-			effectiveHumanAuth = capToken != nil && s.verifyHumanCapTokenLocked(capToken) == nil
+		hasTrust := s.hasHumanTrustLocked()
+		if hasTrust {
+			effectiveHumanAuth = false
+			if capToken != nil {
+				worldGates := []string{"relax_world:" + w.Name, "relax_world", "*"}
+				if err := s.verifyHumanCapTokenLocked(capToken, targetHashesForUnit("world", w.Name), worldGates); err != nil {
+					ec := capTokenErrCode(err)
+					s.appendRejectedEventLocked(CASRejectedEvent{
+						Module:         res.Ast.Module,
+						Unit:           w.Name,
+						Author:         author,
+						ErrorCode:      ec,
+						Classification: "INVALID_CAPABILITY_TOKEN",
+						Message:        err.Error(),
+					})
+					return CASCommitReceipt{
+						Ok:        false,
+						Module:    res.Ast.Module,
+						ErrorCode: ec,
+						Message:   err.Error(),
+					}, nil
+				}
+				effectiveHumanAuth = true
+				capTokenAuthorized = true
+			}
 		}
 		wRep, err := EvolveWorld(oldWSrc, effectiveSrc, w.Name, effectiveHumanAuth)
 		if err != nil {
@@ -773,6 +902,10 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 			if len(wRep.Violations) > 0 {
 				firstCode = wRep.Violations[0].Code
 				firstMsg = wRep.Violations[0].Message
+			}
+			if hasTrust && humanAuthorized && capToken == nil {
+				firstCode = "E_CAPABILITY_TOKEN_REQUIRED"
+				firstMsg = fmt.Sprintf("human trust key is pinned; relaxing world %q requires a signed --cap-token with gate relax_world:%s", w.Name, w.Name)
 			}
 			s.appendRejectedEventLocked(CASRejectedEvent{
 				Module:         res.Ast.Module,
@@ -802,29 +935,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		pendingWorldRefs = append(pendingWorldRefs, pendingRefUpdate{unit: w.Name, module: wMod, epoch: nextEpoch, parentHash: prevWRef.HeadHash})
 	}
 
-	// 3. 編譯正規化 ALIR 與 .albc，並簽發 ProofCertificate
-	alirAst := res.Ast
-	alirAst.Imports = nil
-	alirProg, err := CompileToALIR(alirAst)
-	if err != nil {
-		return CASCommitReceipt{
-			Ok:        false,
-			Module:    res.Ast.Module,
-			ErrorCode: "E_ALIR_COMPILE",
-			Message:   err.Error(),
-		}, err
-	}
-	albcBytes, albcSum, err := EncodeALBC(alirProg)
-	if err != nil {
-		return CASCommitReceipt{
-			Ok:        false,
-			Module:    res.Ast.Module,
-			ErrorCode: "E_ALBC_ENCODE",
-			Message:   err.Error(),
-		}, err
-	}
-	objectHash := hex.EncodeToString(albcSum[:])
-
+	// 3. 簽發 ProofCertificate（ALIR 與 ALBC 已於步驟 1c 編譯完成）
 	certs, err := IssueProofCertificates(res.Ast, res.Proofs, privHex)
 	if err != nil {
 		return CASCommitReceipt{
@@ -852,7 +963,6 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 	if err := writeFileAtomic(s.sourcePath(objectHash), effSrcBytes); err != nil {
 		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
 	}
-	effSrcSum := sha256.Sum256(effSrcBytes)
 	if err := writeFileAtomic(s.sourceHashPath(objectHash), []byte(hex.EncodeToString(effSrcSum[:])+"\n")); err != nil {
 		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
 	}
@@ -970,6 +1080,13 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 
 	s.leaves = append(s.leaves, leaf)
 	s.leafHashes = append(s.leafHashes, leafHash)
+
+	// 7. 若本提交動用了人類放寬 CapabilityToken，立即持久化寫入已消費防重放帳本（R7）
+	if capTokenAuthorized && capToken != nil {
+		if spErr := s.recordSpentCapTokenLocked(*capToken, objectHash, authorName); spErr != nil {
+			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: spErr.Error()}, spErr
+		}
+	}
 
 	root := merkleTreeHash(s.leafHashes)
 	rootHex := hex.EncodeToString(root[:])

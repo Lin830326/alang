@@ -49,6 +49,43 @@ func ComputeSessionHash16(sessionID string) [16]byte {
 	return out
 }
 
+// JoinPoPMessage 產生 /v1/a2a/session/join Proof-of-Possession 簽章原文（R11 共享協定契約）：
+// "ALANG_JOIN_POP_V1:" + sessionID + "|" + role + "|" + strings.ToLower(pubKeyHex)
+func JoinPoPMessage(sessionID, role, pubKeyHex string) []byte {
+	return []byte("ALANG_JOIN_POP_V1:" + strings.TrimSpace(sessionID) + "|" + strings.TrimSpace(role) + "|" + strings.ToLower(strings.TrimSpace(pubKeyHex)))
+}
+
+// SignJoinPoP 以角色 Ed25519 私鑰簽發 /v1/a2a/session/join 所需之 pop_sig_hex（64-byte hex 簽章）。
+func SignJoinPoP(sessionID, role string, privKey ed25519.PrivateKey) string {
+	if len(privKey) != ed25519.PrivateKeySize {
+		return ""
+	}
+	pub, ok := privKey.Public().(ed25519.PublicKey)
+	if !ok || len(pub) != ed25519.PublicKeySize {
+		return ""
+	}
+	pubHex := strings.ToLower(hex.EncodeToString(pub))
+	sig := ed25519.Sign(privKey, JoinPoPMessage(sessionID, role, pubHex))
+	return hex.EncodeToString(sig)
+}
+
+// VerifyJoinPoP 驗證 /v1/a2a/session/join 的 Ed25519 Proof-of-Possession 簽章。
+func VerifyJoinPoP(sessionID, role, pubKeyHex, popSigHex string) error {
+	pub, err := parseEd25519PublicKey(pubKeyHex)
+	if err != nil {
+		return fmt.Errorf("E_INVALID_PUBKEY: %w", err)
+	}
+	sigRaw, err := hex.DecodeString(strings.TrimSpace(popSigHex))
+	if err != nil || len(sigRaw) != ed25519.SignatureSize {
+		return fmt.Errorf("E_INVALID_JOIN_POP: invalid pop_sig_hex length (expected %d hex chars)", ed25519.SignatureSize*2)
+	}
+	msg := JoinPoPMessage(sessionID, role, strings.ToLower(strings.TrimSpace(pubKeyHex)))
+	if !ed25519.Verify(pub, msg, sigRaw) {
+		return errors.New("E_INVALID_JOIN_POP: ed25519 proof-of-possession signature verification failed")
+	}
+	return nil
+}
+
 // EncodeA2AEnvelope 將 A2AEnvelope 編碼為 128-byte 標頭 + Ed25519 簽章 + 公鑰 + 負載之線材格式。
 // 簽章覆蓋完整 128-byte 標頭、公鑰與負載，任何 1-bit 篡改均會在解碼驗證時失敗。
 func EncodeA2AEnvelope(env A2AEnvelope, priv ed25519.PrivateKey) ([]byte, error) {
@@ -146,6 +183,10 @@ func DecodeAndVerifyA2AEnvelope(wire []byte) (A2AEnvelope, error) {
 	sig := slices.Clone(wire[sigStart:sigEnd])
 	pub := slices.Clone(wire[sigEnd:pubEnd])
 	payload := slices.Clone(wire[pubEnd:])
+
+	if err := validateEd25519PublicKeyBytes(pub); err != nil {
+		return A2AEnvelope{}, fmt.Errorf("E_INVALID_A2A_SIGNATURE: %w", err)
+	}
 
 	signed := make([]byte, 0, a2aHeaderSize+len(pub)+len(payload))
 	signed = append(signed, header...)
