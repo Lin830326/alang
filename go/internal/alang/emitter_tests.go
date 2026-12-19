@@ -205,10 +205,10 @@ func EmitTests(ast ProgramAst, proofs []RuleProof, targetImportPath string) stri
 	}
 	var units []unitInfo
 	for _, r := range ast.Rules {
-		units = append(units, unitInfo{name: r.Name, kind: "rule", fn: "check_" + r.Name, isTransform: false, inputs: r.Resolved})
+		units = append(units, unitInfo{name: r.Name, kind: "rule", fn: "check_" + sanitizeCodeIdent(r.Name), isTransform: false, inputs: r.Resolved})
 	}
 	for _, t := range ast.Transforms {
-		units = append(units, unitInfo{name: t.Name, kind: "transform", fn: "transform_" + t.Name, isTransform: true, inputs: t.ResolvedInputs})
+		units = append(units, unitInfo{name: t.Name, kind: "transform", fn: "transform_" + sanitizeCodeIdent(t.Name), isTransform: true, inputs: t.ResolvedInputs})
 	}
 
 	// 預先以原生 VM 覆核所有單元的 Z3 見證（含 memory，供 flow 參照使用）

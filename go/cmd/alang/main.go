@@ -3000,15 +3000,33 @@ func main() {
 		emitMCPStubFile := argVal(args, "--emit-mcp-stub")
 		emitMCPStubDir := argVal(args, "--emit-mcp-stub-dir")
 		goPkg := argVal(args, "--go-pkg")
+		rustSerde := hasFlag(args, "--rust-serde")
 		if target == alang.TargetGo && strings.TrimSpace(goPkg) != "" {
 			if pkgErr := alang.ValidateGoPackageName(goPkg); pkgErr != nil {
 				printJSON(map[string]any{"ok": false, "error": "invalid_go_package", "go_pkg": goPkg, "message": pkgErr.Error()})
 				os.Exit(2)
 			}
 		}
-		if (emitTestsFile != "" || emitTestsDir != "") && target != alang.TargetTS {
-			printJSON(map[string]any{"ok": false, "error": "emit_tests_ts_only", "message": "--emit-tests 目前只支援 --target ts"})
+		if (emitTestsFile != "" || emitTestsDir != "") && target != alang.TargetTS && target != alang.TargetPy && target != alang.TargetGo && target != alang.TargetRust {
+			printJSON(map[string]any{"ok": false, "error": "emit_tests_unsupported_target", "message": "--emit-tests 目前支援 --target ts|py|go|rust"})
 			os.Exit(2)
+		}
+		defaultTestName := func(relNoExt string) string {
+			switch target {
+			case alang.TargetPy:
+				dir := filepath.Dir(relNoExt)
+				base := "test_" + filepath.Base(relNoExt) + ".py"
+				if dir == "." || dir == "" {
+					return base
+				}
+				return filepath.Join(dir, base)
+			case alang.TargetGo:
+				return relNoExt + "_test.go"
+			case alang.TargetRust:
+				return relNoExt + "_test.rs"
+			default:
+				return relNoExt + ".test.ts"
+			}
 		}
 		wantStub := emitHTTPStubFile != "" || emitHTTPStubDir != "" || emitMCPStubFile != "" || emitMCPStubDir != ""
 		if wantStub && target != alang.TargetTS && target != alang.TargetPy && target != alang.TargetGo {
@@ -3093,6 +3111,34 @@ func main() {
 					"wasm_bytes":   len(res.WasmBytes),
 					"wasm_exports": exports,
 				}
+				wasmBase := dest
+				if strings.EqualFold(filepath.Ext(dest), ".wasm") {
+					wasmBase = dest[:len(dest)-len(filepath.Ext(dest))]
+				}
+				if res.WasmAbiJSON != "" {
+					abiDest := wasmBase + ".abi.json"
+					if wErr := safeWriteFileNoSymlink(abiDest, []byte(res.WasmAbiJSON), 0o644); wErr != nil {
+						printJSON(map[string]any{"ok": false, "error": "write_failed", "out": abiDest, "message": wErr.Error()})
+						os.Exit(2)
+					}
+					extra["out_abi"] = filepath.ToSlash(abiDest)
+				}
+				if res.WasmDTS != "" {
+					dtsDest := wasmBase + ".d.ts"
+					if wErr := safeWriteFileNoSymlink(dtsDest, []byte(res.WasmDTS), 0o644); wErr != nil {
+						printJSON(map[string]any{"ok": false, "error": "write_failed", "out": dtsDest, "message": wErr.Error()})
+						os.Exit(2)
+					}
+					extra["out_dts"] = filepath.ToSlash(dtsDest)
+				}
+				if res.WasmMJS != "" {
+					mjsDest := wasmBase + ".wasm.mjs"
+					if wErr := safeWriteFileNoSymlink(mjsDest, []byte(res.WasmMJS), 0o644); wErr != nil {
+						printJSON(map[string]any{"ok": false, "error": "write_failed", "out": mjsDest, "message": wErr.Error()})
+						os.Exit(2)
+					}
+					extra["out_mjs"] = filepath.ToSlash(mjsDest)
+				}
 				return singleReport(f, res, z3, extra), true
 
 			default:
@@ -3104,8 +3150,12 @@ func main() {
 					os.Exit(2)
 				}
 				extra := map[string]any{"target": target, "out": filepath.ToSlash(dest)}
-				if destTest != "" && res.TestsTs != "" {
-					if wErr := safeWriteFileNoSymlink(destTest, []byte(res.TestsTs), 0o644); wErr != nil {
+				testPayload := res.TestsCode
+				if testPayload == "" {
+					testPayload = res.TestsTs
+				}
+				if destTest != "" && testPayload != "" {
+					if wErr := safeWriteFileNoSymlink(destTest, []byte(testPayload), 0o644); wErr != nil {
 						printJSON(map[string]any{"ok": false, "error": "write_failed", "out": destTest, "message": wErr.Error()})
 						os.Exit(2)
 					}
@@ -3146,7 +3196,7 @@ func main() {
 			}
 			destTest := emitTestsFile
 			if destTest == "" && emitTestsDir != "" {
-				destTest = filepath.Join(emitTestsDir, trimSpecExt(filepath.Base(f))+".test.ts")
+				destTest = filepath.Join(emitTestsDir, defaultTestName(trimSpecExt(filepath.Base(f))))
 			}
 			destHTTPStub := emitHTTPStubFile
 			if destHTTPStub == "" && emitHTTPStubDir != "" {
@@ -3183,6 +3233,7 @@ func main() {
 				EmitHTTPStub: destHTTPStub != "", HTTPStubImportPath: httpImp,
 				EmitMCPStub: destMCPStub != "", MCPStubImportPath: mcpImp,
 				SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f), ProjectRoot: projectRoot,
+				RustSerde: rustSerde, WasmFileName: filepath.Base(dest),
 			})
 			report, ok := writeBuildOutput(f, dest, destTest, destHTTPStub, destMCPStub, res)
 			printJSON(report)
@@ -3244,7 +3295,7 @@ func main() {
 			}
 			destTest := ""
 			if emitTestsDir != "" {
-				destTest = filepath.Join(emitTestsDir, trimSpecExt(relPath)+".test.ts")
+				destTest = filepath.Join(emitTestsDir, defaultTestName(trimSpecExt(relPath)))
 				checkNoCollision("tests", f, destTest)
 			}
 			httpDir := emitHTTPStubDir
@@ -3286,6 +3337,7 @@ func main() {
 				EmitHTTPStub: destHTTPStub != "", HTTPStubImportPath: httpImp,
 				EmitMCPStub: destMCPStub != "", MCPStubImportPath: mcpImp,
 				SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f), ProjectRoot: projectRoot,
+				RustSerde: rustSerde, WasmFileName: filepath.Base(dest),
 			})
 			if res.Ok && target == alang.TargetSkill && res.SkillBundle != nil {
 				skillDest := filepath.Join(outDir, res.SkillBundle.SkillName)

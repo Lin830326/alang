@@ -835,8 +835,31 @@ func rustStaticStrSlice(items []string) string {
 	return "&[" + strings.Join(parts, ", ") + "]"
 }
 
+// RustEmitOptions 控制 Rust 目標程式碼生成選項（Phase C3）。
+type RustEmitOptions struct {
+	// Serde 為 true 時在所有公開 struct / enum 上附加 #[derive(::serde::Serialize, ::serde::Deserialize)] 與欄位 rename 屬性。
+	Serde bool
+}
+
 // EmitRust 將通過檢查的 A-Lang AST 編譯為零外部依賴（純 std、Rust 2021）的 .rs 檔案。
 func EmitRust(ast ProgramAst, sourceName string) string {
+	return EmitRustWithOptions(ast, sourceName, RustEmitOptions{})
+}
+
+// EmitRustWithOptions 支援 --rust-serde 等擴展選項編譯 Rust 2021 模組。
+func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions) string {
+	serdeDerive := func(base string) string {
+		if !opts.Serde {
+			return base
+		}
+		return base[:len(base)-2] + ", ::serde::Serialize, ::serde::Deserialize)]"
+	}
+	rustFieldLine := func(origName, fieldIdent, rustTy string) string {
+		if opts.Serde && fieldIdent != origName {
+			return fmt.Sprintf("    #[serde(rename = %s)]\n    pub %s: %s,", rustStrLit(origName), fieldIdent, rustTy)
+		}
+		return fmt.Sprintf("    pub %s: %s,", fieldIdent, rustTy)
+	}
 	needDate := false
 	needDateDiff := false
 	needAdd := false
@@ -1240,14 +1263,18 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		)
 	}
 	if needOpinion {
+		ancLine := "    pub ancestry: u64,"
+		if opts.Serde {
+			ancLine = "    #[serde(default)]\n    pub ancestry: u64,"
+		}
 		out = append(out,
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::marker::Copy, ::std::cmp::Eq, ::std::default::Default)]",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::marker::Copy, ::std::cmp::Eq, ::std::default::Default)]"),
 			"pub struct AlangOpinion {",
 			"    pub b: i64,",
 			"    pub d: i64,",
 			"    pub u: i64,",
 			"    pub a: i64,",
-			"    pub ancestry: u64,",
+			ancLine,
 			"}",
 			"",
 			"impl ::std::cmp::PartialEq for AlangOpinion {",
@@ -1348,28 +1375,37 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 	// 匿名內嵌 record（依出現順序先宣告）
 	for _, rec := range reg.order {
 		fm := reg.anonFields[rec.Name]
-		out = append(out, "#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]", "pub struct "+rec.Name+" {")
+		out = append(out, serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]"), "pub struct "+rec.Name+" {")
 		for _, f := range rec.Fields {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", fm[f.Name], reg.rustType(f.Ty)))
+			out = append(out, rustFieldLine(f.Name, fm[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "")
 	}
 	// 具名 record
 	for _, rec := range namedRecs {
 		fm := reg.recordFields[rec.Name]
-		out = append(out, "#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]", "pub struct "+reg.recordRustName(rec.Name)+" {")
+		out = append(out, serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]"), "pub struct "+reg.recordRustName(rec.Name)+" {")
 		for _, f := range rec.Fields {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", fm[f.Name], reg.rustType(f.Ty)))
+			out = append(out, rustFieldLine(f.Name, fm[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "")
 	}
 
 	if len(ast.Rules) > 0 || len(ast.Memories) > 0 {
 		out = append(out,
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]"),
 			"pub struct RuleResult {",
 			"    pub ok: bool,",
 			"    pub errors: ::std::vec::Vec<::std::string::String>,",
+			"}", "",
+			"impl RuleResult {",
+			"    pub fn into_result(self) -> ::std::result::Result<(), ::std::vec::Vec<::std::string::String>> {",
+			"        if self.ok {",
+			"            ::std::result::Result::Ok(())",
+			"        } else {",
+			"            ::std::result::Result::Err(self.errors)",
+			"        }",
+			"    }",
 			"}",
 		)
 	}
@@ -1394,10 +1430,10 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		P := unitPrefix[name]
 		inFields := rustFieldIdentMap(resolved)
 		out = append(out, "", "// ---------- "+kind+" "+sanitizeCommentText(name)+" ----------",
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]"),
 			"pub struct "+P+"Input {")
 		for _, f := range resolved {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", inFields[f.Name], reg.rustType(f.Ty)))
+			out = append(out, rustFieldLine(f.Name, inFields[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "",
 			"pub fn check_"+sanitizeCodeIdent(name)+"(input: &"+P+"Input) -> RuleResult {",
@@ -1467,23 +1503,35 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			}
 		}
 		out = append(out, "", "// ---------- transform "+sanitizeCommentText(tr.Name)+" ----------",
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]"),
 			"pub struct "+P+"Input {")
 		for _, f := range tr.ResolvedInputs {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", inFields[f.Name], reg.rustType(f.Ty)))
+			out = append(out, rustFieldLine(f.Name, inFields[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "",
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]"),
 			"pub struct "+P+"Output {")
 		for _, f := range tr.ResolvedOutputs {
-			out = append(out, fmt.Sprintf("    pub %s: %s,", outFields[f.Name], reg.rustType(f.Ty)))
+			out = append(out, rustFieldLine(f.Name, outFields[f.Name], reg.rustType(f.Ty)))
 		}
 		out = append(out, "}", "",
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]"),
 			"pub struct "+P+"Result {",
 			"    pub ok: bool,",
 			"    pub value: ::std::option::Option<"+P+"Output>,",
 			"    pub errors: ::std::vec::Vec<::std::string::String>,",
+			"}", "",
+			"impl "+P+"Result {",
+			"    pub fn into_result(self) -> ::std::result::Result<"+P+"Output, ::std::vec::Vec<::std::string::String>> {",
+			"        if self.ok {",
+			"            match self.value {",
+			"                ::std::option::Option::Some(v) => ::std::result::Result::Ok(v),",
+			"                ::std::option::Option::None => ::std::result::Result::Err(self.errors),",
+			"            }",
+			"        } else {",
+			"            ::std::result::Result::Err(self.errors)",
+			"        }",
+			"    }",
 			"}", "",
 			"pub fn transform_"+sanitizeCodeIdent(tr.Name)+"(input: &"+P+"Input) -> "+P+"Result {",
 			"    let mut errors: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();")
@@ -1692,14 +1740,14 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 		}
 
 		out = append(out, "", "// ---------- flow "+sanitizeCommentText(flow.Name)+" ----------",
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]"),
 			"pub struct "+P+"HistoryItem {",
 			"    pub from: ::std::string::String,",
 			"    pub to: ::std::string::String,",
 			"    pub action: ::std::string::String,",
 			"    pub effects: ::std::vec::Vec<::std::string::String>,",
 			"}", "",
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]"),
 			"pub struct "+P+"Context {",
 			"    pub state: ::std::string::String,",
 			"    pub passed_gates: ::std::vec::Vec<::std::string::String>,",
@@ -1707,7 +1755,7 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"    pub loop_counts: ::std::collections::BTreeMap<::std::string::String, i64>,",
 			"    pub history: ::std::vec::Vec<"+P+"HistoryItem>,",
 			"}", "",
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::cmp::Eq)]"),
 			"pub struct "+P+"StepResult {",
 			"    pub ok: bool,",
 			"    pub ctx: ::std::option::Option<"+P+"Context>,",
@@ -1715,7 +1763,19 @@ func EmitRust(ast ProgramAst, sourceName string) string {
 			"    pub error: ::std::option::Option<::std::string::String>,",
 			"    pub rule_errors: ::std::vec::Vec<::std::string::String>,",
 			"}", "",
-			"#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]",
+			"impl "+P+"StepResult {",
+			"    pub fn into_result(self) -> ::std::result::Result<("+P+"Context, ::std::vec::Vec<::std::string::String>), (::std::string::String, ::std::vec::Vec<::std::string::String>)> {",
+			"        if self.ok {",
+			"            match self.ctx {",
+			"                ::std::option::Option::Some(c) => ::std::result::Result::Ok((c, self.effects)),",
+			"                ::std::option::Option::None => ::std::result::Result::Err((self.error.unwrap_or_else(|| ::std::string::String::from(\"missing_context\")), self.rule_errors)),",
+			"            }",
+			"        } else {",
+			"            ::std::result::Result::Err((self.error.unwrap_or_else(|| ::std::string::String::from(\"step_failed\")), self.rule_errors))",
+			"        }",
+			"    }",
+			"}", "",
+			serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]"),
 			"pub enum "+P+"RuleInput {")
 		for _, rn := range usedRules {
 			if rt, ok := ruleType[rn]; ok {
