@@ -1250,25 +1250,67 @@ func parseSkill(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	ast.Skill = sk
 }
 
+var importAliasReserved = map[string]bool{
+	"module": true, "import": true, "skill": true, "type": true,
+	"rule": true, "transform": true, "memory": true, "flow": true,
+	"protocol": true, "world": true, "as": true, "sha256": true,
+}
+
+func isValidImportAlias(alias string) bool {
+	if !reIdent.MatchString(alias) {
+		return false
+	}
+	if reservedWords[alias] || reservedTypes[alias] || importAliasReserved[alias] {
+		return false
+	}
+	return true
+}
+
 func parseImport(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
-	if len(form.Items) < 2 || len(form.Items) > 3 || form.Items[1].Kind != SStr || strings.TrimSpace(form.Items[1].Str) == "" {
-		*diags = append(*diags, makeDiag("E_SYNTAX", "import", form.Span, `(import "<路徑>" [(sha256 "<64字元hex>")]) 格式錯誤`, "", "error", nil))
+	if len(form.Items) < 2 || len(form.Items) > 4 || form.Items[1].Kind != SStr || strings.TrimSpace(form.Items[1].Str) == "" {
+		*diags = append(*diags, makeDiag("E_SYNTAX", "import", form.Span, `(import "<路徑>" [(sha256 "<64字元hex>")] [(as <別名>)]) 格式錯誤`, "", "error", nil))
 		return
 	}
 	imp := ImportDecl{Path: form.Items[1].Str, Span: form.Span}
-	if len(form.Items) == 3 {
-		sub := form.Items[2]
+	hasPin := false
+	hasAlias := false
+	for _, sub := range form.Items[2:] {
 		sh, ok := headOf(sub)
-		if !ok || sh != "sha256" || len(sub.Items) != 2 || sub.Items[1].Kind != SStr {
-			*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import 選項只允許 (sha256 "<64字元hex>")`, "", "error", nil))
+		if !ok {
+			*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import 選項只允許 (sha256 "<64字元hex>") 或 (as <別名>)`, "", "error", nil))
 			return
 		}
-		pin := strings.TrimSpace(sub.Items[1].Str)
-		if !reSha256.MatchString(pin) {
-			*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Items[1].Span, "sha256 釘選值必須為 64 字元的十六進位字串", "", "error", nil))
+		switch sh {
+		case "sha256":
+			if hasPin || len(sub.Items) != 2 || sub.Items[1].Kind != SStr {
+				*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import 選項 (sha256 "<64字元hex>") 格式錯誤或重複`, "", "error", nil))
+				return
+			}
+			pin := strings.TrimSpace(sub.Items[1].Str)
+			if !reSha256.MatchString(pin) {
+				*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Items[1].Span, "sha256 釘選值必須為 64 字元的十六進位字串", "", "error", nil))
+				return
+			}
+			imp.PinSHA256 = strings.ToLower(pin)
+			hasPin = true
+		case "as":
+			if hasAlias || len(sub.Items) != 2 || sub.Items[1].Kind != SAtom {
+				*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import 選項 (as <小寫別名>) 格式錯誤或重複`, "", "error", nil))
+				return
+			}
+			alias := strings.TrimSpace(sub.Items[1].Str)
+			if !isValidImportAlias(alias) {
+				*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", "import", sub.Items[1].Span,
+					fmt.Sprintf("命名空間別名 %q 不合法（必須為小寫英數底線且不可為保留字）", alias),
+					"改用小寫英數底線識別字，例如 (as finance)", "error", nil))
+				return
+			}
+			imp.Alias = alias
+			hasAlias = true
+		default:
+			*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import 選項只允許 (sha256 "<64字元hex>") 或 (as <別名>)`, "", "error", nil))
 			return
 		}
-		imp.PinSHA256 = strings.ToLower(pin)
 	}
 	ast.Imports = append(ast.Imports, imp)
 }

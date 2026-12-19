@@ -648,12 +648,168 @@ func isAstImportsInlined(ast ProgramAst) bool {
 	return true
 }
 
+func flattenNamespacedAstForALIR(src ProgramAst) ProgramAst {
+	hasDot := false
+	for _, td := range src.Types {
+		if strings.ContainsRune(td.Name, '.') {
+			hasDot = true
+			break
+		}
+	}
+	if !hasDot {
+		for _, r := range src.Rules {
+			if strings.ContainsRune(r.Name, '.') {
+				hasDot = true
+				break
+			}
+		}
+	}
+	if !hasDot {
+		for _, tr := range src.Transforms {
+			if strings.ContainsRune(tr.Name, '.') {
+				hasDot = true
+				break
+			}
+		}
+	}
+	if !hasDot {
+		for _, m := range src.Memories {
+			if strings.ContainsRune(m.Name, '.') {
+				hasDot = true
+				break
+			}
+		}
+	}
+	if !hasDot {
+		for _, fl := range src.Flows {
+			if strings.ContainsRune(fl.Name, '.') {
+				hasDot = true
+				break
+			}
+		}
+	}
+	if !hasDot {
+		for _, pr := range src.Protocols {
+			if strings.ContainsRune(pr.Name, '.') {
+				hasDot = true
+				break
+			}
+		}
+	}
+	if !hasDot {
+		return src
+	}
+
+	ast := cloneProgramAst(src)
+	mangle := func(name string) string { return sanitizeCodeIdent(name) }
+	var rewriteTR func(ref *TypeRef)
+	rewriteTR = func(ref *TypeRef) {
+		if ref.IsNamed {
+			ref.Name = mangle(ref.Name)
+			return
+		}
+		if ref.Spec.Elem != nil {
+			rewriteTR(ref.Spec.Elem)
+		}
+		for i := range ref.Spec.Fields {
+			rewriteTR(&ref.Spec.Fields[i].Type)
+		}
+	}
+	var rewriteExpr func(e *Expr)
+	rewriteExpr = func(e *Expr) {
+		if e == nil {
+			return
+		}
+		if e.Kind == ExprCall && (e.Op == "record_lit" || e.Op == "vec_lit") && strings.ContainsRune(e.Name, '.') {
+			e.Name = mangle(e.Name)
+		}
+		for _, a := range e.Args {
+			rewriteExpr(a)
+		}
+	}
+	for i := range ast.Types {
+		ast.Types[i].Name = mangle(ast.Types[i].Name)
+		rewriteTR(&ast.Types[i].Ref)
+	}
+	for i := range ast.Rules {
+		ast.Rules[i].Name = mangle(ast.Rules[i].Name)
+		for j := range ast.Rules[i].Inputs {
+			rewriteTR(&ast.Rules[i].Inputs[j].Type)
+		}
+		for j := range ast.Rules[i].Requires {
+			rewriteExpr(ast.Rules[i].Requires[j].Expr)
+		}
+	}
+	for i := range ast.Transforms {
+		ast.Transforms[i].Name = mangle(ast.Transforms[i].Name)
+		for j := range ast.Transforms[i].Inputs {
+			rewriteTR(&ast.Transforms[i].Inputs[j].Type)
+		}
+		for j := range ast.Transforms[i].Outputs {
+			rewriteTR(&ast.Transforms[i].Outputs[j].Type)
+		}
+		for j := range ast.Transforms[i].Requires {
+			rewriteExpr(ast.Transforms[i].Requires[j].Expr)
+		}
+		for j := range ast.Transforms[i].Emits {
+			rewriteExpr(ast.Transforms[i].Emits[j].Expr)
+		}
+		for j := range ast.Transforms[i].Ensures {
+			rewriteExpr(ast.Transforms[i].Ensures[j].Expr)
+		}
+	}
+	for i := range ast.Memories {
+		ast.Memories[i].Name = mangle(ast.Memories[i].Name)
+		for j := range ast.Memories[i].Inputs {
+			rewriteTR(&ast.Memories[i].Inputs[j].Type)
+		}
+		for j := range ast.Memories[i].Invariants {
+			rewriteExpr(ast.Memories[i].Invariants[j].Expr)
+		}
+	}
+	for i := range ast.Flows {
+		ast.Flows[i].Name = mangle(ast.Flows[i].Name)
+		for j := range ast.Flows[i].RequireRules {
+			ast.Flows[i].RequireRules[j].Rule = mangle(ast.Flows[i].RequireRules[j].Rule)
+		}
+		for j := range ast.Flows[i].Edges {
+			for k, rn := range ast.Flows[i].Edges[j].RequiresRules {
+				ast.Flows[i].Edges[j].RequiresRules[k] = mangle(rn)
+			}
+			for k, rn := range ast.Flows[i].Edges[j].ClearsRules {
+				ast.Flows[i].Edges[j].ClearsRules[k] = mangle(rn)
+			}
+		}
+	}
+	var rewritePN func(nodes []ProtoNode)
+	rewritePN = func(nodes []ProtoNode) {
+		for i := range nodes {
+			rewriteTR(&nodes[i].PayloadType)
+			for k, rn := range nodes[i].RequiresRules {
+				nodes[i].RequiresRules[k] = mangle(rn)
+			}
+			for bi := range nodes[i].Branches {
+				rewritePN(nodes[i].Branches[bi].Nodes)
+			}
+		}
+	}
+	for i := range ast.Protocols {
+		ast.Protocols[i].Name = mangle(ast.Protocols[i].Name)
+		rewritePN(ast.Protocols[i].Nodes)
+	}
+	for i := range ast.Worlds {
+		ast.Worlds[i].Name = mangle(ast.Worlds[i].Name)
+	}
+	return ast
+}
+
 // CompileToALIR 將驗證過或已解析之 ProgramAst 轉換為正規化 Hash-Consed ALIR。
 func CompileToALIR(ast ProgramAst) (*AlirProgram, error) {
 	imports := ast.Imports
 	if isAstImportsInlined(ast) {
 		imports = nil
 	}
+	ast = flattenNamespacedAstForALIR(ast)
 	prog := &AlirProgram{
 		Module:    ast.Module,
 		Imports:   imports,

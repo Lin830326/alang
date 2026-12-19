@@ -543,9 +543,31 @@ func canSmtVecLen(e *Expr) bool {
 	return canSmtVecLenOpt(e, false)
 }
 
-func canSmtVecOpt(e *Expr, allowConsensus bool) bool {
-	if e == nil || e.Ty == nil || e.Ty.Kind != TyVec || e.Ty.Max > maxVecUnroll {
+func typeHasLargeVec(ty *RType) bool {
+	if ty == nil {
 		return false
+	}
+	switch ty.Kind {
+	case TyVec:
+		return ty.Max > maxVecUnroll || typeHasLargeVec(ty.Elem)
+	case TyRecord:
+		for i := range ty.Fields {
+			if typeHasLargeVec(&ty.Fields[i].Ty) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func canSmtVecOpt(e *Expr, allowConsensus bool) bool {
+	if e == nil || e.Ty == nil || e.Ty.Kind != TyVec {
+		return false
+	}
+	if e.Ty.Max > maxVecUnroll {
+		if e.Ty.Elem == nil || typeHasLargeVec(e.Ty.Elem) || !canSmtStructType(e.Ty.Elem) {
+			return false
+		}
 	}
 	switch e.Kind {
 	case ExprVar:
@@ -553,9 +575,6 @@ func canSmtVecOpt(e *Expr, allowConsensus bool) bool {
 	case ExprCall:
 		switch e.Op {
 		case "vec_lit":
-			if int64(len(e.Args)) > maxVecUnroll {
-				return false
-			}
 			for _, a := range e.Args {
 				if !canSmtElemOpt(a, allowConsensus) {
 					return false
@@ -587,7 +606,13 @@ func canSmtStructType(ty *RType) bool {
 	}
 	switch ty.Kind {
 	case TyVec:
-		return ty.Elem != nil && ty.Max <= maxVecUnroll && canSmtStructType(ty.Elem)
+		if ty.Elem == nil {
+			return false
+		}
+		if ty.Max > maxVecUnroll && typeHasLargeVec(ty.Elem) {
+			return false
+		}
+		return canSmtStructType(ty.Elem)
 	case TyRecord:
 		for _, f := range ty.Fields {
 			if !canSmtStructType(&f.Ty) {
@@ -626,7 +651,7 @@ func canSmtOpt(e *Expr, allowConsensus bool) bool {
 		return false
 	}
 	if e.Kind == ExprVar {
-		if e.Ty != nil && e.Ty.Kind == TyVec && e.Ty.Max > maxVecUnroll {
+		if e.Ty != nil && e.Ty.Kind == TyVec && !canSmtStructType(e.Ty) {
 			return false
 		}
 		return true
@@ -667,7 +692,15 @@ func canSmtOpt(e *Expr, allowConsensus bool) bool {
 	case "at":
 		return canSmtVecOpt(e.Args[0], allowConsensus) && canSmtOpt(e.Args[1], allowConsensus)
 	case "vec_sum", "vec_map_sum":
-		return canSmtVecOpt(e.Args[0], allowConsensus)
+		if !canSmtVecOpt(e.Args[0], allowConsensus) {
+			return false
+		}
+		if e.Args[0].Kind != ExprCall || e.Args[0].Op != "vec_lit" {
+			if e.Args[0].Ty != nil && e.Args[0].Ty.Max > maxVecUnroll {
+				return false
+			}
+		}
+		return true
 	case "forall_vec", "exists_vec":
 		return canSmtVecOpt(e.Args[0], allowConsensus) && canSmtOpt(e.Args[1], allowConsensus)
 	case "let":
@@ -804,6 +837,17 @@ func (p smtPath) childVecElem(idx int) smtPath {
 	return smtPath{rootKind: p.rootKind, segments: segs, hasVec: true}
 }
 
+func (p smtPath) childVecArr() smtPath {
+	segs := make([]string, len(p.segments)+1)
+	copy(segs, p.segments)
+	segs[len(p.segments)] = "arr"
+	return smtPath{rootKind: p.rootKind, segments: segs, hasVec: true}
+}
+
+func (p smtPath) arrLeafSym() string {
+	return smtQuoteSym("a:" + strings.Join(p.segments, "."))
+}
+
 type smtConsensusEntry struct {
 	id    int
 	bSym  string
@@ -917,10 +961,17 @@ type boundExpr struct {
 	ctx *smtCtx
 }
 
+type smtArrElemRef struct {
+	basePath smtPath
+	idxSmt   string
+	ty       RType
+}
+
 type smtCtx struct {
 	sym        map[string]string
 	expr       map[string]boundExpr
 	path       map[string]smtPath
+	arrElem    map[string]smtArrElemRef
 	namespaced bool
 	cons       *smtConsensusTable
 }
@@ -937,6 +988,7 @@ func newNamespacedSmtCtx(cons *smtConsensusTable) *smtCtx {
 		sym:        map[string]string{},
 		expr:       map[string]boundExpr{},
 		path:       map[string]smtPath{},
+		arrElem:    map[string]smtArrElemRef{},
 		namespaced: true,
 		cons:       cons,
 	}
@@ -951,6 +1003,7 @@ func (c *smtCtx) clone() *smtCtx {
 		sym:        map[string]string{},
 		expr:       map[string]boundExpr{},
 		path:       map[string]smtPath{},
+		arrElem:    map[string]smtArrElemRef{},
 		namespaced: c != nil && c.namespaced,
 	}
 	if c != nil {
@@ -963,6 +1016,9 @@ func (c *smtCtx) clone() *smtCtx {
 		}
 		for k, v := range c.path {
 			nc.path[k] = v
+		}
+		for k, v := range c.arrElem {
+			nc.arrElem[k] = v
 		}
 	}
 	return nc
@@ -992,6 +1048,14 @@ func (c *smtCtx) lookupPath(name string) (smtPath, bool) {
 	return v, ok
 }
 
+func (c *smtCtx) lookupArrElem(name string) (smtArrElemRef, bool) {
+	if c == nil || c.arrElem == nil {
+		return smtArrElemRef{}, false
+	}
+	v, ok := c.arrElem[name]
+	return v, ok
+}
+
 func smtDefaultVal(ty *RType) string {
 	if ty == nil {
 		return "0"
@@ -1010,6 +1074,7 @@ func (c *smtCtx) withBoundExpr(name string, val *Expr) *smtCtx {
 	nc := c.clone()
 	delete(nc.sym, name)
 	delete(nc.path, name)
+	delete(nc.arrElem, name)
 	nc.expr[name] = boundExpr{e: val, ctx: c}
 	return nc
 }
@@ -1163,6 +1228,11 @@ func smtVecLenCtx(e *Expr, ctx *smtCtx, depth int) string {
 	if v == nil {
 		return "0"
 	}
+	if v.Kind == ExprVar {
+		if ar, ok := vctx.lookupArrElem(v.Name); ok {
+			return fmt.Sprintf("(select %s %s)", ar.basePath.childVecLen().arrLeafSym(), ar.idxSmt)
+		}
+	}
 	if v.Kind == ExprCall {
 		switch v.Op {
 		case "vec_lit":
@@ -1249,13 +1319,51 @@ func smtAtFieldAccessWithIdx(vecExpr *Expr, idxSmt string, fields []string, resT
 		}
 		return smtBuildAtIteD(outerIdx, outerElems, resTy, depth+1, vctx.isNamespaced())
 	}
+	if v.Kind == ExprVar {
+		if ar, ok := vctx.lookupArrElem(v.Name); ok && v.Ty != nil && v.Ty.Kind == TyVec && v.Ty.Max <= maxVecUnroll {
+			maxN := int(v.Ty.Max)
+			elems := make([]string, maxN)
+			for i := 0; i < maxN; i++ {
+				ep := ar.basePath.childVecElem(i).childFields(fields)
+				if len(fields) >= 2 && fields[len(fields)-1] == "len" && v.Ty.Elem != nil && smtFieldChainEndsInVec(v.Ty.Elem, fields[:len(fields)-1]) {
+					ep.hasVec = true
+				}
+				elems[i] = fmt.Sprintf("(select %s %s)", ep.arrLeafSym(), ar.idxSmt)
+			}
+			return smtBuildAtIteD(idxSmt, elems, resTy, depth, true)
+		}
+	}
 	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
 		return smtDefaultVal(resTy)
 	}
-	maxN := int(v.Ty.Max)
-	if int64(maxN) > maxVecUnroll {
-		maxN = int(maxVecUnroll)
+	if v.Ty.Max > maxVecUnroll {
+		if vctx.isNamespaced() {
+			if basePath, ok := smtExprPathCtx(v, vctx); ok {
+				arrPath := basePath.childVecArr().childFields(fields)
+				if len(fields) >= 2 && fields[len(fields)-1] == "len" && v.Ty.Elem != nil && smtFieldChainEndsInVec(v.Ty.Elem, fields[:len(fields)-1]) {
+					arrPath.hasVec = true
+				}
+				return fmt.Sprintf("(select %s %s)", arrPath.arrLeafSym(), idxSmt)
+			}
+			if v.Kind == ExprCall && v.Op == "get" && v.Args[0].Kind == ExprCall && v.Args[0].Op == "if" {
+				g1 := &Expr{Kind: ExprCall, Op: "get", Name: v.Name, Args: []*Expr{v.Args[0].Args[1]}, Ty: v.Ty}
+				g2 := &Expr{Kind: ExprCall, Op: "get", Name: v.Name, Args: []*Expr{v.Args[0].Args[2]}, Ty: v.Ty}
+				return fmt.Sprintf("(ite %s %s %s)",
+					smtExprCtxD(v.Args[0].Args[0], vctx, depth+1),
+					smtAtFieldAccessWithIdx(g1, idxSmt, fields, resTy, vctx, depth+1),
+					smtAtFieldAccessWithIdx(g2, idxSmt, fields, resTy, vctx, depth+1),
+				)
+			}
+			return smtDefaultVal(resTy)
+		}
+		base := smtPathExprCtx(v, vctx)
+		suffix := ""
+		if len(fields) > 0 {
+			suffix = "__" + strings.Join(fields, "__")
+		}
+		return fmt.Sprintf("(select %s__arr%s %s)", base, suffix, idxSmt)
 	}
+	maxN := int(v.Ty.Max)
 	if vctx.isNamespaced() {
 		if basePath, ok := smtExprPathCtx(v, vctx); ok {
 			elems := make([]string, maxN)
@@ -1306,6 +1414,13 @@ func smtFieldAccessCtx(e *Expr, fields []string, resTy *RType, ctx *smtCtx, dept
 	case ExprVar:
 		if be, ok := ctx.lookupExpr(e.Name); ok {
 			return smtFieldAccessCtx(be.e, fields, resTy, be.ctx, depth+1)
+		}
+		if ar, ok := ctx.lookupArrElem(e.Name); ok {
+			fp := ar.basePath.childFields(fields)
+			if len(fields) >= 2 && fields[len(fields)-1] == "len" && smtFieldChainEndsInVec(&ar.ty, fields[:len(fields)-1]) {
+				fp.hasVec = true
+			}
+			return fmt.Sprintf("(select %s %s)", fp.arrLeafSym(), ar.idxSmt)
 		}
 		if ctx.isNamespaced() {
 			p, ok := ctx.lookupPath(e.Name)
@@ -1502,10 +1617,65 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
 		return emptyVal
 	}
-	maxN := int(v.Ty.Max)
-	if int64(maxN) > maxVecUnroll {
-		maxN = int(maxVecUnroll)
+	if v.Ty.Max > maxVecUnroll {
+		if vctx.isNamespaced() {
+			basePath, ok := smtExprPathCtx(v, vctx)
+			if !ok || v.Ty.Elem == nil {
+				return emptyVal
+			}
+			lenSmt := basePath.childVecLen().leafSym()
+			qSym := smtQuoteSym(fmt.Sprintf("q:%d:%s", depth, varName))
+			sub := bodyCtx.clone()
+			delete(sub.expr, varName)
+			delete(sub.sym, varName)
+			delete(sub.path, varName)
+			sub.arrElem[varName] = smtArrElemRef{basePath: basePath.childVecArr(), idxSmt: qSym, ty: *v.Ty.Elem}
+			p := smtExprCtxD(bodyExpr, sub, depth+1)
+			if isForall {
+				return fmt.Sprintf("(forall ((%s Int)) (=> (and (>= %s 0) (< %s %s)) %s))", qSym, qSym, qSym, lenSmt, p)
+			}
+			return fmt.Sprintf("(exists ((%s Int)) (and (>= %s 0) (< %s %s) %s))", qSym, qSym, qSym, lenSmt, p)
+		}
+		base := smtPathExprCtx(v, vctx)
+		lenSmt := base + "__len"
+		qSym := smtQuoteSym(fmt.Sprintf("q:%d:%s", depth, varName))
+		sub := bodyCtx.clone()
+		delete(sub.expr, varName)
+		sub.sym[varName] = fmt.Sprintf("(select %s__arr %s)", base, qSym)
+		p := smtExprCtxD(bodyExpr, sub, depth+1)
+		if isForall {
+			return fmt.Sprintf("(forall ((%s Int)) (=> (and (>= %s 0) (< %s %s)) %s))", qSym, qSym, qSym, lenSmt, p)
+		}
+		return fmt.Sprintf("(exists ((%s Int)) (and (>= %s 0) (< %s %s) %s))", qSym, qSym, qSym, lenSmt, p)
 	}
+	if v.Kind == ExprVar {
+		if ar, ok := vctx.lookupArrElem(v.Name); ok && v.Ty.Max <= maxVecUnroll {
+			lenSmt := fmt.Sprintf("(select %s %s)", ar.basePath.childVecLen().arrLeafSym(), ar.idxSmt)
+			maxN := int(v.Ty.Max)
+			clauses := make([]string, maxN)
+			for i := 0; i < maxN; i++ {
+				sub := bodyCtx.clone()
+				delete(sub.expr, varName)
+				delete(sub.sym, varName)
+				delete(sub.path, varName)
+				sub.arrElem[varName] = smtArrElemRef{basePath: ar.basePath.childVecElem(i), idxSmt: ar.idxSmt, ty: *v.Ty.Elem}
+				p := smtExprCtxD(bodyExpr, sub, depth+1)
+				if isForall {
+					clauses[i] = fmt.Sprintf("(=> (< %d %s) %s)", i, lenSmt, p)
+				} else {
+					clauses[i] = fmt.Sprintf("(and (< %d %s) %s)", i, lenSmt, p)
+				}
+			}
+			if len(clauses) == 1 {
+				return clauses[0]
+			}
+			if isForall {
+				return "(and " + strings.Join(clauses, " ") + ")"
+			}
+			return "(or " + strings.Join(clauses, " ") + ")"
+		}
+	}
+	maxN := int(v.Ty.Max)
 	if vctx.isNamespaced() {
 		basePath, ok := smtExprPathCtx(v, vctx)
 		if !ok {
@@ -1584,6 +1754,9 @@ func smtOpinionCompCtxD(e *Expr, comp string, ctx *smtCtx, depth int) string {
 	if e.Kind == ExprVar {
 		if be, ok := ctx.lookupExpr(e.Name); ok {
 			return smtOpinionCompCtxD(be.e, comp, be.ctx, depth+1)
+		}
+		if ar, ok := ctx.lookupArrElem(e.Name); ok {
+			return fmt.Sprintf("(select %s %s)", ar.basePath.childField(comp).arrLeafSym(), ar.idxSmt)
 		}
 		if ctx.isNamespaced() {
 			p, ok := ctx.lookupPath(e.Name)
@@ -1729,6 +1902,54 @@ func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
 			}
 			lenL := smtVecLenCtx(l, lctx, depth+1)
 			lenR := smtVecLenCtx(r, rctx, depth+1)
+			elemTy := ty.Elem
+			if elemTy == nil && r.Ty != nil {
+				elemTy = r.Ty.Elem
+			}
+			isLargeVec := func(v *Expr) bool {
+				return v != nil && (v.Kind != ExprCall || v.Op != "vec_lit") && v.Ty != nil && v.Ty.Kind == TyVec && v.Ty.Max > maxVecUnroll
+			}
+			if isLargeVec(l) || isLargeVec(r) {
+				qSym := smtQuoteSym(fmt.Sprintf("eq:%d", depth))
+				idxVarName := fmt.Sprintf("__eq_idx_%d", depth)
+				vecElemSymAt := func(v *Expr, vctx *smtCtx) (*Expr, *smtCtx) {
+					if (v.Kind == ExprVar || (v.Kind == ExprCall && v.Op == "get")) && vctx.isNamespaced() {
+						if v.Kind == ExprVar {
+							if _, ok := vctx.lookupArrElem(v.Name); ok && v.Ty != nil && v.Ty.Max <= maxVecUnroll {
+								return &Expr{
+									Kind: ExprCall,
+									Op:   "at",
+									Args: []*Expr{v, {Kind: ExprVar, Name: idxVarName, Ty: &RType{Kind: TyInt, Min: 0, Max: v.Ty.Max}}},
+									Ty:   elemTy,
+								}, &smtCtx{namespaced: true, cons: vctx.cons, sym: map[string]string{idxVarName: qSym}, arrElem: vctx.arrElem}
+							}
+						}
+						if basePath, ok := smtExprPathCtx(v, vctx); ok && v.Ty != nil && v.Ty.Max > maxVecUnroll && elemTy != nil {
+							return &Expr{Kind: ExprVar, Name: "__elem", Ty: elemTy}, &smtCtx{
+								namespaced: true,
+								cons:       vctx.cons,
+								arrElem:    map[string]smtArrElemRef{"__elem": {basePath: basePath.childVecArr(), idxSmt: qSym, ty: *elemTy}},
+							}
+						}
+					}
+					sub := vctx.clone()
+					delete(sub.expr, idxVarName)
+					delete(sub.path, idxVarName)
+					delete(sub.arrElem, idxVarName)
+					sub.sym[idxVarName] = qSym
+					return &Expr{
+						Kind: ExprCall,
+						Op:   "at",
+						Args: []*Expr{v, {Kind: ExprVar, Name: idxVarName, Ty: &RType{Kind: TyInt, Min: 0, Max: 1024}}},
+						Ty:   elemTy,
+					}, sub
+				}
+				elExpr, elCtx := vecElemSymAt(l, lctx)
+				erExpr, erCtx := vecElemSymAt(r, rctx)
+				elemEq := smtEqCtx(elExpr, erExpr, elCtx, erCtx, depth+1)
+				return fmt.Sprintf("(and (= %s %s) (forall ((%s Int)) (=> (and (>= %s 0) (< %s %s)) %s)))",
+					lenL, lenR, qSym, qSym, qSym, lenL, elemEq)
+			}
 			maxOf := func(v *Expr) int {
 				if v.Kind == ExprCall && v.Op == "vec_lit" {
 					return len(v.Args)
@@ -1743,10 +1964,6 @@ func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
 				return 0
 			}
 			maxN := min(maxOf(l), maxOf(r))
-			elemTy := ty.Elem
-			if elemTy == nil && r.Ty != nil {
-				elemTy = r.Ty.Elem
-			}
 			vecElemAt := func(v *Expr, vctx *smtCtx, idx int) (*Expr, *smtCtx) {
 				if v.Kind == ExprCall && v.Op == "vec_lit" && idx < len(v.Args) {
 					return v.Args[idx], vctx
@@ -1867,6 +2084,9 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 		if be, ok := ctx.lookupExpr(e.Name); ok {
 			return smtExprCtxD(be.e, be.ctx, depth+1)
 		}
+		if ar, ok := ctx.lookupArrElem(e.Name); ok {
+			return fmt.Sprintf("(select %s %s)", ar.basePath.arrLeafSym(), ar.idxSmt)
+		}
 		if rep, ok := ctx.lookupSym(e.Name); ok {
 			return rep
 		}
@@ -1894,6 +2114,7 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 				next := ctx.clone()
 				delete(next.expr, e.Name)
 				delete(next.path, e.Name)
+				delete(next.arrElem, e.Name)
 				next.sym[e.Name] = letSym
 				bodySmt := smtExprCtxD(e.Args[1], next, depth+1)
 				return fmt.Sprintf("(let ((%s %s)) %s)", letSym, valSmt, bodySmt)
@@ -2171,10 +2392,124 @@ func smtDeclareLeavesNS(p smtPath, ty RType, leaves *[]smtLeafVar, maxLeaves int
 				}
 				out = append(out, sub...)
 			}
+		} else if ty.Elem != nil && ty.Max > maxVecUnroll && !typeHasLargeVec(ty.Elem) {
+			if err := smtCollectArrayLeafDecls(p.childVecArr(), *ty.Elem, leaves, maxLeaves, &out); err != nil {
+				return nil, err
+			}
 		}
 		return out, nil
 	}
 	return nil, nil
+}
+
+func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, maxLeaves int64, out *[]string) error {
+	addArrLeaf := func(sym string, leafTy RType) error {
+		if maxLeaves > 0 && int64(len(*leaves)) >= maxLeaves {
+			return fmt.Errorf("E_TYPE_EXPANSION_LIMIT: SMT leaf count exceeded limit %d", maxLeaves)
+		}
+		*leaves = append(*leaves, smtLeafVar{smtName: sym, ty: leafTy})
+		return nil
+	}
+	qVar := func(suffix string) string {
+		return smtQuoteSym("q:arr_dom:" + strings.Join(arrPath.segments, ".") + suffix)
+	}
+	switch ty.Kind {
+	case TyInt, TyDecimal:
+		sym := arrPath.arrLeafSym()
+		if err := addArrLeaf(sym, ty); err != nil {
+			return err
+		}
+		idxVar := qVar("")
+		sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+		*out = append(*out,
+			"(declare-const "+sym+" (Array Int Int))",
+			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= %s %s) (<= %s %s))))", idxVar, sel, smtInt(ty.Min), sel, smtInt(ty.Max)),
+		)
+	case TyStr:
+		sym := arrPath.arrLeafSym()
+		if err := addArrLeaf(sym, ty); err != nil {
+			return err
+		}
+		idxVar := qVar("")
+		sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+		*out = append(*out,
+			"(declare-const "+sym+" (Array Int String))",
+			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= (str.len %s) %d) (<= (str.len %s) %d))))", idxVar, sel, ty.Min, sel, ty.Max),
+		)
+	case TyBool:
+		sym := arrPath.arrLeafSym()
+		if err := addArrLeaf(sym, ty); err != nil {
+			return err
+		}
+		*out = append(*out, "(declare-const "+sym+" (Array Int Bool))")
+	case TyDate:
+		sym := arrPath.arrLeafSym()
+		if err := addArrLeaf(sym, ty); err != nil {
+			return err
+		}
+		idxVar := qVar("")
+		sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+		*out = append(*out,
+			"(declare-const "+sym+" (Array Int Int))",
+			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= %s %d) (<= %s %d))))", idxVar, sel, dayMin, sel, dayMax),
+		)
+	case TyEnum:
+		sym := arrPath.arrLeafSym()
+		if err := addArrLeaf(sym, ty); err != nil {
+			return err
+		}
+		idxVar := qVar("")
+		sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+		parts := make([]string, len(ty.Values))
+		for i, v := range ty.Values {
+			parts[i] = "(= " + sel + " " + smtStr(v) + ")"
+		}
+		*out = append(*out,
+			"(declare-const "+sym+" (Array Int String))",
+			fmt.Sprintf("(assert (forall ((%s Int)) (or %s)))", idxVar, strings.Join(parts, " ")),
+		)
+	case TyOpinion:
+		idxVar := qVar(":op")
+		compSels := make(map[string]string, 4)
+		var opPreds []string
+		for _, c := range []string{"b", "d", "u", "a"} {
+			sym := arrPath.childField(c).arrLeafSym()
+			if err := addArrLeaf(sym, RType{Kind: TyInt, Min: 0, Max: OpinionScale}); err != nil {
+				return err
+			}
+			*out = append(*out, "(declare-const "+sym+" (Array Int Int))")
+			sel := fmt.Sprintf("(select %s %s)", sym, idxVar)
+			compSels[c] = sel
+			opPreds = append(opPreds, fmt.Sprintf("(and (>= %s 0) (<= %s %d))", sel, sel, OpinionScale))
+		}
+		opPreds = append(opPreds, fmt.Sprintf("(= (+ %s (+ %s %s)) %d)", compSels["b"], compSels["d"], compSels["u"], OpinionScale))
+		*out = append(*out, fmt.Sprintf("(assert (forall ((%s Int)) (and %s)))", idxVar, strings.Join(opPreds, " ")))
+	case TyRecord:
+		for _, f := range ty.Fields {
+			if err := smtCollectArrayLeafDecls(arrPath.childField(f.Name), f.Ty, leaves, maxLeaves, out); err != nil {
+				return err
+			}
+		}
+	case TyVec:
+		lnSym := arrPath.childVecLen().arrLeafSym()
+		if err := addArrLeaf(lnSym, RType{Kind: TyInt, Min: ty.Min, Max: ty.Max}); err != nil {
+			return err
+		}
+		idxVar := qVar(":len")
+		lnSel := fmt.Sprintf("(select %s %s)", lnSym, idxVar)
+		*out = append(*out,
+			"(declare-const "+lnSym+" (Array Int Int))",
+			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= %s %d) (<= %s %d))))", idxVar, lnSel, ty.Min, lnSel, ty.Max),
+		)
+		if ty.Elem != nil && ty.Max <= maxVecUnroll {
+			for i := int64(0); i < ty.Max; i++ {
+				if err := smtCollectArrayLeafDecls(arrPath.childVecElem(int(i)), *ty.Elem, leaves, maxLeaves, out); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func smtDeclare(name string, ty RType) []string {
@@ -2410,12 +2745,407 @@ func reconstructFieldVal(prefix string, ty RType, flat map[string]any) any {
 	}
 }
 
-func reconstructFieldValNS(p smtPath, ty RType, flat map[string]any) any {
+func smtDefaultGoVal(ty RType) any {
+	switch ty.Kind {
+	case TyBool:
+		return false
+	case TyStr:
+		if ty.Min > 0 {
+			n := int(ty.Min)
+			if n > 64 {
+				n = 64
+			}
+			return strings.Repeat("a", n)
+		}
+		return ""
+	case TyEnum:
+		if len(ty.Values) > 0 {
+			return ty.Values[0]
+		}
+		return ""
+	case TyDate:
+		return DayToIso(dayMin)
+	case TyDecimal:
+		return float64(ty.Min) / float64(pow10(ty.Scale))
+	case TyInt:
+		return ty.Min
+	case TyOpinion:
+		return map[string]any{"b": int64(OpinionScale), "d": int64(0), "u": int64(0), "a": int64(OpinionScale / 2)}
+	case TyRecord:
+		m := make(map[string]any, len(ty.Fields))
+		for _, f := range ty.Fields {
+			m[f.Name] = smtDefaultGoVal(f.Ty)
+		}
+		return m
+	case TyVec:
+		n := int(ty.Min)
+		if n < 0 {
+			n = 0
+		}
+		res := make([]any, n)
+		if ty.Elem != nil {
+			for i := 0; i < n; i++ {
+				res[i] = smtDefaultGoVal(*ty.Elem)
+			}
+		}
+		return res
+	default:
+		return int64(0)
+	}
+}
+
+func evalSmtSxRaw(sx smtSx, env map[string]any) (any, bool) {
+	if sx.isStr {
+		return sx.atom, true
+	}
+	if !sx.isLst {
+		switch sx.atom {
+		case "true":
+			return true, true
+		case "false":
+			return false, true
+		default:
+			if v, ok := env[sx.atom]; ok {
+				return v, true
+			}
+			if reInt.MatchString(sx.atom) {
+				n, err := strconv.ParseInt(sx.atom, 10, 64)
+				if err == nil {
+					return n, true
+				}
+			}
+			return nil, false
+		}
+	}
+	if len(sx.items) == 0 {
+		return nil, false
+	}
+	op := sx.items[0].atom
+	if sx.items[0].isLst {
+		return nil, false
+	}
+	toInt := func(s smtSx) (int64, bool) {
+		v, ok := evalSmtSxRaw(s, env)
+		if !ok {
+			return 0, false
+		}
+		n, ok := v.(int64)
+		return n, ok
+	}
+	toBool := func(s smtSx) (bool, bool) {
+		v, ok := evalSmtSxRaw(s, env)
+		if !ok {
+			return false, false
+		}
+		b, ok := v.(bool)
+		return b, ok
+	}
+	switch op {
+	case "let":
+		if len(sx.items) != 3 || !sx.items[1].isLst {
+			return nil, false
+		}
+		next := make(map[string]any, len(env)+len(sx.items[1].items))
+		for k, v := range env {
+			next[k] = v
+		}
+		for _, b := range sx.items[1].items {
+			if !b.isLst || len(b.items) != 2 || b.items[0].isLst {
+				continue
+			}
+			if val, ok := evalSmtSxRaw(b.items[1], env); ok {
+				next[b.items[0].atom] = val
+			}
+		}
+		return evalSmtSxRaw(sx.items[2], next)
+	case "ite":
+		if len(sx.items) != 4 {
+			return nil, false
+		}
+		cond, ok := toBool(sx.items[1])
+		if !ok {
+			return nil, false
+		}
+		if cond {
+			return evalSmtSxRaw(sx.items[2], env)
+		}
+		return evalSmtSxRaw(sx.items[3], env)
+	case "and":
+		for _, it := range sx.items[1:] {
+			b, ok := toBool(it)
+			if !ok {
+				return nil, false
+			}
+			if !b {
+				return false, true
+			}
+		}
+		return true, true
+	case "or":
+		for _, it := range sx.items[1:] {
+			b, ok := toBool(it)
+			if !ok {
+				return nil, false
+			}
+			if b {
+				return true, true
+			}
+		}
+		return false, true
+	case "not":
+		if len(sx.items) != 2 {
+			return nil, false
+		}
+		b, ok := toBool(sx.items[1])
+		return !b, ok
+	case "=>":
+		if len(sx.items) != 3 {
+			return nil, false
+		}
+		a, okA := toBool(sx.items[1])
+		if !okA {
+			return nil, false
+		}
+		if !a {
+			return true, true
+		}
+		return evalSmtSxRaw(sx.items[2], env)
+	case "=":
+		if len(sx.items) != 3 {
+			return nil, false
+		}
+		a, okA := evalSmtSxRaw(sx.items[1], env)
+		b, okB := evalSmtSxRaw(sx.items[2], env)
+		if !okA || !okB {
+			return nil, false
+		}
+		return a == b, true
+	case "distinct":
+		if len(sx.items) != 3 {
+			return nil, false
+		}
+		a, okA := evalSmtSxRaw(sx.items[1], env)
+		b, okB := evalSmtSxRaw(sx.items[2], env)
+		if !okA || !okB {
+			return nil, false
+		}
+		return a != b, true
+	case "<", "<=", ">", ">=":
+		if len(sx.items) != 3 {
+			return nil, false
+		}
+		a, okA := toInt(sx.items[1])
+		b, okB := toInt(sx.items[2])
+		if !okA || !okB {
+			return nil, false
+		}
+		switch op {
+		case "<":
+			return a < b, true
+		case "<=":
+			return a <= b, true
+		case ">":
+			return a > b, true
+		case ">=":
+			return a >= b, true
+		}
+	case "+":
+		var sum int64
+		for _, it := range sx.items[1:] {
+			v, ok := toInt(it)
+			if !ok {
+				return nil, false
+			}
+			sum += v
+		}
+		return sum, true
+	case "-":
+		if len(sx.items) == 2 {
+			v, ok := toInt(sx.items[1])
+			return -v, ok
+		}
+		if len(sx.items) >= 3 {
+			acc, ok := toInt(sx.items[1])
+			if !ok {
+				return nil, false
+			}
+			for _, it := range sx.items[2:] {
+				v, ok := toInt(it)
+				if !ok {
+					return nil, false
+				}
+				acc -= v
+			}
+			return acc, true
+		}
+	case "*":
+		prod := int64(1)
+		for _, it := range sx.items[1:] {
+			v, ok := toInt(it)
+			if !ok {
+				return nil, false
+			}
+			prod *= v
+		}
+		return prod, true
+	case "div":
+		if len(sx.items) == 3 {
+			a, okA := toInt(sx.items[1])
+			b, okB := toInt(sx.items[2])
+			if okA && okB && b != 0 {
+				q := a / b
+				if (a < 0) != (b < 0) && a%b != 0 {
+					q--
+				}
+				return q, true
+			}
+		}
+	case "mod":
+		if len(sx.items) == 3 {
+			a, okA := toInt(sx.items[1])
+			b, okB := toInt(sx.items[2])
+			if okA && okB && b != 0 {
+				m := a % b
+				if m < 0 {
+					if b < 0 {
+						m -= b
+					} else {
+						m += b
+					}
+				}
+				return m, true
+			}
+		}
+	case "str.len":
+		if len(sx.items) == 2 {
+			v, ok := evalSmtSxRaw(sx.items[1], env)
+			if ok {
+				if s, isS := v.(string); isS {
+					return int64(len(s)), true
+				}
+			}
+		}
+	}
+	return nil, false
+}
+
+func convertRawSmtValToGo(raw any, ty RType) any {
+	if raw == nil {
+		return smtDefaultGoVal(ty)
+	}
+	switch ty.Kind {
+	case TyDate:
+		if n, ok := raw.(int64); ok {
+			return DayToIso(n)
+		}
+	case TyDecimal:
+		if n, ok := raw.(int64); ok {
+			return float64(n) / float64(pow10(ty.Scale))
+		}
+	}
+	return raw
+}
+
+func evalSmtArraySx(arrSx smtSx, idx int64, ty RType) (any, bool) {
+	if !arrSx.isLst || len(arrSx.items) == 0 {
+		return nil, false
+	}
+	// ((as const (Array Int T)) val)
+	if len(arrSx.items) == 2 && arrSx.items[0].isLst && len(arrSx.items[0].items) >= 2 && arrSx.items[0].items[0].atom == "as" && arrSx.items[0].items[1].atom == "const" {
+		if raw, ok := evalSmtSxRaw(arrSx.items[1], nil); ok {
+			return convertRawSmtValToGo(raw, ty), true
+		}
+		return nil, false
+	}
+	// (store base idxExpr valExpr)
+	if !arrSx.items[0].isLst && arrSx.items[0].atom == "store" && len(arrSx.items) == 4 {
+		if iv, ok := evalSmtSxRaw(arrSx.items[2], nil); ok {
+			if n, okI := iv.(int64); okI && n == idx {
+				if raw, okV := evalSmtSxRaw(arrSx.items[3], nil); okV {
+					return convertRawSmtValToGo(raw, ty), true
+				}
+			}
+		}
+		return evalSmtArraySx(arrSx.items[1], idx, ty)
+	}
+	// (lambda ((x!1 Int)) body)
+	if !arrSx.items[0].isLst && arrSx.items[0].atom == "lambda" && len(arrSx.items) == 3 && arrSx.items[1].isLst && len(arrSx.items[1].items) >= 1 {
+		param := arrSx.items[1].items[0]
+		if param.isLst && len(param.items) >= 1 && !param.items[0].isLst {
+			env := map[string]any{param.items[0].atom: idx}
+			if raw, ok := evalSmtSxRaw(arrSx.items[2], env); ok {
+				return convertRawSmtValToGo(raw, ty), true
+			}
+		}
+	}
+	return nil, false
+}
+
+func reconstructArrayElemNS(arrPath smtPath, idx int64, ty RType, arrTrees map[string]smtSx) any {
 	switch ty.Kind {
 	case TyRecord:
 		m := make(map[string]any, len(ty.Fields))
 		for _, f := range ty.Fields {
-			m[f.Name] = reconstructFieldValNS(p.childField(f.Name), f.Ty, flat)
+			m[f.Name] = reconstructArrayElemNS(arrPath.childField(f.Name), idx, f.Ty, arrTrees)
+		}
+		return m
+	case TyOpinion:
+		toI := func(c string) int64 {
+			if sx, ok := arrTrees[arrPath.childField(c).arrLeafSym()]; ok {
+				if v, okE := evalSmtArraySx(sx, idx, RType{Kind: TyInt, Min: 0, Max: OpinionScale}); okE {
+					if n, okN := v.(int64); okN {
+						return n
+					}
+				}
+			}
+			return 0
+		}
+		b, d, u, a := toI("b"), toI("d"), toI("u"), toI("a")
+		if b+d+u != OpinionScale {
+			u = OpinionScale - b - d
+			if u < 0 || u > OpinionScale {
+				b, d, u = OpinionScale, 0, 0
+			}
+		}
+		return map[string]any{"b": b, "d": d, "u": u, "a": a}
+	case TyVec:
+		n := ty.Min
+		if sx, ok := arrTrees[arrPath.childVecLen().arrLeafSym()]; ok {
+			if v, okE := evalSmtArraySx(sx, idx, RType{Kind: TyInt, Min: ty.Min, Max: ty.Max}); okE {
+				if vn, okN := v.(int64); okN {
+					n = vn
+				}
+			}
+		}
+		if n < ty.Min {
+			n = ty.Min
+		}
+		if n > ty.Max {
+			n = ty.Max
+		}
+		res := make([]any, n)
+		if ty.Elem != nil && ty.Max <= maxVecUnroll {
+			for k := int64(0); k < n; k++ {
+				res[k] = reconstructArrayElemNS(arrPath.childVecElem(int(k)), idx, *ty.Elem, arrTrees)
+			}
+		}
+		return res
+	default:
+		if sx, ok := arrTrees[arrPath.arrLeafSym()]; ok {
+			if v, okE := evalSmtArraySx(sx, idx, ty); okE {
+				return v
+			}
+		}
+		return smtDefaultGoVal(ty)
+	}
+}
+
+func reconstructFieldValNS(p smtPath, ty RType, flat map[string]any, arrTrees map[string]smtSx) any {
+	switch ty.Kind {
+	case TyRecord:
+		m := make(map[string]any, len(ty.Fields))
+		for _, f := range ty.Fields {
+			m[f.Name] = reconstructFieldValNS(p.childField(f.Name), f.Ty, flat, arrTrees)
 		}
 		return m
 	case TyOpinion:
@@ -2439,13 +3169,21 @@ func reconstructFieldValNS(p smtPath, ty RType, flat map[string]any) any {
 		if n < 0 {
 			n = 0
 		}
+		if n > ty.Max {
+			n = ty.Max
+		}
 		if ty.Elem != nil && ty.Max <= maxVecUnroll {
-			if n > ty.Max {
-				n = ty.Max
-			}
 			res := make([]any, n)
 			for i := int64(0); i < n; i++ {
-				res[i] = reconstructFieldValNS(p.childVecElem(int(i)), *ty.Elem, flat)
+				res[i] = reconstructFieldValNS(p.childVecElem(int(i)), *ty.Elem, flat, arrTrees)
+			}
+			return res
+		}
+		if ty.Elem != nil && ty.Max > maxVecUnroll {
+			res := make([]any, n)
+			arrBase := p.childVecArr()
+			for i := int64(0); i < n; i++ {
+				res[i] = reconstructArrayElemNS(arrBase, i, *ty.Elem, arrTrees)
 			}
 			return res
 		}
@@ -2469,6 +3207,7 @@ func isNamespacedLeafMap(leafTypes map[string]RType) bool {
 
 func parseGetValueStructured(block string, inputs []ResolvedField, leafTypes map[string]RType) map[string]any {
 	flat := map[string]any{}
+	arrTrees := map[string]smtSx{}
 	idx := strings.IndexByte(block, '(')
 	if idx >= 0 {
 		if sx, ok := parseSmtSx(block[idx:]); ok && sx.isLst {
@@ -2476,11 +3215,16 @@ func parseGetValueStructured(block string, inputs []ResolvedField, leafTypes map
 				if !pair.isLst || len(pair.items) != 2 || pair.items[0].isLst || pair.items[0].isStr {
 					continue
 				}
-				ty, exists := leafTypes[pair.items[0].atom]
+				sym := pair.items[0].atom
+				ty, exists := leafTypes[sym]
 				if !exists {
 					continue
 				}
-				flat[pair.items[0].atom] = smtValToGo(pair.items[1], ty)
+				if strings.HasPrefix(sym, "|a:") {
+					arrTrees[sym] = pair.items[1]
+				} else {
+					flat[sym] = smtValToGo(pair.items[1], ty)
+				}
 			}
 		}
 	}
@@ -2488,7 +3232,7 @@ func parseGetValueStructured(block string, inputs []ResolvedField, leafTypes map
 	out := make(map[string]any, len(inputs))
 	for _, f := range inputs {
 		if namespaced {
-			out[f.Name] = reconstructFieldValNS(smtUserPath(f.Name), f.Ty, flat)
+			out[f.Name] = reconstructFieldValNS(smtUserPath(f.Name), f.Ty, flat, arrTrees)
 		} else {
 			out[f.Name] = reconstructFieldVal(f.Name, f.Ty, flat)
 		}
@@ -2805,6 +3549,18 @@ func collectEmitRangeChecks(
 					}
 					collectEmitRangeChecks(fmt.Sprintf("%s[%d]", prefix, i), atExpr, *target.Elem, ctx, append(slices.Clone(guards), elemGuard), checks, runtimeEnforced, seenRE, allowConsensus, false)
 				}
+			} else if canSmtVecOpt(expr, allowConsensus) && target.Max > maxVecUnroll && canSmtStructType(target.Elem) && !typeHasLargeVec(target.Elem) {
+				idx := len(*checks)
+				*checks = append(*checks, oobCheck{
+					idx:    idx,
+					field:  prefix + "[]",
+					ty:     target,
+					expr:   expr,
+					ctx:    ctx,
+					sym:    smtQuoteSym(fmt.Sprintf("s:oob:%d", idx)),
+					kind:   "vec_array",
+					guards: slices.Clone(guards),
+				})
 			} else {
 				appendRuntimeEnforced(runtimeEnforced, seenRE, "emit:"+prefix)
 			}
@@ -2814,6 +3570,134 @@ func collectEmitRangeChecks(
 			appendRuntimeEnforced(runtimeEnforced, seenRE, "emit:"+prefix)
 		}
 	}
+}
+
+func smtElemOutOfRangeCond(elemExpr *Expr, target RType, ctx *smtCtx, depth int) string {
+	if depth >= maxSmtDepth || elemExpr == nil {
+		return "false"
+	}
+	switch target.Kind {
+	case TyInt, TyDecimal:
+		e := smtExprCtxD(elemExpr, ctx, depth+1)
+		return fmt.Sprintf("(or (< %s %s) (> %s %s))", e, smtInt(target.Min), e, smtInt(target.Max))
+	case TyDate:
+		e := smtExprCtxD(elemExpr, ctx, depth+1)
+		return fmt.Sprintf("(or (< %s %d) (> %s %d))", e, dayMin, e, dayMax)
+	case TyStr:
+		e := smtExprCtxD(elemExpr, ctx, depth+1)
+		return fmt.Sprintf("(or (< (str.len %s) %d) (> (str.len %s) %d))", e, target.Min, e, target.Max)
+	case TyEnum:
+		if len(target.Values) == 0 {
+			return "true"
+		}
+		e := smtExprCtxD(elemExpr, ctx, depth+1)
+		parts := make([]string, len(target.Values))
+		for i, v := range target.Values {
+			parts[i] = "(= " + e + " " + smtStr(v) + ")"
+		}
+		return "(not (or " + strings.Join(parts, " ") + "))"
+	case TyOpinion:
+		b := smtOpinionCompCtxD(elemExpr, "b", ctx, depth+1)
+		d := smtOpinionCompCtxD(elemExpr, "d", ctx, depth+1)
+		uc := smtOpinionCompCtxD(elemExpr, "u", ctx, depth+1)
+		a := smtOpinionCompCtxD(elemExpr, "a", ctx, depth+1)
+		return fmt.Sprintf("(or (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (not (= (+ %s (+ %s %s)) %d)))",
+			b, b, OpinionScale, d, d, OpinionScale, uc, uc, OpinionScale, a, a, OpinionScale, b, d, uc, OpinionScale)
+	case TyRecord:
+		var clauses []string
+		for _, rf := range target.Fields {
+			ft := rf.Ty
+			getExpr := &Expr{Kind: ExprCall, Op: "get", Name: rf.Name, Args: []*Expr{elemExpr}, Ty: &ft}
+			c := smtElemOutOfRangeCond(getExpr, rf.Ty, ctx, depth+1)
+			if c != "false" {
+				clauses = append(clauses, c)
+			}
+		}
+		switch len(clauses) {
+		case 0:
+			return "false"
+		case 1:
+			return clauses[0]
+		default:
+			return "(or " + strings.Join(clauses, " ") + ")"
+		}
+	case TyVec:
+		if target.Elem == nil || target.Max > maxVecUnroll {
+			return "false"
+		}
+		lenSmt := smtVecLenCtx(elemExpr, ctx, depth+1)
+		clauses := []string{fmt.Sprintf("(or (< %s %d) (> %s %d))", lenSmt, target.Min, lenSmt, target.Max)}
+		for i := int64(0); i < target.Max; i++ {
+			et := *target.Elem
+			atExpr := &Expr{
+				Kind: ExprCall,
+				Op:   "at",
+				Args: []*Expr{elemExpr, {Kind: ExprInt, Int: i, Ty: &RType{Kind: TyInt, Min: i, Max: i}}},
+				Ty:   &et,
+			}
+			c := smtElemOutOfRangeCond(atExpr, *target.Elem, ctx, depth+1)
+			if c != "false" {
+				clauses = append(clauses, fmt.Sprintf("(and (< %d %s) %s)", i, lenSmt, c))
+			}
+		}
+		if len(clauses) == 1 {
+			return clauses[0]
+		}
+		return "(or " + strings.Join(clauses, " ") + ")"
+	default:
+		return "false"
+	}
+}
+
+func smtLargeVecOutOfRangeCond(oobIdx int, vecExpr *Expr, target RType, ctx *smtCtx) string {
+	if target.Elem == nil || vecExpr == nil {
+		return "false"
+	}
+	v, vctx := resolveVecExprCtx(vecExpr, ctx, 0)
+	if v == nil {
+		return "false"
+	}
+	if v.Kind == ExprCall && v.Op == "if" {
+		return fmt.Sprintf("(ite %s %s %s)",
+			smtExprCtx(v.Args[0], vctx),
+			smtLargeVecOutOfRangeCond(oobIdx, v.Args[1], target, vctx),
+			smtLargeVecOutOfRangeCond(oobIdx, v.Args[2], target, vctx),
+		)
+	}
+	lenSmt := smtVecLen(v, vctx)
+	qSym := smtQuoteSym(fmt.Sprintf("q:oob:%d", oobIdx))
+	var elemExpr *Expr
+	var subCtx *smtCtx
+	elemTy := target.Elem
+	if v.Ty != nil && v.Ty.Elem != nil {
+		elemTy = v.Ty.Elem
+	}
+	if (v.Kind == ExprVar || (v.Kind == ExprCall && v.Op == "get")) && vctx.isNamespaced() {
+		if basePath, ok := smtExprPathCtx(v, vctx); ok && elemTy != nil {
+			elemExpr = &Expr{Kind: ExprVar, Name: "__oob_elem", Ty: elemTy}
+			subCtx = &smtCtx{
+				namespaced: true,
+				cons:       vctx.cons,
+				arrElem:    map[string]smtArrElemRef{"__oob_elem": {basePath: basePath.childVecArr(), idxSmt: qSym, ty: *elemTy}},
+			}
+		}
+	}
+	if elemExpr == nil {
+		idxName := fmt.Sprintf("__oob_idx_%d", oobIdx)
+		subCtx = vctx.clone()
+		delete(subCtx.expr, idxName)
+		delete(subCtx.path, idxName)
+		delete(subCtx.arrElem, idxName)
+		subCtx.sym[idxName] = qSym
+		elemExpr = &Expr{
+			Kind: ExprCall,
+			Op:   "at",
+			Args: []*Expr{v, {Kind: ExprVar, Name: idxName, Ty: &RType{Kind: TyInt, Min: 0, Max: target.Max}}},
+			Ty:   elemTy,
+		}
+	}
+	viol := smtElemOutOfRangeCond(elemExpr, *target.Elem, subCtx, 0)
+	return fmt.Sprintf("(exists ((%s Int)) (and (>= %s 0) (< %s %s) %s))", qSym, qSym, qSym, lenSmt, viol)
 }
 
 func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]bool, hasContradiction bool) (string, *RuleProof) {
@@ -3098,6 +3982,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			a := smtOpinionCompCtx(oob.expr, "a", oobCtx)
 			violCond = fmt.Sprintf("(or (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (not (= (+ %s (+ %s %s)) %d)))",
 				b, b, OpinionScale, d, d, OpinionScale, uc, uc, OpinionScale, a, a, OpinionScale, b, d, uc, OpinionScale)
+		case "vec_array":
+			violCond = smtLargeVecOutOfRangeCond(oob.idx, oob.expr, oob.ty, oobCtx)
 		default:
 			e := smtExprCtx(oob.expr, oobCtx)
 			violCond = fmt.Sprintf("(or (< %s %s) (> %s %s))", e, smtInt(oob.ty.Min), e, smtInt(oob.ty.Max))

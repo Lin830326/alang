@@ -279,8 +279,8 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
     (grand_total (decimal 0.00 10000000.00 2)))
   (require (>= (len (trim project_code)) 2) "E_CODE_NONEMPTY")
   (require (< focus_idx (len items)) "E_IDX_IN_BOUNDS")
-  (require (forall_vec it items (> (get it qty) 0)) "E_ALL_QTY_POS")
-  (require (>= (get (at items focus_idx) qty) 1) "E_FOCUS_QTY")
+  (require (forall_vec it items (>= (get it qty) 2)) "E_ALL_QTY_GE_2")
+  (require (>= (get (at items focus_idx) qty) 5) "E_FOCUS_QTY_GE_5")
   (emit norm_code (upper (trim project_code)))
   (emit line_count (len items))
   (emit grand_total (vec_map_sum items subtotal))
@@ -300,10 +300,10 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 		if !slices.Contains(p.ProvenProperties, "postcondition_proven:E_COUNT_EQ") {
 			t.Fatalf("expected postcondition_proven:E_COUNT_EQ, got %+v", p.ProvenProperties)
 		}
-		// 非 SMT 條款須誠實記錄於 RuntimeEnforced，絕不可混入 ProvenProperties
+		// 非 SMT 條款須誠實記錄於 RuntimeEnforced，絕不可混入 ProvenProperties；
+		// 100 筆 vec 的 forall_vec / at 自 Phase C2 起已由 Z3 Array Theory 正式證明，不再降級為 RuntimeEnforced。
 		for _, wantRE := range []string{
 			"runtime_enforced:require:E_CODE_NONEMPTY",
-			"runtime_enforced:require:E_ALL_QTY_POS",
 			"runtime_enforced:emit:norm_code",
 			"runtime_enforced:emit:grand_total",
 		} {
@@ -313,6 +313,9 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 			if slices.Contains(p.ProvenProperties, wantRE) {
 				t.Fatalf("runtime_enforced entry %q must NOT appear in ProvenProperties", wantRE)
 			}
+		}
+		if slices.Contains(p.RuntimeEnforced, "runtime_enforced:require:E_ALL_QTY_GE_2") {
+			t.Fatalf("expected 100-item forall_vec to be proved by Z3 Array Theory rather than RuntimeEnforced: %+v", p.RuntimeEnforced)
 		}
 	})
 

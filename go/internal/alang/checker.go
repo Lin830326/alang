@@ -11,9 +11,25 @@ import (
 )
 
 var (
-	reIdent    = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
-	reTypeName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+	reIdent        = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	reTypeName     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+	reQualIdent    = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
+	reQualTypeName = regexp.MustCompile(`^([a-z][a-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*$`)
 )
+
+func isAllowedDeclIdent(name, sourceFile string) bool {
+	if sourceFile != "" {
+		return reQualIdent.MatchString(name)
+	}
+	return reIdent.MatchString(name)
+}
+
+func isAllowedTypeDeclName(name, sourceFile string) bool {
+	if sourceFile != "" {
+		return reQualTypeName.MatchString(name)
+	}
+	return reTypeName.MatchString(name)
+}
 
 var reservedTypes = map[string]bool{
 	"int": true, "decimal": true, "str": true, "bool": true, "date": true, "enum": true,
@@ -36,10 +52,11 @@ const (
 )
 
 type typeCtx struct {
-	decls    map[string]TypeDecl
-	cache    map[string]*RType
-	visiting map[string]bool
-	diags    *[]Diagnostic
+	decls         map[string]TypeDecl
+	cache         map[string]*RType
+	visiting      map[string]bool
+	importAliases map[string]bool
+	diags         *[]Diagnostic
 }
 
 type letFrame struct {
@@ -325,6 +342,12 @@ func resolveNamed(name string, span Span, unit string, ctx *typeCtx) *RType {
 	}
 	decl, ok := ctx.decls[name]
 	if !ok {
+		if dot := strings.IndexByte(name, '.'); dot > 0 && ctx.importAliases[name[:dot]] {
+			*ctx.diags = append(*ctx.diags, makeDiag("E_IMPORT_SYMBOL_NOT_FOUND", unit, span,
+				fmt.Sprintf("命名空間 %q 中找不到型別 %q", name[:dot], name[dot+1:]),
+				"確認目標模組有宣告該型別且拼寫正確", "error", nil))
+			return nil
+		}
 		*ctx.diags = append(*ctx.diags, makeDiag("E_UNKNOWN_TYPE", unit, span, "未宣告的型別 "+name, "先用 (type "+name+" ...) 宣告，或直接寫內嵌型別", "error", nil))
 		return nil
 	}
@@ -2382,7 +2405,7 @@ func checkEmitExpr(expr *Expr, actual, target RType, span Span, field, unit stri
 
 func checkRule(rule *RuleDecl, ctx *typeCtx, seen map[string]bool) {
 	unit := rule.Name
-	if !reIdent.MatchString(rule.Name) {
+	if !isAllowedDeclIdent(rule.Name, rule.SourceFile) {
 		*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, rule.Span, "rule 名稱必須是小寫英數底線（以字母開頭）", "", "error", nil))
 	}
 	if seen[rule.Name] {
@@ -2402,7 +2425,7 @@ func checkRule(rule *RuleDecl, ctx *typeCtx, seen map[string]bool) {
 
 func checkMemory(mem *MemoryDecl, ctx *typeCtx, seen map[string]bool) {
 	unit := mem.Name
-	if !reIdent.MatchString(mem.Name) {
+	if !isAllowedDeclIdent(mem.Name, mem.SourceFile) {
 		*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, mem.Span, "memory 名稱必須是小寫英數底線（以字母開頭）", "", "error", nil))
 	}
 	if seen[mem.Name] {
@@ -2428,7 +2451,7 @@ func checkMemory(mem *MemoryDecl, ctx *typeCtx, seen map[string]bool) {
 
 func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 	unit := tr.Name
-	if !reIdent.MatchString(tr.Name) {
+	if !isAllowedDeclIdent(tr.Name, tr.SourceFile) {
 		*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, tr.Span, "transform 名稱必須是小寫英數底線（以字母開頭）", "", "error", nil))
 	}
 	if seen[tr.Name] {
@@ -2515,9 +2538,9 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 	tr.ScaleMulOverflows = scaleOvfs
 }
 
-func checkFlow(flow FlowDecl, seen, knownRules map[string]bool, diags *[]Diagnostic) {
+func checkFlow(flow FlowDecl, seen, knownRules, importAliases map[string]bool, diags *[]Diagnostic) {
 	unit := flow.Name
-	if !reIdent.MatchString(flow.Name) {
+	if !isAllowedDeclIdent(flow.Name, flow.SourceFile) {
 		*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, flow.Span, "flow 名稱必須是小寫英數底線（以字母開頭）", "", "error", nil))
 	}
 	if seen[flow.Name] {
@@ -2578,12 +2601,20 @@ func checkFlow(flow FlowDecl, seen, knownRules map[string]bool, diags *[]Diagnos
 			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, rg.Span, "require_gate 的閘門 "+rg.Gate+" 沒有在本 flow 的 (gates ...) 宣告", "在 flow 加上 (gates ... "+rg.Gate+")", "error", nil))
 		}
 	}
+	unknownRuleDiag := func(rn string, span Span, ctxLabel string) Diagnostic {
+		if dot := strings.IndexByte(rn, '.'); dot > 0 && importAliases[rn[:dot]] {
+			return makeDiag("E_IMPORT_SYMBOL_NOT_FOUND", unit, span,
+				fmt.Sprintf("%s 指定的命名空間 %q 中找不到規則／記憶 %q", ctxLabel, rn[:dot], rn[dot+1:]),
+				"確認目標模組有宣告該規則／記憶且拼寫正確", "error", nil)
+		}
+		return makeDiag("E_UNKNOWN_RULE", unit, span, ctxLabel+" 指定的規則／記憶 "+rn+" 不存在於此檔案", "先在同檔案宣告 (rule "+rn+" ...) / (memory "+rn+" ...) 或 (transform "+rn+" ...)", "error", nil)
+	}
 	for _, rr := range flow.RequireRules {
 		if !effects[rr.Effect] {
 			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, rr.Span, "require_rule 的副作用 "+rr.Effect+" 沒有在本 flow 的 (effects ...) 宣告", "在 flow 加上 (effects ... "+rr.Effect+")", "error", nil))
 		}
 		if !knownRules[rr.Rule] {
-			*diags = append(*diags, makeDiag("E_UNKNOWN_RULE", unit, rr.Span, "require_rule 指定的規則／記憶 "+rr.Rule+" 不存在於此檔案", "先在同檔案宣告 (rule "+rr.Rule+" ...) / (memory "+rr.Rule+" ...) 或 (transform "+rr.Rule+" ...)", "error", nil))
+			*diags = append(*diags, unknownRuleDiag(rr.Rule, rr.Span, "require_rule"))
 		}
 	}
 	keys := map[string]bool{}
@@ -2606,7 +2637,7 @@ func checkFlow(flow FlowDecl, seen, knownRules map[string]bool, diags *[]Diagnos
 		}
 		for _, rn := range edge.ClearsRules {
 			if !knownRules[rn] {
-				*diags = append(*diags, makeDiag("E_UNKNOWN_RULE", unit, edge.Span, "clears_rules 指定的規則／記憶 "+rn+" 不存在於此檔案", "先在同檔案宣告 (rule "+rn+" ...) / (memory "+rn+" ...)", "error", nil))
+				*diags = append(*diags, unknownRuleDiag(rn, edge.Span, "clears_rules"))
 			}
 		}
 		for _, ef := range edge.Effects {
@@ -2616,7 +2647,7 @@ func checkFlow(flow FlowDecl, seen, knownRules map[string]bool, diags *[]Diagnos
 		}
 		for _, rn := range edge.RequiresRules {
 			if !knownRules[rn] {
-				*diags = append(*diags, makeDiag("E_UNKNOWN_RULE", unit, edge.Span, "requires_rule 指定的規則／記憶 "+rn+" 不存在於此檔案", "先在同檔案宣告 (rule "+rn+" ...) / (memory "+rn+" ...)", "error", nil))
+				*diags = append(*diags, unknownRuleDiag(rn, edge.Span, "requires_rule"))
 			}
 		}
 		for _, b := range edge.UsesBudgets {
@@ -2641,7 +2672,7 @@ func checkFlow(flow FlowDecl, seen, knownRules map[string]bool, diags *[]Diagnos
 func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[string]bool) {
 	unit := proto.Name
 	diags := ctx.diags
-	if !reIdent.MatchString(proto.Name) {
+	if !isAllowedDeclIdent(proto.Name, proto.SourceFile) {
 		*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, proto.Span, "protocol 名稱必須是小寫英數底線", "", "error", nil))
 	}
 	if seen[proto.Name] {
@@ -2736,7 +2767,12 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 				}
 				for _, rn := range n.RequiresRules {
 					if !knownRules[rn] {
-						*diags = append(*diags, makeDiag("E_UNKNOWN_RULE", unit, n.Span, "step "+n.ID+" 指定的規則／記憶 "+rn+" 不存在", "", "error", nil))
+						if dot := strings.IndexByte(rn, '.'); dot > 0 && ctx.importAliases[rn[:dot]] {
+							*diags = append(*diags, makeDiag("E_IMPORT_SYMBOL_NOT_FOUND", unit, n.Span,
+								fmt.Sprintf("step %s 指定的命名空間 %q 中找不到規則／記憶 %q", n.ID, rn[:dot], rn[dot+1:]), "", "error", nil))
+						} else {
+							*diags = append(*diags, makeDiag("E_UNKNOWN_RULE", unit, n.Span, "step "+n.ID+" 指定的規則／記憶 "+rn+" 不存在", "", "error", nil))
+						}
 					}
 				}
 				// 下一步只有本步參與者（from 或 to）自然知曉本步已完成
@@ -2844,11 +2880,11 @@ func CheckProgram(ast *ProgramAst) []Diagnostic {
 	if ast.Module != "" && hasUnsafeModuleOrCommentChars(ast.Module) {
 		diags = append(diags, makeDiag("E_BAD_IDENTIFIER", "module", Span{Line: 1, Col: 1}, "module 名稱不可包含換行或控制字元", "移除 module 字串中的換行與不可見控制字元", "error", nil))
 	}
-	ctx := &typeCtx{decls: map[string]TypeDecl{}, cache: map[string]*RType{}, visiting: map[string]bool{}, diags: &diags}
+	ctx := &typeCtx{decls: map[string]TypeDecl{}, cache: map[string]*RType{}, visiting: map[string]bool{}, importAliases: ast.ImportAliases, diags: &diags}
 
 	for _, decl := range ast.Types {
 		start := len(diags)
-		if !reTypeName.MatchString(decl.Name) || reservedTypes[decl.Name] {
+		if !isAllowedTypeDeclName(decl.Name, decl.SourceFile) || reservedTypes[decl.Name] {
 			diags = append(diags, makeDiag("E_BAD_IDENTIFIER", decl.Name, decl.Span, "型別名稱 "+decl.Name+" 不合法（英數底線、不可是內建保留型別）", "", "error", nil))
 		}
 		if _, dup := ctx.decls[decl.Name]; dup {
@@ -2886,7 +2922,7 @@ func CheckProgram(ast *ProgramAst) []Diagnostic {
 	flowNames := map[string]bool{}
 	for _, flow := range ast.Flows {
 		start := len(diags)
-		checkFlow(flow, flowNames, ruleNames, &diags)
+		checkFlow(flow, flowNames, ruleNames, ast.ImportAliases, &diags)
 		tagDiagsFile(&diags, start, flow.SourceFile)
 	}
 	protoNames := map[string]bool{}
