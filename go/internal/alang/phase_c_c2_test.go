@@ -71,6 +71,22 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 			t.Fatalf("expected 512-vec record witness to pass VM: %+v", res.Proofs)
 		}
 
+		// 高下界 (min=500..512) 複合 record vec：確保 UF 編碼在各版 Z3 (4.13/5.4) 皆無 MBQI rlimit 發散
+		highMinSpec := `(module "c2_vec_rec_500_512")
+(type LineItem (record (unit_price (decimal 0.00 500.00 2)) (qty (int 1 100))))
+(rule manifest_500_512
+  (inputs (items (vec LineItem 500 512)) (idx (int 0 511)))
+  (require (< idx (len items)) "idx_ok")
+  (require (forall_vec it items (>= (get it unit_price) 5.00)) "min_price")
+  (require (>= (get (at items idx) qty) 2) "lead_qty_min"))`
+		resHi := Compile(highMinSpec, CompileOptions{Z3: true, Strict: true, SourceName: "rec500_512.alang"})
+		if !resHi.Ok {
+			t.Fatalf("expected 500..512-vec record rule to pass Z3 strict without MBQI divergence, got: %+v", resHi.Diagnostics)
+		}
+		if len(resHi.Proofs) == 0 || !EvalRuleVM(resHi.Ast, "manifest_500_512", resHi.Proofs[0].Witness).Ok {
+			t.Fatalf("expected 500..512-vec record witness to pass VM: %+v", resHi.Proofs)
+		}
+
 		// opinion 大型 vec (128)：forall 與 exists 矛盾必報 E_RULE_CONTRADICTION
 		opContra := `(rule op_vec_128_contra
   (inputs (ops (vec opinion 1 128)))

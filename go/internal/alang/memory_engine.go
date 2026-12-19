@@ -143,6 +143,14 @@ type meLeafVar struct {
 	smtSym    string // SMT-LIB2 引號符號（|u:<name>|）
 	ty        RType  // 原生單元型別
 	declScale int    // Z3 宣告所採用的共同小數精度
+	isArray   bool   // 大型向量元素函式（declare-fun f (Int) T），不可當作純量變數探測
+}
+
+func meSmtDeclLine(sym, sortSpec string) string {
+	if retSort, isFun := strings.CutPrefix(sortSpec, "fun:Int:"); isFun {
+		return fmt.Sprintf("(declare-fun %s (Int) %s)", sym, retSort)
+	}
+	return fmt.Sprintf("(declare-const %s %s)", sym, sortSpec)
 }
 
 type meBoundExpr struct {
@@ -472,7 +480,7 @@ func meCollectDeclsAndDomain(key string, ty RType, commonScales map[string]int, 
 func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales map[string]int, enforceGridDivisibility bool, declMap map[string]string, domConds *[]string, leaves *[]meLeafVar) error {
 	regArr := func(leafKey, elemSort string, leafTy RType, declScale int) (string, error) {
 		sym := meSmtSym(leafKey)
-		arrSort := fmt.Sprintf("(Array Int %s)", elemSort)
+		arrSort := "fun:Int:" + elemSort
 		if prev, ok := declMap[sym]; ok {
 			if prev != arrSort {
 				return "", fmt.Errorf("incompatible SMT array sort for %s: %s vs %s", leafKey, prev, arrSort)
@@ -481,7 +489,7 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 			declMap[sym] = arrSort
 		}
 		if leaves != nil {
-			*leaves = append(*leaves, meLeafVar{key: leafKey, smtSym: sym, ty: leafTy, declScale: declScale})
+			*leaves = append(*leaves, meLeafVar{key: leafKey, smtSym: sym, ty: leafTy, declScale: declScale, isArray: true})
 		}
 		return sym, nil
 	}
@@ -507,7 +515,7 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 			return err
 		}
 		q := qSym("")
-		sel := fmt.Sprintf("(select %s %s)", sym, q)
+		sel := fmt.Sprintf("(%s %s)", sym, q)
 		minSmt := meSmtBigInt(meMulPow10(ty.Min, delta))
 		maxSmt := meSmtBigInt(meMulPow10(ty.Max, delta))
 		cond := fmt.Sprintf("(and (>= %s %s) (<= %s %s))", sel, minSmt, sel, maxSmt)
@@ -522,7 +530,7 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 			return err
 		}
 		q := qSym("")
-		sel := fmt.Sprintf("(select %s %s)", sym, q)
+		sel := fmt.Sprintf("(%s %s)", sym, q)
 		*domConds = append(*domConds, wrapForall("", fmt.Sprintf("(and (>= (str.len %s) %d) (<= (str.len %s) %d))", sel, ty.Min, sel, ty.Max)))
 	case TyBool:
 		if _, err := regArr(arrKey, "Bool", ty, 0); err != nil {
@@ -534,7 +542,7 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 			return err
 		}
 		q := qSym("")
-		sel := fmt.Sprintf("(select %s %s)", sym, q)
+		sel := fmt.Sprintf("(%s %s)", sym, q)
 		*domConds = append(*domConds, wrapForall("", fmt.Sprintf("(and (>= %s %d) (<= %s %d))", sel, dayMin, sel, dayMax)))
 	case TyEnum:
 		sym, err := regArr(arrKey, "String", ty, 0)
@@ -542,7 +550,7 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 			return err
 		}
 		q := qSym("")
-		sel := fmt.Sprintf("(select %s %s)", sym, q)
+		sel := fmt.Sprintf("(%s %s)", sym, q)
 		parts := make([]string, len(ty.Values))
 		for i, v := range ty.Values {
 			parts[i] = "(= " + sel + " " + smtStr(v) + ")"
@@ -564,7 +572,7 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 			if err != nil {
 				return err
 			}
-			sel := fmt.Sprintf("(select %s %s)", csym, q)
+			sel := fmt.Sprintf("(%s %s)", csym, q)
 			sels[i] = sel
 			conds = append(conds, fmt.Sprintf("(and (>= %s 0) (<= %s %d))", sel, sel, OpinionScale))
 		}
@@ -583,7 +591,7 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 			return err
 		}
 		q := qSym(":len")
-		lsel := fmt.Sprintf("(select %s %s)", lsym, q)
+		lsel := fmt.Sprintf("(%s %s)", lsym, q)
 		*domConds = append(*domConds, wrapForall(":len", fmt.Sprintf("(and (>= %s %d) (<= %s %d))", lsel, ty.Min, lsel, ty.Max)))
 		if ty.Elem != nil && ty.Max <= maxVecUnroll {
 			for i := int64(0); i < ty.Max; i++ {
@@ -825,7 +833,7 @@ func meSmtAtFieldAccess(vecExpr *Expr, idxSmt string, fields []string, resTy *RT
 	}
 	if v.Ty.Max > maxVecUnroll && v.Ty.Elem != nil && !typeHasLargeVec(v.Ty.Elem) {
 		ek := meApplyFieldsToKey(structuredArrKey(baseKey), fields)
-		sym := fmt.Sprintf("(select %s %s)", meSmtSym(ek), idxSmt)
+		sym := fmt.Sprintf("(%s %s)", meSmtSym(ek), idxSmt)
 		if targetScale >= 0 {
 			ds := venv.declScaleOf(ek, resTy)
 			sym = meScaleSmtIntExpr(sym, targetScale-ds)
@@ -869,7 +877,7 @@ func meSmtFieldAccess(e *Expr, fields []string, resTy *RType, targetScale int, e
 		}
 		if ar, ok := env.lookupArrElem(e.Name); ok {
 			fullKey := meApplyFieldsToKey(ar.baseKey, fields)
-			sym := fmt.Sprintf("(select %s %s)", meSmtSym(fullKey), ar.idxSmt)
+			sym := fmt.Sprintf("(%s %s)", meSmtSym(fullKey), ar.idxSmt)
 			if targetScale >= 0 {
 				ds := env.declScaleOf(fullKey, resTy)
 				sym = meScaleSmtIntExpr(sym, targetScale-ds)
@@ -933,7 +941,7 @@ func meSmtOpinionComp(e *Expr, comp string, env *meSmtEnv, depth int) string {
 			return meSmtOpinionComp(be.e, comp, be.env, depth+1)
 		}
 		if ar, ok := env.lookupArrElem(e.Name); ok {
-			return fmt.Sprintf("(select %s %s)", meSmtSym(structuredOpinionCompKey(ar.baseKey, comp)), ar.idxSmt)
+			return fmt.Sprintf("(%s %s)", meSmtSym(structuredOpinionCompKey(ar.baseKey, comp)), ar.idxSmt)
 		}
 		baseKey := structuredUserKey(e.Name)
 		if rep, ok := env.lookupSym(e.Name); ok {
@@ -1164,7 +1172,7 @@ func meEmitNumericAtScale(e *Expr, targetScale int, env *meSmtEnv, depth int) st
 		}
 		if ar, ok := env.lookupArrElem(e.Name); ok {
 			ds := env.declScaleOf(ar.baseKey, e.Ty)
-			return meScaleSmtIntExpr(fmt.Sprintf("(select %s %s)", meSmtSym(ar.baseKey), ar.idxSmt), targetScale-ds)
+			return meScaleSmtIntExpr(fmt.Sprintf("(%s %s)", meSmtSym(ar.baseKey), ar.idxSmt), targetScale-ds)
 		}
 		key := structuredUserKey(e.Name)
 		if rep, ok := env.lookupSym(e.Name); ok {
@@ -1426,7 +1434,7 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 			return meSmtExprD(be.e, be.env, depth+1)
 		}
 		if ar, ok := env.lookupArrElem(e.Name); ok {
-			return fmt.Sprintf("(select %s %s)", meSmtSym(ar.baseKey), ar.idxSmt)
+			return fmt.Sprintf("(%s %s)", meSmtSym(ar.baseKey), ar.idxSmt)
 		}
 		key := structuredUserKey(e.Name)
 		if rep, ok := env.lookupSym(e.Name); ok {
@@ -1695,7 +1703,7 @@ func meCheckUnitSat(u meUnitSpec) (bool, []string, error) {
 
 	lines := []string{"(set-option :produce-unsat-cores true)", "(set-logic ALL)"}
 	for _, k := range declNames {
-		lines = append(lines, fmt.Sprintf("(declare-const %s %s)", k, declMap[k]))
+		lines = append(lines, meSmtDeclLine(k, declMap[k]))
 	}
 	for _, cond := range domConds {
 		lines = append(lines, "(assert "+cond+")")
@@ -1874,7 +1882,7 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 
 	lines := []string{"(set-logic ALL)"}
 	for _, k := range declNames {
-		lines = append(lines, fmt.Sprintf("(declare-const %s %s)", k, declMap[k]))
+		lines = append(lines, meSmtDeclLine(k, declMap[k]))
 	}
 	lines = append(lines,
 		"(declare-const __old_ok Bool)",
@@ -1887,7 +1895,9 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 	varNames := make([]string, 0, len(newLeaves))
 	for _, lf := range newLeaves {
 		leafBySym[lf.smtSym] = lf
-		varNames = append(varNames, lf.smtSym)
+		if !lf.isArray {
+			varNames = append(varNames, lf.smtSym)
+		}
 	}
 
 	lines = append(lines,
@@ -2076,7 +2086,7 @@ func meBuildUnitBaseLines(u meUnitSpec) ([]string, []meLeafVar) {
 	slices.Sort(declNames)
 	lines := []string{"(set-logic ALL)"}
 	for _, k := range declNames {
-		lines = append(lines, fmt.Sprintf("(declare-const %s %s)", k, declMap[k]))
+		lines = append(lines, meSmtDeclLine(k, declMap[k]))
 	}
 	for _, cond := range domConds {
 		lines = append(lines, "(assert "+cond+")")
@@ -2154,6 +2164,9 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 
 	// 1. 針對數值／日期葉變數以 Z3 二分搜尋求精確緊界 [min, max]
 	for _, olf := range oldLeaves {
+		if olf.isArray {
+			continue
+		}
 		if probedCount >= 8 {
 			break
 		}
@@ -3268,7 +3281,7 @@ func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc,
 	slices.Sort(declNames)
 	baseLines := []string{"(set-option :produce-unsat-cores true)", "(set-logic ALL)"}
 	for _, k := range declNames {
-		baseLines = append(baseLines, fmt.Sprintf("(declare-const %s %s)", k, declMap[k]))
+		baseLines = append(baseLines, meSmtDeclLine(k, declMap[k]))
 	}
 	for _, cond := range domConds {
 		baseLines = append(baseLines, "(assert "+cond+")")

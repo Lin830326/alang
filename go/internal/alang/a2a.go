@@ -1625,7 +1625,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 	for _, lf := range leaves {
 		leafTypes[lf.smtName] = lf.ty
 		leafByName[lf.smtName] = lf
-		varNames = append(varNames, lf.smtName)
+		varNames = append(varNames, smtGetValueTerm(lf.smtName))
 	}
 	varList := strings.Join(varNames, " ")
 
