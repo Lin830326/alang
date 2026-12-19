@@ -17,6 +17,7 @@
 <p align="center">
   <a href="#get-started-in-30-seconds"><b>Quickstart</b></a> ·
   <a href="#measured-results">Measured results</a> ·
+  <a href="#where-it-fits">Where it fits</a> ·
   <a href="#crystallized-memory-architecture">Crystallized memory</a> ·
   <a href="#see-it-in-action">Example spec</a> ·
   <a href="#formal-guarantees-at-a-glance">Guarantees</a> ·
@@ -123,6 +124,22 @@ Drop-in GitHub Actions step (`.github/workflows/alang-guard.yml`):
 ```
 
 See [docs/INTEGRATION.md](docs/INTEGRATION.md) for cross-project integration patterns.
+
+---
+
+<a id="where-it-fits"></a>
+
+## Where A-Lang Ω fits
+
+Verified general-purpose systems languages (such as Anthropic's experimental **Rattle**, **Verus**, **Lean**, or **Dafny**) and **A-Lang Ω** share the same thesis — *when AI writes code faster than humans can review it, specifications must be mathematically checked* — but they operate at **different layers of the stack**:
+
+| Layer | Examples | Primary job | Adoption path |
+| --- | --- | --- | --- |
+| **Verified systems languages** | Rattle *(research preview)*, Verus, Lean, Dafny | Prove memory safety, algorithmic correctness, and compiled machine code for **new systems software** | Author or rewrite system components in the target language |
+| **Policy & agent-governance DSL** | **A-Lang Ω** | Enforce **business invariants, 128-bit fixed-point math, human-gated flows, anti-regression memory (`.alang-cas`), and zero-trust A2A contracts** across existing apps | Keep your existing **TS / Python / Go / WASM** codebase; embed zero-dep compiled rules & CI gates today |
+| **Runtime execution kernel** | [State-Loop](https://github.com/Lin830326/state-loop), [Phycord](https://github.com/Lin830326/phycord) | Draft / verify / commit / rollback live application state and tool boundaries under A-Lang guards | Drop into existing agent runtimes via SDK or MCP |
+
+**Complementary, not competing:** A-Lang Ω does not try to replace Rust, TypeScript, Python, or Go. Even when lower-level code is proven to match its spec, teams still need to prevent AI agents from *quietly loosening the spec itself* across sessions, drifting after `/compact`, or bypassing human approval gates — that upper governance layer is where A-Lang Ω lives.
 
 ---
 
