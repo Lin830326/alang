@@ -3,7 +3,7 @@
  *   Legacy 純 TS 子集：check / build (--target ts|py) / explain / smt / mermaid / version
  *   v2.3.1 自動委派純 Go 核心引擎（dist/alang.exe | dist/alang | PATH alang）：
  *     ir / run / memory / a2a / bus / grammar / complete / cert / cas / serve / lsp / mcp、
- *     --target wasm|skill|alir|albc|go、.alir/.albc 檔案或含 v1/v2 原語的 .alang 規格
+ *     --target wasm|skill|alir|albc|go|rust、.alir/.albc 檔案或含 v1/v2 原語的 .alang 規格
  */
 
 import { spawnSync } from 'node:child_process';
@@ -38,7 +38,7 @@ const DELEGATE_SUBCMDS = new Set([
   'help',
 ]);
 
-const DELEGATE_TARGETS = new Set(['wasm', 'skill', 'alir', 'albc', 'go']);
+const DELEGATE_TARGETS = new Set(['wasm', 'skill', 'alir', 'albc', 'go', 'rust']);
 
 const V1_V2_MARKERS = [
   '(import ',
@@ -64,7 +64,7 @@ function usage(): never {
   console.error(
     '用法：\n' +
       '  alang check    <file_or_dir> [--z3] [--strict]\n' +
-      '  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>] [--emit-http-stub <file> | --emit-http-stub-dir <dir>] [--emit-mcp-stub <file> | --emit-mcp-stub-dir <dir>]\n' +
+      '  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|rust|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <file> | --emit-tests-dir <dir>] [--emit-http-stub <file> | --emit-http-stub-dir <dir>] [--emit-mcp-stub <file> | --emit-mcp-stub-dir <dir>]\n' +
       '  alang explain  <file> [--z3] [--strict] [--out <file.md>]\n' +
       '  alang smt      <file>\n' +
       '  alang mermaid  <file>\n' +

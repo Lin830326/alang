@@ -494,6 +494,10 @@ func TestSecurityAuditCrossBoundaryHardening(t *testing.T) {
 		if strings.Contains(goOut, "\nexport const pwn") {
 			t.Fatalf("EmitGo leaked newline breakout:\n%s", goOut)
 		}
+		rustOut := EmitRust(rawAst, "bad\n.alang")
+		if strings.Contains(rustOut, "\nexport const pwn") {
+			t.Fatalf("EmitRust leaked newline breakout:\n%s", rustOut)
+		}
 	})
 
 	t.Run("import_path_confinement_blocks_parent_and_abs", func(t *testing.T) {

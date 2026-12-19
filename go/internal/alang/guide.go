@@ -163,9 +163,10 @@ func AlangSubcommandHelp(sub string) string {
   alang check specs/policy.alang --z3 --strict
   alang check specs/ --z3 --strict`
 	case "build":
-		return `用法：alang build <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <f>] [--emit-http-stub <f>] [--emit-mcp-stub <f>] [--go-pkg <pkg>]
+		return `用法：alang build <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|rust|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <f>] [--emit-http-stub <f>] [--emit-mcp-stub <f>] [--go-pkg <pkg>]
 範例：
   alang build policy.alang --out dist/policy.ts --target ts --z3 --strict
+  alang build policy.alang --out dist/policy.rs --target rust --z3 --strict
   alang build policy.alang --out dist/policy.wasm --target wasm --z3 --strict`
 	case "run":
 		return `用法：alang run <file> --unit <name> [--input <json|file>] [--action <act>] [--ctx <json|init>] [--rule-inputs <json>] [--token <cap_json>] [--exit-zero]
@@ -259,7 +260,7 @@ func AlangSubcommandHelp(sub string) string {
 		return `alang - A-Lang Ω 形式化驗證與 AI 原生語意狀態引擎
 用法：
   alang check    <file_or_dir> [--z3] [--strict]
-  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|wasm|skill|alir|albc]
+  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|rust|wasm|skill|alir|albc]
   alang run      <file> --unit <name> [--input <json>] [--exit-zero]
   alang lens     <file> [--world <name>] [--actor <id>] [--compact] [--audit-doc <md>] [--evolve-from <prev.alang>]
   alang guide    [topic]   /   alang example [topic]

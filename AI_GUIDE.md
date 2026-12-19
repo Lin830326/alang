@@ -1,6 +1,6 @@
 # A-Lang Ω 語法手冊（v2.3.1 — 給 AI 讀的）
 
-> 一頁讀完。你寫的是 **可證明規格**，不是自由度過高的程式碼。`alang` 在毫秒內完成靜態型別、DAG 模組匯入、有界向量越界、認知安全格、Z3 SMT、乘積自動機與 MPST 協定證明，通過後可直接由零 LLM 暫存器位元組碼 VM 執行（`alang run`）、編譯為零依賴 TypeScript、Python 3.12、Go、純數值 WebAssembly（`--target wasm`）與 Dual-Brain Agent Skill（`--target skill`），並簽發零 Z3 信任之 Farkas 證明憑證（`alang cert`）與寫入 RFC-6962 透明稽核 CAS 儲存庫（`alang cas`）。
+> 一頁讀完。你寫的是 **可證明規格**，不是自由度過高的程式碼。`alang` 在毫秒內完成靜態型別、DAG 模組匯入、有界向量越界、認知安全格、Z3 SMT、乘積自動機與 MPST 協定證明，通過後可直接由零 LLM 暫存器位元組碼 VM 執行（`alang run`）、編譯為零依賴 TypeScript、Python 3.12、Go、零外部 crate Rust（`--target rust`）、純數值 WebAssembly（`--target wasm`）與 Dual-Brain Agent Skill（`--target skill`），並簽發零 Z3 信任之 Farkas 證明憑證（`alang cert`）與寫入 RFC-6962 透明稽核 CAS 儲存庫（`alang cas`）。
 > 失敗時會回傳 JSON 診斷（錯誤碼 / 位置 / 反例 / `unsat_core` / 修法），**照 `fix_hint` 修改後重跑，直到 `ok: true`**。
 
 ## 0. 鐵則
@@ -46,7 +46,7 @@
 
 - **比較與邏輯**：`= != < <= > >=`、`and`（2+）、`or`（2+）、`not`、`implies`、`if`、`in`（2+）
 - **算術與 128-bit 定點縮放**：`+ -`（嚴格二元，`int` 或同 `scale` `decimal`）、`min`、`max`、`abs`
-  - `(scale_mul val num denom round_floor|round_ceil|round_half_even)`：精準 128-bit 歐幾里得除法與銀行家捨入；`num` / `denom` **必為編譯期整數字面量**（`denom > 0`，`E_NONLINEAR_ARITH_FORBIDDEN`），於 Z3、VM、WASM、TS、Python 與 Go 100% 位元一致。
+  - `(scale_mul val num denom round_floor|round_ceil|round_half_even)`：精準 128-bit 歐幾里得除法與銀行家捨入；`num` / `denom` **必為編譯期整數字面量**（`denom > 0`，`E_NONLINEAR_ARITH_FORBIDDEN`），於 Z3、VM、WASM、TS、Python、Go 與 Rust 100% 位元一致。
 - **字串、日期與結構**：`len`（`str` 或 `vec`）、`trim`、`upper`、`lower`、`(date "YYYY-MM-DD")`、`(date_diff d1 d2)`、`(get rec 欄位名)`、`(record_lit 型別名 (欄位1 值1) ...)`。
 - **有界向量（v2.0.0）**：
   - `(vec_lit 型別 e1 e2 ...)`：建立有界向量字面量
@@ -130,11 +130,12 @@
 # 1. 驗證（支援 .alang / .alir / .albc 與跨檔 import）
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
-# 2. 編譯：TS / Python 3.12 / Go / WebAssembly (.wasm) / Dual-Brain Skill / ALIR / ALBC（可一鍵產出 HTTP 與 MCP 膠水層 Stub）
+# 2. 編譯：TS / Python 3.12 / Go / Rust (.rs) / WebAssembly (.wasm) / Dual-Brain Skill / ALIR / ALBC（TS/Py/Go 可一鍵產出 HTTP 與 MCP 膠水層 Stub）
 alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
 alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts --emit-mcp-stub-dir dist/ts
 alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
 alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
+alang build examples/omega_v2_fleet.alang --out dist/fleet.rs --target rust --z3 --strict
 alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill --z3 --strict
 
 # 3. 零 Z3 信任證明憑證（含 Farkas 引理對偶證明與 Ed25519 簽章）

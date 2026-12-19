@@ -15,6 +15,7 @@ const (
 	TargetTS    TargetLang = "ts"
 	TargetPy    TargetLang = "py"
 	TargetGo    TargetLang = "go"
+	TargetRust  TargetLang = "rust"
 	TargetWasm  TargetLang = "wasm"
 	TargetSkill TargetLang = "skill"
 	TargetALIR  TargetLang = "alir"
@@ -133,6 +134,8 @@ func Compile(source string, opts CompileOptions) CompileResult {
 			code = EmitPython(ast, sourceName)
 		case TargetGo:
 			code = EmitGo(ast, sourceName, opts.GoPackage)
+		case TargetRust:
+			code = EmitRust(ast, sourceName)
 		case TargetWasm:
 			raw, err := EmitWasmBinary(ast)
 			if err != nil {
@@ -145,7 +148,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 				for _, skipped := range InspectWasmSkippedUnits(ast) {
 					diags = append(diags, makeDiag("W_WASM_UNSUPPORTED_UNIT", skipped, Span{Line: 1, Col: 1},
 						fmt.Sprintf("單元 %s 含有 str / enum / vec 等非 WASM MVP 純數值型別，已略過不匯出至 .wasm", skipped),
-						"若需完整匯出此單元，請改用 --target ts、py 或 go", "warning", nil))
+						"若需完整匯出此單元，請改用 --target ts、py、go 或 rust", "warning", nil))
 					warnCnt++
 				}
 			}

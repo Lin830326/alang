@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (Zero-Dependency Rust Emitter)
+- **Zero-Dependency Rust Target (`--target rust`, `emitter_rust.go`, `emitter_rust_test.go`, `pipeline.go`, `main.go`, `mcp.go`, `guide.go`, `src/cli.ts`)**:
+  - Add pure-`std` Rust 2021 code generator (`EmitRust`) emitting zero-crate `.rs` modules for `rule`, `memory`, `transform`, `flow`, `record` (named & hoisted anonymous), `vec`, `date`, `enum`, and Jøsang `opinion` / `consensus`.
+  - Implement native `i128` Euclidean fixed-point `alang_scale_mul` (`round_floor` / `round_ceil` / `round_half_even`), panic-free `Result`-based `consensus` echo-chamber guard (`E_EPISTEMIC_ECHO_CHAMBER`), pure-arithmetic ISO-8601 `is_iso_date` / `date_diff`, typed `<Flow>RuleInput` enums, Rust keyword escaping (`r#...`), and deterministic output ordering.
+  - Wire `--target rust` across Go CLI (`.rs`), Node CLI auto-delegation, MCP `alang_build`, comment-breakout security tests, and live `rustc --edition=2021 -D warnings` parity tests.
+
 ## 2.3.1 (Parser/Emitter, Import Confinement, Proof Cert & Daemon Auth Hardening)
 - **Security Hardening (`main.go`, `alir.go`, `cas_store.go`, `checker.go`, `daemon.go`, `emitter_*.go`, `farkas_checker.go`, `imports.go`, `mcp.go`, `memory_engine.go`, `proof_cert.go`, `verifier_rule.go`, `world_engine.go`)**:
   - Harden parser/emitter comment escaping across Go, Python, TypeScript, Skill, and stub emitters to prevent code/comment injection.

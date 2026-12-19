@@ -8,7 +8,7 @@
   <a href="https://lin830326.github.io/alang/quickstart.html"><img src="docs/assets/badges/quickstart.svg" alt="guide: 10-min quickstart"></a>
   <a href="go/"><img src="docs/assets/badges/engine.svg" alt="engine: Go 1.27 · 0 deps"></a>
   <a href="go/internal/alang/mcp.go"><img src="docs/assets/badges/mcp.svg" alt="MCP: 13 built-in tools"></a>
-  <a href="go/internal/alang/"><img src="docs/assets/badges/targets.svg" alt="targets: WASM · TS · Py · Go"></a>
+  <a href="go/internal/alang/"><img src="docs/assets/badges/targets.svg" alt="targets: WASM · TS · Py · Go · Rust"></a>
   <a href="#license"><img src="docs/assets/badges/license.svg" alt="license: MIT / Apache-2.0"></a>
 </p>
 
@@ -36,7 +36,7 @@
 
 **Stop AI agents from drifting after `/compact`, rounding money wrong, or quietly skipping approval gates.**
 
-**A-Lang Ω (`alang`)** is a formal specification language (`.alang`) built for AI agents and production guardrails. Write business rules, 128-bit fixed-point pricing, memory invariants, state machines, and multi-agent contracts once — **Z3 proves every invariant in milliseconds before code runs**, crystallizes proven bounds into a Merkle ledger (`.alang-cas`), and compiles to zero-dependency **WebAssembly, TypeScript, Python 3.12, Go**, plus HTTP/MCP stubs.
+**A-Lang Ω (`alang`)** is a formal specification language (`.alang`) built for AI agents and production guardrails. Write business rules, 128-bit fixed-point pricing, memory invariants, state machines, and multi-agent contracts once — **Z3 proves every invariant in milliseconds before code runs**, crystallizes proven bounds into a Merkle ledger (`.alang-cas`), and compiles to zero-dependency **WebAssembly, TypeScript, Python 3.12, Go, Rust**, plus HTTP/MCP stubs.
 
 - **Stop LLM drift & silent math bugs.** Every `int`, fixed-point `decimal` (`1..6` places with 128-bit banker's rounding `scale_mul`), and bounded `vec` carries explicit bounds. Z3 catches rule contradictions (`unsat_core`), dead checks, output overflows, vector out-of-bounds (`at`), and untrusted AI claims leaking into verified outputs (`E_EPISTEMIC_TAINT_VIOLATION`).
 - **Three-Layer Crystallized Memory (`alang-memory`).** Separates fluid Markdown prose (`.md`) from Z3 mathematical verification (`alang check` / `evolve`) and crystallized `.alang-cas` + `.wasm`/VM reflexes. After `/compact` or a fresh session, `alang cas status --compact` wakes up active invariants in `13 ms` with smaller payload than Markdown tables, while `alang cas history --compact` audits cross-epoch diffs and rejected relaxation attempts (`audit/rejected.jsonl`).
@@ -136,7 +136,7 @@ Verified general-purpose systems languages (such as Anthropic's experimental **R
 | Layer | Examples | Primary job | Adoption path |
 | --- | --- | --- | --- |
 | **Verified systems languages** | Rattle *(research preview)*, Verus, Lean, Dafny | Prove memory safety, algorithmic correctness, and compiled machine code for **new systems software** | Author or rewrite system components in the target language |
-| **Policy & agent-governance DSL** | **A-Lang Ω** | Enforce **business invariants, 128-bit fixed-point math, human-gated flows, anti-regression memory (`.alang-cas`), and zero-trust A2A contracts** across existing apps | Keep your existing **TS / Python / Go / WASM** codebase; embed zero-dep compiled rules & CI gates today |
+| **Policy & agent-governance DSL** | **A-Lang Ω** | Enforce **business invariants, 128-bit fixed-point math, human-gated flows, anti-regression memory (`.alang-cas`), and zero-trust A2A contracts** across existing apps | Keep your existing **TS / Python / Go / Rust / WASM** codebase; embed zero-dep compiled rules & CI gates today |
 | **Runtime execution kernel** | [State-Loop](https://github.com/Lin830326/state-loop), [Phycord](https://github.com/Lin830326/phycord) | Draft / verify / commit / rollback live application state and tool boundaries under A-Lang guards | Drop into existing agent runtimes via SDK or MCP |
 
 **Complementary, not competing:** A-Lang Ω does not try to replace Rust, TypeScript, Python, or Go. Even when lower-level code is proven to match its spec, teams still need to prevent AI agents from *quietly loosening the spec itself* across sessions, drifting after `/compact`, or bypassing human approval gates — that upper governance layer is where A-Lang Ω lives.
@@ -179,11 +179,12 @@ alang cas status --store .alang-cas
 # Formally verify a spec with Z3 (modular imports, vec quantifiers, fixed-point, flow, protocol)
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
-# Compile to WASM, TypeScript, Python 3.12, Go, or Skill — with optional HTTP & MCP glue stubs
+# Compile to WASM, TypeScript, Python 3.12, Go, Rust, or Skill — with optional HTTP & MCP glue stubs
 alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
 alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
 alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts
 alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
+alang build examples/omega_v2_fleet.alang --out dist/fleet.rs --target rust --z3 --strict
 alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill --z3 --strict
 
 # Issue & verify zero-Z3-trust Proof Certificates (Ed25519 + algebraic Farkas dual proofs + VM replay)
@@ -280,7 +281,7 @@ Explore full flagship specifications in:
 alang/
 ├── go/                        Pure Go 1.27 compiler, flat-register VM, Z3 pool, WASM/Stub/Farkas/CAS/Bus/LSP & 13-tool MCP
 │   ├── cmd/alang/             CLI (check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
-│   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
+│   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
 ├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.3.1 commands
 ├── site/                      Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)
 ├── specs/                     Dogfooded crystallized memory spec (alang_cognitive_architecture.alang)
@@ -298,7 +299,7 @@ alang/
 
 ## Honest limitations
 
-- Pure-numeric WebAssembly (`--target wasm`) exports scalar/numeric units (`int`, `decimal`, `bool`, `date`, `opinion`, numeric `record`); units containing `str`, `enum`, or `vec` are safely skipped during `.wasm` emission while remaining fully supported in TS, Python 3.12, Go, and the native VM.
+- Pure-numeric WebAssembly (`--target wasm`) exports scalar/numeric units (`int`, `decimal`, `bool`, `date`, `opinion`, numeric `record`); units containing `str`, `enum`, or `vec` are safely skipped during `.wasm` emission while remaining fully supported in TS, Python 3.12, Go, Rust, and the native VM.
 - String transforms (`trim`, `upper`, `lower`), non-linear `consensus`, and `record_lit` clauses are conservatively skipped on the Z3 SMT side for that specific clause while keeping full static checking, runtime parity, and proofs on all remaining clauses.
 - Farkas dual proofs apply to straight-line linear arithmetic constraints (`QF_LRA`/`QF_LIA` relaxations); units with branching or vector quantifiers still carry Ed25519-signed ALIR digests and VM-replayed positive/negative witnesses in their Proof Certificates.
 
@@ -309,7 +310,7 @@ alang/
 | Project | Role |
 | --- | --- |
 | **[State-Loop](https://github.com/Lin830326/state-loop)** | **Flagship AI execution & governance kernel** — zero-dep Node.js >= 24 `State over Action` + `Dual-Loop` runtime (`0.0% ASR`, `0-token` crystallization, `1s` rollback) with optional A-Lang Ω Z3 policy gates. |
-| **A-Lang Ω** *(this repo)* | Formal specification language (`.alang`), Z3 verification engine, crystallized Merkle memory (`.alang-cas`), and multi-target compiler (`WASM` / `TS` / `Py` / `Go`). |
+| **A-Lang Ω** *(this repo)* | Formal specification language (`.alang`), Z3 verification engine, crystallized Merkle memory (`.alang-cas`), and multi-target compiler (`WASM` / `TS` / `Py` / `Go` / `Rust`). |
 | **[Phycord](https://github.com/Lin830326/phycord)** | Turnkey single-binary Go guardrail & 15-tool MCP server built on A-Lang Ω — adds stage-sliced memory, Ed25519 human approval gates, and biomimetic spatial navigation for multi-window ops workflows. |
 
 ---

@@ -1,6 +1,6 @@
 ---
 name: alang
-description: 使用 A-Lang Ω 撰寫並驗證業務規則（rule）、定點計價（transform）、結晶記憶（memory）、不可自簽狀態機（flow）、多方協定（protocol）與非數值語意世界／跨 AI 接力契約（world / entity / lens / thread / handoff）。支援零摩擦語法（可省錯誤碼、相容 assert/parent/evo）、毫秒級 Z3 驗證、alang lens 導航卡與草稿稽核、cas status --compact 極簡喚醒、cas history 差異稽核、a2a solve --known、WASM/TS/Py/Go 編譯與免 Server 本地匯流排。
+description: 使用 A-Lang Ω 撰寫並驗證業務規則（rule）、定點計價（transform）、結晶記憶（memory）、不可自簽狀態機（flow）、多方協定（protocol）與非數值語意世界／跨 AI 接力契約（world / entity / lens / thread / handoff）。支援零摩擦語法（可省錯誤碼、相容 assert/parent/evo）、毫秒級 Z3 驗證、alang lens 導航卡與草稿稽核、cas status --compact 極簡喚醒、cas history 差異稽核、a2a solve --known、WASM/TS/Py/Go/Rust 編譯與免 Server 本地匯流排。
 ---
 
 # A-Lang Ω AI 操作手冊（精簡版）
@@ -20,7 +20,7 @@ description: 使用 A-Lang Ω 撰寫並驗證業務規則（rule）、定點計�
 ```bash
 # 1. 檢查與編譯
 alang check spec.alang --z3 --strict
-alang build spec.alang --out dist/spec.ts --target ts --z3 --strict   # ts|py|go|wasm|skill|alir|albc
+alang build spec.alang --out dist/spec.ts --target ts --z3 --strict   # ts|py|go|rust|wasm|skill|alir|albc
 
 # 2. 非數值語意世界（寫書 / 多棒交接）
 alang lens ch15.alang --actor lin_mo --compact          # 輸出 <250 token 交接導航卡
