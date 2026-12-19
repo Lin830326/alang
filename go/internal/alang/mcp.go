@@ -73,7 +73,7 @@ const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.3.1）
 ## 13 支 MCP 工具閉環
 1. **alang_guide**：取得本 v2.3.1 語法與操作鐵則速查。
 2. **alang_check**：驗證 .alang / .alir / .albc 規格（語法、import DAG、型別、有界向量、認知格、Z3、乘積自動機與 MPST）。
-3. **alang_build**：編譯為零依賴 ts / py / go（可選 emit_http_stub / emit_mcp_stub）、純數值 WebAssembly（wasm）、Dual-Brain skill、.alir 或 .albc。
+3. **alang_build**：編譯為零依賴 ts / py / go（可選 emit_http_stub / emit_mcp_stub）、零外部 crate Rust（rust）、純數值 WebAssembly（wasm）、Dual-Brain skill、.alir 或 .albc。
 4. **alang_explain**：產出人類與審計可讀 Markdown 驗收單（含 Z3 見證表與 Mermaid 圖）。
 5. **alang_ir**：執行 .alang ↔ .alir ↔ .albc 轉換並量測詞元精簡率與括號深度。
 6. **alang_run**：以零 LLM 原生 Go VM（支援暫存器位元組碼加速）直接執行 rule / memory / transform / flow 單步（支援 Capability Token）。
@@ -322,13 +322,13 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_build",
-			Description: "Compile source or one file (path) to TypeScript by default. Choose target=py, go, wasm, skill, alir or albc for other formats. Use alang_check for validation alone and alang_run for execution. Z3 proofs default on and strict mode rejects warnings. Failed validation returns ok=false and diagnostics before any writes. Success returns JSON containing code, skill files or Base64 binary data. Output paths can create directories and overwrite files. Tests require ts. HTTP and MCP stubs require ts, py or go.",
+			Description: "Compile source or one file (path) to TypeScript by default. Choose target=py, go, rust, wasm, skill, alir or albc for other formats. Use alang_check for validation alone and alang_run for execution. Z3 proofs default on and strict mode rejects warnings. Failed validation returns ok=false and diagnostics before any writes. Success returns JSON containing code, skill files or Base64 binary data. Output paths can create directories and overwrite files. Tests require ts. HTTP and MCP stubs require ts, py or go.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"source":     map[string]any{"type": "string", "description": "Inline .alang or .alir source. Provide either source or path."},
 					"path":       map[string]any{"type": "string", "description": "Path to one .alang, .alir, or .albc file. Provide either path or source."},
-					"target":     map[string]any{"type": "string", "enum": []string{"ts", "py", "go", "wasm", "skill", "alir", "albc"}, "description": "Output format. Defaults to ts."},
+					"target":     map[string]any{"type": "string", "enum": []string{"ts", "py", "go", "rust", "wasm", "skill", "alir", "albc"}, "description": "Output format. Defaults to ts."},
 					"z3":         map[string]any{"type": "boolean", "description": "Enable Z3 verification. Defaults to true."},
 					"strict":     map[string]any{"type": "boolean", "description": "Treat warnings as validation failures. Defaults to true."},
 					"emit_tests":     map[string]any{"type": "boolean", "description": "Generate automated tests for target=ts only. Defaults to false."},
@@ -681,9 +681,9 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		in.Target = "ts"
 	}
 	switch in.Target {
-	case "ts", "py", "go", "wasm", "skill", "alir", "albc":
+	case "ts", "py", "go", "rust", "wasm", "skill", "alir", "albc":
 	default:
-		return mcpErrResult("不支援的 target：" + in.Target + "（僅支援 ts | py | go | wasm | skill | alir | albc）")
+		return mcpErrResult("不支援的 target：" + in.Target + "（僅支援 ts | py | go | rust | wasm | skill | alir | albc）")
 	}
 	target := TargetLang(in.Target)
 	if in.EmitTests && target != TargetTS {

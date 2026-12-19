@@ -45,7 +45,7 @@ jobs:
           python-version: '3.12'
       - name: Install Z3
         run: sudo apt-get update && sudo apt-get install -y z3
-      - name: Run Go test suite (incl. TS/Python/Go 3-target E2E)
+      - name: Run Go test suite (incl. TS/Python/Go/Rust 4-target E2E)
         working-directory: go
         run: go test -v ./...
       - name: Build single binary and verify bench

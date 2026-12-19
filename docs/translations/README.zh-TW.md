@@ -8,7 +8,7 @@
   <a href="https://lin830326.github.io/alang/quickstart.html"><img src="../../docs/assets/badges/quickstart.zh-TW.svg" alt="線上教學：10 分鐘上手"></a>
   <a href="../../go/"><img src="../../docs/assets/badges/engine.zh-TW.svg" alt="核心引擎：Go 1.27 · 零依賴"></a>
   <a href="../../go/internal/alang/mcp.go"><img src="../../docs/assets/badges/mcp.zh-TW.svg" alt="MCP 工具：內建 13 支"></a>
-  <a href="../../go/internal/alang/"><img src="../../docs/assets/badges/targets.zh-TW.svg" alt="編譯目標：WASM · TS · Py · Go"></a>
+  <a href="../../go/internal/alang/"><img src="../../docs/assets/badges/targets.zh-TW.svg" alt="編譯目標：WASM · TS · Py · Go · Rust"></a>
   <a href="#授權"><img src="../../docs/assets/badges/license.zh-TW.svg" alt="授權：MIT / Apache-2.0"></a>
 </p>
 
@@ -36,7 +36,7 @@
 
 **別再讓 AI 在 `/compact` 後忘記紅線、算錯金額尾差，或偷偷繞過人工簽核。**
 
-**A-Lang Ω（`alang`）** 是專為 AI Agent 與高可靠軟體設計的形式化規格語言（`.alang`）。把業務規則、128-bit 定點計價、長期記憶不變量、狀態機與跨 Agent 契約寫進同一份規格——**Z3 在程式碼執行前毫秒內完成數學證明**，下沉結晶至 Merkle 帳本（`.alang-cas`），並直出零外部依賴的 **WebAssembly、TypeScript、Python 3.12、Go** 與 HTTP／MCP 膠水層。
+**A-Lang Ω（`alang`）** 是專為 AI Agent 與高可靠軟體設計的形式化規格語言（`.alang`）。把業務規則、128-bit 定點計價、長期記憶不變量、狀態機與跨 Agent 契約寫進同一份規格——**Z3 在程式碼執行前毫秒內完成數學證明**，下沉結晶至 Merkle 帳本（`.alang-cas`），並直出零外部依賴的 **WebAssembly、TypeScript、Python 3.12、Go、Rust** 與 HTTP／MCP 膠水層。
 
 - **終結 AI 記憶漂移與靜默算數 Bug。** 所有 `int`、定點小數 `decimal`（`1..6` 位小數、128-bit 銀行家捨入 `scale_mul`）與有界陣列 `vec` 都強制宣告邊界；Z3 在編譯期直接攔截規則矛盾（`unsat_core`）、輸出溢位、越界存取（`at`）與未驗證推測外流（`E_EPISTEMIC_TAINT_VIOLATION`）。
 - **三層結晶記憶架構（`alang-memory`）。** 將容易漂移的 `.md` 流動筆記、負責衝突煞車的 `Z3` 數學檢核層，以及硬化後的 `.alang` / `.alang-cas` 結晶層清楚分離；壓縮或重開對話後，一行 `alang cas status --compact` 即可在 `13 ms` 內以比 Markdown 表格更精簡的體積喚醒全部紅線，並透過 `alang cas history --compact` 稽核跨代變更與被拒嘗試（`audit/rejected.jsonl`）。
@@ -136,7 +136,7 @@ A-Lang Ω 把「拍板定案的紅線」從散文中抽離並結晶，帶來三�
 | 架構層級 | 代表工具 | 核心任務 | 導入方式 |
 | --- | --- | --- | --- |
 | **底層形式驗證系統語言** | Rattle *（研究預覽）*、Verus、Lean、Dafny | 為**底層系統程式**證明記憶體安全、演算法正確性，乃至編譯後的機器碼安全 | 以該語言從頭撰寫或重寫系統元件 |
-| **業務規格與 Agent 治理 DSL** | **A-Lang Ω** | 鎖死既有應用的**業務紅線、128-bit 定點計價、不可自簽核准流程、跨回合防退化記憶（`.alang-cas`）與零信任 A2A 契約** | **保留現有 TS / Python / Go / WASM 專案**，直接嵌入零依賴編譯產物與 CI 閘門 |
+| **業務規格與 Agent 治理 DSL** | **A-Lang Ω** | 鎖死既有應用的**業務紅線、128-bit 定點計價、不可自簽核准流程、跨回合防退化記憶（`.alang-cas`）與零信任 A2A 契約** | **保留現有 TS / Python / Go / Rust / WASM 專案**，直接嵌入零依賴編譯產物與 CI 閘門 |
 | **執行期狀態治理內核** | [State-Loop](https://github.com/Lin830326/state-loop)、[Phycord](https://github.com/Lin830326/phycord) | 在 A-Lang 紅線把關下，提供即時狀態 Draft / Verify / Commit / Rollback 與工具邊界治理 | 透過 SDK 或 MCP 直接接入現有 Agent 工作流 |
 
 **互補而非取代：** A-Lang Ω 無意取代 Rust、TypeScript、Python 或 Go。即使底層程式碼已經被證明完全符合規格，團隊在實務上仍必須防止 AI Agent 在跨回合或 `/compact` 後**偷偷把規格本身放寬**、忘記歷史教訓或繞過人類簽核——這正是 A-Lang Ω 專注守護的上層治理防線。
@@ -177,11 +177,12 @@ alang cas status --store .alang-cas
 # 以 Z3 嚴格驗證規格（跨檔 DAG import、向量量詞、定點計價、狀態機與協定）
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
-# 編譯為 WASM / TypeScript / Python 3.12 / Go / Skill，並一鍵產出 HTTP 與 MCP 膠水層 Stub
+# 編譯為 WASM / TypeScript / Python 3.12 / Go / Rust / Skill，並一鍵產出 HTTP 與 MCP 膠水層 Stub
 alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
 alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
 alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts
 alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
+alang build examples/omega_v2_fleet.alang --out dist/fleet.rs --target rust --z3 --strict
 alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill --z3 --strict
 
 # 簽發與零 Z3 獨立重驗 Proof Certificate（Ed25519 簽章 ＋ Farkas 代數對偶證明 ＋ VM 回放）
@@ -278,7 +279,7 @@ alang serve --addr 127.0.0.1:8080 --store .alang-cas
 alang/
 ├── go/                        純 Go 1.27 編譯器、平面暫存器 VM、Z3 求解器池、WASM/Stub/Farkas/CAS/Bus/LSP 與 13 支 MCP 工具
 │   ├── cmd/alang/             CLI（check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp）
-│   └── internal/alang/        Parser、DAG imports、Checker、Z3 驗證器、轉譯器（TS/Py/Go/WASM/Skill/HTTP+MCP Stub）、Farkas、CAS 與 Bus
+│   └── internal/alang/        Parser、DAG imports、Checker、Z3 驗證器、轉譯器（TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub）、Farkas、CAS 與 Bus
 ├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.3.1 自動委派純 Go 核心引擎
 ├── site/                      Quickstart 與手冊靜態網站（0 依賴、雙語切換、llms.txt 與 .md 純文字鏡像）
 ├── specs/                     本倉 Dogfooding 結晶記憶規格（alang_cognitive_architecture.alang）
@@ -296,7 +297,7 @@ alang/
 
 ## 誠實的邊界限制
 
-- 純數值 WebAssembly（`--target wasm`）匯出標量與數值單元（`int`、`decimal`、`bool`、`date`、`opinion`、純數值 `record`）；含 `str`、`enum` 或 `vec` 的單元在編譯 `.wasm` 時會安全略過，並維持在 TS、Python 3.12、Go 與原生 VM 的完整支援。
+- 純數值 WebAssembly（`--target wasm`）匯出標量與數值單元（`int`、`decimal`、`bool`、`date`、`opinion`、純數值 `record`）；含 `str`、`enum` 或 `vec` 的單元在編譯 `.wasm` 時會安全略過，並維持在 TS、Python 3.12、Go、Rust 與原生 VM 的完整支援。
 - 字串轉換（`trim`、`upper`、`lower`）、非線性 `consensus` 與 `record_lit` 條款在 Z3 SMT 層保守略過該條款，但仍保留完整靜態檢查、執行期跨語言等價與其餘條款的數學證明。
 - Farkas 對偶證明適用於直線線性算術約束（`QF_LRA`/`QF_LIA` 鬆弛）；含分支或向量量詞的單元在 Proof Certificate 內仍附帶 Ed25519 簽章之 ALIR 摘要與 VM 正反例回放。
 
@@ -307,7 +308,7 @@ alang/
 | 專案 | 定位 |
 | --- | --- |
 | **[State-Loop](https://github.com/Lin830326/state-loop)** | **旗艦級 AI 執行與治理內核**——零依賴 Node.js >= 24 的 `State over Action` ＋ `Dual-Loop` 執行引擎（`0.0% ASR`、`0-Token` 結晶、`1 秒`回滾），可選配 A-Lang Ω Z3 規則閘門。 |
-| **A-Lang Ω** *（本專案）* | 形式化規格語言（`.alang`）、Z3 驗證引擎、結晶 Merkle 記憶（`.alang-cas`）與多目標編譯器（`WASM` / `TS` / `Py` / `Go`）。 |
+| **A-Lang Ω** *（本專案）* | 形式化規格語言（`.alang`）、Z3 驗證引擎、結晶 Merkle 記憶（`.alang-cas`）與多目標編譯器（`WASM` / `TS` / `Py` / `Go` / `Rust`）。 |
 | **[Phycord](https://github.com/Lin830326/phycord)** | 建構於 A-Lang Ω 之上的開箱即用 Go 護欄與 15 支 MCP 工具——補齊階段切片記憶、Ed25519 人類簽核硬閘門與仿生空間導航。 |
 
 ---

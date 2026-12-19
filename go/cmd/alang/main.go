@@ -261,6 +261,8 @@ func targetExt(t alang.TargetLang) string {
 		return ".py"
 	case alang.TargetGo:
 		return ".go"
+	case alang.TargetRust:
+		return ".rs"
 	case alang.TargetWasm:
 		return ".wasm"
 	case alang.TargetALIR:
@@ -2366,7 +2368,7 @@ func main() {
 		targetArg = "ts"
 	}
 	switch targetArg {
-	case "ts", "py", "go", "wasm", "skill", "alir", "albc":
+	case "ts", "py", "go", "rust", "wasm", "skill", "alir", "albc":
 	default:
 		usage()
 	}
