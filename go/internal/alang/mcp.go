@@ -909,8 +909,8 @@ func mcpToolDefs() []mcpToolDef {
 					"target":     map[string]any{"type": "string", "enum": []string{"ts", "py", "go", "rust", "wasm", "skill", "alir", "albc"}, "description": "Output format. Defaults to ts."},
 					"z3":         map[string]any{"type": "boolean", "description": "Enable Z3 verification. Defaults to true."},
 					"strict":     map[string]any{"type": "boolean", "description": "Treat warnings as validation failures. Defaults to true."},
-					"emit_tests":     map[string]any{"type": "boolean", "description": "Generate automated tests for target=ts only. Defaults to false."},
-					"out_tests":      map[string]any{"type": "string", "description": "Optional file path for generated TypeScript tests (enables emit_tests for target=ts)."},
+					"emit_tests":     map[string]any{"type": "boolean", "description": "Generate automated tests for target=ts|py|go|rust. Defaults to false."},
+					"out_tests":      map[string]any{"type": "string", "description": "Optional file path for generated automated tests (enables emit_tests for target=ts|py|go|rust)."},
 					"emit_http_stub": map[string]any{"type": "boolean", "description": "Generate a zero-dependency HTTP router or handler for ts, py, or go. Defaults to false."},
 					"out_http_stub":  map[string]any{"type": "string", "description": "Providing this file path enables HTTP stub generation even if emit_http_stub is false. Overrides out_dir for this stub."},
 					"emit_mcp_stub":  map[string]any{"type": "boolean", "description": "Generate a zero-dependency MCP tool schema and JSON-RPC 2.0 stdio server for ts, py, or go. Defaults to false."},
@@ -918,6 +918,7 @@ func mcpToolDefs() []mcpToolDef {
 					"out_path":       map[string]any{"type": "string", "description": "Optional output file path. For target=skill, this can be the root output directory."},
 					"out_dir":        map[string]any{"type": "string", "description": "For target=skill, write under <out_dir>/<skill_name>/ and prefer this root over out_path. For code targets, use this directory for requested stubs without explicit paths."},
 					"go_package":     map[string]any{"type": "string", "description": "Optional Go package name for target=go."},
+					"rust_serde":     map[string]any{"type": "boolean", "description": "Optional: for target=rust, attach #[derive(::serde::Serialize, ::serde::Deserialize)] on all public structs and enums. Defaults to false."},
 				},
 			},
 		},
@@ -1247,6 +1248,7 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		OutPath      string `json:"out_path"`
 		OutDir       string `json:"out_dir"`
 		GoPackage    string `json:"go_package"`
+		RustSerde    bool   `json:"rust_serde"`
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
@@ -1272,8 +1274,8 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		}
 	}
 	wantTests := in.EmitTests || strings.TrimSpace(in.OutTests) != ""
-	if wantTests && target != TargetTS {
-		return mcpErrResult("emit_tests 目前僅支援 target=ts")
+	if wantTests && target != TargetTS && target != TargetPy && target != TargetGo && target != TargetRust {
+		return mcpErrResult("emit_tests 目前支援 target=ts|py|go|rust")
 	}
 	wantHTTPStub := in.EmitHTTPStub || strings.TrimSpace(in.OutHTTPStub) != ""
 	wantMCPStub := in.EmitMCPStub || strings.TrimSpace(in.OutMCPStub) != ""
@@ -1383,8 +1385,8 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		}
 	}
 
-	// F14：修正 TestImportPath 指向實際編譯輸出 .ts，而非 ./xxx.alang
-	testImportPath := "./" + baseNoExt + ".ts"
+	// F14：修正 TestImportPath 指向實際編譯輸出檔，而非 ./xxx.alang
+	testImportPath := "./" + baseNoExt + mcpTargetExt(target)
 	if outPath != "" {
 		if testsOutPath != "" {
 			if rel := mcpRelImport(testsOutPath, outPath); rel != "" {
@@ -1393,6 +1395,10 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		} else {
 			testImportPath = "./" + filepath.Base(outPath)
 		}
+	}
+	wasmFileName := baseNoExt + ".wasm"
+	if outPath != "" {
+		wasmFileName = filepath.Base(outPath)
 	}
 
 	res := Compile(src, CompileOptions{
@@ -1409,6 +1415,8 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		SourceName:         sourceName,
 		GoPackage:          in.GoPackage,
 		BaseDir:            baseDir,
+		RustSerde:          in.RustSerde,
+		WasmFileName:       wasmFileName,
 	})
 	if !res.Ok {
 		failReport := mcpCheckReport(sourceName, res, z3)
@@ -1467,17 +1475,61 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		out["wasm_bytes"] = len(res.WasmBytes)
 		out["wasm_exports"] = exports
 		out["wasm_base64"] = base64.StdEncoding.EncodeToString(res.WasmBytes)
+		if res.WasmAbiJSON != "" {
+			out["wasm_abi_json"] = res.WasmAbiJSON
+		}
+		if res.WasmDTS != "" {
+			out["wasm_dts"] = res.WasmDTS
+		}
+		if res.WasmMJS != "" {
+			out["wasm_mjs"] = res.WasmMJS
+		}
 		if outPath != "" {
+			wasmBase := outPath
+			if strings.EqualFold(filepath.Ext(outPath), ".wasm") {
+				wasmBase = outPath[:len(outPath)-len(filepath.Ext(outPath))]
+			}
+			abiOut, dtsOut, mjsOut := wasmBase+".abi.json", wasmBase+".d.ts", wasmBase+".wasm.mjs"
+			for _, p := range []string{abiOut, dtsOut, mjsOut} {
+				if _, vErr := s.validateWritePath(p); vErr != nil {
+					return mcpErrResult(vErr.Error())
+				}
+			}
 			if err := mcpSafeWriteFile(outPath, res.WasmBytes, 0o644); err != nil {
 				return mcpErrResult(sanitizeMCPError("寫入 .wasm 檔案失敗", err))
 			}
 			out["out"] = filepath.ToSlash(outPath)
+			if res.WasmAbiJSON != "" {
+				if err := mcpSafeWriteFile(abiOut, []byte(res.WasmAbiJSON), 0o644); err != nil {
+					return mcpErrResult(sanitizeMCPError("寫入 .abi.json 檔案失敗", err))
+				}
+				out["out_abi"] = filepath.ToSlash(abiOut)
+			}
+			if res.WasmDTS != "" {
+				if err := mcpSafeWriteFile(dtsOut, []byte(res.WasmDTS), 0o644); err != nil {
+					return mcpErrResult(sanitizeMCPError("寫入 .d.ts 檔案失敗", err))
+				}
+				out["out_dts"] = filepath.ToSlash(dtsOut)
+			}
+			if res.WasmMJS != "" {
+				if err := mcpSafeWriteFile(mjsOut, []byte(res.WasmMJS), 0o644); err != nil {
+					return mcpErrResult(sanitizeMCPError("寫入 .wasm.mjs 檔案失敗", err))
+				}
+				out["out_mjs"] = filepath.ToSlash(mjsOut)
+			}
 		}
 
 	default:
 		out["code"] = res.Code
 		if res.TestsTs != "" {
 			out["tests_ts"] = res.TestsTs
+		}
+		testPayload := res.TestsCode
+		if testPayload == "" {
+			testPayload = res.TestsTs
+		}
+		if testPayload != "" {
+			out["tests_code"] = testPayload
 		}
 		if res.HTTPStubCode != "" {
 			out["http_stub_code"] = res.HTTPStubCode
@@ -1491,8 +1543,8 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 			}
 			out["out"] = filepath.ToSlash(outPath)
 		}
-		if testsOutPath != "" && res.TestsTs != "" {
-			if err := mcpSafeWriteFile(testsOutPath, []byte(res.TestsTs), 0o644); err != nil {
+		if testsOutPath != "" && testPayload != "" {
+			if err := mcpSafeWriteFile(testsOutPath, []byte(testPayload), 0o644); err != nil {
 				return mcpErrResult(sanitizeMCPError("寫入測試檔案失敗", err))
 			}
 			out["out_tests"] = filepath.ToSlash(testsOutPath)

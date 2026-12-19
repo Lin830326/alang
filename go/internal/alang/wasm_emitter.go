@@ -1,8 +1,13 @@
 package alang
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
+	"strings"
 )
 
 // ---------- W3C WebAssembly MVP (v1) 二進位常數與 LEB128 編碼器 ----------
@@ -2995,4 +3000,566 @@ func EmitWasmBinary(ast ProgramAst) ([]byte, error) {
 	}
 
 	return mod.bytes(), nil
+}
+
+// ---------- Phase C3：WASM 伴隨檔案產生器（.abi.json / .d.ts / .wasm.mjs） ----------
+
+// WasmAbiField 描述高階邏輯型別欄位結構（供 TypeScript 型別與 JS 編解碼器使用）。
+type WasmAbiField struct {
+	Name   string         `json:"name"`
+	Kind   string         `json:"kind"`
+	Scale  int            `json:"scale,omitempty"`
+	Fields []WasmAbiField `json:"fields,omitempty"`
+}
+
+// WasmAbiParam 描述展平後的單一 WASM i64 參數槽位。
+type WasmAbiParam struct {
+	Name     string   `json:"name"`
+	Path     []string `json:"path"`
+	Kind     string   `json:"kind"`
+	Scale    int      `json:"scale,omitempty"`
+	WasmType string   `json:"wasm_type"`
+}
+
+// WasmAbiOutputLeaf 描述 transform 的單一 i64 輸出匯出函式與對應邏輯欄位路徑。
+type WasmAbiOutputLeaf struct {
+	Export      string   `json:"export"`
+	Path        []string `json:"path"`
+	Kind        string   `json:"kind"`
+	Scale       int      `json:"scale,omitempty"`
+	OpinionComp string   `json:"opinion_comp,omitempty"`
+	WasmType    string   `json:"wasm_type"`
+}
+
+// WasmAbiUnit 描述單一匯出單元（rule / memory / transform）的完整 WASM ABI。
+type WasmAbiUnit struct {
+	Name         string              `json:"name"`
+	SafeName     string              `json:"safe_name"`
+	Kind         string              `json:"kind"`
+	ExportOk     string              `json:"export_ok"`
+	Inputs       []WasmAbiField      `json:"inputs"`
+	FlatParams   []WasmAbiParam      `json:"flat_params"`
+	Outputs      []WasmAbiField      `json:"outputs,omitempty"`
+	OutputLeaves []WasmAbiOutputLeaf `json:"output_leaves,omitempty"`
+}
+
+// WasmAbiManifest 為 .abi.json 完整結構，將純數值 WASM ABI 與 A-Lang 高階型別雙向綁定。
+type WasmAbiManifest struct {
+	AbiVersion   string        `json:"abi_version"`
+	Module       string        `json:"module,omitempty"`
+	SourceName   string        `json:"source_name,omitempty"`
+	WasmFile     string        `json:"wasm_file,omitempty"`
+	WasmSHA256   string        `json:"wasm_sha256"`
+	Exports      []string      `json:"exports"`
+	SkippedUnits []string      `json:"skipped_units"`
+	Units        []WasmAbiUnit `json:"units"`
+}
+
+func wasmAbiKindStr(k TypeKind) string {
+	switch k {
+	case TyInt:
+		return "int"
+	case TyDecimal, TyDecLit:
+		return "decimal"
+	case TyBool:
+		return "bool"
+	case TyDate:
+		return "date"
+	case TyOpinion:
+		return "opinion"
+	case TyRecord:
+		return "record"
+	default:
+		return "int"
+	}
+}
+
+func buildWasmAbiField(name string, ty RType) WasmAbiField {
+	f := WasmAbiField{
+		Name: name,
+		Kind: wasmAbiKindStr(ty.Kind),
+	}
+	if ty.Kind == TyDecimal {
+		f.Scale = ty.Scale
+	}
+	if ty.Kind == TyRecord {
+		f.Fields = make([]WasmAbiField, 0, len(ty.Fields))
+		for _, sub := range ty.Fields {
+			f.Fields = append(f.Fields, buildWasmAbiField(sub.Name, sub.Ty))
+		}
+	}
+	return f
+}
+
+func flattenWasmAbiParams(name string, path []string, ty RType, out *[]WasmAbiParam) {
+	switch ty.Kind {
+	case TyOpinion:
+		for _, comp := range []string{"b", "d", "u", "a"} {
+			p := append(append([]string(nil), path...), comp)
+			*out = append(*out, WasmAbiParam{
+				Name:     strings.Join(p, "."),
+				Path:     p,
+				Kind:     "opinion_" + comp,
+				WasmType: "i64",
+			})
+		}
+	case TyRecord:
+		for _, sub := range ty.Fields {
+			p := append(append([]string(nil), path...), sub.Name)
+			flattenWasmAbiParams(sub.Name, p, sub.Ty, out)
+		}
+	default:
+		p := append([]string(nil), path...)
+		*out = append(*out, WasmAbiParam{
+			Name:     strings.Join(p, "."),
+			Path:     p,
+			Kind:     wasmAbiKindStr(ty.Kind),
+			Scale:    ty.Scale,
+			WasmType: "i64",
+		})
+	}
+}
+
+// BuildWasmAbiManifest 從 AST 與編譯後的 .wasm 位元組建構精確的 WASM ABI 描述清單。
+func BuildWasmAbiManifest(ast ProgramAst, wasmBytes []byte, sourceName, wasmFileName string) WasmAbiManifest {
+	sum := sha256.Sum256(wasmBytes)
+	namer := newWasmExportNamer()
+	var exports []string
+	var units []WasmAbiUnit
+
+	addCheckUnit := func(kind, name string, resolved []ResolvedField) {
+		safe := sanitizeCodeIdent(name)
+		exOk := namer.claim("check_" + safe)
+		exports = append(exports, exOk)
+		inFields := make([]WasmAbiField, 0, len(resolved))
+		var flat []WasmAbiParam
+		for _, rf := range resolved {
+			inFields = append(inFields, buildWasmAbiField(rf.Name, rf.Ty))
+			flattenWasmAbiParams(rf.Name, []string{rf.Name}, rf.Ty, &flat)
+		}
+		if flat == nil {
+			flat = []WasmAbiParam{}
+		}
+		units = append(units, WasmAbiUnit{
+			Name:       name,
+			SafeName:   safe,
+			Kind:       kind,
+			ExportOk:   exOk,
+			Inputs:     inFields,
+			FlatParams: flat,
+		})
+	}
+
+	for _, r := range ast.Rules {
+		if wasmRuleExportable(r) {
+			addCheckUnit("rule", r.Name, r.Resolved)
+		}
+	}
+	for _, m := range ast.Memories {
+		if wasmMemoryExportable(m) {
+			addCheckUnit("memory", m.Name, m.Resolved)
+		}
+	}
+	for _, t := range ast.Transforms {
+		if !wasmTransformExportable(t) {
+			continue
+		}
+		safe := sanitizeCodeIdent(t.Name)
+		exOk := namer.claim("transform_" + safe + "__ok")
+		exports = append(exports, exOk)
+
+		inFields := make([]WasmAbiField, 0, len(t.ResolvedInputs))
+		var flat []WasmAbiParam
+		for _, rf := range t.ResolvedInputs {
+			inFields = append(inFields, buildWasmAbiField(rf.Name, rf.Ty))
+			flattenWasmAbiParams(rf.Name, []string{rf.Name}, rf.Ty, &flat)
+		}
+		if flat == nil {
+			flat = []WasmAbiParam{}
+		}
+
+		outFields := make([]WasmAbiField, 0, len(t.ResolvedOutputs))
+		for _, rf := range t.ResolvedOutputs {
+			outFields = append(outFields, buildWasmAbiField(rf.Name, rf.Ty))
+		}
+
+		rawLeaves := collectTransformOutputLeaves(t.ResolvedOutputs)
+		outLeaves := make([]WasmAbiOutputLeaf, 0, len(rawLeaves))
+		for _, lf := range rawLeaves {
+			exLeaf := namer.claim("transform_" + safe + "__" + lf.exportSuffix)
+			exports = append(exports, exLeaf)
+			fullPath := append([]string{lf.topField}, lf.fieldPath...)
+			if lf.opinionComp != "" {
+				fullPath = append(fullPath, lf.opinionComp)
+			}
+			outLeaves = append(outLeaves, WasmAbiOutputLeaf{
+				Export:      exLeaf,
+				Path:        fullPath,
+				Kind:        wasmAbiKindStr(lf.leafTy.Kind),
+				Scale:       lf.leafTy.Scale,
+				OpinionComp: lf.opinionComp,
+				WasmType:    "i64",
+			})
+		}
+
+		units = append(units, WasmAbiUnit{
+			Name:         t.Name,
+			SafeName:     safe,
+			Kind:         "transform",
+			ExportOk:     exOk,
+			Inputs:       inFields,
+			FlatParams:   flat,
+			Outputs:      outFields,
+			OutputLeaves: outLeaves,
+		})
+	}
+
+	if exports == nil {
+		exports = []string{}
+	}
+	skipped := InspectWasmSkippedUnits(ast)
+	if skipped == nil {
+		skipped = []string{}
+	}
+	if units == nil {
+		units = []WasmAbiUnit{}
+	}
+
+	return WasmAbiManifest{
+		AbiVersion:   "1.0",
+		Module:       sanitizeCommentText(ast.Module),
+		SourceName:   sanitizeCommentText(sourceName),
+		WasmFile:     sanitizeCommentText(filepath.Base(wasmFileName)),
+		WasmSHA256:   hex.EncodeToString(sum[:]),
+		Exports:      exports,
+		SkippedUnits: skipped,
+		Units:        units,
+	}
+}
+
+// EmitWasmAbiJSON 將 WasmAbiManifest 序列化為格式化的 .abi.json 文字。
+func EmitWasmAbiJSON(manifest WasmAbiManifest) (string, error) {
+	b, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(b) + "\n", nil
+}
+
+func wasmDtsInputFieldType(f WasmAbiField) string {
+	switch f.Kind {
+	case "int":
+		return "number | bigint"
+	case "decimal":
+		return "number | bigint | string"
+	case "bool":
+		return "boolean | number | bigint"
+	case "date":
+		return "string | number | bigint"
+	case "opinion":
+		return "WasmOpinionInput"
+	case "record":
+		if len(f.Fields) == 0 {
+			return "Record<string, never>"
+		}
+		parts := make([]string, 0, len(f.Fields))
+		for _, sub := range f.Fields {
+			parts = append(parts, jsonQ(sub.Name)+": "+wasmDtsInputFieldType(sub))
+		}
+		return "{ " + strings.Join(parts, "; ") + " }"
+	default:
+		return "number | bigint"
+	}
+}
+
+func wasmDtsOutputFieldType(f WasmAbiField) string {
+	switch f.Kind {
+	case "int":
+		return "bigint"
+	case "decimal":
+		return "number"
+	case "bool":
+		return "boolean"
+	case "date":
+		return "string"
+	case "opinion":
+		return "WasmOpinionOutput"
+	case "record":
+		if len(f.Fields) == 0 {
+			return "Record<string, never>"
+		}
+		parts := make([]string, 0, len(f.Fields))
+		for _, sub := range f.Fields {
+			parts = append(parts, jsonQ(sub.Name)+": "+wasmDtsOutputFieldType(sub))
+		}
+		return "{ " + strings.Join(parts, "; ") + " }"
+	default:
+		return "bigint"
+	}
+}
+
+// EmitWasmDTS 產出與 .wasm + .wasm.mjs 精確對齊的 TypeScript 型別宣告檔（.d.ts）。
+func EmitWasmDTS(manifest WasmAbiManifest) string {
+	out := []string{
+		"// 由 alang 自動產生（WASM ABI 型別宣告），請勿手動修改。",
+		"// 來源：" + sanitizeCommentText(manifest.SourceName),
+		"",
+		"export interface WasmOpinionInput {",
+		"  b: number | bigint;",
+		"  d: number | bigint;",
+		"  u: number | bigint;",
+		"  a: number | bigint;",
+		"}",
+		"",
+		"export interface WasmOpinionOutput {",
+		"  b: number;",
+		"  d: number;",
+		"  u: number;",
+		"  a: number;",
+		"}",
+		"",
+		"export interface RawWasmExports extends WebAssembly.Exports {",
+		"  readonly memory?: WebAssembly.Memory;",
+	}
+	for _, u := range manifest.Units {
+		params := make([]string, len(u.FlatParams))
+		for i, p := range u.FlatParams {
+			params[i] = fmt.Sprintf("p%d: bigint", i)
+			_ = p
+		}
+		out = append(out, fmt.Sprintf("  %s(%s): number;", u.ExportOk, strings.Join(params, ", ")))
+		for _, lf := range u.OutputLeaves {
+			out = append(out, fmt.Sprintf("  %s(%s): bigint;", lf.Export, strings.Join(params, ", ")))
+		}
+	}
+	out = append(out, "}", "")
+
+	for _, u := range manifest.Units {
+		P := pascal(u.Name)
+		out = append(out, "export interface "+P+"WasmInput {")
+		for _, f := range u.Inputs {
+			out = append(out, "  "+jsonQ(f.Name)+": "+wasmDtsInputFieldType(f)+";")
+		}
+		out = append(out, "}", "")
+		if u.Kind == "transform" {
+			out = append(out, "export interface "+P+"WasmOutput {")
+			for _, f := range u.Outputs {
+				out = append(out, "  "+jsonQ(f.Name)+": "+wasmDtsOutputFieldType(f)+";")
+			}
+			out = append(out, "}", "",
+				"export interface "+P+"WasmResult {",
+				"  ok: boolean;",
+				"  value?: "+P+"WasmOutput;",
+				"}", "")
+		}
+	}
+
+	out = append(out, "export interface AlangWasmModule {",
+		"  readonly instance: WebAssembly.Instance;",
+		"  readonly exports: RawWasmExports;",
+		"  readonly abi: Readonly<Record<string, unknown>>;",
+	)
+	for _, u := range manifest.Units {
+		P := pascal(u.Name)
+		fnName := "check_" + sanitizeCodeIdent(u.Name)
+		if u.Kind == "transform" {
+			fnName = "transform_" + sanitizeCodeIdent(u.Name)
+			out = append(out, "  "+fnName+"(input: "+P+"WasmInput): "+P+"WasmResult;")
+		} else {
+			out = append(out, "  "+fnName+"(input: "+P+"WasmInput): boolean;")
+		}
+	}
+	out = append(out, "}", "",
+		"export function createWrapper(instance: WebAssembly.Instance): AlangWasmModule;",
+		"export function loadWasm(wasmSource?: BufferSource | URL | string): Promise<AlangWasmModule>;",
+		"")
+	return strings.Join(out, "\n")
+}
+
+// EmitWasmMJS 產出零依賴的 ES Module 宿主封裝檔（.wasm.mjs），自動完成型別展平、定點小數縮放與 ISO 日期轉換。
+func EmitWasmMJS(manifest WasmAbiManifest) string {
+	abiStr, _ := EmitWasmAbiJSON(manifest)
+	abiCompact := strings.TrimSpace(abiStr)
+	wasmFile := manifest.WasmFile
+	if wasmFile == "" {
+		wasmFile = "module.wasm"
+	}
+
+	out := []string{
+		"// 由 alang 自動產生（零依賴 WASM 執行期封裝），請勿手動修改。",
+		"// 來源：" + sanitizeCommentText(manifest.SourceName),
+		"",
+		"export const ABI = " + abiCompact + ";",
+		"",
+		"const DAY_MS = 86_400_000;",
+		"",
+		"function toI64Int(v, label) {",
+		"  if (typeof v === 'bigint') return v;",
+		"  if (typeof v === 'number' && Number.isInteger(v) && Number.isSafeInteger(v)) return BigInt(v);",
+		"  if (typeof v === 'string' && /^-?\\d+$/.test(v.trim())) return BigInt(v.trim());",
+		"  throw new TypeError(`WASM input ${label} expected integer/bigint, got ${typeof v}`);",
+		"}",
+		"",
+		"function toScaledBigInt(v, scale, label) {",
+		"  if (typeof v === 'bigint') return v;",
+		"  const mult = 10 ** scale;",
+		"  if (typeof v === 'number') {",
+		"    if (!Number.isFinite(v)) throw new TypeError(`WASM decimal ${label} is not finite`);",
+		"    return BigInt(Math.round(v * mult));",
+		"  }",
+		"  if (typeof v === 'string') {",
+		"    const s = v.trim();",
+		"    const m = /^(-?)(\\d+)(?:\\.(\\d+))?$/.exec(s);",
+		"    if (!m) throw new TypeError(`WASM decimal ${label} invalid string: ${s}`);",
+		"    const neg = m[1] === '-';",
+		"    const whole = m[2];",
+		"    const fracRaw = m[3] ?? '';",
+		"    if (fracRaw.length > scale) throw new RangeError(`WASM decimal ${label} precision exceeds scale ${scale}`);",
+		"    const padded = whole + fracRaw.padEnd(scale, '0');",
+		"    const val = BigInt(padded);",
+		"    return neg ? -val : val;",
+		"  }",
+		"  throw new TypeError(`WASM decimal ${label} expected number|string|bigint`);",
+		"}",
+		"",
+		"function toBoolI64(v, label) {",
+		"  if (typeof v === 'boolean') return v ? 1n : 0n;",
+		"  if (v === 1 || v === 1n) return 1n;",
+		"  if (v === 0 || v === 0n) return 0n;",
+		"  throw new TypeError(`WASM bool ${label} expected boolean|0|1`);",
+		"}",
+		"",
+		"function isoDateToDaysI64(v, label) {",
+		"  if (typeof v === 'bigint') return v;",
+		"  if (typeof v === 'number' && Number.isInteger(v)) return BigInt(v);",
+		"  if (typeof v === 'string') {",
+		"    const m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(v.trim());",
+		"    if (!m) throw new TypeError(`WASM date ${label} expected YYYY-MM-DD`);",
+		"    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);",
+		"    const ms = Date.UTC(y, mo - 1, d);",
+		"    const dt = new Date(ms);",
+		"    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {",
+		"      throw new RangeError(`WASM date ${label} invalid calendar date: ${v}`);",
+		"    }",
+		"    return BigInt(Math.trunc(ms / DAY_MS));",
+		"  }",
+		"  throw new TypeError(`WASM date ${label} expected YYYY-MM-DD string or day integer`);",
+		"}",
+		"",
+		"function daysI64ToIsoDate(days) {",
+		"  const d = new Date(Number(days) * DAY_MS);",
+		"  return d.toISOString().slice(0, 10);",
+		"}",
+		"",
+		"function flattenValue(v, field, outArgs, prefix) {",
+		"  const label = prefix ? `${prefix}.${field.name}` : field.name;",
+		"  switch (field.kind) {",
+		"    case 'int':",
+		"      outArgs.push(toI64Int(v, label));",
+		"      return;",
+		"    case 'decimal':",
+		"      outArgs.push(toScaledBigInt(v, field.scale || 0, label));",
+		"      return;",
+		"    case 'bool':",
+		"      outArgs.push(toBoolI64(v, label));",
+		"      return;",
+		"    case 'date':",
+		"      outArgs.push(isoDateToDaysI64(v, label));",
+		"      return;",
+		"    case 'opinion':",
+		"      if (!v || typeof v !== 'object') throw new TypeError(`WASM opinion ${label} expected object`);",
+		"      outArgs.push(toI64Int(v.b, `${label}.b`), toI64Int(v.d, `${label}.d`), toI64Int(v.u, `${label}.u`), toI64Int(v.a, `${label}.a`));",
+		"      return;",
+		"    case 'record':",
+		"      if (!v || typeof v !== 'object') throw new TypeError(`WASM record ${label} expected object`);",
+		"      for (const sub of field.fields || []) {",
+		"        flattenValue(v[sub.name], sub, outArgs, label);",
+		"      }",
+		"      return;",
+		"    default:",
+		"      outArgs.push(toI64Int(v, label));",
+		"  }",
+		"}",
+		"",
+		"function flattenUnitInput(unit, input) {",
+		"  if (!input || typeof input !== 'object') throw new TypeError(`WASM unit ${unit.name} requires input object`);",
+		"  const args = [];",
+		"  for (const field of unit.inputs || []) {",
+		"    flattenValue(input[field.name], field, args, '');",
+		"  }",
+		"  return args;",
+		"}",
+		"",
+		"function decodeLeafValue(raw, leaf) {",
+		"  if (leaf.opinion_comp) return Number(raw);",
+		"  switch (leaf.kind) {",
+		"    case 'decimal':",
+		"      return Number(raw) / (10 ** (leaf.scale || 0));",
+		"    case 'bool':",
+		"      return raw !== 0n;",
+		"    case 'date':",
+		"      return daysI64ToIsoDate(raw);",
+		"    default:",
+		"      return raw;",
+		"  }",
+		"}",
+		"",
+		"function setAtPath(obj, path, val) {",
+		"  let cur = obj;",
+		"  for (let i = 0; i < path.length - 1; i += 1) {",
+		"    const key = path[i];",
+		"    if (!cur[key] || typeof cur[key] !== 'object') cur[key] = {};",
+		"    cur = cur[key];",
+		"  }",
+		"  cur[path[path.length - 1]] = val;",
+		"}",
+		"",
+		"export function createWrapper(instance) {",
+		"  const exports = instance.exports;",
+		"  const wrapper = { instance, exports, abi: ABI };",
+		"  for (const unit of ABI.units) {",
+		"    const safe = unit.safe_name || unit.name.replace(/[^a-zA-Z0-9_]/g, '_');",
+		"    if (unit.kind === 'transform') {",
+		"      const fnName = `transform_${safe}`;",
+		"      wrapper[fnName] = (input) => {",
+		"        const args = flattenUnitInput(unit, input);",
+		"        const ok = exports[unit.export_ok](...args) === 1;",
+		"        if (!ok) return { ok: false };",
+		"        const value = {};",
+		"        for (const leaf of unit.output_leaves || []) {",
+		"          const raw = exports[leaf.export](...args);",
+		"          setAtPath(value, leaf.path, decodeLeafValue(raw, leaf));",
+		"        }",
+		"        return { ok: true, value };",
+		"      };",
+		"    } else {",
+		"      const fnName = `check_${safe}`;",
+		"      wrapper[fnName] = (input) => {",
+		"        const args = flattenUnitInput(unit, input);",
+		"        return exports[unit.export_ok](...args) === 1;",
+		"      };",
+		"    }",
+		"  }",
+		"  return wrapper;",
+		"}",
+		"",
+		"export async function loadWasm(wasmSource) {",
+		"  let bytes;",
+		"  if (wasmSource instanceof Uint8Array || wasmSource instanceof ArrayBuffer || ArrayBuffer.isView(wasmSource)) {",
+		"    bytes = wasmSource;",
+		"  } else if (typeof process !== 'undefined' && process.versions?.node) {",
+		"    const { readFile } = await import('node:fs/promises');",
+		"    const target = wasmSource ?? new URL(" + jsonQ("./"+wasmFile) + ", import.meta.url);",
+		"    bytes = await readFile(target);",
+		"  } else {",
+		"    const target = wasmSource ?? new URL(" + jsonQ("./"+wasmFile) + ", import.meta.url);",
+		"    const resp = await fetch(target);",
+		"    bytes = await resp.arrayBuffer();",
+		"  }",
+		"  const { instance } = await WebAssembly.instantiate(bytes);",
+		"  return createWrapper(instance);",
+		"}",
+		"",
+	}
+	return strings.Join(out, "\n")
 }

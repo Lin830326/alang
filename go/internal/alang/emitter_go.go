@@ -1635,27 +1635,80 @@ func EmitGo(ast ProgramAst, sourceName, pkgName string) string {
 			k := ruleKind[rn]
 			rt := ruleType[rn]
 			if k == "rule" || k == "memory" {
-				out = append(out, "\t"+jsonQ(rn)+": func(v any) (bool, []string) {",
-					"\t\tin, ok := v.("+rt+"Input)",
-					"\t\tif !ok { return false, []string{\"invalid_rule_input_type\"} }",
-					"\t\tr := Check"+rt+"(in)",
-					"\t\treturn r.Ok, r.Errors",
-					"\t},")
+				out = append(out, "	"+jsonQ(rn)+": func(v any) (bool, []string) {",
+					"		var in "+rt+"Input",
+					"		switch tv := v.(type) {",
+					"		case "+rt+"Input: in = tv",
+					"		case *"+rt+"Input: if tv == nil { return false, []string{\"invalid_rule_input_type\"} }; in = *tv",
+					"		default: return false, []string{\"invalid_rule_input_type\"}",
+					"		}",
+					"		r := Check"+rt+"(in)",
+					"		return r.Ok, r.Errors",
+					"	},")
 			} else if k == "transform" {
-				out = append(out, "\t"+jsonQ(rn)+": func(v any) (bool, []string) {",
-					"\t\tin, ok := v.("+rt+"Input)",
-					"\t\tif !ok { return false, []string{\"invalid_rule_input_type\"} }",
-					"\t\tr := Transform"+rt+"(in)",
-					"\t\treturn r.Ok, r.Errors",
-					"\t},")
+				out = append(out, "	"+jsonQ(rn)+": func(v any) (bool, []string) {",
+					"		var in "+rt+"Input",
+					"		switch tv := v.(type) {",
+					"		case "+rt+"Input: in = tv",
+					"		case *"+rt+"Input: if tv == nil { return false, []string{\"invalid_rule_input_type\"} }; in = *tv",
+					"		default: return false, []string{\"invalid_rule_input_type\"}",
+					"		}",
+					"		r := Transform"+rt+"(in)",
+					"		return r.Ok, r.Errors",
+					"	},")
 			}
 		}
 		out = append(out, "}", "",
+			"// "+P+"RuleInput 為本 flow 允許之強型別規則輸入密封介面（編譯期阻止傳入無關型別）。",
+			"type "+P+"RuleInput interface {",
+			"	is"+P+"RuleInput()",
+			"}", "")
+		for _, rn := range usedRules {
+			if rt, ok := ruleType[rn]; ok {
+				out = append(out, "func ("+rt+"Input) is"+P+"RuleInput() {}")
+			}
+		}
+		out = append(out, "",
+			"// "+P+"RuleInputs 為本 flow 的強型別規則輸入結構，避免 map[string]any 鍵名拼錯與執行期轉型失誤。",
+			"type "+P+"RuleInputs struct {")
+		for _, rn := range usedRules {
+			if rt, ok := ruleType[rn]; ok {
+				out = append(out, fmt.Sprintf("	%s *%sInput `json:\"%s,omitempty\"`", rt, rt, rn))
+			}
+		}
+		out = append(out, "}", "",
+			"func (ri "+P+"RuleInputs) ToRuleInputMap() map[string]"+P+"RuleInput {",
+			"	m := make(map[string]"+P+"RuleInput)")
+		for _, rn := range usedRules {
+			if rt, ok := ruleType[rn]; ok {
+				out = append(out, "	if ri."+rt+" != nil { m["+jsonQ(rn)+"] = *ri."+rt+" }")
+			}
+		}
+		out = append(out, "	return m", "}", "",
 			"func Create"+P+"() "+P+"Context {",
-			"\treturn "+P+"Context{State: "+jsonQ(flow.Start)+", LoopCounts: map[string]int{}}",
+			"	return "+P+"Context{State: "+jsonQ(flow.Start)+", LoopCounts: map[string]int{}}",
+			"}", "",
+			"func Step"+P+"Typed(ctx "+P+"Context, action string, ruleInputs "+P+"RuleInputs) "+P+"StepResult {",
+			"	return Step"+P+"TypedWithPrincipal(ctx, action, ruleInputs, \"agent\", nil)",
+			"}", "",
+			"func Step"+P+"TypedWithPrincipal(ctx "+P+"Context, action string, ruleInputs "+P+"RuleInputs, principal string, authorizeGate func(gate, requiredPrincipal string) bool) "+P+"StepResult {",
+			"	return Step"+P+"MapWithPrincipal(ctx, action, ruleInputs.ToRuleInputMap(), principal, authorizeGate)",
+			"}", "",
+			"func Step"+P+"Map(ctx "+P+"Context, action string, ruleInputs map[string]"+P+"RuleInput) "+P+"StepResult {",
+			"	return Step"+P+"MapWithPrincipal(ctx, action, ruleInputs, \"agent\", nil)",
+			"}", "",
+			"func Step"+P+"MapWithPrincipal(ctx "+P+"Context, action string, ruleInputs map[string]"+P+"RuleInput, principal string, authorizeGate func(gate, requiredPrincipal string) bool) "+P+"StepResult {",
+			"	var rawMap map[string]any",
+			"	if len(ruleInputs) > 0 {",
+			"		rawMap = make(map[string]any, len(ruleInputs))",
+			"		for k, v := range ruleInputs {",
+			"			rawMap[k] = v",
+			"		}",
+			"	}",
+			"	return Step"+P+"WithPrincipal(ctx, action, rawMap, principal, authorizeGate)",
 			"}", "",
 			"func Step"+P+"(ctx "+P+"Context, action string, ruleInputs map[string]any) "+P+"StepResult {",
-			"\treturn Step"+P+"WithPrincipal(ctx, action, ruleInputs, \"agent\", nil)",
+			"	return Step"+P+"WithPrincipal(ctx, action, ruleInputs, \"agent\", nil)",
 			"}", "",
 			"func Step"+P+"WithPrincipal(ctx "+P+"Context, action string, ruleInputs map[string]any, principal string, authorizeGate func(gate, requiredPrincipal string) bool) "+P+"StepResult {",
 			"\tvar edge *"+P+"Edge",

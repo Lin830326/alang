@@ -83,6 +83,8 @@ type CompileOptions struct {
 	GoPackage          string
 	BaseDir            string
 	ProjectRoot        string // R3：選配專案根目錄，供 post-merge 串接 ResolveImportsWithRoot(ast, BaseDir, ProjectRoot)
+	RustSerde          bool   // C3：Rust 目標附加 #[derive(::serde::Serialize, ::serde::Deserialize)]
+	WasmFileName       string // C3：寫入 .abi.json / .wasm.mjs 時參照的 .wasm 檔名
 }
 
 type CompileSummary struct {
@@ -106,6 +108,7 @@ type CompileResult struct {
 	Ast         ProgramAst     `json:"-"`
 	Code         string       `json:"-"`
 	TestsTs      string       `json:"-"`
+	TestsCode    string       `json:"-"`
 	HTTPStubCode string       `json:"-"`
 	MCPStubCode  string       `json:"-"`
 	SkillBundle  *SkillBundle `json:"-"`
@@ -113,6 +116,9 @@ type CompileResult struct {
 	AlbcHashHex string         `json:"-"`
 	WasmBytes   []byte         `json:"-"`
 	WasmExports []string       `json:"wasm_exports,omitempty"`
+	WasmAbiJSON string         `json:"-"`
+	WasmDTS     string         `json:"-"`
+	WasmMJS     string         `json:"-"`
 }
 
 func Compile(source string, opts CompileOptions) CompileResult {
@@ -181,11 +187,12 @@ func Compile(source string, opts CompileOptions) CompileResult {
 			ok = false
 		}
 	}
-	var code, testsTs, httpStubCode, mcpStubCode string
+	var code, testsTs, testsCode, httpStubCode, mcpStubCode string
 	var albcBytes []byte
 	var albcHashHex string
 	var wasmBytes []byte
 	var wasmExports []string
+	var wasmAbiJSON, wasmDTS, wasmMJS string
 	if ok && opts.Emit {
 		switch target {
 		case TargetPy:
@@ -193,7 +200,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		case TargetGo:
 			code = EmitGo(ast, sourceName, opts.GoPackage)
 		case TargetRust:
-			code = EmitRust(ast, sourceName)
+			code = EmitRustWithOptions(ast, sourceName, RustEmitOptions{Serde: opts.RustSerde})
 		case TargetWasm:
 			raw, err := EmitWasmBinary(ast)
 			if err != nil {
@@ -214,6 +221,17 @@ func Compile(source string, opts CompileOptions) CompileResult {
 					ok = false
 					wasmBytes = nil
 					wasmExports = nil
+				} else {
+					wasmFile := opts.WasmFileName
+					if wasmFile == "" {
+						wasmFile = strings.TrimSuffix(filepath.Base(sourceName), filepath.Ext(sourceName)) + ".wasm"
+					}
+					manifest := BuildWasmAbiManifest(ast, wasmBytes, sourceName, wasmFile)
+					if abiText, abiErr := EmitWasmAbiJSON(manifest); abiErr == nil {
+						wasmAbiJSON = abiText
+					}
+					wasmDTS = EmitWasmDTS(manifest)
+					wasmMJS = EmitWasmMJS(manifest)
 				}
 			}
 		case TargetALIR:
@@ -245,12 +263,30 @@ func Compile(source string, opts CompileOptions) CompileResult {
 			code = EmitTypeScript(ast, sourceName)
 		}
 	}
-	if ok && opts.EmitTests && target == TargetTS {
-		imp := opts.TestImportPath
-		if imp == "" {
-			imp = "./out.ts"
+	if ok && opts.EmitTests {
+		switch target {
+		case TargetTS:
+			imp := opts.TestImportPath
+			if imp == "" {
+				imp = "./out.ts"
+			}
+			testsTs = EmitTests(ast, proofs, imp)
+			testsCode = testsTs
+		case TargetPy:
+			imp := opts.TestImportPath
+			if imp == "" {
+				imp = "./out.py"
+			}
+			testsCode = EmitPythonTests(ast, proofs, imp)
+		case TargetGo:
+			testsCode = EmitGoTests(ast, proofs, opts.GoPackage)
+		case TargetRust:
+			imp := opts.TestImportPath
+			if imp == "" {
+				imp = "./out.rs"
+			}
+			testsCode = EmitRustTests(ast, proofs, imp)
 		}
-		testsTs = EmitTests(ast, proofs, imp)
 	}
 	if ok && (target == TargetTS || target == TargetPy || target == TargetGo) {
 		if opts.EmitHTTPStub {
@@ -281,12 +317,16 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		Ast:          ast,
 		Code:         code,
 		TestsTs:      testsTs,
+		TestsCode:    testsCode,
 		HTTPStubCode: httpStubCode,
 		MCPStubCode:  mcpStubCode,
 		AlbcBytes:    albcBytes,
-		AlbcHashHex: albcHashHex,
-		WasmBytes:   wasmBytes,
-		WasmExports: wasmExports,
+		AlbcHashHex:  albcHashHex,
+		WasmBytes:    wasmBytes,
+		WasmExports:  wasmExports,
+		WasmAbiJSON:  wasmAbiJSON,
+		WasmDTS:      wasmDTS,
+		WasmMJS:      wasmMJS,
 	}
 	if ok && opts.Emit && target == TargetSkill {
 		bundle, err := EmitSkillBundle(res, clean)
