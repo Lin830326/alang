@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mcpTestCall(t *testing.T, name string, args map[string]any) (map[string]any, string) {
@@ -292,7 +293,8 @@ func TestMCPServer(t *testing.T) {
 		t.Fatalf("alang_a2a keygen failed: %s", kgText)
 	}
 
-	_, tokText := mcpTestCall(t, "alang_a2a", map[string]any{
+	// SURF-1 / R12：MCP alang_a2a(sign_token) 嚴禁簽發 human 憑證，僅限 agent 憑證；human 憑證須由離線簽發
+	humanTokRes, humanTokText := mcpTestCall(t, "alang_a2a", map[string]any{
 		"op":        "sign_token",
 		"priv":      kgOut["priv_key"],
 		"principal": "human",
@@ -300,10 +302,36 @@ func TestMCPServer(t *testing.T) {
 		"gates":     []string{"cfo_sign"},
 		"fencing":   1,
 	})
-	var tokOut map[string]any
-	if err := json.Unmarshal([]byte(tokText), &tokOut); err != nil || tokOut["sig"] == "" {
-		t.Fatalf("alang_a2a sign_token failed: %s", tokText)
+	if humanTokRes["isError"] != true || !strings.Contains(humanTokText, "E_MCP_FORBIDDEN_PRINCIPAL") {
+		t.Fatalf("expected MCP sign_token(human) rejected with E_MCP_FORBIDDEN_PRINCIPAL, got res=%v text=%s", humanTokRes, humanTokText)
 	}
+
+	_, agentTokText := mcpTestCall(t, "alang_a2a", map[string]any{
+		"op":        "sign_token",
+		"priv":      kgOut["priv_key"],
+		"principal": "agent",
+		"id":        "worker-1",
+		"gates":     []string{"agent_step"},
+		"fencing":   1,
+	})
+	var agentTokOut map[string]any
+	if err := json.Unmarshal([]byte(agentTokText), &agentTokOut); err != nil || agentTokOut["sig"] == "" || agentTokOut["principal_kind"] != "agent" {
+		t.Fatalf("alang_a2a sign_token(agent) failed: %s", agentTokText)
+	}
+
+	// 離線簽發人類 CFO 權限憑證供後續 approval_flow 驗證
+	signedHumanTok, sErr := SignCapabilityToken(CapabilityToken{
+		Version:          1,
+		PrincipalKind:    "human",
+		PrincipalID:      "cfo",
+		AllowedGates:     []string{"cfo_sign"},
+		FencingToken:     1,
+		ExpiresUnixMicro: time.Now().Add(time.Hour).UnixMicro(),
+	}, kgOut["priv_key"].(string))
+	if sErr != nil {
+		t.Fatalf("offline SignCapabilityToken(human) failed: %v", sErr)
+	}
+	tokOut := signedHumanTok
 
 	// alang_run rule
 	_, runRuleText := mcpTestCall(t, "alang_run", map[string]any{
@@ -557,7 +585,7 @@ func TestMCPServer(t *testing.T) {
 		"cert_json": certsList,
 	})
 	var certVerifyOut map[string]any
-	if err := json.Unmarshal([]byte(certVerifyText), &certVerifyOut); err != nil || certVerifyOut["ok"] != true {
+	if err := json.Unmarshal([]byte(certVerifyText), &certVerifyOut); err != nil || certVerifyOut["ok"] != true || certVerifyOut["integrity_ok"] != true || certVerifyOut["signature_verified"] != true {
 		t.Fatalf("alang_cert verify failed: %s", certVerifyText)
 	}
 

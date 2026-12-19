@@ -1370,23 +1370,53 @@ func runBusCmd(args []string) {
 		sessionID := strings.TrimSpace(argVal(rest, "--session"))
 		role := strings.TrimSpace(argVal(rest, "--role"))
 		pubHex := strings.TrimSpace(argVal(rest, "--pub"))
+		privHex := strings.TrimSpace(argVal(rest, "--priv"))
+		popSigHex := strings.TrimSpace(argVal(rest, "--pop-sig"))
 		keyFile := strings.TrimSpace(argVal(rest, "--key-file"))
-		if pubHex == "" && keyFile != "" {
-			p, _, err := readBusKeyFile(keyFile)
+		if keyFile != "" {
+			p, k, err := readBusKeyFile(keyFile)
 			if err != nil {
 				printJSON(map[string]any{"ok": false, "error": "cannot_read_key_file", "file": keyFile, "message": err.Error()})
 				os.Exit(2)
 			}
-			pubHex = p
+			if pubHex == "" {
+				pubHex = p
+			}
+			if privHex == "" {
+				privHex = k
+			}
+		}
+		if privHex != "" {
+			privBytes, err := hex.DecodeString(privHex)
+			if err != nil || len(privBytes) != ed25519.PrivateKeySize {
+				printJSON(map[string]any{"ok": false, "error": "invalid_priv_key", "message": "priv 必須為 128-hex (64-byte) Ed25519 私鑰"})
+				os.Exit(2)
+			}
+			priv := ed25519.PrivateKey(privBytes)
+			derivedPub := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
+			if pubHex == "" {
+				pubHex = derivedPub
+			} else if !strings.EqualFold(pubHex, derivedPub) {
+				printJSON(map[string]any{"ok": false, "error": "pub_priv_mismatch", "message": "--pub 與私鑰對應之公鑰不一致"})
+				os.Exit(2)
+			}
+			// R11：只要具備私鑰即自動計算並附帶 Join Proof-of-Possession 簽章（零額外參數負擔）
+			if popSigHex == "" && sessionID != "" && role != "" {
+				popMsg := []byte("ALANG_JOIN_POP_V1:" + sessionID + "|" + role + "|" + strings.ToLower(pubHex))
+				popSigHex = hex.EncodeToString(ed25519.Sign(priv, popMsg))
+			}
 		}
 		if sessionID == "" || role == "" || pubHex == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus join --server <url> --session <id> --role <role> (--pub <64-hex> | --key-file <json>)"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus join [--store <dir> | --server <url>] --session <id> --role <role> (--pub <64-hex> | --priv <128-hex> | --key-file <json>)"})
 			os.Exit(2)
 		}
 		reqBody := map[string]any{
 			"session_id":  sessionID,
 			"role":        role,
 			"pub_key_hex": pubHex,
+		}
+		if popSigHex != "" {
+			reqBody["pop_sig_hex"] = popSigHex
 		}
 		status, respBytes, err := busDispatch(http.MethodPost, "/v1/a2a/session/join", reqBody, 0, 30*time.Second)
 		if err != nil {
@@ -1739,6 +1769,12 @@ func runBusCmd(args []string) {
 			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus inbox [--store <dir> | --server <url>] --session <id> [--role <role>] [--since <seq>] [--wait-ms <ms>]"})
 			os.Exit(2)
 		}
+		if parsedServer == nil {
+			if _, stErr := os.Stat(storeDir); os.IsNotExist(stErr) {
+				printJSON(map[string]any{"ok": false, "error": "session_not_found"})
+				os.Exit(1)
+			}
+		}
 		q := url.Values{}
 		q.Set("session_id", sessionID)
 		if role != "" {
@@ -1783,6 +1819,12 @@ func runBusCmd(args []string) {
 		if sessionID == "" {
 			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus transcript --server <url> --session <id> [--out <file.json>]"})
 			os.Exit(2)
+		}
+		if parsedServer == nil {
+			if _, stErr := os.Stat(storeDir); os.IsNotExist(stErr) {
+				printJSON(map[string]any{"ok": false, "error": "session_not_found"})
+				os.Exit(1)
+			}
 		}
 		q := url.Values{}
 		q.Set("session_id", sessionID)
@@ -1973,11 +2015,13 @@ func runCertCmd(args []string) {
 			specFile = pos[0]
 		}
 		if specFile == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_spec", "message": "用法：alang cert issue <spec_file> [--out <cert.json>] [--priv <hex>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_spec", "message": "用法：alang cert issue <spec_file> [--out <cert.json>] [--priv <hex>] [--allow-warnings]"})
 			os.Exit(2)
 		}
 		outFile := argVal(rest, "--out")
 		privHex := argVal(rest, "--priv")
+		// R15 / SURF-10：預設啟用嚴格模式（Strict=true），須顯式傳入 --allow-warnings 才允許含警告簽發
+		strict := !hasFlag(rest, "--allow-warnings")
 
 		src, isAlbc, err := readSpecSource(specFile)
 		if err != nil {
@@ -1990,7 +2034,7 @@ func runCertCmd(args []string) {
 		}
 		res := alang.Compile(src, alang.CompileOptions{
 			Z3:         true,
-			Strict:     false,
+			Strict:     strict,
 			SourceName: filepath.Base(specFile),
 			BaseDir:    filepath.Dir(specFile),
 		})
@@ -2006,6 +2050,7 @@ func runCertCmd(args []string) {
 		rep := map[string]any{
 			"ok":           true,
 			"file":         filepath.ToSlash(specFile),
+			"strict":       strict,
 			"count":        len(certs),
 			"certificates": certs,
 		}
@@ -2018,11 +2063,7 @@ func runCertCmd(args []string) {
 				printJSON(map[string]any{"ok": false, "error": "marshal_failed", "message": err.Error()})
 				os.Exit(1)
 			}
-			if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
-				printJSON(map[string]any{"ok": false, "error": "mkdir_failed", "out": outFile, "message": err.Error()})
-				os.Exit(2)
-			}
-			if err := os.WriteFile(outFile, buf.Bytes(), 0o644); err != nil {
+			if err := safeWriteFileNoSymlink(outFile, buf.Bytes(), 0o644); err != nil {
 				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": err.Error()})
 				os.Exit(2)
 			}
@@ -2042,7 +2083,7 @@ func runCertCmd(args []string) {
 			certRaw = pos[1]
 		}
 		if specFile == "" || certRaw == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cert verify <spec_file> --cert <cert.json> [--require-sig] [--trust-pub <64-hex>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cert verify <spec_file> --cert <cert.json> [--require-sig] [--trust-pub <64-hex>] [--strict-complete]"})
 			os.Exit(2)
 		}
 		requireSig := hasFlag(rest, "--require-sig")
@@ -2090,26 +2131,41 @@ func runCertCmd(args []string) {
 			RequireStrictComplete: requireComplete,
 		}
 		allOk := len(certs) > 0
+		allIntegrityOk := len(certs) > 0
+		allSigVerified := len(certs) > 0
 		results := make([]map[string]any, 0, len(certs))
 		for _, c := range certs {
-			item := map[string]any{
-				"unit":          c.Unit,
-				"kind":          c.Kind,
-				"farkas_proofs": len(c.FarkasProofs),
-				"ok":            true,
-			}
-			if vErr := alang.VerifyProofCertificateWithOptions(c, res.Ast, verifyOpts); vErr != nil {
+			integrityOk, sigVerified, vErr := alang.VerifyProofCertificateStatus(c, res.Ast, verifyOpts)
+			itemOk := vErr == nil
+			if !itemOk {
 				allOk = false
-				item["ok"] = false
+			}
+			if !integrityOk {
+				allIntegrityOk = false
+			}
+			if !sigVerified {
+				allSigVerified = false
+			}
+			item := map[string]any{
+				"unit":               c.Unit,
+				"kind":               c.Kind,
+				"farkas_proofs":      len(c.FarkasProofs),
+				"ok":                 itemOk,
+				"integrity_ok":       integrityOk,
+				"signature_verified": sigVerified,
+			}
+			if vErr != nil {
 				item["error"] = vErr.Error()
 			}
 			results = append(results, item)
 		}
 		printJSON(map[string]any{
-			"ok":       allOk,
-			"file":     filepath.ToSlash(specFile),
-			"verified": len(certs),
-			"results":  results,
+			"ok":                 allOk,
+			"integrity_ok":       allIntegrityOk,
+			"signature_verified": allSigVerified,
+			"file":               filepath.ToSlash(specFile),
+			"verified":           len(certs),
+			"results":            results,
 		})
 		if !allOk {
 			os.Exit(1)
@@ -2226,7 +2282,7 @@ func runCASCmd(args []string) {
 		}
 		unitFilter := strings.TrimSpace(argVal(rest, "--unit"))
 		compact := hasFlag(rest, "--compact")
-		store, err := alang.OpenCASStore(storeDir)
+		store, _, err := alang.InspectCASStoreReadOnly(storeDir)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
 			os.Exit(1)
@@ -2249,7 +2305,7 @@ func runCASCmd(args []string) {
 		if storeDir == "" {
 			storeDir = ".alang-cas"
 		}
-		store, err := alang.OpenCASStore(storeDir)
+		store, _, err := alang.InspectCASStoreReadOnly(storeDir)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
 			os.Exit(1)
@@ -2302,7 +2358,7 @@ func runCASCmd(args []string) {
 		if storeDir == "" {
 			storeDir = ".alang-cas"
 		}
-		store, err := alang.OpenCASStore(storeDir)
+		store, _, err := alang.InspectCASStoreReadOnly(storeDir)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cas_open_failed", "store": storeDir, "message": err.Error()})
 			os.Exit(1)
@@ -2372,7 +2428,7 @@ func runLensCmd(args []string) {
 	if wantsHelp(args) {
 		printHelpAndExit("lens")
 	}
-	valFlags := map[string]bool{"--world": true, "--actor": true, "--audit-doc": true, "--evolve-from": true}
+	valFlags := map[string]bool{"--world": true, "--actor": true, "--audit-doc": true, "--evolve-from": true, "--audience": true}
 	pos := positionalArgs(args, valFlags)
 	if len(pos) < 1 {
 		printHelpAndExit("lens")
@@ -2382,6 +2438,11 @@ func runLensCmd(args []string) {
 	actor := strings.TrimSpace(argVal(args, "--actor"))
 	auditDoc := strings.TrimSpace(argVal(args, "--audit-doc"))
 	evolveFrom := strings.TrimSpace(argVal(args, "--evolve-from"))
+	audience := strings.ToLower(strings.TrimSpace(argVal(args, "--audience")))
+	if audience != "" && audience != "internal" && audience != "external" {
+		printJSON(map[string]any{"ok": false, "error": "invalid_audience", "audience": audience, "message": "--audience 僅支援 internal | external"})
+		os.Exit(2)
+	}
 	compact := hasFlag(args, "--compact")
 	humanAuth := hasFlag(args, "--human-authorized")
 
@@ -2443,8 +2504,20 @@ func runLensCmd(args []string) {
 			printJSON(map[string]any{"ok": false, "error": "cannot_read_doc", "doc": auditDoc, "message": err.Error()})
 			os.Exit(2)
 		}
+		// TODO(phase-b-integrate): 合併 W2 後將 audience 傳入 AuditDocAgainstWorldWithOptions
 		rep := alang.AuditDocAgainstWorld(targetWorld, string(docBytes))
-		printJSON(rep)
+		if audience != "" {
+			type cliDocAuditWithAudience struct {
+				alang.WorldDocAuditReport
+				Audience string `json:"audience"`
+			}
+			printJSON(cliDocAuditWithAudience{
+				WorldDocAuditReport: rep,
+				Audience:            audience,
+			})
+		} else {
+			printJSON(rep)
+		}
 		if !rep.Ok {
 			os.Exit(1)
 		}
@@ -2531,7 +2604,16 @@ func main() {
 		if wantsHelp(args[1:]) {
 			printHelpAndExit("mcp")
 		}
-		if err := alang.ServeMCP(os.Stdin, os.Stdout, version); err != nil {
+		allowRoots := argVals(args[1:], "--allow-root")
+		allowWrite := hasFlag(args[1:], "--allow-write")
+		if !allowWrite {
+			envW := strings.ToLower(strings.TrimSpace(os.Getenv("ALANG_MCP_ALLOW_WRITE")))
+			allowWrite = envW == "1" || envW == "true"
+		}
+		if err := alang.ServeMCPWithOptions(os.Stdin, os.Stdout, version, alang.MCPServerOptions{
+			AllowedRoots: allowRoots,
+			AllowWrite:   &allowWrite,
+		}); err != nil {
 			fmt.Fprintln(os.Stderr, "alang mcp error:", err)
 			os.Exit(1)
 		}
@@ -2610,12 +2692,21 @@ func main() {
 		"--emit-mcp-stub":      true,
 		"--emit-mcp-stub-dir":  true,
 		"--go-pkg":             true,
+		"--root":               true,
 	}
 	topPos := positionalArgs(args[1:], topValFlags)
 	if len(topPos) < 1 {
 		usage()
 	}
 	targetPath := topPos[0]
+	projectRoot := strings.TrimSpace(argVal(args, "--root"))
+	if projectRoot != "" {
+		st, rErr := os.Stat(projectRoot)
+		if rErr != nil || !st.IsDir() {
+			printJSON(map[string]any{"ok": false, "error": "invalid_project_root", "root": projectRoot, "message": "--root 必須指向已存在的專案根目錄"})
+			os.Exit(2)
+		}
+	}
 
 	z3 := hasFlag(args, "--z3")
 	strict := hasFlag(args, "--strict")
@@ -2652,7 +2743,7 @@ func main() {
 				printJSON(map[string]any{"ok": false, "error": code, "file": files[0], "message": err.Error()})
 				os.Exit(exitCode)
 			}
-			res := alang.Compile(src, alang.CompileOptions{Z3: z3, Strict: strict, SourceName: filepath.Base(files[0]), BaseDir: filepath.Dir(files[0])})
+			res := alang.Compile(src, alang.CompileOptions{Z3: z3, Strict: strict, SourceName: filepath.Base(files[0]), BaseDir: filepath.Dir(files[0]), ProjectRoot: projectRoot})
 			printJSON(singleReport(files[0], res, z3, nil))
 			if !res.Ok {
 				os.Exit(1)
@@ -2673,7 +2764,7 @@ func main() {
 				printJSON(map[string]any{"ok": false, "error": code, "file": f, "message": err.Error()})
 				os.Exit(exitCode)
 			}
-			res := alang.Compile(src, alang.CompileOptions{Z3: z3, Strict: strict, SourceName: filepath.Base(f), BaseDir: filepath.Dir(f)})
+			res := alang.Compile(src, alang.CompileOptions{Z3: z3, Strict: strict, SourceName: filepath.Base(f), BaseDir: filepath.Dir(f), ProjectRoot: projectRoot})
 			if !res.Ok {
 				allOk = false
 			}
@@ -2886,7 +2977,7 @@ func main() {
 				EmitTests: destTest != "", TestImportPath: imp,
 				EmitHTTPStub: destHTTPStub != "", HTTPStubImportPath: httpImp,
 				EmitMCPStub: destMCPStub != "", MCPStubImportPath: mcpImp,
-				SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f),
+				SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f), ProjectRoot: projectRoot,
 			})
 			report, ok := writeBuildOutput(f, dest, destTest, destHTTPStub, destMCPStub, res)
 			printJSON(report)
@@ -2989,7 +3080,7 @@ func main() {
 				EmitTests: destTest != "", TestImportPath: imp,
 				EmitHTTPStub: destHTTPStub != "", HTTPStubImportPath: httpImp,
 				EmitMCPStub: destMCPStub != "", MCPStubImportPath: mcpImp,
-				SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f),
+				SourceName: filepath.Base(f), GoPackage: goPkg, BaseDir: filepath.Dir(f), ProjectRoot: projectRoot,
 			})
 			if res.Ok && target == alang.TargetSkill && res.SkillBundle != nil {
 				skillDest := filepath.Join(outDir, res.SkillBundle.SkillName)
@@ -3028,7 +3119,7 @@ func main() {
 			printJSON(map[string]any{"ok": false, "error": code, "file": files[0], "message": err.Error()})
 			os.Exit(exitCode)
 		}
-		res := alang.Compile(src, alang.CompileOptions{SourceName: filepath.Base(files[0]), BaseDir: filepath.Dir(files[0])})
+		res := alang.Compile(src, alang.CompileOptions{SourceName: filepath.Base(files[0]), BaseDir: filepath.Dir(files[0]), ProjectRoot: projectRoot})
 		if !res.Ok {
 			printJSON(singleReport(files[0], res, false, nil))
 			os.Exit(1)
@@ -3056,7 +3147,7 @@ func main() {
 			printJSON(map[string]any{"ok": false, "error": code, "file": files[0], "message": err.Error()})
 			os.Exit(exitCode)
 		}
-		res := alang.Compile(src, alang.CompileOptions{SourceName: filepath.Base(files[0]), BaseDir: filepath.Dir(files[0])})
+		res := alang.Compile(src, alang.CompileOptions{SourceName: filepath.Base(files[0]), BaseDir: filepath.Dir(files[0]), ProjectRoot: projectRoot})
 		if !res.Ok {
 			printJSON(singleReport(files[0], res, false, nil))
 			os.Exit(1)
@@ -3077,7 +3168,7 @@ func main() {
 			printJSON(map[string]any{"ok": false, "error": code, "file": files[0], "message": err.Error()})
 			os.Exit(exitCode)
 		}
-		res := alang.Compile(src, alang.CompileOptions{Z3: z3, Strict: strict, SourceName: filepath.Base(files[0]), BaseDir: filepath.Dir(files[0])})
+		res := alang.Compile(src, alang.CompileOptions{Z3: z3, Strict: strict, SourceName: filepath.Base(files[0]), BaseDir: filepath.Dir(files[0]), ProjectRoot: projectRoot})
 		if !res.Ok {
 			printJSON(singleReport(files[0], res, z3, nil))
 			os.Exit(1)

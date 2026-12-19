@@ -14,6 +14,11 @@ const pascal = (name: string): string =>
 
 const q = (s: string): string => JSON.stringify(s);
 
+/** 淨化單行註解文字，移除控制字元與 Unicode 行分隔符（EMIT-2 縱深防禦）。 */
+function sanitizeCommentText(s: string): string {
+  return s.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, ' ');
+}
+
 /** 運算式 → JS。變數一律從 input 取，無隱式轉換。 */
 function js(e: Expr): string {
   switch (e.kind) {
@@ -140,7 +145,7 @@ function typeChecks(prefix: string, name: string, ty: RType, errPrefix = '', cap
 function emitRule(rule: RuleDecl, out: string[]): void {
   const P = pascal(rule.name);
   out.push('');
-  out.push('// ---------- rule ' + rule.name + ' ----------');
+  out.push('// ---------- rule ' + sanitizeCommentText(rule.name) + ' ----------');
   out.push('// 已證明：條件在型別範圍內可滿足、彼此不矛盾（見 alang verify）。');
   out.push('export interface ' + P + 'Input {');
   for (const { name, ty } of rule.resolved ?? []) out.push('  ' + name + ': ' + tsType(ty) + ';');
@@ -163,7 +168,7 @@ function emitRule(rule: RuleDecl, out: string[]): void {
 function emitTransform(tr: TransformDecl, out: string[]): void {
   const P = pascal(tr.name);
   out.push('');
-  out.push('// ---------- transform ' + tr.name + ' ----------');
+  out.push('// ---------- transform ' + sanitizeCommentText(tr.name) + ' ----------');
   out.push('// 已證明：輸入驗證通過後才會計算輸出，且同時檢查輸出契約。');
   out.push('export interface ' + P + 'Input {');
   for (const { name, ty } of tr.resolvedInputs ?? []) out.push('  ' + name + ': ' + tsType(ty) + ';');
@@ -210,7 +215,7 @@ function emitFlow(flow: FlowDecl, ast: ProgramAst, out: string[]): void {
   const usedRules = [...new Set([...flow.edges.flatMap((e) => e.requiresRules), ...flow.requireRules.map((rr) => rr.rule)])];
 
   out.push('');
-  out.push('// ---------- flow ' + flow.name + ' ----------');
+  out.push('// ---------- flow ' + sanitizeCommentText(flow.name) + ' ----------');
   out.push('// 已證明：無死循環（循環皆有 max_loops）、無孤兒/死胡同狀態、受控副作用必經閘門與規則。');
   out.push('export type ' + P + 'State = ' + flow.states.map(q).join(' | ') + ';');
   out.push('');
@@ -335,7 +340,7 @@ function usesDecimalAst(ast: ProgramAst): boolean {
 export function emitTypeScript(ast: ProgramAst, sourceName: string): string {
   const out: string[] = [];
   out.push('// 由 alang 自動產生，請勿手動修改。');
-  out.push('// 來源：' + sourceName + (ast.module ? '（module ' + ast.module + '）' : ''));
+  out.push('// 來源：' + sanitizeCommentText(sourceName) + (ast.module ? '（module ' + sanitizeCommentText(ast.module) + '）' : ''));
   out.push('// 此檔已通過 alang 靜態檢查與形式化驗證；零外部依賴。');
   out.push('');
   out.push('const codePoints = (s: string): number => Array.from(s).length;');
@@ -374,9 +379,9 @@ export function emitTypeScript(ast: ProgramAst, sourceName: string): string {
 export function emitMermaid(ast: ProgramAst): string {
   const out: string[] = [];
   for (const flow of ast.flows) {
-    out.push('%% flow ' + flow.name);
+    out.push('%% flow ' + sanitizeCommentText(flow.name));
     out.push('stateDiagram-v2');
-    out.push('  [*] --> ' + flow.start);
+    out.push('  [*] --> ' + sanitizeCommentText(flow.start));
     for (const e of flow.edges) {
       const tags: string[] = [e.action];
       if (e.passes.length > 0) tags.push('passes ' + e.passes.join('+'));
@@ -386,9 +391,9 @@ export function emitMermaid(ast: ProgramAst): string {
       if (e.effects.length > 0) tags.push('effect ' + e.effects.join('+'));
       if (e.usesBudgets.length > 0) tags.push('budget ' + e.usesBudgets.join('+'));
       if (e.maxLoops !== null) tags.push('max ' + e.maxLoops);
-      out.push('  ' + e.from + ' --> ' + e.to + ': ' + tags.join(' / '));
+      out.push('  ' + sanitizeCommentText(e.from) + ' --> ' + sanitizeCommentText(e.to) + ': ' + sanitizeCommentText(tags.join(' / ')));
     }
-    for (const s of flow.ends) out.push('  ' + s + ' --> [*]');
+    for (const s of flow.ends) out.push('  ' + sanitizeCommentText(s) + ' --> [*]');
     out.push('');
   }
   return out.join('\n');

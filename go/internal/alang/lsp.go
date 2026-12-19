@@ -136,6 +136,7 @@ type lspServer struct {
 	outMu             sync.Mutex
 	mu                sync.RWMutex
 	docs              map[string]*lspDocument
+	projectRoot       string
 	shutdownRequested bool
 }
 
@@ -345,6 +346,30 @@ func (srv *lspServer) dispatchFrame(payload []byte) (shouldExit bool, retErr err
 
 	switch msg.Method {
 	case "initialize":
+		var initParams struct {
+			RootURI          string `json:"rootUri"`
+			RootPath         string `json:"rootPath"`
+			WorkspaceFolders []struct {
+				URI string `json:"uri"`
+			} `json:"workspaceFolders"`
+		}
+		if len(msg.Params) > 0 && json.Unmarshal(msg.Params, &initParams) == nil {
+			var root string
+			if len(initParams.WorkspaceFolders) > 0 && strings.TrimSpace(initParams.WorkspaceFolders[0].URI) != "" {
+				root = lspDirFromURI(initParams.WorkspaceFolders[0].URI)
+			}
+			if root == "" && strings.TrimSpace(initParams.RootURI) != "" {
+				root = lspDirFromURI(initParams.RootURI)
+			}
+			if root == "" && strings.TrimSpace(initParams.RootPath) != "" {
+				root = filepath.Clean(strings.TrimSpace(initParams.RootPath))
+			}
+			if root != "" {
+				srv.mu.Lock()
+				srv.projectRoot = root
+				srv.mu.Unlock()
+			}
+		}
 		initResult := map[string]any{
 			"capabilities": map[string]any{
 				"textDocumentSync": 1,
@@ -536,6 +561,35 @@ func normalizeLSPURI(rawURI string) string {
 	return "file://" + p
 }
 
+// lspDirFromURI 將 file:// 目錄 URI 或本地目錄路徑轉為原生路徑（供 LSP initialize rootUri / workspaceFolders 使用）。
+func lspDirFromURI(rawURI string) string {
+	trimmed := strings.TrimSpace(rawURI)
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) >= 3 && isASCIIAlpha(trimmed[0]) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/') {
+		return filepath.Clean(filepath.FromSlash(strings.ReplaceAll(trimmed, "\\", "/")))
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+		return ""
+	}
+	p := u.Path
+	if unesc, err2 := url.PathUnescape(p); err2 == nil {
+		p = unesc
+	}
+	p = strings.ReplaceAll(p, "\\", "/")
+	if p == "" {
+		return ""
+	}
+	if len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' {
+		p = strings.ToUpper(p[1:2]) + p[2:]
+	} else if u.Host != "" {
+		p = "//" + u.Host + p
+	}
+	return filepath.Clean(filepath.FromSlash(p))
+}
+
 // lspBaseDirFromURI 從 file:// URI 推導真實檔案所在目錄作為 CompileOptions.BaseDir（修 SURF-12 / F15）。
 func lspBaseDirFromURI(rawURI string) string {
 	trimmed := strings.TrimSpace(rawURI)
@@ -600,10 +654,14 @@ func astHasAnyDecls(ast ProgramAst) bool {
 func (s *lspServer) updateAndPublish(uri string, version int, text string) error {
 	sourceName := lspSourceNameFromURI(uri, text)
 	baseDir := lspBaseDirFromURI(uri)
+	s.mu.RLock()
+	projectRoot := s.projectRoot
+	s.mu.RUnlock()
 	res := Compile(text, CompileOptions{
-		Z3:         true,
-		SourceName: sourceName,
-		BaseDir:    baseDir,
+		Z3:          true,
+		SourceName:  sourceName,
+		BaseDir:     baseDir,
+		ProjectRoot: projectRoot,
 	})
 
 	docKey := normalizeLSPURI(uri)

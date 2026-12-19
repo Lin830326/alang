@@ -157,13 +157,15 @@ func AlangGuideTopic(topic string) string {
 func AlangSubcommandHelp(sub string) string {
 	switch strings.ToLower(strings.TrimSpace(sub)) {
 	case "check":
-		return `用法：alang check <file_or_dir> [--z3] [--strict]
+		return `用法：alang check <file_or_dir> [--z3] [--strict] [--root <dir>]
 說明：驗證 .alang / .alir / .albc 規格（語法、import DAG、型別、認知格、world 符號圖譜、Z3 證明、flow 與 protocol）。
+旗標：
+  --root <dir>  顯式指定專案根目錄，限定 (import ...) 不可逃逸至根目錄之外
 範例：
   alang check specs/policy.alang --z3 --strict
-  alang check specs/ --z3 --strict`
+  alang check specs/ --z3 --strict --root .`
 	case "build":
-		return `用法：alang build <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|rust|wasm|skill|alir|albc] [--z3] [--strict] [--emit-tests <f>] [--emit-http-stub <f>] [--emit-mcp-stub <f>] [--go-pkg <pkg>]
+		return `用法：alang build <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|rust|wasm|skill|alir|albc] [--z3] [--strict] [--root <dir>] [--emit-tests <f>] [--emit-http-stub <f>] [--emit-mcp-stub <f>] [--go-pkg <pkg>]
 範例：
   alang build policy.alang --out dist/policy.ts --target ts --z3 --strict
   alang build policy.alang --out dist/policy.rs --target rust --z3 --strict
@@ -201,7 +203,10 @@ func AlangSubcommandHelp(sub string) string {
   alang cas history      [--store <dir>] [--unit <name>] [--compact]
   alang cas audit        [--store <dir>] [--index <n>] [--diff]
   alang cas verify-proof --proof <json_or_file>
-  alang cas init-trust   [--store <dir>] (--pub <64-hex> | --key-file <json>)
+  alang cas init-trust   [--store <dir>] (--pub <64-hex> | --key-file <json>)   (僅限人類離線 CLI)
+說明：
+  - status / history / audit 為純唯讀操作，目標儲存庫不存在時絕不會靜默建立 .alang-cas/ 目錄。
+  - init-trust 僅供人類於本機終端機釘選信任公鑰，MCP 介面已停用該操作。
 範例：
   alang cas status --store .alang-cas --compact
   alang cas history --store .alang-cas --compact`
@@ -211,11 +216,13 @@ func AlangSubcommandHelp(sub string) string {
 範例：
   alang grammar --format gbnf --spec policy.alang --out policy.gbnf`
 	case "lens":
-		return `用法：alang lens <file> [--world <name>] [--actor <entity_id>] [--compact] [--audit-doc <md_file>] [--evolve-from <prev.alang>]
+		return `用法：alang lens <file> [--world <name>] [--actor <entity_id>] [--compact] [--audit-doc <md_file>] [--audience internal|external] [--evolve-from <prev.alang>]
 說明：輸出非數值 world 語意狀態的極簡交接導航卡（視角盲區 / 伏筆期限 / 交接禁令），並可稽核 .md 草稿是否穿幫或驗證跨章演化連續性。
+旗標：
+  --audience internal|external  搭配 --audit-doc 指定審稿受眾（內部工作草稿或對外發布稿）
 範例：
   alang lens examples/novel_relay_ch15.alang --actor lin_mo --compact
-  alang lens examples/novel_relay_ch15.alang --audit-doc ch16.md
+  alang lens examples/novel_relay_ch15.alang --audit-doc ch16.md --audience external
   alang lens ch16.alang --evolve-from ch15.alang`
 	case "guide", "example":
 		return `用法：
@@ -234,15 +241,17 @@ func AlangSubcommandHelp(sub string) string {
 		return `用法：alang bus <open|join|send|inbox|transcript> [--store <dir> | --server <url>] ...
 子命令：
   open       <spec.alang> [--store <dir>] [--protocol <name>] [--require-signed] [--role-key role=pubhex]...
-  join       --session <id> --role <role> (--pub <64-hex> | --key-file <json>)
+  join       --session <id> --role <role> (--pub <64-hex> | --priv <128-hex> | --key-file <json>) [--pop-sig <128-hex>]
   send       --session <id> --role <role> [--step-id <id>] [--branch <name>] [--performative P] [--payload <json|@file|file>] [--rule-inputs <json|@file|file>] [--residual <json|@file|file>] [--farkas <json|@file|file>] (--key-file <json> | --priv <128-hex>) [--fencing N] [--proto-hash <64-hex>] [--kind <0..3>]
   inbox      --session <id> [--role <role>] [--since N] [--wait-ms N]
   transcript --session <id> [--out <file.json>]
-說明：省略 --server 時自動使用本地原子鎖 .alang-cas 無伺服器匯流排（預設 --store .alang-cas）。`
+說明：
+  - 省略 --server 時自動使用本地原子鎖 .alang-cas 無伺服器匯流排（預設 --store .alang-cas）。
+  - bus join 傳入含私鑰的 --key-file 或 --priv 時，會自動計算並附帶 Ed25519 Join PoP（pop_sig_hex）。`
 	case "bus open":
 		return `用法：alang bus open <spec.alang> [--store <dir> | --server <url>] [--protocol <name>] [--require-signed] [--role-key role=pubhex]...`
 	case "bus join":
-		return `用法：alang bus join --session <id> --role <role> (--pub <64-hex> | --key-file <json>) [--store <dir> | --server <url>]`
+		return `用法：alang bus join --session <id> --role <role> (--pub <64-hex> | --priv <128-hex> | --key-file <json>) [--pop-sig <128-hex>] [--store <dir> | --server <url>]`
 	case "bus send":
 		return `用法：alang bus send --session <id> --role <role> [--step-id <id>] [--branch <name>] [--performative <PROPOSE|ASK_RESIDUAL|REFUTE_FARKAS|ACCEPT_WITNESS|COMMIT_RECEIPT>] [--payload <json|@file|file>] [--residual <json|@file|file>] [--farkas <json|@file|file>] [--rule-inputs <json|@file|file>] (--priv <128-hex> | --key-file <json>) [--fencing <uint64>] [--proto-hash <64-hex>] [--kind <0..3>] [--store <dir> | --server <url>]`
 	case "bus inbox":
@@ -251,8 +260,20 @@ func AlangSubcommandHelp(sub string) string {
 		return `用法：alang bus transcript --session <id> [--out <file.json>] [--store <dir> | --server <url>]`
 	case "cert":
 		return `用法：
-  alang cert issue  <spec_file> [--out <cert.json>] [--priv <128-hex>]
-  alang cert verify <spec_file> --cert <cert.json>`
+  alang cert issue  <spec_file> [--out <cert.json>] [--priv <128-hex>] [--allow-warnings]
+  alang cert verify <spec_file> --cert <cert.json> [--require-sig] [--trust-pub <64-hex>] [--strict-complete]
+說明：
+  - cert issue 預設以嚴格模式（strict=true）驗證並簽發包含 rule / memory / transform / flow / protocol / world 之全量憑證；加上 --allow-warnings 可放寬警告。
+  - cert verify 獨立回報 integrity_ok 與 signature_verified 布林狀態。`
+	case "mcp":
+		return `用法：alang mcp [--allow-root <dir>]... [--allow-write]
+說明：啟動標準 stdio JSON-RPC 2.0 MCP 伺服器，內建多根工作區隔離與寫入邊界。
+旗標與環境變數：
+  --allow-root <dir>     可重複指定多個允許存取的工作區根目錄（亦支援環境變數 ALANG_ALLOWED_ROOTS 以系統路徑分隔符串接；若未指定則優先接受 MCP roots/list 動態根目錄）
+  --allow-write          開啟受控根目錄內的檔案寫入能力（預設為唯讀；無論是否開啟均永遠禁止寫入 .git / .ssh / trust/）
+範例：
+  alang mcp --allow-root ./proj-a --allow-root ./proj-b
+  alang mcp --allow-root ./proj-a --allow-write`
 	case "complete":
 		return `用法：alang complete --prefix <alir_text_or_@file>`
 	case "serve":
@@ -260,10 +281,10 @@ func AlangSubcommandHelp(sub string) string {
 	default:
 		return `alang - A-Lang Ω 形式化驗證與 AI 原生語意狀態引擎
 用法：
-  alang check    <file_or_dir> [--z3] [--strict]
-  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|rust|wasm|skill|alir|albc]
+  alang check    <file_or_dir> [--z3] [--strict] [--root <dir>]
+  alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|rust|wasm|skill|alir|albc] [--root <dir>]
   alang run      <file> --unit <name> [--input <json>] [--exit-zero]
-  alang lens     <file> [--world <name>] [--actor <id>] [--compact] [--audit-doc <md>] [--evolve-from <prev.alang>]
+  alang lens     <file> [--world <name>] [--actor <id>] [--compact] [--audit-doc <md>] [--audience internal|external] [--evolve-from <prev.alang>]
   alang guide    [topic]   /   alang example [topic]
   alang cas      <status|commit|history|audit|verify-proof|init-trust> [--store <dir>] [--compact]
   alang memory   <evolve|merge|query|synthesize> ...
@@ -274,7 +295,8 @@ func AlangSubcommandHelp(sub string) string {
   alang cert     <issue|verify> <spec_file> ...
   alang ir       <file> [--to alir|alang|albc] [--stats]
   alang explain  <file> [--z3] [--strict] [--out <file.md>]
-  alang serve | lsp | mcp | version
+  alang mcp      [--allow-root <dir>]... [--allow-write]
+  alang serve | lsp | version
 
 提示：任何子指令加 --help 可查看專屬旗標與範例（例如 alang cas --help）。`
 	}

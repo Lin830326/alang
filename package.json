@@ -25,11 +25,14 @@
   "files": [
     "src/",
     "skills/",
+    "dist/alang",
+    "dist/alang.exe",
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "NOTICE",
     "README.md",
-    "AI_GUIDE.md"
+    "AI_GUIDE.md",
+    "SECURITY.md"
   ],
   "description": "Verified policy language & crystallized memory for AI agents — Z3-proven rules compiled to WebAssembly, TypeScript, Python 3.12, and Go.",
   "type": "module",

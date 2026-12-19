@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,9 +19,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,7 +32,382 @@ const (
 	maxBusWaitMs            = 30000            // 遠端/本地長輪詢上限 30 秒（防 SURF-5 資源鎖定）
 	MaxCapabilityTTLSec     = 365 * 24 * 3600  // CapabilityToken 最長有效期 1 年（防 R2-SURF-4 int64 溢位）
 	DefaultCapabilityTTLSec = 3600             // 省略 ttl_sec 時預設有限有效期 1 小時
+	maxMCPFlowSessions      = 1024             // MCP 伺服器端 Flow 會話上限（防記憶體無界增長）
 )
+
+// MCPServerOptions 控制 MCP 伺服器的多根工作區隔離與寫入邊界（R12 / SURF-1 / SURF-2）。
+type MCPServerOptions struct {
+	// AllowedRoots 顯式允許存取的根目錄清單；若為空則讀取 ALANG_ALLOWED_ROOTS 環境變數，
+	// 若環境變數亦為空且未設定 DisableDefaultRoots，則預設為啟動時工作目錄（CWD）與 os.TempDir()。
+	AllowedRoots []string
+	// AllowWrite 控制是否允許工具寫入檔案系統（out_path / out_dir / cas commit / 本地 bus 狀態）。
+	// 為 nil 時預設允許在受控根目錄內寫入（維持程式化與單元測試相容性）；
+	// CLI `alang mcp` 預設傳入 false，加上 --allow-write 才啟用寫入。
+	AllowWrite *bool
+	// DisableDefaultRoots 為 true 且未指定 AllowedRoots / ALANG_ALLOWED_ROOTS 時，
+	// 不回退至 CWD + os.TempDir()，僅允許透過 MCP roots/list 動態宣告的工作區根目錄。
+	DisableDefaultRoots bool
+}
+
+type mcpFlowSession struct {
+	SpecHash string
+	Unit     string
+	Ctx      FlowRuntimeCtx
+	Fencing  *FencingTracker
+}
+
+type mcpServer struct {
+	version             string
+	explicitRoots       []string
+	defaultRoots        []string
+	dynamicRoots        []string
+	hasDynamicRoots     bool
+	clientSupportsRoots bool
+	pendingRootsReqID   string
+	rootsReqSeq         int
+	allowWrite          bool
+	mu                  sync.Mutex
+	flowSessions        map[string]*mcpFlowSession
+	flowSessionOrder    []string
+}
+
+func mcpCanonicalizePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: 無效的檔案路徑")
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved), nil
+	}
+	// 目標尚未建立時向上尋找最深存在之祖先並展開軟連結，防止透過軟連結目錄逃逸
+	cur := abs
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, filepath.Clean(resolved))
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...)), nil
+		}
+	}
+}
+
+func mcpFileURIToPath(rawURI string) (string, bool) {
+	trimmed := strings.TrimSpace(rawURI)
+	if trimmed == "" {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+		return "", false
+	}
+	p := u.Path
+	if unesc, err2 := url.PathUnescape(p); err2 == nil {
+		p = unesc
+	}
+	p = strings.ReplaceAll(p, "\\", "/")
+	if p == "" {
+		return "", false
+	}
+	// Windows file:///C:/dir -> C:/dir
+	if len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' {
+		p = strings.ToUpper(p[1:2]) + p[2:]
+	} else if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		p = "//" + u.Host + p
+	}
+	return filepath.Clean(filepath.FromSlash(p)), true
+}
+
+func mcpAddCanonicalRoot(dst []string, raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return dst
+	}
+	canon, err := mcpCanonicalizePath(trimmed)
+	if err != nil {
+		return dst
+	}
+	for _, existing := range dst {
+		if strings.EqualFold(existing, canon) && existing == canon {
+			return dst
+		}
+		if isPathInsideDir(existing, canon) && isPathInsideDir(canon, existing) {
+			return dst
+		}
+	}
+	return append(dst, canon)
+}
+
+func newMCPServer(version string, opts MCPServerOptions) *mcpServer {
+	if strings.TrimSpace(version) == "" {
+		version = "2.3.1"
+	}
+	allowWrite := true
+	if opts.AllowWrite != nil {
+		allowWrite = *opts.AllowWrite
+	}
+	srv := &mcpServer{
+		version:      version,
+		allowWrite:   allowWrite,
+		flowSessions: make(map[string]*mcpFlowSession),
+	}
+	if len(opts.AllowedRoots) > 0 {
+		for _, r := range opts.AllowedRoots {
+			srv.explicitRoots = mcpAddCanonicalRoot(srv.explicitRoots, r)
+		}
+	} else if envRoots := strings.TrimSpace(os.Getenv("ALANG_ALLOWED_ROOTS")); envRoots != "" {
+		for _, r := range filepath.SplitList(envRoots) {
+			srv.explicitRoots = mcpAddCanonicalRoot(srv.explicitRoots, r)
+		}
+	}
+	if len(srv.explicitRoots) == 0 && !opts.DisableDefaultRoots {
+		if cwd, err := os.Getwd(); err == nil {
+			srv.defaultRoots = mcpAddCanonicalRoot(srv.defaultRoots, cwd)
+		}
+		if tmp := os.TempDir(); strings.TrimSpace(tmp) != "" {
+			srv.defaultRoots = mcpAddCanonicalRoot(srv.defaultRoots, tmp)
+		}
+	}
+	return srv
+}
+
+func (s *mcpServer) effectiveRoots() []string {
+	if len(s.explicitRoots) > 0 {
+		return s.explicitRoots
+	}
+	if s.hasDynamicRoots {
+		return s.dynamicRoots
+	}
+	return s.defaultRoots
+}
+
+func (s *mcpServer) inlineBaseDir() string {
+	if len(s.explicitRoots) > 0 {
+		return s.explicitRoots[0]
+	}
+	if s.hasDynamicRoots {
+		if len(s.dynamicRoots) > 0 {
+			return s.dynamicRoots[0]
+		}
+		return ""
+	}
+	return ""
+}
+
+func mcpPathHasSegment(p string, targets ...string) bool {
+	norm := strings.ReplaceAll(filepath.Clean(p), "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		for _, tgt := range targets {
+			if strings.EqualFold(seg, tgt) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *mcpServer) matchAllowedRoot(canon string) (string, bool) {
+	for _, root := range s.effectiveRoots() {
+		if isPathInsideDir(root, canon) {
+			return root, true
+		}
+	}
+	return "", false
+}
+
+func (s *mcpServer) validateReadPath(raw string) (string, error) {
+	canon, err := mcpCanonicalizePath(raw)
+	if err != nil {
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: 無效的檔案路徑")
+	}
+	matchedRoot, ok := s.matchAllowedRoot(canon)
+	if !ok {
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: 路徑超出 MCP 允許的工作區根目錄範圍（請透過 --allow-root、ALANG_ALLOWED_ROOTS 或 MCP roots/list 授權）")
+	}
+	if mcpPathHasSegment(canon, ".git", ".ssh") {
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: 禁止存取敏感系統目錄（.git / .ssh）")
+	}
+	if rel, rErr := filepath.Rel(matchedRoot, canon); rErr == nil && mcpPathHasSegment(rel, ".git", ".ssh") {
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: 禁止存取敏感系統目錄（.git / .ssh）")
+	}
+	return canon, nil
+}
+
+func (s *mcpServer) validateWritePath(raw string) (string, error) {
+	if !s.allowWrite {
+		return "", errors.New("E_MCP_WRITE_FORBIDDEN: MCP 伺服器目前為唯讀模式，禁止寫入檔案系統（請以 --allow-write 啟動 alang mcp）")
+	}
+	canon, err := mcpCanonicalizePath(raw)
+	if err != nil {
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: 無效的寫入路徑")
+	}
+	matchedRoot, ok := s.matchAllowedRoot(canon)
+	if !ok {
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: 寫入路徑超出 MCP 允許的工作區根目錄範圍")
+	}
+	// SURF-1 / SURF-2：任何情況下皆嚴禁寫入 .git、.ssh 或 trust/ 目錄
+	if mcpPathHasSegment(canon, ".git", ".ssh") || mcpPathHasSegment(raw, ".git", ".ssh", "trust") {
+		return "", errors.New("E_MCP_FORBIDDEN_WRITE_TARGET: 禁止寫入敏感保護目錄（.git / .ssh / trust/）")
+	}
+	if rel, rErr := filepath.Rel(matchedRoot, canon); rErr == nil {
+		if mcpPathHasSegment(rel, ".git", ".ssh", "trust") {
+			return "", errors.New("E_MCP_FORBIDDEN_WRITE_TARGET: 禁止寫入敏感保護目錄（.git / .ssh / trust/）")
+		}
+	}
+	if strings.EqualFold(filepath.Base(matchedRoot), "trust") {
+		return "", errors.New("E_MCP_FORBIDDEN_WRITE_TARGET: 禁止寫入敏感保護目錄（trust/）")
+	}
+	return canon, nil
+}
+
+func mcpSafeWriteFile(dest string, data []byte, perm fs.FileMode) error {
+	parent := filepath.Dir(dest)
+	if parent != "" && parent != "." {
+		if info, err := os.Lstat(parent); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("refusing to write under symlink directory")
+		}
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
+	}
+	if info, err := os.Lstat(dest); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("refusing to overwrite symlink target")
+	}
+	return os.WriteFile(dest, data, perm)
+}
+
+func mcpNewFlowSessionID() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("flow-%d", time.Now().UnixNano())
+	}
+	return "flow-" + hex.EncodeToString(buf[:])
+}
+
+func (s *mcpServer) putFlowSessionLocked(sid string, sess *mcpFlowSession) {
+	if _, exists := s.flowSessions[sid]; !exists {
+		if len(s.flowSessionOrder) >= maxMCPFlowSessions {
+			evictID := s.flowSessionOrder[0]
+			s.flowSessionOrder = s.flowSessionOrder[1:]
+			delete(s.flowSessions, evictID)
+		}
+		s.flowSessionOrder = append(s.flowSessionOrder, sid)
+	}
+	s.flowSessions[sid] = sess
+}
+
+func cloneMCPFlowCtx(c FlowRuntimeCtx) FlowRuntimeCtx {
+	lc := make(map[string]int64, len(c.LoopCounts))
+	for k, v := range c.LoopCounts {
+		lc[k] = v
+	}
+	pg := slices.Clone(c.PassedGates)
+	if pg == nil {
+		pg = []string{}
+	}
+	pr := slices.Clone(c.PassedRules)
+	if pr == nil {
+		pr = []string{}
+	}
+	return FlowRuntimeCtx{
+		State:       c.State,
+		PassedGates: pg,
+		PassedRules: pr,
+		LoopCounts:  lc,
+		LastFencing: c.LastFencing,
+	}
+}
+
+// InspectCASStoreReadOnly 唯讀檢查既有 CAS 儲存庫，絕不於磁碟靜默建立 .alang-cas/ 目錄（F18）。
+func InspectCASStoreReadOnly(storeDir string) (*CASStore, bool, error) {
+	return mcpOpenCASStoreReadOnly(storeDir)
+}
+
+// mcpOpenCASStoreReadOnly 唯讀檢查既有 CAS 儲存庫，絕不於磁碟靜默建立 .alang-cas/ 目錄（F18）。
+func mcpOpenCASStoreReadOnly(storeDir string) (*CASStore, bool, error) {
+	cleanDir := filepath.Clean(strings.TrimSpace(storeDir))
+	if cleanDir == "" || (cleanDir == "." && strings.TrimSpace(storeDir) == "") {
+		return nil, false, errors.New("CAS store directory must not be empty")
+	}
+	if _, dirErr := os.Stat(cleanDir); dirErr != nil {
+		if os.IsNotExist(dirErr) {
+			return &CASStore{dir: cleanDir}, false, nil
+		}
+		return nil, false, dirErr
+	}
+	auditLogPath := filepath.Join(cleanDir, "audit", "log.jsonl")
+	s := &CASStore{dir: cleanDir}
+	if _, logErr := os.Stat(auditLogPath); logErr == nil {
+		if err := s.loadAuditLogLocked(); err != nil {
+			return nil, true, err
+		}
+		return s, true, nil
+	} else if !os.IsNotExist(logErr) {
+		return nil, false, logErr
+	}
+	// audit/log.jsonl 尚未建立時直接回傳唯讀 CASStore，不呼叫 OpenCASStore（零 MkdirAll 副作用）
+	return s, false, nil
+}
+
+// VerifyProofCertificateStatus 獨立區分證明憑證之數學完整性（integrityOk）與 Ed25519 簽章／信任公鑰驗證狀態（sigVerified）（R15 / SURF-10）。
+func VerifyProofCertificateStatus(cert ProofCertificate, ast ProgramAst, opts ProofCertVerifyOptions) (integrityOk bool, sigVerified bool, err error) {
+	unsigned := cert
+	unsigned.PubKeyHex = ""
+	unsigned.SignatureHex = ""
+	integrityOpts := ProofCertVerifyOptions{
+		RequireSignature:      false,
+		TrustedPubKeys:        nil,
+		RequireStrictComplete: opts.RequireStrictComplete,
+	}
+	integrityOk = VerifyProofCertificateWithOptions(unsigned, ast, integrityOpts) == nil
+
+	pubHexNorm := strings.ToLower(strings.TrimSpace(cert.PubKeyHex))
+	sigHexNorm := strings.TrimSpace(cert.SignatureHex)
+	hasSig := pubHexNorm != "" || sigHexNorm != ""
+	if integrityOk && hasSig {
+		if pub, pErr := parseEd25519PublicKey(cert.PubKeyHex); pErr == nil {
+			if sig, sErr := hex.DecodeString(sigHexNorm); sErr == nil && len(sig) == ed25519.SignatureSize {
+				if ed25519.Verify(pub, proofCertSignMessage(cert.Digest), sig) {
+					trusted := len(opts.TrustedPubKeys) == 0
+					for _, tk := range opts.TrustedPubKeys {
+						if strings.ToLower(strings.TrimSpace(tk)) == pubHexNorm {
+							trusted = true
+							break
+						}
+					}
+					sigVerified = trusted
+				}
+			}
+		}
+	}
+
+	err = VerifyProofCertificateWithOptions(cert, ast, opts)
+	return integrityOk, sigVerified, err
+}
+
+func mcpSignJoinPoP(sessionID, role string, privKey ed25519.PrivateKey) (pubHex, popSigHex string) {
+	pub := privKey.Public().(ed25519.PublicKey)
+	pubHex = hex.EncodeToString(pub)
+	msg := []byte("ALANG_JOIN_POP_V1:" + sessionID + "|" + role + "|" + strings.ToLower(pubHex))
+	popSigHex = hex.EncodeToString(ed25519.Sign(privKey, msg))
+	return pubHex, popSigHex
+}
 
 // ValidateCapabilityTTLSec 驗證能力憑證 ttl_sec 必須為正整數且不超過 MaxCapabilityTTLSec（防負數/零/溢位永不過期憑證）。
 func ValidateCapabilityTTLSec(sec int64) error {
@@ -213,8 +592,16 @@ func mcpTargetExt(t TargetLang) string {
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
+	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcServerRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      string `json:"id"`
+	Method  string `json:"method"`
 }
 
 type rpcError struct {
@@ -283,10 +670,14 @@ func mcpMarshalPretty(v any) string {
 }
 
 func mcpWriteLine(out io.Writer, resp rpcResponse) error {
+	return mcpWriteJSONLine(out, resp)
+}
+
+func mcpWriteJSONLine(out io.Writer, msg any) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(resp); err != nil {
+	if err := enc.Encode(msg); err != nil {
 		return err
 	}
 	_, err := out.Write(buf.Bytes())
@@ -345,6 +736,9 @@ func mcpCollectFiles(targetPath string) (bool, []string, error) {
 		if wErr != nil {
 			return wErr
 		}
+		if d.IsDir() && (strings.EqualFold(d.Name(), ".git") || strings.EqualFold(d.Name(), ".ssh")) {
+			return filepath.SkipDir
+		}
 		// 拒絕軟連結遍歷（R2-SURF-1）
 		if d.Type()&fs.ModeSymlink != 0 {
 			if hasSpecExt := mcpHasSpecExt(d.Name()); hasSpecExt {
@@ -364,32 +758,37 @@ func mcpCollectFiles(targetPath string) (bool, []string, error) {
 	return true, files, nil
 }
 
-func mcpReadSingleSource(source, filePath string) (string, string, error) {
+func (s *mcpServer) readSingleSource(source, filePath string) (src, sourceName, baseDir string, err error) {
 	if source != "" {
 		name := "inline.alang"
 		if IsALIRSource(source) {
 			name = "inline.alir"
 		}
 		if filePath != "" {
+			// 僅擷取檔名供顯示用，絕不讓 inline source 借用未驗證的 path 作為 BaseDir（SURF-2）
 			name = SanitizeSourceName(filepath.Base(filePath))
 		}
-		return source, name, nil
+		return source, name, s.inlineBaseDir(), nil
 	}
-	if filePath == "" {
-		return "", "", errors.New("請提供 source（規格內容）或 path（.alang / .alir / .albc 檔案路徑）")
+	if strings.TrimSpace(filePath) == "" {
+		return "", "", "", errors.New("請提供 source（規格內容）或 path（.alang / .alir / .albc 檔案路徑）")
 	}
-	info, err := os.Stat(filePath)
+	canonPath, vErr := s.validateReadPath(filePath)
+	if vErr != nil {
+		return "", "", "", vErr
+	}
+	info, err := os.Stat(canonPath)
 	if err != nil {
-		return "", "", errors.New(sanitizeMCPError("無法讀取檔案", err))
+		return "", "", "", errors.New(sanitizeMCPError("無法讀取檔案", err))
 	}
 	if info.IsDir() {
-		return "", "", errors.New("指定路徑為資料夾，此工具僅接受單檔 path 或 source")
+		return "", "", "", errors.New("指定路徑為資料夾，此工具僅接受單檔 path 或 source")
 	}
-	src, err := mcpReadSpecFile(filePath)
+	src, err = mcpReadSpecFile(canonPath)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return src, SanitizeSourceName(filepath.Base(filePath)), nil
+	return src, SanitizeSourceName(filepath.Base(canonPath)), filepath.Dir(canonPath), nil
 }
 
 // mcpUnwrapJSONString 允許 MCP 客戶端傳入原始 JSON 物件/陣列或包在 JSON 字串中的 JSON 文字。
@@ -574,7 +973,7 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_run",
-			Description: "Evaluate a named unit locally in the Go VM without an LLM. Use alang_check for validation alone. Supply source or path and unit. Pass input for a rule, memory or transform. Inspect ok, errors and any transform value. For flows, omit action to obtain ctx, then pass ctx with one action and any required rule_inputs or token. Save the returned ctx yourself. The VM reports effects without executing them.",
+			Description: "Evaluate a named unit locally in the Go VM without an LLM. Use alang_check for validation alone. Supply source or path and unit. Pass input for a rule, memory or transform. For authoritative flow execution (default mode=execute), omit ctx and advance via server-managed session_id starting from flow.start (forged inline passed_gates/passed_rules are rejected). Use mode=simulate for stateless dry-run preview with custom ctx (always returns simulated=true). The VM reports effects without executing them.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -582,8 +981,10 @@ func mcpToolDefs() []mcpToolDef {
 					"path":        map[string]any{"type": "string", "description": "Path to one .alang, .alir, or .albc file. Provide either path or source."},
 					"unit":        map[string]any{"type": "string", "description": "Name of the rule, memory, transform, or flow to execute."},
 					"input":       map[string]any{"description": "Inputs for a rule, memory, or transform as a JSON object or JSON-encoded string."},
-					"action":      map[string]any{"type": "string", "description": "Flow action to perform. Omit to return the initial FlowRuntimeCtx."},
-					"ctx":         map[string]any{"description": "Current FlowRuntimeCtx as a JSON object. Omit or pass \"init\" to start from the initial state."},
+					"session_id":  map[string]any{"type": "string", "description": "Server-managed authoritative flow session ID (for mode=execute). Omit on the first step to create a new session starting at flow.start."},
+					"mode":        map[string]any{"type": "string", "enum": []string{"execute", "simulate"}, "description": "Flow execution mode. Defaults to execute (authoritative server-tracked session_id). Set to simulate for stateless ctx preview (always returns simulated=true)."},
+					"action":      map[string]any{"type": "string", "description": "Flow action to perform. Omit to inspect or initialize the flow context."},
+					"ctx":         map[string]any{"description": "FlowRuntimeCtx JSON object (only accepted for arbitrary state/passed_gates/passed_rules when mode=simulate)."},
 					"rule_inputs": map[string]any{"description": "Inputs for rules and memories required by the transition, keyed by name, e.g. {\"ruleName\": {...}}."},
 					"token":       map[string]any{"description": "Ed25519 CapabilityToken object authorizing the principal to pass the flow gate."},
 				},
@@ -612,7 +1013,8 @@ func mcpToolDefs() []mcpToolDef {
 					"actor":            map[string]any{"type": "string", "description": "For world_lens, restrict the view to this entity."},
 					"compact":          map[string]any{"type": "boolean", "description": "Use a compact handoff card for world_lens. Defaults to true."},
 					"doc_content":      map[string]any{"type": "string", "description": "Markdown draft for world_audit_doc. Takes precedence over doc_path when nonempty."},
-					"doc_path":         map[string]any{"type": "string", "description": "Path to the Markdown draft file for world_audit_doc (used when doc_content is empty)."},
+					"doc_path":         map[string]any{"type": "string", "description": "Path to the Markdown draft file for world_audit_doc (used when doc_content is empty; must stay inside allowed roots)."},
+					"audience":         map[string]any{"type": "string", "enum": []string{"internal", "external"}, "description": "Optional target audience for world_audit_doc (internal or external)."},
 					"obs":              map[string]any{"description": "Observed field values for query as a JSON object, e.g. {\"discount_bps\": 1500}."},
 				},
 				"required": []string{"op"},
@@ -637,12 +1039,12 @@ func mcpToolDefs() []mcpToolDef {
 					"objective":    map[string]any{"description": "Optional optimization objectives for solve, e.g. {\"price\":\"minimize\"} or {\"minimize\":\"price\"}."},
 					"priority":     map[string]any{"description": "Lexicographic priority for multiple solve objectives as an array or comma-separated string, e.g. \"price,lead_days\"."},
 					"priv":        map[string]any{"type": "string", "description": "Ed25519 private key in hexadecimal for sign_token."},
-					"principal":   map[string]any{"type": "string", "enum": []string{"human", "verifier", "agent"}, "description": "Principal type for sign_token. Choose human, verifier or agent."},
-					"id":          map[string]any{"type": "string", "description": "Principal identifier for sign_token, e.g. cfo."},
+					"principal":   map[string]any{"type": "string", "enum": []string{"agent"}, "description": "Principal type for MCP sign_token (agent-only; human/verifier tokens must be signed offline via CLI)."},
+					"id":          map[string]any{"type": "string", "description": "Principal identifier for sign_token, e.g. worker-1."},
 					"gates":       map[string]any{"description": "Gates authorized by sign_token as a string array or comma-separated string."},
 					"fencing":     map[string]any{"type": "integer", "description": "Monotonically increasing fencing token for sign_token. Defaults to 1."},
 					"spec_hash":   map[string]any{"type": "string", "description": "Optional specification hash to bind to the signed token."},
-					"ttl_sec":     map[string]any{"type": "integer", "description": "Token lifetime in seconds. Set to 0 for no expiration."},
+					"ttl_sec":     map[string]any{"type": "integer", "description": "Finite token lifetime in seconds (1..31536000). Defaults to 3600."},
 				},
 				"required": []string{"op"},
 			},
@@ -672,27 +1074,31 @@ func mcpToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "alang_cert",
-			Description: "Issue or verify portable proof certificates for one specification. Pass source or path for both operations. issue runs Z3 and returns count and certificates in JSON. Supply priv_hex only for Ed25519 signing. Keep it secret. To verify offline without Z3, pass the certificates array as cert_json with the same spec. Check overall ok and per-unit results for errors. No files are written. Use alang_check for diagnostics alone.",
+			Description: "Issue or verify portable proof certificates for one specification (including rule, memory, transform, protocol, and world units). Pass source or path for both operations. issue runs Z3 in strict mode by default and returns count and certificates in JSON. verify checks offline without Z3 and returns distinct integrity_ok and signature_verified booleans, optionally enforcing require_signature, trusted_pub_keys, and strict_complete. No files are written.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"op":        map[string]any{"type": "string", "enum": []string{"issue", "verify"}, "description": "Certificate operation."},
-					"source":    map[string]any{"type": "string", "description": "Specification source. Provide either source or path."},
-					"path":      map[string]any{"type": "string", "description": "Specification file path. Provide either path or source."},
-					"priv_hex":  map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing during issue. Omit for unsigned certificates."},
-					"cert_json": map[string]any{"description": "One ProofCertificate or an array of certificates for verify, supplied as JSON, a JSON string, or a file path."},
+					"op":                map[string]any{"type": "string", "enum": []string{"issue", "verify"}, "description": "Certificate operation."},
+					"source":            map[string]any{"type": "string", "description": "Specification source. Provide either source or path."},
+					"path":              map[string]any{"type": "string", "description": "Specification file path. Provide either path or source."},
+					"strict":            map[string]any{"type": "boolean", "description": "Treat warnings as failures during issue. Defaults to true."},
+					"priv_hex":          map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing during issue. Omit for unsigned certificates."},
+					"cert_json":         map[string]any{"description": "One ProofCertificate or an array of certificates for verify, supplied as JSON, a JSON string, or a file path within allowed roots."},
+					"require_signature": map[string]any{"type": "boolean", "description": "For verify, require every certificate to carry a valid Ed25519 signature. Defaults to false."},
+					"trusted_pub_keys":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For verify, list of trusted 64-hex Ed25519 public keys authorized to sign certificates."},
+					"strict_complete":   map[string]any{"type": "boolean", "description": "For verify, require complete counterexamples and Farkas proof obligations. Defaults to true when require_signature or trusted_pub_keys is set."},
 				},
 				"required": []string{"op"},
 			},
 		},
 		{
 			Name:        "alang_cas",
-			Description: "Inspect or update a persistent local memory store. Use status for a summary, history for changes and rejections, or audit with index for an inclusion_proof. Pass it as proof_json to verify_proof. Opening a store can create directories. init_trust sets or replaces the human key. commit writes a revision from source or path and returns a receipt. Rejections may be logged. Use alang_memory to preview changes without committing.",
+			Description: "Inspect or update a persistent local memory store. Read-only operations (status, history, audit) never create directories on missing stores. verify_proof checks an RFC-6962 inclusion proof. commit writes a verified revision from source or path (requires --allow-write when launched via CLI). Trust root initialization/rotation belongs exclusively to offline human CLI (alang cas init-trust).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"op":               map[string]any{"type": "string", "enum": []string{"status", "commit", "history", "audit", "verify_proof", "init_trust"}, "description": "Repository operation."},
-					"store_dir":        map[string]any{"type": "string", "description": "Repository directory. Defaults to .alang-cas."},
+					"op":               map[string]any{"type": "string", "enum": []string{"status", "commit", "history", "audit", "verify_proof"}, "description": "Repository operation."},
+					"store_dir":        map[string]any{"type": "string", "description": "Repository directory (must stay within allowed roots). Defaults to .alang-cas."},
 					"compact":          map[string]any{"type": "boolean", "description": "Return a compact one-line text summary for status or history."},
 					"unit":             map[string]any{"type": "string", "description": "Filter history or audit by memory name."},
 					"diff":             map[string]any{"type": "boolean", "description": "Include changes across epochs and rejected attempts in the audit."},
@@ -700,11 +1106,10 @@ func mcpToolDefs() []mcpToolDef {
 					"path":             map[string]any{"type": "string", "description": "Specification file path for commit. Provide either path or source."},
 					"human_authorized": map[string]any{"type": "boolean", "description": "Whether a human authorized relaxing memory constraints for commit. If human.pub is pinned, supply cap_token instead."},
 					"cap_token":        map[string]any{"description": "Ed25519-signed human CapabilityToken JSON for commit. Required when human.pub is pinned."},
-					"pub_hex":          map[string]any{"type": "string", "description": "Human approver's Ed25519 public key for init_trust as 64 hexadecimal characters."},
 					"author":           map[string]any{"type": "string", "description": "Identity of the committer."},
 					"priv_hex":         map[string]any{"type": "string", "description": "Optional hexadecimal Ed25519 private key for signing repository certificates during commit."},
 					"index":            map[string]any{"type": "integer", "description": "Leaf index for an RFC 6962 inclusion proof. Leave diff false because audit processes diff before index."},
-					"proof_json":       map[string]any{"description": "MerkleInclusionProof for verify_proof as a JSON object, JSON string, or file path."},
+					"proof_json":       map[string]any{"description": "MerkleInclusionProof for verify_proof as a JSON object, JSON string, or a file path within allowed roots."},
 				},
 				"required": []string{"op"},
 			},
@@ -726,8 +1131,9 @@ func mcpToolDefs() []mcpToolDef {
 					"require_signed_al2a": map[string]any{"type": "boolean", "description": "Require signed AL2A envelopes and type checks for every step when opening a session. Defaults to false."},
 					"role_pub_keys":       map[string]any{"description": "Optional map of roles to pinned public keys for open. Each key must contain 64 hexadecimal characters."},
 					"role":                map[string]any{"type": "string", "description": "Required for join and send. Optional role filter for inbox."},
-					"pub_key_hex":         map[string]any{"type": "string", "description": "Role's Ed25519 public key for join as 64 hexadecimal characters."},
-					"priv_key_hex":        map[string]any{"type": "string", "description": "Role's Ed25519 private key for send as 128 hexadecimal characters. If supplied, the server wraps and signs the binary AL2A envelope."},
+					"pub_key_hex":         map[string]any{"type": "string", "description": "Role's Ed25519 public key for join as 64 hexadecimal characters (auto-derived from priv_key_hex when omitted)."},
+					"priv_key_hex":        map[string]any{"type": "string", "description": "Role's Ed25519 private key as 128 hexadecimal characters. In join, automatically computes Proof-of-Possession (pop_sig_hex). In send, wraps and signs the binary AL2A envelope."},
+					"pop_sig_hex":         map[string]any{"type": "string", "description": "Optional 128-hex Ed25519 Proof-of-Possession signature for join (auto-computed when priv_key_hex is supplied)."},
 					"step_id":             map[string]any{"type": "string", "description": "Optional step ID for send."},
 					"branch":              map[string]any{"type": "string", "description": "Branch name to select at a choice node during send."},
 					"performative":        map[string]any{"type": "string", "enum": []string{"PROPOSE", "ASK_RESIDUAL", "REFUTE_FARKAS", "ACCEPT_WITNESS", "COMMIT_RECEIPT"}, "description": "Optional negotiation speech act for send."},
@@ -765,6 +1171,10 @@ func mcpCheckReport(file string, res CompileResult, z3 bool) map[string]any {
 }
 
 func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
+	return newMCPServer("2.3.1", MCPServerOptions{}).runCheck(rawArgs)
+}
+
+func (s *mcpServer) runCheck(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Source string `json:"source"`
 		Path   string `json:"path"`
@@ -785,19 +1195,20 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 			name = "inline.alir"
 		}
 		if in.Path != "" {
+			// SURF-2：inline source 絕不借用未驗證的 path 作為 BaseDir，僅保留淨化後檔名供顯示
 			name = SanitizeSourceName(filepath.Base(in.Path))
 		}
-		baseDir := ""
-		if in.Path != "" {
-			baseDir = filepath.Dir(in.Path)
-		}
-		res := Compile(in.Source, CompileOptions{Z3: z3, Strict: strict, SourceName: name, BaseDir: baseDir})
+		res := Compile(in.Source, CompileOptions{Z3: z3, Strict: strict, SourceName: name, BaseDir: s.inlineBaseDir()})
 		return mcpJSONResult(mcpCheckReport(name, res, z3))
 	}
-	if in.Path == "" {
+	if strings.TrimSpace(in.Path) == "" {
 		return mcpErrResult("請提供 source 或 path")
 	}
-	isDir, files, err := mcpCollectFiles(in.Path)
+	canonPath, vErr := s.validateReadPath(in.Path)
+	if vErr != nil {
+		return mcpErrResult(vErr.Error())
+	}
+	isDir, files, err := mcpCollectFiles(canonPath)
 	if err != nil {
 		return mcpErrResult(sanitizeMCPError("無法讀取路徑", err))
 	}
@@ -810,7 +1221,7 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(mcpCheckReport(files[0], res, z3))
 	}
 	if len(files) == 0 {
-		return mcpErrResult("資料夾內找不到任何 .alang / .alir / .albc 檔案：" + in.Path)
+		return mcpErrResult("資料夾內找不到任何 .alang / .alir / .albc 檔案")
 	}
 
 	var results []map[string]any
@@ -842,7 +1253,7 @@ func mcpRunCheck(rawArgs json.RawMessage) mcpCallResult {
 	return mcpJSONResult(report)
 }
 
-func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Source       string `json:"source"`
 		Path         string `json:"path"`
@@ -864,7 +1275,7 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 			return mcpErrResult("參數解析失敗：" + err.Error())
 		}
 	}
-	src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+	src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 	if err != nil {
 		return mcpErrResult(err.Error())
 	}
@@ -893,10 +1304,6 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 	}
 	z3 := mcpBoolDefault(in.Z3, true)
 	strict := mcpBoolDefault(in.Strict, true)
-	baseDir := ""
-	if in.Path != "" {
-		baseDir = filepath.Dir(in.Path)
-	}
 
 	mcpRelImport := func(fromFile, toFile string) string {
 		if fromFile == "" || toFile == "" {
@@ -953,6 +1360,51 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		}
 	}
 
+	// R12：編譯寫入前預先校驗所有輸出目標皆位於受控工作區內且非禁止保護目錄
+	var skillDestRoot string
+	if target == TargetSkill {
+		skillDestRoot = strings.TrimSpace(in.OutDir)
+		if skillDestRoot == "" {
+			skillDestRoot = strings.TrimSpace(in.OutPath)
+		}
+		if skillDestRoot != "" {
+			canonRoot, vErr := s.validateWritePath(skillDestRoot)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			skillDestRoot = canonRoot
+		}
+	} else {
+		if outPath != "" {
+			canonOut, vErr := s.validateWritePath(outPath)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			outPath = canonOut
+		}
+		if testsOutPath != "" {
+			canonTests, vErr := s.validateWritePath(testsOutPath)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			testsOutPath = canonTests
+		}
+		if httpOutPath != "" {
+			canonHTTP, vErr := s.validateWritePath(httpOutPath)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			httpOutPath = canonHTTP
+		}
+		if mcpOutPath != "" {
+			canonMCP, vErr := s.validateWritePath(mcpOutPath)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			mcpOutPath = canonMCP
+		}
+	}
+
 	// F14：修正 TestImportPath 指向實際編譯輸出 .ts，而非 ./xxx.alang
 	testImportPath := "./" + baseNoExt + ".ts"
 	if outPath != "" {
@@ -1006,12 +1458,11 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		out["memory_alang"] = b.MemoryAlang
 		out["memory_alir"] = b.MemoryAlir
 		out["guard_mjs"] = b.GuardMJS
-		destRoot := in.OutDir
-		if destRoot == "" {
-			destRoot = in.OutPath
-		}
-		if destRoot != "" {
-			skillDir, wErr := WriteSkillBundle(*b, destRoot)
+		if skillDestRoot != "" {
+			if _, vErr := s.validateWritePath(filepath.Join(skillDestRoot, b.SkillName)); vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			skillDir, wErr := WriteSkillBundle(*b, skillDestRoot)
 			if wErr != nil {
 				return mcpErrResult(sanitizeMCPError("寫入 Skill Bundle 失敗", wErr))
 			}
@@ -1024,10 +1475,7 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		out["albc_bytes"] = len(res.AlbcBytes)
 		out["albc_base64"] = base64.StdEncoding.EncodeToString(res.AlbcBytes)
 		if outPath != "" {
-			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-				return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
-			}
-			if err := os.WriteFile(outPath, res.AlbcBytes, 0o644); err != nil {
+			if err := mcpSafeWriteFile(outPath, res.AlbcBytes, 0o644); err != nil {
 				return mcpErrResult(sanitizeMCPError("寫入 .albc 檔案失敗", err))
 			}
 			out["out"] = filepath.ToSlash(outPath)
@@ -1042,10 +1490,7 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 		out["wasm_exports"] = exports
 		out["wasm_base64"] = base64.StdEncoding.EncodeToString(res.WasmBytes)
 		if outPath != "" {
-			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-				return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
-			}
-			if err := os.WriteFile(outPath, res.WasmBytes, 0o644); err != nil {
+			if err := mcpSafeWriteFile(outPath, res.WasmBytes, 0o644); err != nil {
 				return mcpErrResult(sanitizeMCPError("寫入 .wasm 檔案失敗", err))
 			}
 			out["out"] = filepath.ToSlash(outPath)
@@ -1063,37 +1508,25 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 			out["mcp_stub_code"] = res.MCPStubCode
 		}
 		if outPath != "" {
-			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-				return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
-			}
-			if err := os.WriteFile(outPath, []byte(res.Code), 0o644); err != nil {
+			if err := mcpSafeWriteFile(outPath, []byte(res.Code), 0o644); err != nil {
 				return mcpErrResult(sanitizeMCPError("寫入檔案失敗", err))
 			}
 			out["out"] = filepath.ToSlash(outPath)
 		}
 		if testsOutPath != "" && res.TestsTs != "" {
-			if err := os.MkdirAll(filepath.Dir(testsOutPath), 0o755); err != nil {
-				return mcpErrResult(sanitizeMCPError("建立測試輸出目錄失敗", err))
-			}
-			if err := os.WriteFile(testsOutPath, []byte(res.TestsTs), 0o644); err != nil {
+			if err := mcpSafeWriteFile(testsOutPath, []byte(res.TestsTs), 0o644); err != nil {
 				return mcpErrResult(sanitizeMCPError("寫入測試檔案失敗", err))
 			}
 			out["out_tests"] = filepath.ToSlash(testsOutPath)
 		}
 		if httpOutPath != "" && res.HTTPStubCode != "" {
-			if err := os.MkdirAll(filepath.Dir(httpOutPath), 0o755); err != nil {
-				return mcpErrResult(sanitizeMCPError("建立 HTTP Stub 輸出目錄失敗", err))
-			}
-			if err := os.WriteFile(httpOutPath, []byte(res.HTTPStubCode), 0o644); err != nil {
+			if err := mcpSafeWriteFile(httpOutPath, []byte(res.HTTPStubCode), 0o644); err != nil {
 				return mcpErrResult(sanitizeMCPError("寫入 HTTP Stub 失敗", err))
 			}
 			out["out_http_stub"] = filepath.ToSlash(httpOutPath)
 		}
 		if mcpOutPath != "" && res.MCPStubCode != "" {
-			if err := os.MkdirAll(filepath.Dir(mcpOutPath), 0o755); err != nil {
-				return mcpErrResult(sanitizeMCPError("建立 MCP Stub 輸出目錄失敗", err))
-			}
-			if err := os.WriteFile(mcpOutPath, []byte(res.MCPStubCode), 0o644); err != nil {
+			if err := mcpSafeWriteFile(mcpOutPath, []byte(res.MCPStubCode), 0o644); err != nil {
 				return mcpErrResult(sanitizeMCPError("寫入 MCP Stub 失敗", err))
 			}
 			out["out_mcp_stub"] = filepath.ToSlash(mcpOutPath)
@@ -1102,7 +1535,7 @@ func mcpRunBuild(rawArgs json.RawMessage) mcpCallResult {
 	return mcpJSONResult(out)
 }
 
-func mcpRunExplain(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runExplain(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Source  string `json:"source"`
 		Path    string `json:"path"`
@@ -1115,34 +1548,35 @@ func mcpRunExplain(rawArgs json.RawMessage) mcpCallResult {
 			return mcpErrResult("參數解析失敗：" + err.Error())
 		}
 	}
-	src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+	src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 	if err != nil {
 		return mcpErrResult(err.Error())
+	}
+	outPath := strings.TrimSpace(in.OutPath)
+	if outPath != "" {
+		canonOut, vErr := s.validateWritePath(outPath)
+		if vErr != nil {
+			return mcpErrResult(vErr.Error())
+		}
+		outPath = canonOut
 	}
 	z3 := mcpBoolDefault(in.Z3, true)
 	strict := mcpBoolDefault(in.Strict, true)
 
-	baseDir := ""
-	if in.Path != "" {
-		baseDir = filepath.Dir(in.Path)
-	}
 	res := Compile(src, CompileOptions{Z3: z3, Strict: strict, SourceName: sourceName, BaseDir: baseDir})
 	if !res.Ok {
 		return mcpJSONResult(mcpCheckReport(sourceName, res, z3))
 	}
 	md := EmitExplain(res, sourceName)
-	if in.OutPath != "" {
-		if err := os.MkdirAll(filepath.Dir(in.OutPath), 0o755); err != nil {
-			return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
-		}
-		if err := os.WriteFile(in.OutPath, []byte(md), 0o644); err != nil {
+	if outPath != "" {
+		if err := mcpSafeWriteFile(outPath, []byte(md), 0o644); err != nil {
 			return mcpErrResult(sanitizeMCPError("寫入檔案失敗", err))
 		}
 	}
 	return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: md}}}
 }
 
-func mcpRunIR(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runIR(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Source  string `json:"source"`
 		Path    string `json:"path"`
@@ -1155,17 +1589,21 @@ func mcpRunIR(rawArgs json.RawMessage) mcpCallResult {
 			return mcpErrResult("參數解析失敗：" + err.Error())
 		}
 	}
-	src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+	src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 	if err != nil {
 		return mcpErrResult(err.Error())
+	}
+	outPath := strings.TrimSpace(in.OutPath)
+	if outPath != "" {
+		canonOut, vErr := s.validateWritePath(outPath)
+		if vErr != nil {
+			return mcpErrResult(vErr.Error())
+		}
+		outPath = canonOut
 	}
 	clean := strings.TrimPrefix(src, "\uFEFF")
 	inputIsALIR := IsALIRSource(clean)
 
-	baseDir := ""
-	if in.Path != "" {
-		baseDir = filepath.Dir(in.Path)
-	}
 	res := Compile(clean, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
 	if !res.Ok {
 		return mcpJSONResult(mcpCheckReport(sourceName, res, false))
@@ -1217,10 +1655,7 @@ func mcpRunIR(rawArgs json.RawMessage) mcpCallResult {
 		}
 		out["stats"] = MeasureTokenEfficiency(origAlang, alirText, alirProg.Digest)
 	}
-	if in.OutPath != "" {
-		if err := os.MkdirAll(filepath.Dir(in.OutPath), 0o755); err != nil {
-			return mcpErrResult(sanitizeMCPError("建立輸出目錄失敗", err))
-		}
+	if outPath != "" {
 		var writeData []byte
 		switch to {
 		case "alir":
@@ -1230,20 +1665,80 @@ func mcpRunIR(rawArgs json.RawMessage) mcpCallResult {
 		case "albc":
 			writeData = albcBytes
 		}
-		if err := os.WriteFile(in.OutPath, writeData, 0o644); err != nil {
+		if err := mcpSafeWriteFile(outPath, writeData, 0o644); err != nil {
 			return mcpErrResult(sanitizeMCPError("寫入檔案失敗", err))
 		}
-		out["out"] = filepath.ToSlash(in.OutPath)
+		out["out"] = filepath.ToSlash(outPath)
 	}
 	return mcpJSONResult(out)
 }
 
-func mcpRunVM(rawArgs json.RawMessage) mcpCallResult {
+// mcpParseFlowCtx 同時相容 camelCase（passedGates）與 snake_case（passed_gates），
+// 確保權威模式連 snake_case 偽造也一律攔截，且 simulate 模式兩種鍵名皆可用。
+func mcpParseFlowCtx(raw json.RawMessage) (ctx FlowRuntimeCtx, provided bool, err error) {
+	ctxBytes, err := mcpUnwrapJSONString(raw)
+	if err != nil {
+		return FlowRuntimeCtx{}, false, err
+	}
+	if len(ctxBytes) == 0 || strings.EqualFold(string(ctxBytes), "init") {
+		return FlowRuntimeCtx{}, false, nil
+	}
+	var rawStruct struct {
+		State        string           `json:"state"`
+		PassedGates  []string         `json:"passedGates"`
+		PassedGatesS []string         `json:"passed_gates"`
+		PassedRules  []string         `json:"passedRules"`
+		PassedRulesS []string         `json:"passed_rules"`
+		LoopCounts   map[string]int64 `json:"loopCounts"`
+		LoopCountsS  map[string]int64 `json:"loop_counts"`
+		LastFencing  uint64           `json:"lastFencing"`
+		LastFencingS uint64           `json:"last_fencing"`
+	}
+	if err := json.Unmarshal(ctxBytes, &rawStruct); err != nil {
+		return FlowRuntimeCtx{}, true, err
+	}
+	gates := make([]string, 0, len(rawStruct.PassedGates)+len(rawStruct.PassedGatesS))
+	for _, g := range append(rawStruct.PassedGates, rawStruct.PassedGatesS...) {
+		if !slices.Contains(gates, g) {
+			gates = append(gates, g)
+		}
+	}
+	rules := make([]string, 0, len(rawStruct.PassedRules)+len(rawStruct.PassedRulesS))
+	for _, r := range append(rawStruct.PassedRules, rawStruct.PassedRulesS...) {
+		if !slices.Contains(rules, r) {
+			rules = append(rules, r)
+		}
+	}
+	loops := map[string]int64{}
+	for k, v := range rawStruct.LoopCounts {
+		loops[k] = v
+	}
+	for k, v := range rawStruct.LoopCountsS {
+		if cur, ok := loops[k]; !ok || v > cur {
+			loops[k] = v
+		}
+	}
+	lastFencing := rawStruct.LastFencing
+	if rawStruct.LastFencingS > lastFencing {
+		lastFencing = rawStruct.LastFencingS
+	}
+	return FlowRuntimeCtx{
+		State:       rawStruct.State,
+		PassedGates: gates,
+		PassedRules: rules,
+		LoopCounts:  loops,
+		LastFencing: lastFencing,
+	}, true, nil
+}
+
+func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Source     string          `json:"source"`
 		Path       string          `json:"path"`
 		Unit       string          `json:"unit"`
 		Input      json.RawMessage `json:"input"`
+		SessionID  string          `json:"session_id"`
+		Mode       string          `json:"mode"`
 		Action     string          `json:"action"`
 		Ctx        json.RawMessage `json:"ctx"`
 		RuleInputs json.RawMessage `json:"rule_inputs"`
@@ -1257,13 +1752,13 @@ func mcpRunVM(rawArgs json.RawMessage) mcpCallResult {
 	if strings.TrimSpace(in.Unit) == "" {
 		return mcpErrResult("請提供 unit 名稱")
 	}
-	src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode != "" && mode != "execute" && mode != "simulate" {
+		return mcpErrResult("不支援的 mode：" + in.Mode + "（僅支援 execute | simulate）")
+	}
+	src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 	if err != nil {
 		return mcpErrResult(err.Error())
-	}
-	baseDir := ""
-	if in.Path != "" {
-		baseDir = filepath.Dir(in.Path)
 	}
 	res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
 	if !res.Ok {
@@ -1318,32 +1813,9 @@ func mcpRunVM(rawArgs json.RawMessage) mcpCallResult {
 	}
 	for _, fl := range res.Ast.Flows {
 		if fl.Name == unit {
-			var ctx FlowRuntimeCtx
-			ctxBytes, err := mcpUnwrapJSONString(in.Ctx)
+			parsedCtx, hasClientCtx, err := mcpParseFlowCtx(in.Ctx)
 			if err != nil {
 				return mcpErrResult("ctx 解析失敗：" + err.Error())
-			}
-			if len(ctxBytes) == 0 || strings.EqualFold(string(ctxBytes), "init") {
-				ctx, err = CreateFlowCtxVM(res.Ast, unit)
-				if err != nil {
-					return mcpErrResult(err.Error())
-				}
-			} else {
-				if err := json.Unmarshal(ctxBytes, &ctx); err != nil {
-					return mcpErrResult("ctx JSON 解析失敗：" + err.Error())
-				}
-				if ctx.LoopCounts == nil {
-					ctx.LoopCounts = map[string]int64{}
-				}
-				if ctx.PassedGates == nil {
-					ctx.PassedGates = []string{}
-				}
-				if ctx.PassedRules == nil {
-					ctx.PassedRules = []string{}
-				}
-			}
-			if strings.TrimSpace(in.Action) == "" {
-				return mcpJSONResult(map[string]any{"ok": true, "kind": "flow", "unit": unit, "ctx": ctx})
 			}
 			ruleInputs, err := mcpDecodeRuleInputs(in.RuleInputs)
 			if err != nil {
@@ -1361,12 +1833,181 @@ func mcpRunVM(rawArgs json.RawMessage) mcpCallResult {
 				}
 				capTok = &parsedTok
 			}
-			fencing := NewFencingTracker()
-			if ctx.LastFencing > 0 {
-				_ = fencing.ValidateAndAdvance(unit, ctx.LastFencing)
+
+			// R14 (SURF-9)：顯式 simulate 預演模式 — 允許任意合法 ctx，但一律標註 simulated: true 且絕不改動伺服器會話
+			if mode == "simulate" {
+				var simCtx FlowRuntimeCtx
+				if !hasClientCtx {
+					simCtx, err = CreateFlowCtxVM(res.Ast, unit)
+					if err != nil {
+						return mcpErrResult(err.Error())
+					}
+				} else {
+					if parsedCtx.State == "" {
+						parsedCtx.State = fl.Start
+					}
+					if !slices.Contains(fl.States, parsedCtx.State) {
+						return mcpJSONResult(map[string]any{
+							"ok":        false,
+							"kind":      "flow",
+							"unit":      unit,
+							"mode":      "simulate",
+							"simulated": true,
+							"error":     fmt.Sprintf("E_INVALID_FLOW_CTX: undeclared state %q", parsedCtx.State),
+						})
+					}
+					simCtx = parsedCtx
+				}
+				if strings.TrimSpace(in.Action) == "" {
+					return mcpJSONResult(map[string]any{
+						"ok":        true,
+						"kind":      "flow",
+						"unit":      unit,
+						"mode":      "simulate",
+						"simulated": true,
+						"ctx":       simCtx,
+					})
+				}
+				fencing := NewFencingTracker()
+				if simCtx.LastFencing > 0 {
+					_ = fencing.ValidateAndAdvance(unit, simCtx.LastFencing)
+				}
+				step := StepFlowVM(res.Ast, unit, simCtx, in.Action, ruleInputs, capTok, fencing)
+				out := map[string]any{
+					"ok":        step.Ok,
+					"kind":      "flow",
+					"unit":      unit,
+					"mode":      "simulate",
+					"simulated": true,
+				}
+				if step.Ok {
+					out["ctx"] = step.Ctx
+					if len(step.Effects) > 0 {
+						out["effects"] = step.Effects
+					}
+				} else {
+					out["error"] = step.Error
+					if len(step.RuleErrors) > 0 {
+						out["ruleErrors"] = step.RuleErrors
+					}
+				}
+				return mcpJSONResult(out)
 			}
-			step := StepFlowVM(res.Ast, unit, ctx, in.Action, ruleInputs, capTok, fencing)
-			out := map[string]any{"ok": step.Ok, "kind": "flow", "unit": unit}
+
+			// R14 (SURF-9)：權威執行模式（預設 mode="execute"）— 嚴禁客戶端偽造 passed_gates / passed_rules / 非起始 state / loop_counts
+			sid := strings.TrimSpace(in.SessionID)
+			if hasClientCtx {
+				if sid != "" {
+					return mcpJSONResult(map[string]any{
+						"ok":         false,
+						"kind":       "flow",
+						"unit":       unit,
+						"session_id": sid,
+						"simulated":  false,
+						"error":      "E_FORBIDDEN_CTX_OVERRIDE: 權威 session_id 模式禁止傳入客戶端 ctx；請省略 ctx 由伺服器推進，或改用 mode=\"simulate\" 預演",
+					})
+				}
+				forgedLoop := false
+				for _, cnt := range parsedCtx.LoopCounts {
+					if cnt != 0 {
+						forgedLoop = true
+						break
+					}
+				}
+				if len(parsedCtx.PassedGates) > 0 || len(parsedCtx.PassedRules) > 0 ||
+					parsedCtx.LastFencing > 0 || forgedLoop ||
+					(parsedCtx.State != "" && parsedCtx.State != fl.Start) {
+					return mcpJSONResult(map[string]any{
+						"ok":        false,
+						"kind":      "flow",
+						"unit":      unit,
+						"simulated": false,
+						"error":     "E_FORBIDDEN_CTX_OVERRIDE: 權威執行模式禁止偽造 ctx（passed_gates / passed_rules / 非起始狀態 / loop_counts）；請改用 session_id 推進或明確指定 mode=\"simulate\" 預演",
+					})
+				}
+			}
+
+			specHash := ""
+			if alirProg, aErr := CompileToALIR(res.Ast); aErr == nil {
+				specHash = hex.EncodeToString(alirProg.Digest[:])
+			} else {
+				sum := sha256.Sum256([]byte(src))
+				specHash = hex.EncodeToString(sum[:])
+			}
+
+			s.mu.Lock()
+			var sess *mcpFlowSession
+			if sid == "" {
+				sid = mcpNewFlowSessionID()
+				initCtx, cErr := CreateFlowCtxVM(res.Ast, unit)
+				if cErr != nil {
+					s.mu.Unlock()
+					return mcpErrResult(cErr.Error())
+				}
+				sess = &mcpFlowSession{
+					SpecHash: specHash,
+					Unit:     unit,
+					Ctx:      initCtx,
+					Fencing:  NewFencingTracker(),
+				}
+				s.putFlowSessionLocked(sid, sess)
+			} else {
+				existing, ok := s.flowSessions[sid]
+				if ok {
+					if existing.Unit != unit || existing.SpecHash != specHash {
+						s.mu.Unlock()
+						return mcpJSONResult(map[string]any{
+							"ok":         false,
+							"kind":       "flow",
+							"unit":       unit,
+							"session_id": sid,
+							"simulated":  false,
+							"error":      "E_FLOW_SESSION_MISMATCH: session_id 已綁定其他 flow 或規格雜湊，拒絕跨規格替換",
+						})
+					}
+					sess = existing
+				} else {
+					initCtx, cErr := CreateFlowCtxVM(res.Ast, unit)
+					if cErr != nil {
+						s.mu.Unlock()
+						return mcpErrResult(cErr.Error())
+					}
+					sess = &mcpFlowSession{
+						SpecHash: specHash,
+						Unit:     unit,
+						Ctx:      initCtx,
+						Fencing:  NewFencingTracker(),
+					}
+					s.putFlowSessionLocked(sid, sess)
+				}
+			}
+
+			if strings.TrimSpace(in.Action) == "" {
+				ctxSnap := cloneMCPFlowCtx(sess.Ctx)
+				s.mu.Unlock()
+				return mcpJSONResult(map[string]any{
+					"ok":         true,
+					"kind":       "flow",
+					"unit":       unit,
+					"session_id": sid,
+					"simulated":  false,
+					"ctx":        ctxSnap,
+				})
+			}
+
+			step := StepFlowVM(res.Ast, unit, cloneMCPFlowCtx(sess.Ctx), in.Action, ruleInputs, capTok, sess.Fencing)
+			if step.Ok {
+				sess.Ctx = cloneMCPFlowCtx(step.Ctx)
+			}
+			s.mu.Unlock()
+
+			out := map[string]any{
+				"ok":         step.Ok,
+				"kind":       "flow",
+				"unit":       unit,
+				"session_id": sid,
+				"simulated":  false,
+			}
 			if step.Ok {
 				out["ctx"] = step.Ctx
 				if len(step.Effects) > 0 {
@@ -1384,7 +2025,7 @@ func mcpRunVM(rawArgs json.RawMessage) mcpCallResult {
 	return mcpJSONResult(map[string]any{"ok": false, "error": "unknown_unit:" + unit, "unit": unit})
 }
 
-func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Op              string          `json:"op"`
 		OldSource       string          `json:"old_source"`
@@ -1407,6 +2048,7 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		Compact         *bool           `json:"compact"`
 		DocContent      string          `json:"doc_content"`
 		DocPath         string          `json:"doc_path"`
+		Audience        string          `json:"audience"`
 		Obs             json.RawMessage `json:"obs"`
 	}
 	if len(rawArgs) > 0 {
@@ -1416,21 +2058,13 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 	}
 	switch strings.ToLower(strings.TrimSpace(in.Op)) {
 	case "evolve":
-		oldSrc, _, err := mcpReadSingleSource(in.OldSource, in.OldPath)
+		oldSrc, _, oldBaseDir, err := s.readSingleSource(in.OldSource, in.OldPath)
 		if err != nil {
 			return mcpErrResult("old 來源錯誤：" + err.Error())
 		}
-		newSrc, _, err := mcpReadSingleSource(in.NewSource, in.NewPath)
+		newSrc, _, newBaseDir, err := s.readSingleSource(in.NewSource, in.NewPath)
 		if err != nil {
 			return mcpErrResult("new 來源錯誤：" + err.Error())
-		}
-		oldBaseDir := ""
-		if p := strings.TrimSpace(in.OldPath); p != "" {
-			oldBaseDir = filepath.Dir(p)
-		}
-		newBaseDir := ""
-		if p := strings.TrimSpace(in.NewPath); p != "" {
-			newBaseDir = filepath.Dir(p)
 		}
 		rep, err := EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, in.Unit, in.HumanAuthorized)
 		if err != nil {
@@ -1453,21 +2087,13 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		if pathBArg == "" {
 			pathBArg = in.PathB
 		}
-		srcA, _, err := mcpReadSingleSource(srcAArg, pathAArg)
+		srcA, _, baseDirA, err := s.readSingleSource(srcAArg, pathAArg)
 		if err != nil {
 			return mcpErrResult("分支 A 來源錯誤：" + err.Error())
 		}
-		srcB, _, err := mcpReadSingleSource(srcBArg, pathBArg)
+		srcB, _, baseDirB, err := s.readSingleSource(srcBArg, pathBArg)
 		if err != nil {
 			return mcpErrResult("分支 B 來源錯誤：" + err.Error())
-		}
-		baseDirA := ""
-		if p := strings.TrimSpace(pathAArg); p != "" {
-			baseDirA = filepath.Dir(p)
-		}
-		baseDirB := ""
-		if p := strings.TrimSpace(pathBArg); p != "" {
-			baseDirB = filepath.Dir(p)
 		}
 		rep, err := MergeMemoriesSemilatticeWithBaseDir(srcA, baseDirA, srcB, baseDirB, in.Unit)
 		if err != nil {
@@ -1476,15 +2102,11 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(rep)
 
 	case "query":
-		src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+		src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 		if err != nil {
 			return mcpErrResult(err.Error())
 		}
-		baseDir := ""
-	if in.Path != "" {
-		baseDir = filepath.Dir(in.Path)
-	}
-	res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
+		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
 		if !res.Ok {
 			return mcpJSONResult(mcpCheckReport(sourceName, res, false))
 		}
@@ -1502,15 +2124,11 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		})
 
 	case "synthesize":
-		src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+		src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 		if err != nil {
 			return mcpErrResult(err.Error())
 		}
-		baseDir := ""
-	if in.Path != "" {
-		baseDir = filepath.Dir(in.Path)
-	}
-	res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
+		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
 		if !res.Ok {
 			return mcpJSONResult(mcpCheckReport(sourceName, res, false))
 		}
@@ -1529,13 +2147,9 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		})
 
 	case "world_lens":
-		src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+		src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 		if err != nil {
 			return mcpErrResult(err.Error())
-		}
-		baseDir := ""
-		if in.Path != "" {
-			baseDir = filepath.Dir(in.Path)
 		}
 		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
 		if !res.Ok {
@@ -1548,11 +2162,11 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: FormatWorldLens(w, strings.TrimSpace(in.Actor), mcpBoolDefault(in.Compact, true))}}}
 
 	case "world_evolve":
-		oldSrc, _, err := mcpReadSingleSource(in.OldSource, in.OldPath)
+		oldSrc, _, _, err := s.readSingleSource(in.OldSource, in.OldPath)
 		if err != nil {
 			return mcpErrResult("舊版 world 來源錯誤：" + err.Error())
 		}
-		newSrc, _, err := mcpReadSingleSource(in.NewSource, in.NewPath)
+		newSrc, _, _, err := s.readSingleSource(in.NewSource, in.NewPath)
 		if err != nil {
 			return mcpErrResult("新版 world 來源錯誤：" + err.Error())
 		}
@@ -1563,13 +2177,13 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(rep)
 
 	case "world_audit_doc":
-		src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+		audience := strings.ToLower(strings.TrimSpace(in.Audience))
+		if audience != "" && audience != "internal" && audience != "external" {
+			return mcpErrResult("audience 必須為 internal 或 external")
+		}
+		src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 		if err != nil {
 			return mcpErrResult(err.Error())
-		}
-		baseDir := ""
-		if in.Path != "" {
-			baseDir = filepath.Dir(in.Path)
 		}
 		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
 		if !res.Ok {
@@ -1581,20 +2195,36 @@ func mcpRunMemory(rawArgs json.RawMessage) mcpCallResult {
 		}
 		doc := in.DocContent
 		if doc == "" && strings.TrimSpace(in.DocPath) != "" {
-			b, rErr := os.ReadFile(strings.TrimSpace(in.DocPath))
+			canonDoc, vErr := s.validateReadPath(in.DocPath)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			b, rErr := os.ReadFile(canonDoc)
 			if rErr != nil {
 				return mcpErrResult(sanitizeMCPError("讀取文稿失敗", rErr))
 			}
 			doc = string(b)
 		}
-		return mcpJSONResult(AuditDocAgainstWorld(w, doc))
+		// TODO(phase-b-integrate): 合併 W2 後將 audience 傳入 AuditDocAgainstWorldWithOptions
+		rep := AuditDocAgainstWorld(w, doc)
+		if audience != "" {
+			type worldDocAuditWithAudience struct {
+				WorldDocAuditReport
+				Audience string `json:"audience"`
+			}
+			return mcpJSONResult(worldDocAuditWithAudience{
+				WorldDocAuditReport: rep,
+				Audience:            audience,
+			})
+		}
+		return mcpJSONResult(rep)
 
 	default:
 		return mcpErrResult("不支援的 alang_memory op：" + in.Op + "（僅支援 evolve | merge | query | synthesize | world_lens | world_evolve | world_audit_doc）")
 	}
 }
 
-func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Op            string          `json:"op"`
 		Source        string          `json:"source"`
@@ -1628,7 +2258,7 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 	op := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(in.Op)), "-", "_")
 	switch op {
 	case "partial_eval":
-		src, _, err := mcpReadSingleSource(in.Source, in.Path)
+		src, _, baseDir, err := s.readSingleSource(in.Source, in.Path)
 		if err != nil {
 			return mcpErrResult(err.Error())
 		}
@@ -1642,10 +2272,6 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		}
 		if in.RedactKnown != nil {
 			keepKnown = !*in.RedactKnown
-		}
-		baseDir := ""
-		if p := strings.TrimSpace(in.Path); p != "" {
-			baseDir = filepath.Dir(p)
 		}
 		pkt, err := PartialEvalResidualWithOptions(src, in.Unit, known, PartialEvalOptions{KeepKnown: keepKnown, BaseDir: baseDir})
 		if err != nil {
@@ -1661,7 +2287,7 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		if peerPathArg == "" {
 			peerPathArg = in.Path
 		}
-		peerSrc, _, err := mcpReadSingleSource(peerSrcArg, peerPathArg)
+		peerSrc, _, peerBaseDir, err := s.readSingleSource(peerSrcArg, peerPathArg)
 		if err != nil {
 			return mcpErrResult("peer 來源錯誤：" + err.Error())
 		}
@@ -1670,10 +2296,14 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 			return mcpErrResult("residual 參數錯誤：" + err.Error())
 		}
 		if len(resData) == 0 {
-			return mcpErrResult("請提供 residual（ResidualPacket JSON 或檔案路徑）")
+			return mcpErrResult("請提供 residual（ResidualPacket JSON 或受控工作區內檔案路徑）")
 		}
 		if resData[0] != '{' {
-			fileBytes, rErr := os.ReadFile(string(resData))
+			canonRes, vErr := s.validateReadPath(string(resData))
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			fileBytes, rErr := os.ReadFile(canonRes)
 			if rErr != nil {
 				return mcpErrResult(sanitizeMCPError("無法讀取 residual 檔案", rErr))
 			}
@@ -1698,10 +2328,6 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		unit := in.Unit
 		if unit == "" {
 			unit = in.PeerUnit
-		}
-		peerBaseDir := ""
-		if p := strings.TrimSpace(peerPathArg); p != "" {
-			peerBaseDir = filepath.Dir(p)
 		}
 		sol, err := SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, unit, peerKnown, pkt, obj, prio)
 		if err != nil {
@@ -1728,12 +2354,16 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 		if strings.TrimSpace(priv) == "" {
 			return mcpErrResult("sign_token 需要 priv（Ed25519 私鑰 hex）")
 		}
-		principal := in.Principal
+		principal := strings.ToLower(strings.TrimSpace(in.Principal))
 		if principal == "" {
-			principal = in.PrincipalKind
+			principal = strings.ToLower(strings.TrimSpace(in.PrincipalKind))
 		}
-		if principal != "human" && principal != "verifier" && principal != "agent" {
-			return mcpErrResult("principal 必須為 human | verifier | agent")
+		// SURF-1 / R12：MCP 介面僅限 agent 憑證；human / verifier 權限憑證須於離線 CLI 簽發
+		if principal == "human" || principal == "verifier" {
+			return mcpErrResult("E_MCP_FORBIDDEN_PRINCIPAL: MCP alang_a2a(sign_token) 僅允許簽發 agent 憑證；human / verifier 憑證須由離線 CLI（alang a2a sign-token）簽發")
+		}
+		if principal != "agent" {
+			return mcpErrResult("principal 必須為 agent（MCP 介面禁止簽發 human / verifier 憑證）")
 		}
 		pid := in.ID
 		if pid == "" {
@@ -1775,7 +2405,7 @@ func mcpRunA2A(rawArgs json.RawMessage) mcpCallResult {
 	}
 }
 
-func mcpRunGrammar(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runGrammar(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Format string `json:"format"`
 		Source string `json:"source"`
@@ -1793,13 +2423,9 @@ func mcpRunGrammar(rawArgs json.RawMessage) mcpCallResult {
 
 	var astPtr *ProgramAst
 	if in.Source != "" || in.Path != "" {
-		src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+		src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 		if err != nil {
 			return mcpErrResult(err.Error())
-		}
-		baseDir := ""
-		if in.Path != "" {
-			baseDir = filepath.Dir(in.Path)
 		}
 		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})
 		if !res.Ok {
@@ -1821,7 +2447,7 @@ func mcpRunGrammar(rawArgs json.RawMessage) mcpCallResult {
 	})
 }
 
-func mcpRunComplete(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runComplete(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Prefix string `json:"prefix"`
 	}
@@ -1834,16 +2460,20 @@ func mcpRunComplete(rawArgs json.RawMessage) mcpCallResult {
 	return mcpJSONResult(pv)
 }
 
-func mcpParseProofCerts(raw json.RawMessage) ([]ProofCertificate, error) {
+func (s *mcpServer) parseProofCerts(raw json.RawMessage) ([]ProofCertificate, error) {
 	data, err := mcpUnwrapJSONString(raw)
 	if err != nil {
 		return nil, err
 	}
 	if len(data) == 0 {
-		return nil, errors.New("請提供 cert_json（ProofCertificate JSON 陣列、物件或檔案路徑）")
+		return nil, errors.New("請提供 cert_json（ProofCertificate JSON 陣列、物件或受控工作區內檔案路徑）")
 	}
 	if data[0] != '[' && data[0] != '{' {
-		fileBytes, rErr := os.ReadFile(string(data))
+		canonCert, vErr := s.validateReadPath(string(data))
+		if vErr != nil {
+			return nil, vErr
+		}
+		fileBytes, rErr := os.ReadFile(canonCert)
 		if rErr != nil {
 			return nil, errors.New(sanitizeMCPError("無法讀取憑證檔案", rErr))
 		}
@@ -1875,17 +2505,19 @@ func mcpParseProofCerts(raw json.RawMessage) ([]ProofCertificate, error) {
 	return []ProofCertificate{single}, nil
 }
 
-func mcpRunCert(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runCert(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Op               string          `json:"op"`
 		Source           string          `json:"source"`
 		Path             string          `json:"path"`
+		Strict           *bool           `json:"strict"`
 		PrivHex          string          `json:"priv_hex"`
 		Priv             string          `json:"priv"`
 		CertJSON         json.RawMessage `json:"cert_json"`
 		Cert             json.RawMessage `json:"cert"`
 		RequireSignature bool            `json:"require_signature"`
-		TrustedPubKeys   []string        `json:"trusted_pub_keys"`
+		TrustedPubKeys   json.RawMessage `json:"trusted_pub_keys"`
+		StrictComplete   *bool           `json:"strict_complete"`
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
@@ -1893,18 +2525,16 @@ func mcpRunCert(rawArgs json.RawMessage) mcpCallResult {
 		}
 	}
 	op := strings.ToLower(strings.TrimSpace(in.Op))
-	src, sourceName, err := mcpReadSingleSource(in.Source, in.Path)
+	src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 	if err != nil {
 		return mcpErrResult(err.Error())
-	}
-	baseDir := ""
-	if in.Path != "" {
-		baseDir = filepath.Dir(in.Path)
 	}
 
 	switch op {
 	case "issue":
-		res := Compile(src, CompileOptions{Z3: true, Strict: false, SourceName: sourceName, BaseDir: baseDir})
+		// R15 / SURF-10：預設嚴格模式（Strict=true）並涵蓋 rule / memory / transform / flow / protocol / world 全憑證
+		strict := mcpBoolDefault(in.Strict, true)
+		res := Compile(src, CompileOptions{Z3: true, Strict: strict, SourceName: sourceName, BaseDir: baseDir})
 		if !res.Ok {
 			return mcpJSONResult(mcpCheckReport(sourceName, res, true))
 		}
@@ -1912,13 +2542,14 @@ func mcpRunCert(rawArgs json.RawMessage) mcpCallResult {
 		if priv == "" {
 			priv = in.Priv
 		}
-		certs, err := IssueProofCertificates(res.Ast, res.Proofs, priv)
+		certs, err := IssueAllProofCertificates(res.Ast, res.Proofs, priv)
 		if err != nil {
 			return mcpErrResult("簽發 ProofCertificate 失敗：" + err.Error())
 		}
 		return mcpJSONResult(map[string]any{
 			"ok":           true,
 			"file":         sourceName,
+			"strict":       strict,
 			"count":        len(certs),
 			"certificates": certs,
 		})
@@ -1932,36 +2563,59 @@ func mcpRunCert(rawArgs json.RawMessage) mcpCallResult {
 		if len(bytes.TrimSpace(certRaw)) == 0 {
 			certRaw = in.Cert
 		}
-		certs, err := mcpParseProofCerts(certRaw)
+		certs, err := s.parseProofCerts(certRaw)
 		if err != nil {
 			return mcpErrResult("cert_json 解析失敗：" + err.Error())
 		}
+		trustedKeys, err := mcpDecodeGates(in.TrustedPubKeys)
+		if err != nil {
+			return mcpErrResult("trusted_pub_keys 解析失敗：" + err.Error())
+		}
+		strictComplete := in.RequireSignature || len(trustedKeys) > 0
+		if in.StrictComplete != nil {
+			strictComplete = *in.StrictComplete
+		}
 		verifyOpts := ProofCertVerifyOptions{
 			RequireSignature:      in.RequireSignature,
-			TrustedPubKeys:        in.TrustedPubKeys,
-			RequireStrictComplete: in.RequireSignature || len(in.TrustedPubKeys) > 0,
+			TrustedPubKeys:        trustedKeys,
+			RequireStrictComplete: strictComplete,
 		}
 		allOk := len(certs) > 0
+		allIntegrityOk := len(certs) > 0
+		allSigVerified := len(certs) > 0
 		results := make([]map[string]any, 0, len(certs))
 		for _, c := range certs {
-			item := map[string]any{
-				"unit":          c.Unit,
-				"kind":          c.Kind,
-				"farkas_proofs": len(c.FarkasProofs),
-				"ok":            true,
-			}
-			if vErr := VerifyProofCertificateWithOptions(c, res.Ast, verifyOpts); vErr != nil {
+			integrityOk, sigVerified, vErr := VerifyProofCertificateStatus(c, res.Ast, verifyOpts)
+			itemOk := vErr == nil
+			if !itemOk {
 				allOk = false
-				item["ok"] = false
+			}
+			if !integrityOk {
+				allIntegrityOk = false
+			}
+			if !sigVerified {
+				allSigVerified = false
+			}
+			item := map[string]any{
+				"unit":               c.Unit,
+				"kind":               c.Kind,
+				"farkas_proofs":      len(c.FarkasProofs),
+				"ok":                 itemOk,
+				"integrity_ok":       integrityOk,
+				"signature_verified": sigVerified,
+			}
+			if vErr != nil {
 				item["error"] = vErr.Error()
 			}
 			results = append(results, item)
 		}
 		return mcpJSONResult(map[string]any{
-			"ok":       allOk,
-			"file":     sourceName,
-			"verified": len(certs),
-			"results":  results,
+			"ok":                 allOk,
+			"integrity_ok":       allIntegrityOk,
+			"signature_verified": allSigVerified,
+			"file":               sourceName,
+			"verified":           len(certs),
+			"results":            results,
 		})
 
 	default:
@@ -1969,7 +2623,7 @@ func mcpRunCert(rawArgs json.RawMessage) mcpCallResult {
 	}
 }
 
-func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Op              string          `json:"op"`
 		StoreDir        string          `json:"store_dir"`
@@ -1980,7 +2634,6 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		Path            string          `json:"path"`
 		HumanAuthorized bool            `json:"human_authorized"`
 		CapToken        json.RawMessage `json:"cap_token"`
-		PubHex          string          `json:"pub_hex"`
 		Author          string          `json:"author"`
 		PrivHex         string          `json:"priv_hex"`
 		Index           *int            `json:"index"`
@@ -1994,6 +2647,11 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 	}
 	op := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(in.Op)), "-", "_")
 
+	if op == "init_trust" {
+		// SURF-1 / R12：信任根初始化與輪換僅允許人類於本機離線 CLI 執行
+		return mcpErrResult("E_MCP_FORBIDDEN_OP: 信任根初始化（init_trust）屬於離線人類操作，禁止透過 MCP 執行；請由人類於終端機執行 alang cas init-trust --pub <64-hex>")
+	}
+
 	storeDir := strings.TrimSpace(in.StoreDir)
 	if storeDir == "" {
 		storeDir = ".alang-cas"
@@ -2001,9 +2659,13 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 
 	switch op {
 	case "status":
-		store, err := OpenCASStore(storeDir)
+		canonStore, vErr := s.validateReadPath(storeDir)
+		if vErr != nil {
+			return mcpErrResult(vErr.Error())
+		}
+		store, _, err := mcpOpenCASStoreReadOnly(canonStore)
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
+			return mcpErrResult(sanitizeMCPError("讀取 CAS 儲存庫失敗", err))
 		}
 		if in.Compact {
 			txt, err := store.CompactStatus()
@@ -2018,23 +2680,14 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		return mcpJSONResult(st)
 
-	case "init_trust":
-		if strings.TrimSpace(in.PubHex) == "" {
-			return mcpErrResult("cas init_trust 需要 pub_hex（64-hex Ed25519 公鑰）")
-		}
-		store, err := OpenCASStore(storeDir)
-		if err != nil {
-			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
-		}
-		if err := store.InitHumanTrust(in.PubHex); err != nil {
-			return mcpErrResult(sanitizeMCPError("釘選人類公鑰失敗", err))
-		}
-		return mcpJSONResult(map[string]any{"ok": true, "store_dir": filepath.ToSlash(storeDir), "pinned_human_pub": strings.ToLower(strings.TrimSpace(in.PubHex))})
-
 	case "history":
-		store, err := OpenCASStore(storeDir)
+		canonStore, vErr := s.validateReadPath(storeDir)
+		if vErr != nil {
+			return mcpErrResult(vErr.Error())
+		}
+		store, _, err := mcpOpenCASStoreReadOnly(canonStore)
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
+			return mcpErrResult(sanitizeMCPError("讀取 CAS 儲存庫失敗", err))
 		}
 		rep, err := store.HistoryDiff(strings.TrimSpace(in.Unit))
 		if err != nil {
@@ -2046,11 +2699,15 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(rep)
 
 	case "commit":
-		src, _, err := mcpReadSingleSource(in.Source, in.Path)
+		canonStore, vErr := s.validateWritePath(storeDir)
+		if vErr != nil {
+			return mcpErrResult(vErr.Error())
+		}
+		src, _, baseDir, err := s.readSingleSource(in.Source, in.Path)
 		if err != nil {
 			return mcpErrResult(err.Error())
 		}
-		store, err := OpenCASStore(storeDir)
+		store, err := OpenCASStore(canonStore)
 		if err != nil {
 			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
 		}
@@ -2066,10 +2723,6 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 			}
 			capTok = &parsed
 		}
-		baseDir := ""
-		if in.Path != "" {
-			baseDir = filepath.Dir(in.Path)
-		}
 		receipt, err := store.CommitModuleWithAuth(src, baseDir, in.HumanAuthorized, capTok, in.Author, in.PrivHex)
 		if err != nil {
 			return mcpErrResult(sanitizeMCPError("CAS 提交失敗", err))
@@ -2077,9 +2730,13 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(receipt)
 
 	case "audit":
-		store, err := OpenCASStore(storeDir)
+		canonStore, vErr := s.validateReadPath(storeDir)
+		if vErr != nil {
+			return mcpErrResult(vErr.Error())
+		}
+		store, _, err := mcpOpenCASStoreReadOnly(canonStore)
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
+			return mcpErrResult(sanitizeMCPError("讀取 CAS 儲存庫失敗", err))
 		}
 		if in.Diff {
 			rep, err := store.HistoryDiff(strings.TrimSpace(in.Unit))
@@ -2124,7 +2781,11 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 			return mcpErrResult("cas verify_proof 需要 proof_json")
 		}
 		if data[0] != '{' {
-			fileBytes, rErr := os.ReadFile(string(data))
+			canonProof, vErr := s.validateReadPath(string(data))
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			fileBytes, rErr := os.ReadFile(canonProof)
 			if rErr != nil {
 				return mcpErrResult(sanitizeMCPError("無法讀取 proof 檔案", rErr))
 			}
@@ -2148,7 +2809,7 @@ func mcpRunCAS(rawArgs json.RawMessage) mcpCallResult {
 		})
 
 	default:
-		return mcpErrResult("不支援的 alang_cas op：" + in.Op + "（僅支援 status | commit | audit | verify_proof）")
+		return mcpErrResult("不支援的 alang_cas op：" + in.Op + "（僅支援 status | history | commit | audit | verify_proof）")
 	}
 }
 
@@ -2267,7 +2928,7 @@ func mcpBusHTTP(method string, baseURL *url.URL, pathAndQuery string, reqBody an
 	return mcpBusFormatResponse(statusCode, respBytes)
 }
 
-func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
+func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 	var in struct {
 		Op                string          `json:"op"`
 		Server            string          `json:"server"`
@@ -2283,6 +2944,7 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		Role              string          `json:"role"`
 		PubKeyHex         string          `json:"pub_key_hex"`
 		PrivKeyHex        string          `json:"priv_key_hex"`
+		PopSigHex         string          `json:"pop_sig_hex"`
 		StepID            string          `json:"step_id"`
 		Branch            string          `json:"branch"`
 		Performative      string          `json:"performative"`
@@ -2323,6 +2985,13 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 
 	switch op {
 	case "open":
+		if server == "" {
+			canonStore, vErr := s.validateWritePath(storeDir)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			storeDir = canonStore
+		}
 		filePath := strings.TrimSpace(in.File)
 		if filePath == "" {
 			filePath = strings.TrimSpace(in.Path)
@@ -2333,18 +3002,25 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 			if filePath == "" {
 				return mcpErrResult("bus open 需要 source 或 file")
 			}
-			loaded, err := mcpReadSpecFile(filePath)
+			canonFile, vErr := s.validateReadPath(filePath)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			loaded, err := mcpReadSpecFile(canonFile)
 			if err != nil {
 				return mcpErrResult(err.Error())
 			}
 			src = loaded
 			if baseDir == "" && (parsedServer == nil || IsLoopbackHost(parsedServer.Host)) {
-				absPath, err := filepath.Abs(filePath)
-				if err != nil {
-					absPath = filePath
-				}
-				baseDir = filepath.Dir(absPath)
+				baseDir = filepath.Dir(canonFile)
 			}
+		}
+		if baseDir != "" && (parsedServer == nil || IsLoopbackHost(parsedServer.Host)) {
+			canonBase, vErr := s.validateReadPath(baseDir)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			baseDir = canonBase
 		}
 		if parsedServer != nil && !IsLoopbackHost(parsedServer.Host) {
 			// 非本機遠端伺服器不外洩本機絕對目錄 base_dir（R2-SURF-8）
@@ -2366,20 +3042,54 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		return mcpBusDispatch(server, storeDir, http.MethodPost, "/v1/a2a/session/open", reqBody, 0, 30*time.Second)
 
 	case "join":
+		if server == "" {
+			canonStore, vErr := s.validateWritePath(storeDir)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			storeDir = canonStore
+		}
 		sessID := strings.TrimSpace(in.SessionID)
 		role := strings.TrimSpace(in.Role)
 		pubHex := strings.TrimSpace(in.PubKeyHex)
+		privHex := strings.TrimSpace(in.PrivKeyHex)
+		popSigHex := strings.TrimSpace(in.PopSigHex)
+		if privHex != "" {
+			privBytes, err := hex.DecodeString(privHex)
+			if err != nil || len(privBytes) != ed25519.PrivateKeySize {
+				return mcpErrResult("priv_key_hex 必須為 128-hex (64-byte) Ed25519 私鑰")
+			}
+			derivedPub, autoPop := mcpSignJoinPoP(sessID, role, ed25519.PrivateKey(privBytes))
+			if pubHex == "" {
+				pubHex = derivedPub
+			} else if !strings.EqualFold(pubHex, derivedPub) {
+				return mcpErrResult("pub_key_hex 與 priv_key_hex 對應之公鑰不一致")
+			}
+			if popSigHex == "" {
+				popSigHex = autoPop
+			}
+		}
 		if sessID == "" || role == "" || pubHex == "" {
-			return mcpErrResult("bus join 需要 session_id、role 與 pub_key_hex")
+			return mcpErrResult("bus join 需要 session_id、role 與 pub_key_hex（或 priv_key_hex）")
 		}
 		reqBody := map[string]any{
 			"session_id":  sessID,
 			"role":        role,
 			"pub_key_hex": pubHex,
 		}
+		if popSigHex != "" {
+			reqBody["pop_sig_hex"] = popSigHex
+		}
 		return mcpBusDispatch(server, storeDir, http.MethodPost, "/v1/a2a/session/join", reqBody, 0, 30*time.Second)
 
 	case "send":
+		if server == "" {
+			canonStore, vErr := s.validateWritePath(storeDir)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			storeDir = canonStore
+		}
 		sessID := strings.TrimSpace(in.SessionID)
 		role := strings.TrimSpace(in.Role)
 		if sessID == "" || role == "" {
@@ -2618,6 +3328,16 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		return mcpBusDispatch(server, storeDir, http.MethodPost, "/v1/a2a/session/step", reqBody, 0, 45*time.Second)
 
 	case "inbox":
+		if server == "" {
+			canonStore, vErr := s.validateReadPath(storeDir)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			storeDir = canonStore
+			if _, stErr := os.Stat(storeDir); os.IsNotExist(stErr) {
+				return mcpJSONResult(map[string]any{"ok": false, "error": "session_not_found", "http_status": 404})
+			}
+		}
 		sessID := strings.TrimSpace(in.SessionID)
 		if sessID == "" {
 			return mcpErrResult("bus inbox 需要 session_id")
@@ -2648,6 +3368,16 @@ func mcpRunBus(rawArgs json.RawMessage) mcpCallResult {
 		return mcpBusDispatch(server, storeDir, http.MethodGet, "/v1/a2a/session/inbox?"+q.Encode(), nil, waitMs, timeout)
 
 	case "transcript":
+		if server == "" {
+			canonStore, vErr := s.validateReadPath(storeDir)
+			if vErr != nil {
+				return mcpErrResult(vErr.Error())
+			}
+			storeDir = canonStore
+			if _, stErr := os.Stat(storeDir); os.IsNotExist(stErr) {
+				return mcpJSONResult(map[string]any{"ok": false, "error": "session_not_found", "http_status": 404})
+			}
+		}
 		sessID := strings.TrimSpace(in.SessionID)
 		if sessID == "" {
 			return mcpErrResult("bus transcript 需要 session_id")
@@ -2692,9 +3422,12 @@ func readMCPBoundedLine(br *bufio.Reader, maxBytes int) (line string, tooLarge b
 
 // ServeMCP 在 stdin/stdout 執行零外部依賴的標準 MCP stdio JSON-RPC 2.0 Server。
 func ServeMCP(in io.Reader, out io.Writer, version string) error {
-	if version == "" {
-		version = "2.3.1"
-	}
+	return ServeMCPWithOptions(in, out, version, MCPServerOptions{})
+}
+
+// ServeMCPWithOptions 以指定多根工作區隔離與寫入權限選項執行標準 MCP stdio JSON-RPC 2.0 Server（R12）。
+func ServeMCPWithOptions(in io.Reader, out io.Writer, version string, opts MCPServerOptions) error {
+	srv := newMCPServer(version, opts)
 	reader := bufio.NewReader(in)
 	for {
 		line, tooLarge, err := readMCPBoundedLine(reader, maxMCPLineBytes)
@@ -2712,7 +3445,7 @@ func ServeMCP(in io.Reader, out io.Writer, version string) error {
 		} else {
 			trimmed := strings.TrimSpace(line)
 			if trimmed != "" {
-				if hErr := handleMCPMessage(trimmed, out, version); hErr != nil {
+				if hErr := srv.handleMessage(trimmed, out); hErr != nil {
 					return hErr
 				}
 			}
@@ -2723,7 +3456,18 @@ func ServeMCP(in io.Reader, out io.Writer, version string) error {
 	}
 }
 
-func handleMCPMessage(raw string, out io.Writer, version string) (retErr error) {
+func (s *mcpServer) requestClientRoots(out io.Writer) error {
+	s.rootsReqSeq++
+	reqID := fmt.Sprintf("alang-roots-%d", s.rootsReqSeq)
+	s.pendingRootsReqID = reqID
+	return mcpWriteJSONLine(out, rpcServerRequest{
+		JSONRPC: "2.0",
+		ID:      reqID,
+		Method:  "roots/list",
+	})
+}
+
+func (s *mcpServer) handleMessage(raw string, out io.Writer) (retErr error) {
 	trimmedBytes := bytes.TrimSpace([]byte(raw))
 	if len(trimmedBytes) > 0 && trimmedBytes[0] != '{' {
 		return mcpWriteLine(out, rpcResponse{
@@ -2741,8 +3485,48 @@ func handleMCPMessage(raw string, out io.Writer, version string) (retErr error) 
 		})
 	}
 
-	// JSON-RPC notifications（沒有 id）不得回傳任何訊息
+	// 處理客戶端回應（例如對伺服器發起之 roots/list 的回應）
+	if req.Method == "" && len(req.ID) > 0 {
+		var idStr string
+		if json.Unmarshal(req.ID, &idStr) != nil {
+			idStr = strings.TrimSpace(string(req.ID))
+		}
+		if s.pendingRootsReqID != "" && idStr == s.pendingRootsReqID {
+			s.pendingRootsReqID = ""
+			if req.Error == nil && len(req.Result) > 0 {
+				var rootsRes struct {
+					Roots []struct {
+						URI  string `json:"uri"`
+						Name string `json:"name"`
+					} `json:"roots"`
+				}
+				if json.Unmarshal(req.Result, &rootsRes) == nil {
+					var parsed []string
+					for _, r := range rootsRes.Roots {
+						if p, ok := mcpFileURIToPath(r.URI); ok {
+							parsed = mcpAddCanonicalRoot(parsed, p)
+						}
+					}
+					s.dynamicRoots = parsed
+					s.hasDynamicRoots = true
+				}
+			}
+		}
+		return nil
+	}
+
+	// JSON-RPC notifications（沒有 id）不得回傳 rpcResponse；若客戶端支援 MCP roots/list 則主動查詢動態根目錄
 	if len(req.ID) == 0 {
+		switch req.Method {
+		case "notifications/initialized":
+			if s.clientSupportsRoots && len(s.explicitRoots) == 0 {
+				return s.requestClientRoots(out)
+			}
+		case "notifications/roots/list_changed":
+			if len(s.explicitRoots) == 0 {
+				return s.requestClientRoots(out)
+			}
+		}
 		return nil
 	}
 
@@ -2761,8 +3545,15 @@ func handleMCPMessage(raw string, out io.Writer, version string) (retErr error) 
 	case "initialize":
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
+			Capabilities    struct {
+				Roots json.RawMessage `json:"roots"`
+			} `json:"capabilities"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
+		rootsCap := bytes.TrimSpace(p.Capabilities.Roots)
+		if len(rootsCap) > 0 && !bytes.Equal(rootsCap, []byte("null")) && !bytes.Equal(rootsCap, []byte("false")) {
+			s.clientSupportsRoots = true
+		}
 		pv := p.ProtocolVersion
 		if pv == "" {
 			pv = "2024-11-05"
@@ -2777,7 +3568,7 @@ func handleMCPMessage(raw string, out io.Writer, version string) (retErr error) 
 				},
 				"serverInfo": map[string]any{
 					"name":    "alang",
-					"version": version,
+					"version": s.version,
 				},
 			},
 		})
@@ -2821,29 +3612,29 @@ func handleMCPMessage(raw string, out io.Writer, version string) (retErr error) 
 			}
 			result = mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: AlangGuideTopic(gIn.Topic)}}}
 		case "alang_check":
-			result = mcpRunCheck(call.Arguments)
+			result = s.runCheck(call.Arguments)
 		case "alang_build":
-			result = mcpRunBuild(call.Arguments)
+			result = s.runBuild(call.Arguments)
 		case "alang_explain":
-			result = mcpRunExplain(call.Arguments)
+			result = s.runExplain(call.Arguments)
 		case "alang_ir":
-			result = mcpRunIR(call.Arguments)
+			result = s.runIR(call.Arguments)
 		case "alang_run":
-			result = mcpRunVM(call.Arguments)
+			result = s.runVM(call.Arguments)
 		case "alang_memory":
-			result = mcpRunMemory(call.Arguments)
+			result = s.runMemory(call.Arguments)
 		case "alang_a2a":
-			result = mcpRunA2A(call.Arguments)
+			result = s.runA2A(call.Arguments)
 		case "alang_grammar":
-			result = mcpRunGrammar(call.Arguments)
+			result = s.runGrammar(call.Arguments)
 		case "alang_complete":
-			result = mcpRunComplete(call.Arguments)
+			result = s.runComplete(call.Arguments)
 		case "alang_cert":
-			result = mcpRunCert(call.Arguments)
+			result = s.runCert(call.Arguments)
 		case "alang_cas":
-			result = mcpRunCAS(call.Arguments)
+			result = s.runCAS(call.Arguments)
 		case "alang_bus":
-			result = mcpRunBus(call.Arguments)
+			result = s.runBus(call.Arguments)
 		default:
 			return mcpWriteLine(out, rpcResponse{
 				JSONRPC: "2.0",
