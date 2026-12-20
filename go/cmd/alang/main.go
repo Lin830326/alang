@@ -106,6 +106,164 @@ func positionalArgs(args []string, valueFlags map[string]bool) []string {
 	return pos
 }
 
+func levenshteinDist(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) == 0 {
+		return len(rb)
+	}
+	if len(rb) == 0 {
+		return len(ra)
+	}
+	prev := make([]int, len(rb)+1)
+	curr := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		curr[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 0
+			if ra[i-1] != rb[j-1] {
+				cost = 1
+			}
+			m := prev[j] + 1
+			if ins := curr[j-1] + 1; ins < m {
+				m = ins
+			}
+			if sub := prev[j-1] + cost; sub < m {
+				m = sub
+			}
+			curr[j] = m
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(rb)]
+}
+
+func commonPrefixLen(a, b string) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	i := 0
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return i
+}
+
+// suggestClosestFlag 為拼錯或近似的 CLI 旗標（如 --go-package -> --go-pkg）找出最合理的修正建議。
+func suggestClosestFlag(badFlag string, candidates []string) string {
+	norm := func(s string) string {
+		s = strings.TrimLeft(strings.ToLower(strings.TrimSpace(s)), "-")
+		return strings.ReplaceAll(s, "_", "-")
+	}
+	badNorm := norm(badFlag)
+	if len(badNorm) < 2 {
+		return ""
+	}
+	best := ""
+	bestScore := math.MaxInt
+	for _, cand := range candidates {
+		candNorm := norm(cand)
+		d := levenshteinDist(badNorm, candNorm)
+		cp := commonPrefixLen(badNorm, candNorm)
+		prefixMatch := strings.HasPrefix(badNorm, candNorm+"-") || strings.HasPrefix(candNorm, badNorm+"-")
+		if !(d <= 2 || (d <= 4 && cp >= 3) || prefixMatch) {
+			continue
+		}
+		score := d*100 - cp
+		if score < bestScore {
+			bestScore = score
+			best = cand
+		}
+	}
+	return best
+}
+
+func unknownFlagPayload(cmd, badFlag string, allowedFlags []string) map[string]any {
+	suggestion := suggestClosestFlag(badFlag, allowedFlags)
+	msg := fmt.Sprintf("命令 %s 不支援旗標 %s", cmd, badFlag)
+	payload := map[string]any{
+		"ok":            false,
+		"error":         "unknown_flag",
+		"command":       cmd,
+		"flag":          badFlag,
+		"allowed_flags": allowedFlags,
+	}
+	if suggestion != "" {
+		payload["did_you_mean"] = suggestion
+		msg += fmt.Sprintf("（您是否要使用 %s？）", suggestion)
+	}
+	payload["message"] = msg
+	return payload
+}
+
+// parseStrictArgs 嚴格檢查未知/拼錯旗標、布林旗標誤附值與值旗標缺值，避免靜默忽略旗標造成誤判或預設回退。
+func parseStrictArgs(cmd string, args []string, valFlags, boolFlags map[string]bool) ([]string, map[string]any) {
+	allFlags := make([]string, 0, len(valFlags)+len(boolFlags))
+	for k := range valFlags {
+		allFlags = append(allFlags, k)
+	}
+	for k := range boolFlags {
+		if !valFlags[k] {
+			allFlags = append(allFlags, k)
+		}
+	}
+	sort.Strings(allFlags)
+
+	var pos []string
+	afterDashDash := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if afterDashDash {
+			pos = append(pos, a)
+			continue
+		}
+		if a == "--" {
+			afterDashDash = true
+			continue
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			if eq := strings.IndexByte(a, '='); eq >= 0 {
+				name := a[:eq]
+				if valFlags[name] {
+					continue
+				}
+				if boolFlags[name] {
+					return nil, map[string]any{
+						"ok":      false,
+						"error":   "flag_takes_no_value",
+						"command": cmd,
+						"flag":    name,
+						"message": fmt.Sprintf("命令 %s 的布林旗標 %s 不接受 =value 賦值", cmd, name),
+					}
+				}
+				return nil, unknownFlagPayload(cmd, name, allFlags)
+			}
+			if valFlags[a] {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+					return nil, map[string]any{
+						"ok":      false,
+						"error":   "missing_flag_value",
+						"command": cmd,
+						"flag":    a,
+						"message": fmt.Sprintf("命令 %s 的旗標 %s 缺少必要參數值", cmd, a),
+					}
+				}
+				i++
+				continue
+			}
+			if boolFlags[a] {
+				continue
+			}
+			return nil, unknownFlagPayload(cmd, a, allFlags)
+		}
+		pos = append(pos, a)
+	}
+	return pos, nil
+}
+
 func hasSpecExt(name string) bool {
 	low := strings.ToLower(name)
 	return strings.HasSuffix(low, ".alang") || strings.HasSuffix(low, ".alir") || strings.HasSuffix(low, ".albc")
@@ -2835,6 +2993,20 @@ func main() {
 		if wantsHelp(args[1:]) {
 			printHelpAndExit("mcp")
 		}
+		mcpPos, flagErr := parseStrictArgs("mcp", args[1:], map[string]bool{
+			"--allow-root": true,
+			"--keyring":    true,
+		}, map[string]bool{
+			"--allow-write": true,
+		})
+		if flagErr != nil {
+			fmt.Fprintln(os.Stderr, "alang mcp error:", flagErr["message"])
+			os.Exit(2)
+		}
+		if len(mcpPos) > 0 {
+			fmt.Fprintf(os.Stderr, "alang mcp error: 不接受多餘的位置參數：%s\n", strings.Join(mcpPos, " "))
+			os.Exit(2)
+		}
 		allowRoots := argVals(args[1:], "--allow-root")
 		keyringFiles := argVals(args[1:], "--keyring")
 		allowWrite := hasFlag(args[1:], "--allow-write")
@@ -2913,26 +3085,61 @@ func main() {
 	if wantsHelp(args[1:]) {
 		printHelpAndExit(cmd)
 	}
-	// SURF-12：使用 positionalArgs 解析目標路徑，支援前置旗標（如 alang check --z3 f.alang）
-	topValFlags := map[string]bool{
-		"--target":             true,
-		"--out":                true,
-		"--out-dir":            true,
-		"--emit-tests":         true,
-		"--emit-tests-dir":     true,
-		"--emit-http-stub":     true,
-		"--emit-http-stub-dir": true,
-		"--emit-mcp-stub":      true,
-		"--emit-mcp-stub-dir":  true,
-		"--go-pkg":             true,
-		"--root":               true,
+	// SURF-12 + 嚴格旗標白名單：按命令嚴格驗證旗標並支援前置旗標，避免拼錯旗標（如 --go-package）靜默忽略回退預設值
+	var cmdValFlags, cmdBoolFlags map[string]bool
+	switch cmd {
+	case "check":
+		cmdValFlags = map[string]bool{"--root": true}
+		cmdBoolFlags = map[string]bool{"--z3": true, "--strict": true}
+	case "build":
+		cmdValFlags = map[string]bool{
+			"--target":             true,
+			"--out":                true,
+			"--out-dir":            true,
+			"--emit-tests":         true,
+			"--emit-tests-dir":     true,
+			"--emit-http-stub":     true,
+			"--emit-http-stub-dir": true,
+			"--emit-mcp-stub":      true,
+			"--emit-mcp-stub-dir":  true,
+			"--go-pkg":             true,
+			"--root":               true,
+		}
+		cmdBoolFlags = map[string]bool{
+			"--z3":         true,
+			"--strict":     true,
+			"--rust-serde": true,
+		}
+	case "smt", "mermaid":
+		cmdValFlags = map[string]bool{"--root": true}
+		cmdBoolFlags = map[string]bool{}
+	case "explain":
+		cmdValFlags = map[string]bool{"--out": true, "--root": true}
+		cmdBoolFlags = map[string]bool{"--z3": true, "--strict": true}
+	default:
+		usage()
 	}
-	topPos := positionalArgs(args[1:], topValFlags)
+	subArgs := args[1:]
+	topPos, flagErr := parseStrictArgs(cmd, subArgs, cmdValFlags, cmdBoolFlags)
+	if flagErr != nil {
+		printJSON(flagErr)
+		os.Exit(2)
+	}
 	if len(topPos) < 1 {
 		usage()
 	}
+	if len(topPos) > 1 {
+		printJSON(map[string]any{
+			"ok":      false,
+			"error":   "unexpected_arguments",
+			"command": cmd,
+			"extra":   topPos[1:],
+			"message": fmt.Sprintf("命令 %s 僅接受 1 個目標路徑參數，發現多餘參數：%s", cmd, strings.Join(topPos[1:], " ")),
+		})
+		os.Exit(2)
+	}
 	targetPath := topPos[0]
-	projectRoot := strings.TrimSpace(argVal(args, "--root"))
+	projectRoot := strings.TrimSpace(argVal(subArgs, "--root"))
 	if projectRoot != "" {
 		st, rErr := os.Stat(projectRoot)
 		if rErr != nil || !st.IsDir() {
@@ -2941,9 +3148,9 @@ func main() {
 		}
 	}
 
-	z3 := hasFlag(args, "--z3")
-	strict := hasFlag(args, "--strict")
-	targetArg := argVal(args, "--target")
+	z3 := hasFlag(subArgs, "--z3")
+	strict := hasFlag(subArgs, "--strict")
+	targetArg := argVal(subArgs, "--target")
 	if targetArg == "" {
 		targetArg = "ts"
 	}

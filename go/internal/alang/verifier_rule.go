@@ -4239,13 +4239,28 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			recordBadSubQuery("neg:"+r.req.Code, negAns, r.req.Span)
 		}
 	}
-	if !hasDeadOrTaut && len(smtReqs) > 0 {
-		proof.ProvenProperties = append(proof.ProvenProperties, "no_dead_requires")
+	seenProven := map[string]bool{"all_requires_satisfiable": true}
+	appendProven := func(prop string) {
+		if !seenProven[prop] {
+			seenProven[prop] = true
+			proof.ProvenProperties = append(proof.ProvenProperties, prop)
+		}
 	}
 
+	if !hasDeadOrTaut && len(smtReqs) > 0 {
+		appendProven("no_dead_requires")
+	}
+
+	var oobFieldOrder []string
+	oobFieldAllProven := map[string]bool{}
 	for _, oob := range outChecks {
+		if _, exists := oobFieldAllProven[oob.field]; !exists {
+			oobFieldOrder = append(oobFieldOrder, oob.field)
+			oobFieldAllProven[oob.field] = !seenRE["runtime_enforced:emit:"+oob.field]
+		}
 		oobAns := firstWord(sec[fmt.Sprintf("__Q_oob_%d__", oob.idx)])
 		if oobAns == "sat" {
+			oobFieldAllProven[oob.field] = false
 			badInput := map[string]any{}
 			if len(varNames) > 0 {
 				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_oob_%d__", oob.idx)], u.inputs, leafTypes)
@@ -4271,15 +4286,28 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				"補上 (require ...) 限制輸入關係，或放寬 outputs "+oob.field+" 的範圍", "error",
 				map[string]any{"field": oob.field, "allowed_range": []any{minShown, maxShown}, "input": badInput}))
 		} else if oobAns == "unsat" {
-			proof.ProvenProperties = append(proof.ProvenProperties, "output_within_bounds:"+oob.field)
+			// 所有分支皆須 unsat 且無 runtime_enforced:emit:<field> 降級，才於迴圈後寫入一次 output_within_bounds:<field>
 		} else {
+			oobFieldAllProven[oob.field] = false
 			recordBadSubQuery("oob:"+oob.field, oobAns, u.span)
 		}
 	}
+	for _, field := range oobFieldOrder {
+		if oobFieldAllProven[field] {
+			appendProven("output_within_bounds:" + field)
+		}
+	}
 
+	var ensCodeOrder []string
+	ensCodeAllProven := map[string]bool{}
 	for _, ec := range ensChecks {
+		if _, exists := ensCodeAllProven[ec.ens.Code]; !exists {
+			ensCodeOrder = append(ensCodeOrder, ec.ens.Code)
+			ensCodeAllProven[ec.ens.Code] = !seenRE["runtime_enforced:ensures:"+ec.ens.Code]
+		}
 		ensAns := firstWord(sec[fmt.Sprintf("__Q_ens_%d__", ec.idx)])
 		if ensAns == "sat" {
+			ensCodeAllProven[ec.ens.Code] = false
 			badInput := map[string]any{}
 			if len(varNames) > 0 {
 				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_ens_%d__", ec.idx)], u.inputs, leafTypes)
@@ -4289,15 +4317,28 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				"修正 emit 計算邏輯或補齊前置 (require ...) 限制", "error",
 				map[string]any{"postcondition": ec.ens.Code, "input": badInput}))
 		} else if ensAns == "unsat" {
-			proof.ProvenProperties = append(proof.ProvenProperties, "postcondition_proven:"+ec.ens.Code)
+			// 統一於迴圈後去重寫入
 		} else {
+			ensCodeAllProven[ec.ens.Code] = false
 			recordBadSubQuery("ensures:"+ec.ens.Code, ensAns, ec.ens.Span)
 		}
 	}
+	for _, code := range ensCodeOrder {
+		if ensCodeAllProven[code] {
+			appendProven("postcondition_proven:" + code)
+		}
+	}
 
+	var promKindOrder []string
+	promKindAllProven := map[string]bool{}
 	for _, pc := range promChecks {
+		if _, exists := promKindAllProven[pc.prom.Kind]; !exists {
+			promKindOrder = append(promKindOrder, pc.prom.Kind)
+			promKindAllProven[pc.prom.Kind] = !seenRE["runtime_enforced:promotion:"+pc.prom.Kind]
+		}
 		pAns := firstWord(sec[fmt.Sprintf("__Q_prom_%d__", pc.idx)])
 		if pAns == "sat" {
+			promKindAllProven[pc.prom.Kind] = false
 			badInput := map[string]any{}
 			if len(varNames) > 0 {
 				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_prom_%d__", pc.idx)], u.inputs, leafTypes)
@@ -4307,13 +4348,19 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				"補上對應的 (require (and (>= (belief op) min_b) (<= (uncertainty op) max_u)) \"quorum_gate\") 條件", "error",
 				map[string]any{"promotion_kind": pc.prom.Kind, "input": badInput}))
 		} else if pAns == "unsat" {
-			proof.ProvenProperties = append(proof.ProvenProperties, "epistemic_promotion_proven:"+pc.prom.Kind)
+			// 同種 promote_* 全部分支皆證明後才去重寫入
 		} else {
+			promKindAllProven[pc.prom.Kind] = false
 			recordBadSubQuery("promotion:"+pc.prom.Kind, pAns, pc.prom.Span)
 		}
 	}
+	for _, kind := range promKindOrder {
+		if promKindAllProven[kind] {
+			appendProven("epistemic_promotion_proven:" + kind)
+		}
+	}
 
-	allIdxProven := len(idxChecks) > 0
+	allIdxProven := len(idxChecks) > 0 && !seenRE["runtime_enforced:index_bound"]
 	for _, ic := range idxChecks {
 		idxAns := firstWord(sec[fmt.Sprintf("__Q_idx_%d__", ic.idx)])
 		if idxAns == "sat" {
@@ -4332,7 +4379,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		}
 	}
 	if allIdxProven {
-		proof.ProvenProperties = append(proof.ProvenProperties, "index_in_bounds")
+		appendProven("index_in_bounds")
 	}
 
 	for _, oc := range ovfChecks {
