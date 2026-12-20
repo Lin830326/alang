@@ -170,7 +170,7 @@ The installer builds the zero-dependency Go binary, syncs both `alang` and `alan
 
 [View A-Lang on Glama](https://glama.ai/mcp/servers/Lin830326/alang)
 
-### 2. Core v2.4.0 workflow
+### 2. Core v2.4.1 workflow
 
 ```bash
 # Wake up crystallized memory ledger (13 ms, RFC-6962 verified)
@@ -263,7 +263,7 @@ Explore full flagship specifications in:
 
 ## Formal guarantees at a glance
 
-| Pillar | Guarantee enforced by A-Lang Ω v2.4.0 |
+| Pillar | Guarantee enforced by A-Lang Ω v2.4.1 |
 | --- | --- |
 | **Modular DAG, Namespaces & Bounded Vectors** | Acyclic `(import "path" [(sha256 "...")] (as alias))`, `(let ...)` local bindings, variadic `+`, `(mul_bounded ...)`, Z3 finite-unrolled (`<= 32`) + **Array Theory (`> 32` up to `1024`)** `forall_vec` / `exists_vec` / `at` bounds safety. |
 | **128-bit Fixed-Point, Rust & WASM Companions** | Bit-exact `scale_mul`, Z3-proven `(ensures ...)`, zero-dep W3C WASM MVP with sibling **`.abi.json` / `.d.ts` / `.wasm.mjs`**, pure-`std` Rust 2021 (**`--rust-serde`**, **`.into_result()`**), and **strongly typed Go Flow `RuleInput`**. |
@@ -282,7 +282,7 @@ alang/
 ├── go/                        Pure Go 1.27 compiler, flat-register VM, Z3 pool, WASM/Stub/Farkas/CAS/Bus/LSP & 13-tool MCP
 │   ├── cmd/alang/             CLI (check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
 │   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
-├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.4.0 commands
+├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.4.1 commands
 ├── site/                      Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)
 ├── specs/                     Dogfooded crystallized memory spec (alang_cognitive_architecture.alang)
 ├── .alang-cas/                Live RFC-6962 Merkle-verified crystallized memory ledger (alang_core_memory Epoch 3)
@@ -291,8 +291,8 @@ alang/
 ├── docs/                      COGNITIVE_MEMORY.md, A2A_LIVE_TRIAL.md, INTEGRATION.md, benchmarks/, assets/, translations/
 ├── examples/                  omega_v2_fleet.alang, omega_supply_chain.alang, a2a_live_arena.alang, quote_dual_approval.alang
 ├── tests/                     Node unit, Z3 & TS/Python parity test suite
-├── AI_GUIDE.md                One-page A-Lang Ω v2.4.0 reference manual for AI coding agents
-└── CHANGELOG.md               Full release history through v2.4.0
+├── AI_GUIDE.md                One-page A-Lang Ω v2.4.1 reference manual for AI coding agents
+└── CHANGELOG.md               Full release history through v2.4.1
 ```
 
 ---

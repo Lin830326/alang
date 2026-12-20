@@ -1,4 +1,4 @@
-# A-Lang Ω 語法手冊（v2.4.0 — 給 AI 讀的）
+# A-Lang Ω 語法手冊（v2.4.1 — 給 AI 讀的）
 
 > 一頁讀完。你寫的是 **可證明規格**，不是自由度過高的程式碼。`alang` 在毫秒內完成靜態型別、DAG 命名空間匯入、有界向量越界（含 `>32` 大向量 Z3 Array Theory 符號證明）、認知安全格、Z3 SMT、乘積自動機與 MPST 協定證明，通過後可直接由零 LLM 暫存器位元組碼 VM 執行（`alang run`）、編譯為零依賴 TypeScript、Python 3.12、Go（含強型別 Flow `RuleInput`）、零外部 crate Rust（`--target rust`、`--rust-serde`、`.into_result()`）、純數值 WebAssembly（`--target wasm`，自動附帶 `.abi.json`/`.d.ts`/`.wasm.mjs`）與 Dual-Brain Agent Skill（`--target skill`），並簽發零 Z3 信任之 Farkas 證明憑證（`alang cert`）與寫入 RFC-6962 透明稽核 CAS 儲存庫（`alang cas`）。
 > 失敗時會回傳 JSON 診斷（錯誤碼 / 位置 / 反例 / `unsat_core` / 修法），**照 `fix_hint` 修改後重跑，直到 `ok: true`**。
@@ -168,5 +168,5 @@ alang a2a     solve|keygen|sign-token ...
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 ```
 
-**`alang mcp`（stdio JSON-RPC 2.0，v2.4.0，支援 `--keyring <file.json>` / `ALANG_MCP_KEYRING` 零私鑰外洩 `key_ref`）暴露全部 13 支工具**：
+**`alang mcp`（stdio JSON-RPC 2.0，v2.4.1，支援 `--keyring <file.json>` / `ALANG_MCP_KEYRING` 零私鑰外洩 `key_ref`）暴露全部 13 支工具**：
 `alang_guide`、`alang_check`、`alang_build`（含 `rust_serde`、WASM 伴隨檔與全目標 `emit_tests`）、`alang_explain`、`alang_ir`、`alang_run`、`alang_memory`、`alang_a2a`（含 `use_keyring` / `key_ref` / `list_keys` / `delete_key`）、`alang_grammar`、`alang_complete`、`alang_cert`（支援 `key_ref`）、`alang_cas`（含 `status` 喚醒摘要與 `key_ref`）、`alang_bus`（支援免 `server` 本地 `store_dir`、`bind_cas_memory` 與 `key_ref` / `role_key_refs`）。

@@ -168,7 +168,7 @@ bash scripts/install.sh
 
 安裝腳本會自動編譯零外部依賴的 `alang` 單一執行檔，同步 `alang` 與 `alang-memory` 兩份全域技能至 Antigravity / Claude Code / Codex，並自動寫入 **13 支工具的標準 stdio MCP Server**（`alang mcp`）。*（如需啟用 `--z3` 數學證明，請另安裝 Z3：`brew install z3`、`apt install z3` 或 `winget install Microsoft.Z3`。）*
 
-### 2. v2.4.0 核心工作流
+### 2. v2.4.1 核心工作流
 
 ```bash
 # 毫秒級喚醒結晶記憶並驗證 RFC-6962 Merkle 完整性
@@ -261,7 +261,7 @@ alang serve --addr 127.0.0.1:8080 --store .alang-cas
 
 ## 核心形式化保證一覽
 
-| 能力支柱 | A-Lang Ω v2.4.0 如何落實保證 |
+| 能力支柱 | A-Lang Ω v2.4.1 如何落實保證 |
 | --- | --- |
 | **模組化 DAG、命名空間與大型向量** | 無環 `(import "path" [(sha256 "...")] (as alias))`、`(let ...)` 區域綁定、多元 `+`、`(mul_bounded ...)`、Z3 有限展開（`<=32`）＋ **Array Theory（`>32` 至 `1024`）** `forall_vec` / `exists_vec` / `at` 越界證明。 |
 | **128-bit 定點、Rust 與 WASM 伴隨檔** | 位元一致 `scale_mul`、Z3 後置條件證明 `(ensures ...)`、零依賴 WASM MVP 自動附帶 **`.abi.json` / `.d.ts` / `.wasm.mjs`**、零外部 crate Rust 2021（**`--rust-serde` / `.into_result()`**）與 **Go 強型別 Flow `RuleInput`**。 |
@@ -280,7 +280,7 @@ alang/
 ├── go/                        純 Go 1.27 編譯器、平面暫存器 VM、Z3 求解器池、WASM/Stub/Farkas/CAS/Bus/LSP 與 13 支 MCP 工具
 │   ├── cmd/alang/             CLI（check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp）
 │   └── internal/alang/        Parser、DAG imports、Checker、Z3 驗證器、轉譯器（TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub）、Farkas、CAS 與 Bus
-├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.4.0 自動委派純 Go 核心引擎
+├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.4.1 自動委派純 Go 核心引擎
 ├── site/                      Quickstart 與手冊靜態網站（0 依賴、雙語切換、llms.txt 與 .md 純文字鏡像）
 ├── specs/                     本倉 Dogfooding 結晶記憶規格（alang_cognitive_architecture.alang）
 ├── .alang-cas/                實機 RFC-6962 Merkle 結晶記憶帳本（alang_core_memory Epoch 3）
@@ -289,8 +289,8 @@ alang/
 ├── docs/                      COGNITIVE_MEMORY.md、A2A_LIVE_TRIAL.md、INTEGRATION.md、benchmarks/、assets/、translations/
 ├── examples/                  omega_v2_fleet.alang、omega_supply_chain.alang、a2a_live_arena.alang、quote_dual_approval.alang
 ├── tests/                     Node 單元測試、Z3 與 TS/Python 跨語言等價測試
-├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.4.0 語法與工具手冊
-└── CHANGELOG.md               v0.1.0 至 v2.4.0 完整更新紀錄
+├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.4.1 語法與工具手冊
+└── CHANGELOG.md               v0.1.0 至 v2.4.1 完整更新紀錄
 ```
 
 ---

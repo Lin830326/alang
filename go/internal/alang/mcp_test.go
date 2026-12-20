@@ -30,7 +30,7 @@ func mcpTestCall(t *testing.T, name string, args map[string]any) (map[string]any
 		t.Fatalf("marshal request failed: %v", err)
 	}
 	var out bytes.Buffer
-	if err := ServeMCP(strings.NewReader(string(raw)+"\n"), &out, "2.4.0"); err != nil {
+	if err := ServeMCP(strings.NewReader(string(raw)+"\n"), &out, "2.4.1"); err != nil {
 		t.Fatalf("ServeMCP(%s) failed: %v", name, err)
 	}
 	var resp map[string]any
@@ -60,7 +60,7 @@ func TestMCPServer(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	err := ServeMCP(strings.NewReader(strings.Join(reqLines, "\n")+"\n"), &out, "2.4.0")
+	err := ServeMCP(strings.NewReader(strings.Join(reqLines, "\n")+"\n"), &out, "2.4.1")
 	if err != nil {
 		t.Fatalf("ServeMCP failed: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestMCPServer(t *testing.T) {
 		t.Fatalf("unexpected protocolVersion: %v", initRes)
 	}
 	serverInfo := initRes["serverInfo"].(map[string]any)
-	if serverInfo["name"] != "alang" || serverInfo["version"] != "2.4.0" {
+	if serverInfo["name"] != "alang" || serverInfo["version"] != "2.4.1" {
 		t.Fatalf("unexpected serverInfo: %v", serverInfo)
 	}
 
@@ -130,7 +130,7 @@ func TestMCPServer(t *testing.T) {
 
 	// id=4 alang_guide
 	guideText := resps[3]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
-	if !strings.Contains(guideText, "A-Lang Ω") || !strings.Contains(guideText, "2.4.0") || !strings.Contains(guideText, "alang_bus") {
+	if !strings.Contains(guideText, "A-Lang Ω") || !strings.Contains(guideText, "2.4.1") || !strings.Contains(guideText, "alang_bus") {
 		t.Fatalf("unexpected guide output: %s", guideText)
 	}
 

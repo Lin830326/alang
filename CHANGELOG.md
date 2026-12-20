@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.4.1 (Strict CLI Flag Validation, Proof Property Deduplication & PowerShell 5.1 Installer Fix)
+- **Strict CLI Flag Validation & Typo Suggestions (`go/cmd/alang/main.go`, `go/internal/alang/guide.go`, `ce260fd`)**:
+  - Replace silent unknown-flag skipping on `check`, `build`, `smt`, `mermaid`, `explain`, and `mcp` with per-command flag whitelists (`parseStrictArgs`), rejecting misspelled/unsupported flags (e.g. `--go-package` instead of `--go-pkg`), boolean flags given `=value`, missing flag values, and unexpected extra positional arguments with exit code `2` and structured JSON (`unknown_flag`, `flag_takes_no_value`, `missing_flag_value`, `unexpected_arguments`).
+  - Add Levenshtein + prefix-aware `did_you_mean` suggestions (e.g. `--go-package` -> `--go-pkg`, `--allow-roots` -> `--allow-root`) and `allowed_flags` in CLI error responses so mistyped flags never silently fall back to defaults such as `package alangspec`.
+  - Document `--rust-serde` in `alang build --help` (`guide.go`).
+- **Deduplicated & Branch-Complete `proven_properties` (`go/internal/alang/verifier_rule.go`, `ce260fd`)**:
+  - Aggregate multi-branch `(if ...)` emit range checks per output field before emitting `output_within_bounds:<field>` so nested conditional emits no longer produce duplicate entries in `proofs[].proven_properties`, and partial failures or sibling `runtime_enforced:emit:<field>` branches never falsely claim a field as proven.
+  - Apply the same deduplication and branch-completeness guard to `postcondition_proven:<code>`, `epistemic_promotion_proven:<kind>`, and `index_in_bounds`, backed by new regression suite `v240_fixes_test.go`.
+- **Windows PowerShell 5.1 Installer Fix (`scripts/install.ps1`, `b3b4deb`)**:
+  - Pass `[NullString]::Value` instead of `$null` to `[System.IO.File]::Replace(...)` so Windows PowerShell 5.1 no longer coerces `null` to `""` and throws `The path is not of a legal form.` on re-installs.
+  - Safely replace an active in-use `alang.exe` (e.g., running MCP server process) via same-directory NTFS rename fallback and best-effort cleanup of stale `alang.exe.old.*` files.
+
 ## 2.4.0 (Rust 2021 Emitter, Phase A/B Security Hardening & Phase C Ergonomics, Array Theory & Keyring)
 - **Zero-Dependency Rust 2021 Target (`--target rust`, `--rust-serde`, `.into_result()`, `emitter_rust.go`, `pipeline.go`, `main.go`, `mcp.go`)**:
   - Add pure-`std` Rust 2021 code generator (`EmitRust` / `EmitRustWithOptions`) emitting zero-crate `.rs` modules for `rule`, `memory`, `transform`, `flow`, `record` (named & hoisted anonymous), `vec`, `date`, `enum`, and Jøsang `opinion` / `consensus`, with native `i128` Euclidean fixed-point `alang_scale_mul`, echo-chamber guard (`E_EPISTEMIC_ECHO_CHAMBER`), keyword escaping (`r#...`), and deterministic output ordering.
