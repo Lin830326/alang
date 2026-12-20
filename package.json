@@ -2,7 +2,7 @@
   "name": "alang",
   "version": "2.4.1",
   "private": false,
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT OR Apache-2.0",
   "author": "A-Lang Contributors",
   "homepage": "https://lin830326.github.io/alang/",
   "repository": {
@@ -27,7 +27,8 @@
     "skills/",
     "dist/alang",
     "dist/alang.exe",
-    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
     "NOTICE",
     "README.md",
     "AI_GUIDE.md",

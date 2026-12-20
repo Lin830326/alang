@@ -9,7 +9,7 @@
   <a href="../../go/"><img src="../../docs/assets/badges/engine.zh-TW.svg" alt="核心引擎：Go 1.27 · 零依賴"></a>
   <a href="../../go/internal/alang/mcp.go"><img src="../../docs/assets/badges/mcp.zh-TW.svg" alt="MCP 工具：內建 13 支"></a>
   <a href="../../go/internal/alang/"><img src="../../docs/assets/badges/targets.zh-TW.svg" alt="編譯目標：WASM · TS · Py · Go · Rust"></a>
-  <a href="#授權"><img src="../../docs/assets/badges/license.zh-TW.svg" alt="授權：MITNC-1.0"></a>
+  <a href="#授權"><img src="../../docs/assets/badges/license.zh-TW.svg" alt="授權：MIT / Apache-2.0"></a>
 </p>
 
 <p align="center"><a href="https://glama.ai/mcp/servers/Lin830326/alang/schema"><strong>13 個 MCP 工具全數獲評 A 級</strong></a> · <a href="https://glama.ai/mcp/servers/Lin830326/alang">Glama 工具定義品質評分 A 級（4.2／5）</a> · 2026 年 12 月 15 日</p>
@@ -322,6 +322,6 @@ alang/
 
 ## 授權
 
-採用 [MIT + NO CLAUDE License (MITNC-1.0)](../../LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）授權，並附帶編譯器產出物例外聲明（見 [NOTICE](../../NOTICE)：由 `.alang` 編譯產出的程式碼、`.wasm`、`.albc` 與 stub 不視為衍生作品）。
+採用 [MIT License](../../LICENSE-MIT) 與 [Apache License, Version 2.0](../../LICENSE-APACHE) 雙授權（可自由二擇一），並附帶編譯器產出物例外聲明（見 [NOTICE](../../NOTICE)：由 `.alang` 編譯產出的程式碼、`.wasm`、`.albc` 與 stub 不視為衍生作品）。
 
 安全漏洞回報與貢獻規範請見 [SECURITY.md](../../SECURITY.md) 與 [CONTRIBUTING.md](../../CONTRIBUTING.md)。
