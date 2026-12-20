@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>A2A v1.0 Extension: Verifiable Contract Negotiation (v1) — A-Lang Ω</title>
+  <meta name="description" content="Standards-compliant A2A v1.0 community extension specification for secret-redacted Z3 symbolic residual negotiation, Ed25519 proof certificates, and zero-Z3-trust Farkas dual refutation.">
+  <link rel="icon" type="image/svg+xml" href="../../../favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;600&display=swap" rel="stylesheet">
+  <script>
+    try {
+      var t = localStorage.getItem('alang-theme');
+      var d = (t === 'light' || t === 'dark') ? t : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', d);
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="../../../styles.css">
+  <style>
+    .spec-shell {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: calc(var(--header-h) + 32px) 24px 80px;
+    }
+    .spec-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--border-hairline);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    .spec-shell h1 {
+      font-size: clamp(26px, 3.6vw, 36px);
+      line-height: 1.22;
+      margin: 0 0 12px;
+      color: var(--text-primary);
+      letter-spacing: -0.02em;
+    }
+    .spec-lead {
+      font-size: 16px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+      margin: 0 0 20px;
+    }
+    .spec-meta {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      margin: 20px 0 28px;
+      box-shadow: var(--shadow-subtle);
+    }
+    .spec-meta-item dt {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .spec-meta-item dd {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+    .spec-meta-item code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+    }
+    .spec-notice {
+      font-size: 13.5px;
+      line-height: 1.6;
+      color: var(--text-secondary);
+      background: var(--bg-raised);
+      border-left: 3px solid var(--accent);
+      border-radius: 0 var(--radius-md) var(--radius-md) 0;
+      padding: 12px 16px;
+      margin: 0 0 32px;
+    }
+    .spec-shell h2 {
+      font-size: 21px;
+      margin: 36px 0 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-hairline);
+      color: var(--text-primary);
+    }
+    .spec-shell h3 {
+      font-size: 16px;
+      margin: 24px 0 8px;
+      color: var(--text-primary);
+    }
+    .spec-shell p, .spec-shell li {
+      font-size: 14.5px;
+      line-height: 1.7;
+      color: var(--text-secondary);
+    }
+    .spec-shell code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      background: var(--bg-raised);
+      padding: 1px 5px;
+      border-radius: var(--radius-sm);
+      color: var(--text-primary);
+    }
+    .spec-shell pre {
+      background: var(--bg-code);
+      color: var(--text-code);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12.8px;
+      line-height: 1.55;
+      margin: 12px 0 20px;
+    }
+    .spec-shell pre code {
+      background: transparent;
+      padding: 0;
+      color: inherit;
+      font-size: inherit;
+    }
+    .spec-table-wrap {
+      overflow-x: auto;
+      margin: 14px 0 22px;
+    }
+    .spec-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+    }
+    .spec-table th, .spec-table td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-hairline);
+      vertical-align: top;
+    }
+    .spec-table th {
+      font-weight: 600;
+      color: var(--text-primary);
+      background: var(--bg-raised);
+    }
+    .spec-table td {
+      color: var(--text-secondary);
+    }
+    .spec-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .spec-link-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      text-decoration: none;
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+    .spec-link-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-left">
+      <a class="brand" href="../../../index.html">
+        <span class="brand-mark" aria-hidden="true">Ω</span>
+        <span>A-Lang Ω</span>
+      </a>
+      <span class="version-tag">A2A Extension v1</span>
+    </div>
+    <div class="header-right">
+      <nav class="header-nav" aria-label="Primary Navigation">
+        <a href="../../../index.html">A-Lang Docs</a>
+        <a href="../../../quickstart.html">Quickstart</a>
+        <a href="https://github.com/Lin830326/a2a-alang-contract">Reference Repo (Go)</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="spec-shell">
+    <div class="spec-kicker">A2A v1.0 Community Extension Specification · v1</div>
+    <h1>Verifiable Contract Negotiation Extension</h1>
+    <p class="spec-lead">
+      A standards-compliant <strong>Agent2Agent (A2A) v1.0</strong> extension enabling mutually untrusting agents to negotiate
+      structured commercial terms using secret-redacted Z3 symbolic residuals, Ed25519 proof certificates, and
+      zero-Z3-trust algebraic Farkas refutation proofs.
+    </p>
+
+    <dl class="spec-meta">
+      <div class="spec-meta-item">
+        <dt>Extension URI</dt>
+        <dd><code>https://lin830326.github.io/alang/extensions/verifiable-contract/v1</code></dd>
+      </div>
+      <div class="spec-meta-item">
+        <dt>Status &amp; Reference</dt>
+        <dd>Community Draft v1 · <a href="https://github.com/Lin830326/a2a-alang-contract"><code>a2a-alang-contract v0.1.0</code></a></dd>
+      </div>
+      <div class="spec-meta-item">
+        <dt>Compatible SDK</dt>
+        <dd><a href="https://github.com/a2aproject/a2a-go"><code>github.com/a2aproject/a2a-go/v2</code></a> (A2A v1.0)</dd>
+      </div>
+      <div class="spec-meta-item">
+        <dt>Cryptographic Primitives</dt>
+        <dd>Ed25519 · SHA-256 · Exact Rational Farkas (<code>math/big.Rat</code>)</dd>
+      </div>
+    </dl>
+
+    <div class="spec-notice">
+      <strong>Independence Notice:</strong> This specification and its Go reference implementation
+      (<code>Lin830326/a2a-alang-contract</code>) are an independent open-source community extension built on top of the
+      A2A v1.0 Protocol and <code>a2aproject/a2a-go/v2</code>. They are not affiliated with, sponsored by, or endorsed by
+      Google or the Linux Foundation A2A project.
+    </div>
+
+    <h2 id="discovery">1. Discovery &amp; Activation</h2>
+    <p>
+      A compliant A2A Server advertises support for this extension in <code>AgentCard.Capabilities.Extensions</code>
+      with <code>required: false</code> so non-supporting A2A clients degrade gracefully:
+    </p>
+<pre><code>{
+  "uri": "https://lin830326.github.io/alang/extensions/verifiable-contract/v1",
+  "description": "Secret-redacted Z3 symbolic residual negotiation, Ed25519 proof certificates, and zero-Z3-trust Farkas dual refutation.",
+  "required": false,
+  "params": {
+    "spec_language": "alang-omega",
+    "proof_system": "z3-compile-time+farkas-exact-rational",
+    "signature": "ed25519"
+  }
+}</code></pre>
+    <p>
+      A compliant A2A Client activates the extension via the <code>A2A-Extensions</code> service parameter
+      (for example, <code>a2aext.NewActivator(contractext.URI)</code> in <code>a2aproject/a2a-go/v2</code>).
+      On receipt, the server calls <code>exts.Activate(contractext.Extension)</code>. If a client sends plain text
+      without a contract envelope, the server SHOULD reject cleanly with <code>TASK_STATE_REJECTED</code> and cite this URI.
+    </p>
+
+    <h2 id="envelope">2. Wire Envelope &amp; DataPart Kinds</h2>
+    <p>
+      Every structured contract message or artifact is encoded as an A2A <code>DataPart</code> with
+      <code>mediaType: "application/json"</code>, metadata key
+      <code>"https://lin830326.github.io/alang/extensions/verifiable-contract/v1": {"kind": "&lt;kind&gt;"}</code>,
+      and top-level envelope <code>{"kind": "&lt;kind&gt;", "payload": { ... }}</code>:
+    </p>
+
+    <div class="spec-table-wrap">
+      <table class="spec-table">
+        <thead>
+          <tr>
+            <th>Kind</th>
+            <th>Direction / Carrier</th>
+            <th>Required Payload Fields</th>
+            <th>Role</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>rfq</code></td>
+            <td>Buyer → Seller (Turn 1 Message)</td>
+            <td><code>sku</code>, <code>quantity</code>, <code>buyer_id</code>, <code>contract_id</code></td>
+            <td>Initiates a verifiable quote session.</td>
+          </tr>
+          <tr>
+            <td><code>residual_offer</code></td>
+            <td>Seller → Buyer (<code>TASK_STATE_INPUT_REQUIRED</code>)</td>
+            <td><code>contract_id</code>, <code>seller_id</code>, <code>unit</code>, <code>residual</code>, <code>residual_alang</code>, <code>world_hash</code>, <code>cert_json</code>, <code>seller_pub_key</code></td>
+            <td>Delivers Seller's secret-redacted symbolic residual + Ed25519-signed Z3 Proof Certificate.</td>
+          </tr>
+          <tr>
+            <td><code>deal_proposal</code></td>
+            <td>Buyer → Seller (Turn 2a Message, SAT)</td>
+            <td><code>contract_id</code>, <code>buyer_id</code>, <code>world_hash</code>, <code>proposed_terms</code></td>
+            <td>Proposes concrete Pareto-optimal terms bound to <code>world_hash</code>.</td>
+          </tr>
+          <tr>
+            <td><code>settlement_receipt</code></td>
+            <td>Seller → Buyer (Artifact + <code>TASK_STATE_COMPLETED</code>)</td>
+            <td><code>contract_id</code>, <code>seller_id</code>, <code>buyer_id</code>, <code>world_hash</code>, <code>agreed_terms</code>, <code>verified_by_vm</code>, <code>receipt_digest</code>, <code>seller_pub_key</code>, <code>signature_hex</code></td>
+            <td>Ed25519-signed binding receipt issued only after Seller independently re-validates terms locally.</td>
+          </tr>
+          <tr>
+            <td><code>farkas_refutation</code></td>
+            <td>Buyer → Seller (Turn 2b Message, UNSAT) &amp; Audited Artifact</td>
+            <td><code>contract_id</code>, <code>buyer_id</code>, <code>world_hash</code>, <code>unsat_core</code>, <code>certificate</code></td>
+            <td>Proves linear infeasibility via Farkas' Lemma without requiring Seller to trust Z3.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="lifecycle">3. Multi-Turn Task Lifecycle</h2>
+    <ol>
+      <li><strong>Turn 1 (RFQ → Residual Offer):</strong> Seller folds private parameters locally via
+        <code>alang a2a partial-eval --redact-known</code>, signs the residual with <code>alang cert issue</code>,
+        caches session state keyed by <code>TaskID</code> + <code>world_hash</code>, and pauses the task at
+        <code>TASK_STATE_INPUT_REQUIRED</code>.</li>
+      <li><strong>Client Verification &amp; Local Solve:</strong> Buyer independently runs
+        <code>alang cert verify --require-sig --trust-pub &lt;seller_pub_key&gt;</code> and solves locally against
+        its own private policy via <code>alang a2a solve</code> (0 LLM tokens).</li>
+      <li><strong>Turn 2a — Feasible (SAT):</strong> Buyer sends <code>deal_proposal</code>. Seller verifies
+        <code>world_hash</code>, strips any peer attempt to override private keys (e.g. <code>secret_cost</code>),
+        deterministically re-evaluates terms with <code>alang run</code>, signs <code>settlement_receipt</code>
+        (Ed25519 over canonical SHA-256 digest), emits artifact <code>verifiable-settlement-receipt</code>, and
+        completes the task (<code>TASK_STATE_COMPLETED</code>). Invalid terms transition to <code>TASK_STATE_REJECTED</code>.</li>
+      <li><strong>Turn 2b — Infeasible (UNSAT):</strong> Buyer folds its local constraints and runs
+        <code>alang a2a refute</code>, sending <code>farkas_refutation</code>. Seller verifies the certificate in pure
+        exact rational arithmetic (Section 4), emits artifact <code>verified-farkas-refutation</code>, and closes the task
+        as <code>TASK_STATE_REJECTED</code>. Forged or unbound proofs fail the task (<code>TASK_STATE_FAILED</code>).</li>
+    </ol>
+
+    <h2 id="farkas">4. Zero-Z3-Trust Algebraic Farkas Verification</h2>
+    <p>
+      When verifying a <code>farkas_refutation.certificate</code> (canonical inequalities
+      <code>sum_j(coeff_{i,j} * x_j) &lt;= rhs_i</code>), the verifier MUST NOT invoke an SMT solver or floating-point math.
+      Using arbitrary-precision rationals (e.g., Go <code>math/big.Rat</code>):
+    </p>
+    <ul>
+      <li><strong>DoS Bounds:</strong> Enforce <code>1 &lt;= len(constraints) &lt;= 1024</code>,
+        <code>len(variables) &lt;= 1024</code>, and rational string length <code>1..64</code> characters.</li>
+      <li><strong>Non-Negativity:</strong> Parse each multiplier <code>y_i</code> as an exact rational; require
+        <code>y_i &gt;= 0</code> for all <code>i</code> and at least one <code>y_i &gt; 0</code>.</li>
+      <li><strong>Exact Variable Cancellation:</strong> Take the <em>full union</em> of all variable keys across every
+        <code>constraint.coeffs</code> (preventing undeclared variable smuggling) and require
+        <code>sum_i(y_i * coeff_{i,v}) == 0/1</code> for every variable <code>v</code>.</li>
+      <li><strong>Strict Contradiction:</strong> Compute <code>R = sum_i(y_i * rhs_i)</code>; verify
+        <code>R == contradiction_rhs</code> and <code>R &lt; 0</code> (proving <code>0 &lt;= R &lt; 0</code>).</li>
+      <li><strong>Peer Constraint Binding:</strong> Verify that at least one constraint actively weighted by
+        <code>y_i &gt; 0</code> matches Seller's emitted residual constraint for this session, blocking unrelated
+        self-contradictory proofs.</li>
+    </ul>
+
+<pre><code>{
+  "theorem": "a2a_refutation:buyer_policy",
+  "variables": ["u:price"],
+  "constraints": [
+    { "label": "E_OVER_BUYER_BUDGET", "coeffs": { "u:price": 1 },  "rhs": 7000 },
+    { "label": "E_BELOW_MIN_MARGIN",  "coeffs": { "u:price": -1 }, "rhs": -7600 }
+  ],
+  "multipliers": ["1", "1"],
+  "contradiction_rhs": "-600"
+}</code></pre>
+
+    <h2 id="privacy">5. Privacy Model &amp; Honest Guarantees</h2>
+    <p>
+      <code>partial-eval --redact-known</code> guarantees that raw private inputs (such as <code>secret_cost=6900</code>)
+      and unexposed internal pricing formulas never appear on the wire. However, a symbolic residual does expose
+      derived public threshold inequalities (for example, <code>price &gt;= 7600</code>). Deployments requiring strict
+      zero-threshold disclosure SHOULD keep seller rules completely private and accept only blind proposals checked
+      locally via <code>alang run</code>.
+    </p>
+
+    <h2 id="references">6. Reference Implementation &amp; Links</h2>
+    <div class="spec-links">
+      <a class="spec-link-btn" href="https://github.com/Lin830326/a2a-alang-contract">Go Reference Implementation (a2a-alang-contract)</a>
+      <a class="spec-link-btn" href="https://github.com/Lin830326/alang">A-Lang Ω Compiler &amp; Z3 Engine</a>
+      <a class="spec-link-btn" href="https://github.com/Lin830326/state-loop">State-Loop Execution Kernel</a>
+      <a class="spec-link-btn" href="https://github.com/a2aproject/a2a-go">Upstream a2aproject/a2a-go</a>
+    </div>
+  </main>
+</body>
+</html>
