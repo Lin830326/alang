@@ -51,7 +51,7 @@ function Write-FileAtomicUtf8NoBom {
   try {
     [System.IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
     if (Test-Path -LiteralPath $DestPath) {
-      [System.IO.File]::Replace($tmpPath, $DestPath, $null, $true)
+      [System.IO.File]::Replace($tmpPath, $DestPath, [NullString]::Value, $true)
     } else {
       Move-Item -LiteralPath $tmpPath -Destination $DestPath -Force
     }
@@ -74,7 +74,7 @@ function Copy-FileSafeNoSymlink {
   try {
     Copy-Item -LiteralPath $SrcPath -Destination $tmpPath -Force
     if (Test-Path -LiteralPath $DestPath) {
-      [System.IO.File]::Replace($tmpPath, $DestPath, $null, $true)
+      [System.IO.File]::Replace($tmpPath, $DestPath, [NullString]::Value, $true)
     } else {
       Move-Item -LiteralPath $tmpPath -Destination $DestPath -Force
     }
@@ -124,8 +124,31 @@ if (-not $SkipBuild) {
       throw "go build failed with exit code $LASTEXITCODE"
     }
     Assert-NotSymlink -TargetPath $ExePath
+    Get-ChildItem -LiteralPath $BinDir -Filter "alang.exe.old.*" -ErrorAction SilentlyContinue | ForEach-Object {
+      if (-not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+      }
+    }
     if (Test-Path -LiteralPath $ExePath) {
-      [System.IO.File]::Replace($tmpExe, $ExePath, $null, $true)
+      try {
+        [System.IO.File]::Replace($tmpExe, $ExePath, [NullString]::Value, $true)
+      } catch [System.UnauthorizedAccessException], [System.IO.IOException] {
+        # Active alang.exe process (e.g. running MCP server) locks deletion on Windows;
+        # NTFS allows renaming an in-use executable within the same directory.
+        $oldExe = "$ExePath.old.$PID.$([System.Guid]::NewGuid().ToString('N'))"
+        Assert-NotSymlink -TargetPath $oldExe
+        Move-Item -LiteralPath $ExePath -Destination $oldExe -Force
+        try {
+          Move-Item -LiteralPath $tmpExe -Destination $ExePath -Force
+        } catch {
+          if (-not (Test-Path -LiteralPath $ExePath) -and (Test-Path -LiteralPath $oldExe)) {
+            Move-Item -LiteralPath $oldExe -Destination $ExePath -Force -ErrorAction SilentlyContinue
+          }
+          throw
+        }
+        Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
+        Write-Host "Note: Replaced active alang.exe (running MCP processes will pick up the new binary after restart)."
+      }
     } else {
       Move-Item -LiteralPath $tmpExe -Destination $ExePath -Force
     }
