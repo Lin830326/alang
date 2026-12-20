@@ -31,3 +31,4 @@ cd go && go test -v ./...
 1. Keep changes focused and include tests for new language rules, emitters, or bug fixes.
 2. Preserve existing Z3 soundness guarantees — never silently loosen verification checks or `.alang-cas` bounds without explicit tests and justification.
 3. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in A-Lang Ω is dual-licensed under **MIT OR Apache-2.0** (matching the project's `LICENSE-MIT` and `LICENSE-APACHE`), without any additional terms or conditions.
+4. **Human commit attribution only (no Claude/Anthropic co-author trailers)**: Do not include AI assistant attribution such as `Co-Authored-By: Claude ... <noreply@anthropic.com>` in commit messages or PR descriptions. The required `node-verify` CI check automatically rejects commits or PR descriptions carrying Claude/Anthropic author or trailer attribution so the repository's GitHub Contributors list remains human-only.
