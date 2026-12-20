@@ -9,7 +9,7 @@
   <a href="go/"><img src="docs/assets/badges/engine.svg" alt="engine: Go 1.27 · 0 deps"></a>
   <a href="go/internal/alang/mcp.go"><img src="docs/assets/badges/mcp.svg" alt="MCP: 13 built-in tools"></a>
   <a href="go/internal/alang/"><img src="docs/assets/badges/targets.svg" alt="targets: WASM · TS · Py · Go · Rust"></a>
-  <a href="#license"><img src="docs/assets/badges/license.svg" alt="license: MIT / Apache-2.0"></a>
+  <a href="#license"><img src="docs/assets/badges/license.svg" alt="license: MITNC-1.0"></a>
 </p>
 
 <p align="center"><a href="https://glama.ai/mcp/servers/Lin830326/alang/schema"><strong>All 13 MCP tools earned an A</strong></a> · <a href="https://glama.ai/mcp/servers/Lin830326/alang">Glama Tool Definition Quality Score: A (4.2/5)</a> · 15 Dec 2026</p>
@@ -324,6 +324,6 @@ alang/
 
 ## License
 
-Dual-licensed under your choice of [MIT License](LICENSE-MIT) or [Apache License, Version 2.0](LICENSE-APACHE). See [NOTICE](NOTICE) for the Compiler Output Exception (generated code, `.wasm`, `.albc`, and stubs are not derivative works).
+Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`). See [NOTICE](NOTICE) for the Compiler Output Exception (generated code, `.wasm`, `.albc`, and stubs are not derivative works).
 
 For vulnerability disclosures and contribution guidelines, see [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

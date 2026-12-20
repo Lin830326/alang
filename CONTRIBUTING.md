@@ -30,4 +30,4 @@ cd go && go test -v ./...
 
 1. Keep changes focused and include tests for new language rules, emitters, or bug fixes.
 2. Preserve existing Z3 soundness guarantees — never silently loosen verification checks or `.alang-cas` bounds without explicit tests and justification.
-3. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in A-Lang Ω is dual-licensed under **MIT OR Apache-2.0** (matching the project's `LICENSE-MIT` and `LICENSE-APACHE`), without any additional terms or conditions.
+3. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in A-Lang Ω is licensed under **MITNC-1.0** (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`, matching the project's `LICENSE`), without any additional terms or conditions.

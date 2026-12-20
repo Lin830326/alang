@@ -322,7 +322,7 @@ const zhBadges = [
   ['engine.zh-TW.svg', '核心引擎', 'Go 1.27 · 零依賴', '#2f3e46'],
   ['mcp.zh-TW.svg', 'MCP 工具', '內建 13 支', '#2f3e46'],
   ['targets.zh-TW.svg', '編譯目標', 'WASM · TS · Py · Go', '#1f4e5f'],
-  ['license.zh-TW.svg', '授權', 'MIT', '#3b4248'],
+  ['license.zh-TW.svg', '授權', 'MITNC-1.0', '#3b4248'],
 ];
 for (const [file, l, v, bg] of zhBadges) {
   writeFileSync(join(badgesDir, file), renderBadge(l, v, bg, 'zh-TW'), 'utf8');
@@ -334,7 +334,7 @@ const enBadges = [
   ['engine.svg', 'engine', 'Go 1.27 · 0 deps', '#2f3e46'],
   ['mcp.svg', 'MCP', '13 built-in tools', '#2f3e46'],
   ['targets.svg', 'targets', 'WASM · TS · Py · Go', '#1f4e5f'],
-  ['license.svg', 'license', 'MIT', '#3b4248'],
+  ['license.svg', 'license', 'MITNC-1.0', '#3b4248'],
 ];
 for (const [file, l, v, bg] of enBadges) {
   writeFileSync(join(badgesDir, file), renderBadge(l, v, bg, 'en'), 'utf8');
