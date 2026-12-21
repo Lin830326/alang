@@ -34,6 +34,10 @@
 
 > **100% local · Zero telemetry · Zero external runtime dependencies.** Pure Go single binary (+ Node >= 24 mirror) with 13 built-in stdio MCP tools, native LSP, and Compiler Output Exception (emitted code/WASM is yours with zero copyleft).
 
+**Give this to your coding agent** (Claude Code, Cursor, Codex, Antigravity, Gemini CLI):
+
+> Clone `https://github.com/Lin830326/alang`, run `go test ./...` in `go/` (pure Go 1.27, zero runtime deps), then run `alang check examples/omega_v2_fleet.alang --z3 --strict` or mount `alang mcp` as a stdio MCP server.
+
 **Stop AI agents from drifting after `/compact`, rounding money wrong, or quietly skipping approval gates.**
 
 **A-Lang Ω (`alang`)** is a formal specification language (`.alang`) built for AI agents and production guardrails. Write business rules, 128-bit fixed-point pricing, memory invariants, state machines, and multi-agent contracts once — **Z3 proves every invariant in milliseconds before code runs**, crystallizes proven bounds into a Merkle ledger (`.alang-cas`), and compiles to zero-dependency **WebAssembly, TypeScript, Python 3.12, Go, Rust**, plus HTTP/MCP stubs.
@@ -312,6 +316,12 @@ alang/
 | **[State-Loop](https://github.com/Lin830326/state-loop)** | **Flagship AI execution & governance kernel** — zero-dep Node.js >= 24 `State over Action` + `Dual-Loop` runtime (`0.0% ASR`, `0-token` crystallization, `1s` rollback) with optional A-Lang Ω Z3 policy gates. |
 | **A-Lang Ω** *(this repo)* | Formal specification language (`.alang`), Z3 verification engine, crystallized Merkle memory (`.alang-cas`), and multi-target compiler (`WASM` / `TS` / `Py` / `Go` / `Rust`). |
 | **[Phycord](https://github.com/Lin830326/phycord)** | Turnkey single-binary Go guardrail & 15-tool MCP server built on A-Lang Ω — adds stage-sliced memory, Ed25519 human approval gates, and biomimetic spatial navigation for multi-window ops workflows. |
+| **[A2A Verifiable Contract](https://github.com/Lin830326/a2a-alang-contract)** | Official `a2aproject/a2a-go/v2` Extension (`v1`) — binds A-Lang Ω `partial-eval` secret-redacted negotiation and pure-Go `math/big.Rat` Farkas proof certificates onto A2A JSON-RPC agent handoffs. |
+| **[AGY Doctor](https://github.com/Lin830326/agy-doctor)** | Zero-dependency single-binary Go diagnostic toolkit, CLI, and embedded SEP-1865 MCP App side pane for auditing and safely auto-fixing Antigravity customizations under Z3 `doctor_gate`. |
+| **[UI Geometry Audit](https://github.com/Lin830326/ui-geometry-audit)** | Zero-dep, screenshot-free Chrome CDP DOM geometry & causal functional auditor (`14` invariants + HTTP 500 fault injection) with optional `specs/*.alang` Z3 business rule gates. |
+| **[Architect Skill](https://github.com/Lin830326/architect-skill)** | Multi-agent `SKILL.md` for adversarial architecture & security reviews (`41.4% → 0.0%` bypass rate) with optional A-Lang Ω Z3 proof offloading. |
+| **[Gemini CDP Chrome MCP](https://github.com/Lin830326/gemini-cdp-chrome-mcp)** | 0-browser-token local Chrome CDP worker MCP paired with A-Lang Z3 verification guards. |
+| **[Eng Toolkit](https://github.com/Lin830326/eng-toolkit)** | Unit-checked, reproducible multi-domain engineering calculation MCP server. |
 
 ---
 

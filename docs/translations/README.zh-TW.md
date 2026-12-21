@@ -34,6 +34,10 @@
 
 > **100% 本地執行 · 零遙測 · 零外部執行期依賴。** 純 Go 單一靜態執行檔（附 Node >= 24 純 TS 鏡像），內建 13 支 stdio MCP 工具、原生 LSP 與編譯器產出物例外聲明（產出的程式碼／WASM 完全歸你所有）。
 
+**把這段指令直接貼給你的 Coding Agent**（Claude Code、Cursor、Codex、Antigravity、Gemini CLI）：
+
+> Clone `https://github.com/Lin830326/alang`，在 `go/` 目錄執行 `go test ./...`（純 Go 1.27 零依賴），接著執行 `alang check examples/omega_v2_fleet.alang --z3 --strict` 或將 `alang mcp` 掛載為 stdio MCP Server。
+
 **別再讓 AI 在 `/compact` 後忘記紅線、算錯金額尾差，或偷偷繞過人工簽核。**
 
 **A-Lang Ω（`alang`）** 是專為 AI Agent 與高可靠軟體設計的形式化規格語言（`.alang`）。把業務規則、128-bit 定點計價、長期記憶不變量、狀態機與跨 Agent 契約寫進同一份規格——**Z3 在程式碼執行前毫秒內完成數學證明**，下沉結晶至 Merkle 帳本（`.alang-cas`），並直出零外部依賴的 **WebAssembly、TypeScript、Python 3.12、Go、Rust** 與 HTTP／MCP 膠水層。
@@ -310,6 +314,12 @@ alang/
 | **[State-Loop](https://github.com/Lin830326/state-loop)** | **旗艦級 AI 執行與治理內核**——零依賴 Node.js >= 24 的 `State over Action` ＋ `Dual-Loop` 執行引擎（`0.0% ASR`、`0-Token` 結晶、`1 秒`回滾），可選配 A-Lang Ω Z3 規則閘門。 |
 | **A-Lang Ω** *（本專案）* | 形式化規格語言（`.alang`）、Z3 驗證引擎、結晶 Merkle 記憶（`.alang-cas`）與多目標編譯器（`WASM` / `TS` / `Py` / `Go` / `Rust`）。 |
 | **[Phycord](https://github.com/Lin830326/phycord)** | 建構於 A-Lang Ω 之上的開箱即用 Go 護欄與 15 支 MCP 工具——補齊階段切片記憶、Ed25519 人類簽核硬閘門與仿生空間導航。 |
+| **[A2A Verifiable Contract](https://github.com/Lin830326/a2a-alang-contract)** | 官方 `a2aproject/a2a-go/v2` 擴充（`v1`）——將 A-Lang Ω `partial-eval` 淨空私密底價求解與純 Go `math/big.Rat` Farkas 證明憑證接上 A2A JSON-RPC 協商。 |
+| **[AGY Doctor](https://github.com/Lin830326/agy-doctor)** | 零依賴單檔 Go 診斷工具、CLI 與內嵌 SEP-1865 MCP App 側邊欄，在 Z3 `doctor_gate` 把關下稽核與安全自動修復 Antigravity 客製設定。 |
+| **[UI Geometry Audit](https://github.com/Lin830326/ui-geometry-audit)** | 無截圖零依賴 Chrome CDP DOM 幾何與因果功能審計工具（`14` 項不變量＋HTTP 500 故障注入），支援可選 `specs/*.alang` Z3 業務規則驗證。 |
+| **[Architect Skill](https://github.com/Lin830326/architect-skill)** | 多代理對抗式架構與安全審查 `SKILL.md`（將設計繞過率從 `41.4%` 壓至 `0.0%`），可選配 A-Lang Ω Z3 證明卸載。 |
+| **[Gemini CDP Chrome MCP](https://github.com/Lin830326/gemini-cdp-chrome-mcp)** | 0 瀏覽器 Token 本地 Chrome CDP Worker MCP，搭配 A-Lang Z3 驗證閘門。 |
+| **[Eng Toolkit](https://github.com/Lin830326/eng-toolkit)** | 具備單位校驗與可重現計算的多領域工程運算 MCP Server。 |
 
 ---
 
