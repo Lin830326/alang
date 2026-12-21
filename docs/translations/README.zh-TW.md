@@ -21,6 +21,7 @@
   <a href="#三層結晶記憶架構">結晶記憶</a> ·
   <a href="#規格範例">規格範例</a> ·
   <a href="#核心形式化保證">核心保證</a> ·
+  <a href="https://lin830326.github.io/alang/extensions/verifiable-contract/v1">A2A 擴充規格 v1</a> ·
   <a href="../../site/llms.txt"><code>llms.txt</code></a>
 </p>
 
@@ -325,7 +326,7 @@ alang/
 
 ## 延伸閱讀
 
-- **教學網站**：[A-Lang 10 分鐘 Quickstart](https://lin830326.github.io/alang/quickstart.html) · [完整語言手冊](https://lin830326.github.io/alang/manual.html) · [`llms.txt`](../../site/llms.txt)
+- **教學網站與標準規格**：[A-Lang 10 分鐘 Quickstart](https://lin830326.github.io/alang/quickstart.html) · [完整語言手冊](https://lin830326.github.io/alang/manual.html) · [A2A v1.0 可驗證契約擴充規格](https://lin830326.github.io/alang/extensions/verifiable-contract/v1) · [`llms.txt`](../../site/llms.txt)
 - **核心文件**：[AI_GUIDE.md](../../AI_GUIDE.md) · [COGNITIVE_MEMORY.md](../COGNITIVE_MEMORY.md) · [A2A_LIVE_TRIAL.md](../A2A_LIVE_TRIAL.md) · [INTEGRATION.md](../INTEGRATION.md)
 - **版本與實測**：[CHANGELOG.md](../../CHANGELOG.md) · [三部曲總報告](../../docs/benchmarks/ALANG_MASTER_EVALUATION_REPORT.md) · [BENCH_REPORT.md](../../BENCH_REPORT.md)
 - **語言切換**：[English](../../README.md) · [繁體中文](README.zh-TW.md)

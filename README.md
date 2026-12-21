@@ -21,6 +21,7 @@
   <a href="#crystallized-memory-architecture">Crystallized memory</a> ·
   <a href="#see-it-in-action">Example spec</a> ·
   <a href="#formal-guarantees-at-a-glance">Guarantees</a> ·
+  <a href="https://lin830326.github.io/alang/extensions/verifiable-contract/v1">A2A Extension v1</a> ·
   <a href="site/llms.txt"><code>llms.txt</code></a>
 </p>
 
@@ -327,7 +328,7 @@ alang/
 
 ## Learn more
 
-- **Docs & Quickstart**: [A-Lang Quickstart & Manual](https://lin830326.github.io/alang/quickstart.html) · [Language Manual](https://lin830326.github.io/alang/manual.html) · [`llms.txt`](site/llms.txt)
+- **Docs & Standards**: [A-Lang Quickstart & Manual](https://lin830326.github.io/alang/quickstart.html) · [Language Manual](https://lin830326.github.io/alang/manual.html) · [A2A v1.0 Verifiable Contract Extension Spec](https://lin830326.github.io/alang/extensions/verifiable-contract/v1) · [`llms.txt`](site/llms.txt)
 - **Guides**: [AI_GUIDE.md](AI_GUIDE.md) · [docs/COGNITIVE_MEMORY.md](docs/COGNITIVE_MEMORY.md) · [docs/A2A_LIVE_TRIAL.md](docs/A2A_LIVE_TRIAL.md) · [docs/INTEGRATION.md](docs/INTEGRATION.md)
 - **Changelog & Benchmarks**: [CHANGELOG.md](CHANGELOG.md) · [ALANG_MASTER_EVALUATION_REPORT.md](docs/benchmarks/ALANG_MASTER_EVALUATION_REPORT.md) · [BENCH_REPORT.md](BENCH_REPORT.md)
 - **Languages**: [English](README.md) · [繁體中文](docs/translations/README.zh-TW.md)
