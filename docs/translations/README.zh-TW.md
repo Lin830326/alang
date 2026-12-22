@@ -43,10 +43,42 @@
 
 **A-Lang Ω（`alang`）** 是專為 AI Agent 與高可靠軟體設計的形式化規格語言（`.alang`）。把業務規則、128-bit 定點計價、長期記憶不變量、狀態機與跨 Agent 契約寫進同一份規格——**Z3 在程式碼執行前毫秒內完成數學證明**，下沉結晶至 Merkle 帳本（`.alang-cas`），並直出零外部依賴的 **WebAssembly、TypeScript、Python 3.12、Go、Rust** 與 HTTP／MCP 膠水層。
 
-- **終結 AI 記憶漂移與靜默算數 Bug。** 所有 `int`、定點小數 `decimal`（`1..6` 位小數、128-bit 銀行家捨入 `scale_mul`）與有界陣列 `vec` 都強制宣告邊界；Z3 在編譯期直接攔截規則矛盾（`unsat_core`）、輸出溢位、越界存取（`at`）與未驗證推測外流（`E_EPISTEMIC_TAINT_VIOLATION`）。
-- **三層結晶記憶架構（`alang-memory`）。** 將容易漂移的 `.md` 流動筆記、負責衝突煞車的 `Z3` 數學檢核層，以及硬化後的 `.alang` / `.alang-cas` 結晶層清楚分離；壓縮或重開對話後，一行 `alang cas status --compact` 即可在 `13 ms` 內以比 Markdown 表格更精簡的體積喚醒全部紅線，並透過 `alang cas history --compact` 稽核跨代變更與被拒嘗試（`audit/rejected.jsonl`）。
-- **非數值語意世界與跨代理零跑偏接力（`world` / `alang lens`）。** 與 `.md` 散文互補不取代，以形式化實體／事實圖譜、角色視角盲區（`knows` / `blind_to`）、伏筆期限、`< 250` Tokens 極簡導航卡（`alang lens --compact`）與 `.md` 草稿防穿幫稽核（`--audit-doc`），讓長篇寫作與跨班交接的下一棒 AI 秒接不吃書。
-- **免 Server 零信任多 Agent 交接（`alang bus`）。** 支援防死鎖多方協定（`protocol`）、Ed25519 角色公鑰釘選、128-byte `AL2A` 簽章信封、預設淨空私密底價的符號殘差求解（`partial-eval`），以及使用本地原子鎖的 Serverless 匯流排——多代理協作不必額外起常駐 Server。
+### 為什麼工程師會 Clone 它——在程式碼執行前毫秒內攔截違規
+
+```lisp
+(module "refund_guard")
+(type Money (decimal 0.00 100000.00 2))
+
+(rule refund_cap
+  (inputs (amount Money) (discount_pct (int 0 100)))
+  (require (<= discount_pct 30) "E_DISCOUNT_CAP")
+  (require (<= amount 5000.00) "E_REFUND_CAP"))
+
+(flow refund_flow
+  (states draft approved paid) (start draft) (ends paid)
+  (effects send_refund) (gates (manager_sign human))
+  (require_gate send_refund manager_sign)
+  (edge draft    approved (action "approve") (passes manager_sign))
+  (edge approved paid     (action "pay")     (effects send_refund)))
+```
+
+```text
+$ alang check refund_guard.alang --z3 --strict
+✔ ok (15 ms) · Z3 證明全條款可滿足 + 無死規則 + 零簽核跳關
+
+# 若 Agent 偷加一條捷徑：(edge draft paid (action "fast_track") (effects send_refund))
+✘ E_GATE_BYPASS (0.5 ms) · bypass_path: ["draft", "paid"] · missing_gate: "manager_sign"
+
+$ alang build refund_guard.alang --out-dir dist/ts --target ts --z3 --strict
+✔ 直出零外部依賴 TypeScript 驗證器（同步支援：wasm · py · go · rust）
+```
+
+| Agent 常見失控情境 | A-Lang Ω 提供的硬保障 | 實測效果 |
+| --- | --- | --- |
+| **浮點尾差與規則自相矛盾** | 有界 `int`、128-bit 定點 `decimal`（`scale_mul`）、`vec` 邊界、Z3 `unsat_core` 與推測防外流（`E_EPISTEMIC_TAINT_VIOLATION`） | **`0 / 100`** 尾差 · **`100%`** CI 攔截跳關 |
+| **`/compact` 失憶與偷放寬紅線** | 三層結晶記憶（`.md` + Z3 `evolve` + RFC-6962 `.alang-cas` Merkle 帳本） | 閱讀量縮減 **`25.6×`**（`156 KB → 6.1 KB`），**`13 ms`** 喚醒 |
+| **長文／跨班接力吃書跑偏** | 非數值語意世界（`world` / `alang lens`）、角色盲區防穿幫（`--audit-doc`） | **`< 250`** Tokens 導航卡，確定性防穿幫稽核 |
+| **多 Agent 協商底價外洩** | 免 Server 本地原子匯流排（`alang bus`）、Ed25519 公鑰釘選、`AL2A` 信封、`partial-eval` 與 Farkas `alang cert` | 協商快 **`65×`**（`37.05 s → 0.57 s`），**`0`** 協商 Token |
 
 <p align="center">
   <img src="../../docs/assets/alang-workflow.zh-TW.svg" width="100%" alt="從一份規格，到數學證明與零幻覺執行">

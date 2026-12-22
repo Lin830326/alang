@@ -43,10 +43,42 @@
 
 **A-Lang Ω (`alang`)** is a formal specification language (`.alang`) built for AI agents and production guardrails. Write business rules, 128-bit fixed-point pricing, memory invariants, state machines, and multi-agent contracts once — **Z3 proves every invariant in milliseconds before code runs**, crystallizes proven bounds into a Merkle ledger (`.alang-cas`), and compiles to zero-dependency **WebAssembly, TypeScript, Python 3.12, Go, Rust**, plus HTTP/MCP stubs.
 
-- **Stop LLM drift & silent math bugs.** Every `int`, fixed-point `decimal` (`1..6` places with 128-bit banker's rounding `scale_mul`), and bounded `vec` carries explicit bounds. Z3 catches rule contradictions (`unsat_core`), dead checks, output overflows, vector out-of-bounds (`at`), and untrusted AI claims leaking into verified outputs (`E_EPISTEMIC_TAINT_VIOLATION`).
-- **Three-Layer Crystallized Memory (`alang-memory`).** Separates fluid Markdown prose (`.md`) from Z3 mathematical verification (`alang check` / `evolve`) and crystallized `.alang-cas` + `.wasm`/VM reflexes. After `/compact` or a fresh session, `alang cas status --compact` wakes up active invariants in `13 ms` with smaller payload than Markdown tables, while `alang cas history --compact` audits cross-epoch diffs and rejected relaxation attempts (`audit/rejected.jsonl`).
-- **Non-Numeric Semantic Worlds & Multi-Agent Relays (`world` / `alang lens`).** Complements Markdown prose with formal entity/fact graphs, character epistemic boundaries (`knows` / `blind_to`), thread resolution deadlines, `< 250`-token wakeup cards (`alang lens --compact`), and deterministic `.md` leak auditing (`--audit-doc`) so relay agents pick up multi-chapter or multi-shift work without drifting.
-- **Serverless Zero-Trust Agent Handoffs (`alang bus`).** Coordinate multi-agent negotiations (`protocol`) with Ed25519 role pinning, 128-byte signed `AL2A` envelopes, secret-redacted symbolic residual solving (`partial-eval`), zero-Z3-trust Farkas proofs (`alang cert`), and a crash-safe local atomic bus — zero background daemons required.
+### Why developers clone it — caught in milliseconds before code runs
+
+```lisp
+(module "refund_guard")
+(type Money (decimal 0.00 100000.00 2))
+
+(rule refund_cap
+  (inputs (amount Money) (discount_pct (int 0 100)))
+  (require (<= discount_pct 30) "E_DISCOUNT_CAP")
+  (require (<= amount 5000.00) "E_REFUND_CAP"))
+
+(flow refund_flow
+  (states draft approved paid) (start draft) (ends paid)
+  (effects send_refund) (gates (manager_sign human))
+  (require_gate send_refund manager_sign)
+  (edge draft    approved (action "approve") (passes manager_sign))
+  (edge approved paid     (action "pay")     (effects send_refund)))
+```
+
+```text
+$ alang check refund_guard.alang --z3 --strict
+✔ ok (15 ms) · Z3 proved all_requires_satisfiable + no_dead_requires + 0 gate bypasses
+
+# If an agent tries to sneak in: (edge draft paid (action "fast_track") (effects send_refund))
+✘ E_GATE_BYPASS (0.5 ms) · bypass_path: ["draft", "paid"] · missing_gate: "manager_sign"
+
+$ alang build refund_guard.alang --out-dir dist/ts --target ts --z3 --strict
+✔ Emitted zero-dependency TypeScript validator (also supports: wasm · py · go · rust)
+```
+
+| Agent failure mode | What A-Lang Ω enforces | Measured result |
+| --- | --- | --- |
+| **Silent math drift & rule contradictions** | Bounded `int`, 128-bit fixed-point `decimal` (`scale_mul`), `vec` bounds, Z3 `unsat_core` & epistemic taint check (`E_EPISTEMIC_TAINT_VIOLATION`) | **`0 / 100`** penny drift · **`100%`** CI bypass block |
+| **`/compact` amnesia & threshold loosening** | Three-layer crystallized memory (`.md` + Z3 `evolve` + RFC-6962 `.alang-cas` Merkle ledger) | **`25.6×`** smaller context (`156 KB → 6.1 KB`), **`13 ms`** recall |
+| **Multi-chapter / cross-shift narrative drift** | Non-numeric semantic worlds (`world` / `alang lens`), `knows`/`blind_to` leak checks (`--audit-doc`) | **`< 250`**-token wakeup cards, deterministic leak audit |
+| **Multi-agent handoffs & secret leaks** | Serverless local atomic bus (`alang bus`), Ed25519 role pinning, `AL2A` envelopes, `partial-eval` & Farkas `alang cert` | **`65×`** faster deals (`37.05 s → 0.57 s`), **`0`** deal tokens |
 
 <p align="center">
   <img src="docs/assets/alang-workflow.svg" width="100%" alt="From one specification to formal proof and zero-drift execution">
