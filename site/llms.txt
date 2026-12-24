@@ -30,3 +30,4 @@ Note: When invoking `alang_cas` or `alang_bus` through a globally registered MCP
 - [Phycord](https://github.com/Lin830326/phycord): Single-binary Go guardrail & 15-tool MCP server with stage-sliced memory and Ed25519 approval gates.
 - [AGY Doctor](https://github.com/Lin830326/agy-doctor): Single-binary Go diagnostic toolkit & embedded SEP-1865 MCP App governed by Z3 `doctor_gate`.
 - [UI Geometry Audit](https://github.com/Lin830326/ui-geometry-audit): Zero-dep, screenshot-free Chrome CDP DOM geometry & adversarial functional auditor with optional `specs/*.alang` verification.
+- [gemcast](https://github.com/Lin830326/gemcast): Zero-npm-dependency local Chrome CDP worker + Antigravity plugin offloading heavy research/diagrams to Gemini Web under Fail-Closed DLP and A-Lang Z3 gates.

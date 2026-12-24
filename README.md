@@ -353,7 +353,7 @@ alang/
 | **[AGY Doctor](https://github.com/Lin830326/agy-doctor)** | Zero-dependency single-binary Go diagnostic toolkit, CLI, and embedded SEP-1865 MCP App side pane for auditing and safely auto-fixing Antigravity customizations under Z3 `doctor_gate`. |
 | **[UI Geometry Audit](https://github.com/Lin830326/ui-geometry-audit)** | Zero-dep, screenshot-free Chrome CDP DOM geometry & causal functional auditor (`14` invariants + HTTP 500 fault injection) with optional `specs/*.alang` Z3 business rule gates. |
 | **[Architect Skill](https://github.com/Lin830326/architect-skill)** | Multi-agent `SKILL.md` for adversarial architecture & security reviews (`41.4% → 0.0%` bypass rate) with optional A-Lang Ω Z3 proof offloading. |
-| **[Gemini CDP Chrome MCP](https://github.com/Lin830326/gemini-cdp-chrome-mcp)** | 0-browser-token local Chrome CDP worker MCP paired with A-Lang Z3 verification guards. |
+| **[gemcast](https://github.com/Lin830326/gemcast)** | Unleash coding-agent quota via isolated local Chrome CDP + Fail-Closed DLP & A-Lang Z3 guards (`0` browser tokens). |
 | **[Eng Toolkit](https://github.com/Lin830326/eng-toolkit)** | Unit-checked, reproducible multi-domain engineering calculation MCP server. |
 
 ---

@@ -351,7 +351,7 @@ alang/
 | **[AGY Doctor](https://github.com/Lin830326/agy-doctor)** | 零依賴單檔 Go 診斷工具、CLI 與內嵌 SEP-1865 MCP App 側邊欄，在 Z3 `doctor_gate` 把關下稽核與安全自動修復 Antigravity 客製設定。 |
 | **[UI Geometry Audit](https://github.com/Lin830326/ui-geometry-audit)** | 無截圖零依賴 Chrome CDP DOM 幾何與因果功能審計工具（`14` 項不變量＋HTTP 500 故障注入），支援可選 `specs/*.alang` Z3 業務規則驗證。 |
 | **[Architect Skill](https://github.com/Lin830326/architect-skill)** | 多代理對抗式架構與安全審查 `SKILL.md`（將設計繞過率從 `41.4%` 壓至 `0.0%`），可選配 A-Lang Ω Z3 證明卸載。 |
-| **[Gemini CDP Chrome MCP](https://github.com/Lin830326/gemini-cdp-chrome-mcp)** | 0 瀏覽器 Token 本地 Chrome CDP Worker MCP，搭配 A-Lang Z3 驗證閘門。 |
+| **[gemcast](https://github.com/Lin830326/gemcast)** | 透過隔離本地 Chrome CDP ＋ Fail-Closed 脫敏與 A-Lang Z3 閘門將重任務卸載給 Gemini Web（`0` 瀏覽器 Token）。 |
 | **[Eng Toolkit](https://github.com/Lin830326/eng-toolkit)** | 具備單位校驗與可重現計算的多領域工程運算 MCP Server。 |
 
 ---
