@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- **Rust String Equality Fix (`go/internal/alang/emitter_rust.go`)**:
+  - Emit `==` instead of the A-Lang operator `=` when comparing `str`, `enum`, or `date` values, so `--target rust` output no longer fails to compile with `E0308: mismatched types`. Backed by `rust_string_equality_test.go`, which compiles and runs the generated code with `rustc`.
+
 ## 2.4.1 (Strict CLI Flag Validation, Proof Property Deduplication & PowerShell 5.1 Installer Fix)
 - **Strict CLI Flag Validation & Typo Suggestions (`go/cmd/alang/main.go`, `go/internal/alang/guide.go`, `ce260fd`)**:
   - Replace silent unknown-flag skipping on `check`, `build`, `smt`, `mermaid`, `explain`, and `mcp` with per-command flag whitelists (`parseStrictArgs`), rejecting misspelled/unsupported flags (e.g. `--go-package` instead of `--go-pkg`), boolean flags given `=value`, missing flag values, and unexpected extra positional arguments with exit code `2` and structured JSON (`unknown_flag`, `flag_takes_no_value`, `missing_flag_value`, `unexpected_arguments`).

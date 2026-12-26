@@ -481,7 +481,11 @@ func rustExprModeCtx(e *Expr, bound, boundRef, inFields map[string]string, seq *
 			if len(e.Args) == 2 && isRustStrLike(e.Args[0].Ty) {
 				lhs := rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg)
 				rhs := rustStrRefCtx(e.Args[1], bound, boundRef, inFields, seq, inTry, reg)
-				return "(" + lhs + " " + e.Op + " " + rhs + ")"
+				op := e.Op
+				if op == "=" {
+					op = "=="
+				}
+				return "(" + lhs + " " + op + " " + rhs + ")"
 			}
 		case "len":
 			if len(e.Args) >= 1 && e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
