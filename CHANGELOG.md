@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- **ALIR Is Read Exactly or Rejected (`go/internal/alang/alir.go`)**:
+  - Reject every `.alir` line the parser cannot read in full with `E_SYNTAX` and its line number. Skipped or repeated node numbers, forward or missing references, misspelled keywords (`REQUIRE`), extra or missing operands (`add @0 @1 @2`), malformed `int` / `bool` literals, unknown rounding modes and gate principals, and missing `ENDUNIT` / `ENDFLOW` / `ENDPROTO` were previously ignored or replaced by a default, so a rule could change or disappear and still pass `--z3 --strict`.
+  - Files written by `alang` are unaffected. Hand-written files that relied on the old behaviour now fail to compile.
+- **Hard Arithmetic Proofs Are Retried One Question at a Time (`go/internal/alang/verifier_rule.go`)**:
+  - When the batched Z3 script returns `unknown` or times out, ask each unanswered question on its own, with the same `rlimit`. Correct specs with several `scale_mul` steps no longer fail with `E_Z3_UNKNOWN` / `E_Z3_ERROR`; questions that stay unanswered are still rejected.
+
 ## 2.4.2 (Rust String, Enum & Date Equality Fix)
 - **Rust String Equality Fix (`go/internal/alang/emitter_rust.go`)**:
   - Emit `==` instead of the A-Lang operator `=` when comparing `str`, `enum`, or `date` values, so `--target rust` output no longer fails to compile with `E0308: mismatched types`. Backed by `rust_string_equality_test.go`, which compiles and runs the generated code with `rustc`.

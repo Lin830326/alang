@@ -1613,6 +1613,7 @@ func IsALIRSource(src string) bool {
 }
 
 // ParseALIR 解析零括號 .alir 文本回完整 ProgramAst 與 AlirProgram。
+// 每一行都必須完整讀懂；拼錯、跳號、多寫或少寫一律報 E_SYNTAX，不可略過或補預設值，否則規則會悄悄改變。
 func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 	var diags []Diagnostic
 	prog := &AlirProgram{}
@@ -1631,6 +1632,17 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 		return uint32(v)
 	}
 
+	parseIntField := func(tok, what string, sp Span) int64 {
+		v, err := strconv.ParseInt(tok, 10, 64)
+		if err != nil {
+			diags = append(diags, makeDiag("E_SYNTAX", "alir", sp, what+" 必須是整數，實際 "+tok, "", "error", nil))
+		}
+		return v
+	}
+	unknownLine := func(unit string, sp Span, line string) {
+		diags = append(diags, makeDiag("E_SYNTAX", unit, sp, "無法辨識這一行："+line, "檢查關鍵字拼字、欄位數量，以及這一行所在的區塊", "error", nil))
+	}
+
 	type protoBranchFrame struct {
 		name  string
 		span  Span
@@ -1643,9 +1655,37 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 	var curUnit *unitBuilder
 	var curFlow *FlowDecl
 	var curProto *ProtocolDecl
+	// 子句可以寫在節點之前，所以等到 ENDUNIT 才檢查引用的編號是否存在。
+	type clauseRef struct {
+		id   uint32
+		span Span
+	}
+	var clauseRefs []clauseRef
+	unitDiagStart, misnumbered := 0, false
+	parseClauseRef := func(tok string, sp Span) uint32 {
+		id := parseRefID(tok, sp)
+		clauseRefs = append(clauseRefs, clauseRef{id, sp})
+		return id
+	}
 	var protoRootNodes []ProtoNode
 	var branchStack []protoBranchFrame
 	var choiceStack []protoChoiceFrame
+
+	reportUnclosed := func(sp Span) {
+		name, end := "", ""
+		switch {
+		case curUnit != nil:
+			name, end = curUnit.u.Name, "ENDUNIT"
+		case curFlow != nil:
+			name, end = curFlow.Name, "ENDFLOW"
+		case curProto != nil:
+			name, end = curProto.Name, "ENDPROTO"
+		default:
+			return
+		}
+		diags = append(diags, makeDiag("E_SYNTAX", name, sp, "ALIR 區塊 "+name+" 缺少 "+end, "在區塊最後加上 "+end, "error", nil))
+		curUnit, curFlow, curProto = nil, nil, nil
+	}
 
 	appendProtoNode := func(n ProtoNode) {
 		if len(branchStack) > 0 {
@@ -1667,26 +1707,29 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			continue
 		}
 		kw := f[0]
+		if kw == "UNIT" || kw == "FLOW" || kw == "PROTO" {
+			reportUnclosed(sp)
+		}
 		switch {
 		case kw == "ALIR":
 			continue
-		case kw == "MODULE" && len(f) >= 2:
+		case kw == "MODULE" && len(f) == 2:
 			prog.Module = unquoteALIR(f[1])
-		case kw == "IMPORT" && len(f) >= 2:
+		case kw == "IMPORT" && (len(f) == 2 || len(f) == 4 && f[2] == "SHA256"):
 			imp := ImportDecl{Path: unquoteALIR(f[1]), Span: sp}
-			if len(f) >= 4 && f[2] == "SHA256" {
+			if len(f) == 4 {
 				imp.PinSHA256 = strings.ToLower(unquoteALIR(f[3]))
 			}
 			prog.Imports = append(prog.Imports, imp)
-		case kw == "SKILL" && len(f) >= 3:
+		case kw == "SKILL" && len(f) == 3:
 			prog.Skill = &SkillDecl{Name: unquoteALIR(f[1]), When: unquoteALIR(f[2]), Span: sp}
-		case kw == "TYPE" && len(f) >= 3:
+		case kw == "TYPE" && len(f) == 3:
 			tRef, tDiag := parseTypeRefFlatChecked(f[2], sp, 0)
 			if tDiag != nil {
 				diags = append(diags, *tDiag)
 			}
 			prog.Types = append(prog.Types, TypeDecl{Name: f[1], Ref: tRef, Span: sp})
-		case kw == "WORLD_JSON" && len(f) >= 2:
+		case kw == "WORLD_JSON" && len(f) == 2:
 			var w WorldDecl
 			if err := json.Unmarshal([]byte(unquoteALIR(f[1])), &w); err != nil {
 				diags = append(diags, makeDiag("E_SYNTAX", "alir", sp, "無效的 WORLD_JSON："+err.Error(), "", "error", nil))
@@ -1695,32 +1738,52 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			}
 		case kw == "UNIT" && len(f) >= 3:
 			curUnit = newUnitBuilder(f[1], f[2])
+			clauseRefs = nil
+			unitDiagStart, misnumbered = len(diags), false
+			if f[1] != "rule" && f[1] != "transform" && f[1] != "memory" || f[1] != "memory" && len(f) != 3 || len(f)%2 == 0 {
+				unknownLine(f[2], sp, line)
+			}
 			if f[1] == "memory" {
 				curUnit.u.Evolution = "tighten"
 				curUnit.u.ParentHash = "genesis"
 				for j := 3; j+1 < len(f); j += 2 {
 					switch f[j] {
 					case "epoch":
-						curUnit.u.Epoch, _ = strconv.ParseInt(f[j+1], 10, 64)
+						curUnit.u.Epoch = parseIntField(f[j+1], "epoch", sp)
 					case "parent":
 						curUnit.u.ParentHash = unquoteALIR(f[j+1])
 					case "evo":
 						curUnit.u.Evolution = f[j+1]
+					default:
+						unknownLine(f[2], sp, line)
 					}
 				}
 			}
 		case kw == "ENDUNIT" && curUnit != nil:
-			curUnit.u.Digest = sha256.Sum256([]byte(formatALIRUnit(curUnit.u)))
-			prog.Units = append(prog.Units, curUnit.u)
+			for _, c := range clauseRefs {
+				if !misnumbered && c.id >= uint32(len(curUnit.u.Nodes)) {
+					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, c.span, fmt.Sprintf("引用了不存在的編號 @%d（這個單元只有 %d 個節點，從 @0 起算）", c.id, len(curUnit.u.Nodes)), "改成已定義的編號", "error", nil))
+				}
+			}
+			// 沒完整讀懂的單元不交給後續檢查，免得在猜出來的內容上再報一串誤導的錯。
+			if !HasError(diags[unitDiagStart:]) {
+				curUnit.u.Digest = sha256.Sum256([]byte(formatALIRUnit(curUnit.u)))
+				prog.Units = append(prog.Units, curUnit.u)
+			}
 			curUnit = nil
+		case curUnit != nil && curUnit.u.Kind != "transform" && (kw == "OUT" || kw == "EMIT" || kw == "ENS"):
+			diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, kw+" 只能用在 transform", "規則請用 REQ，記憶請用 INV", "error", nil))
 		case curUnit != nil && (kw == "IN" || kw == "OUT") && len(f) >= 3:
 			ref, tDiag := parseTypeRefFlatChecked(f[2], sp, 0)
 			if tDiag != nil {
 				diags = append(diags, *tDiag)
 			}
 			decl := InputDecl{Name: f[1], Type: ref, Epistemic: ref.Epistemic, ExplicitEpistemic: ref.ExplicitEpistemic, Span: sp}
-			if len(f) >= 5 && f[3] == "ep" {
-				if ep, ok := ParseEpistemicLevel(f[4]); ok {
+			if len(f) != 3 {
+				ep, ok := ParseEpistemicLevel(f[len(f)-1])
+				if len(f) != 5 || f[3] != "ep" || !ok {
+					unknownLine(curUnit.u.Name, sp, line)
+				} else {
 					decl.Epistemic = ep
 					decl.ExplicitEpistemic = true
 					decl.Type.Epistemic = ep
@@ -1732,18 +1795,35 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			} else {
 				curUnit.u.Outputs = append(curUnit.u.Outputs, decl)
 			}
-		case curUnit != nil && strings.HasPrefix(kw, "@") && len(f) >= 3:
+		case curUnit != nil && strings.HasPrefix(kw, "@") && len(f) >= 2:
 			op, okOp := nameToOp[f[1]]
 			if !okOp {
 				diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "未知 ALIR 算子 "+f[1], "", "error", nil))
+				curUnit.u.Nodes = append(curUnit.u.Nodes, AlirNode{Opcode: OpBool}) // 占住編號，避免後面每一行都跟著報錯
 				continue
+			}
+			id := uint32(len(curUnit.u.Nodes))
+			if !misnumbered && kw != fmt.Sprintf("@%d", id) {
+				misnumbered = true // 後面的編號都會跟著偏移，只報第一個
+				diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, fmt.Sprintf("節點編號應為 @%d，實際 %s", id, kw), "編號從 @0 起逐行加一，不可跳號、重複或調換；改編號時，引用它的地方也要一起改", "error", nil))
+			}
+			if want, variadic := alirFieldCount(op); len(f) != want && !(variadic && len(f) > want) {
+				diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, fmt.Sprintf("ALIR %s 需要 %d 個參數，實際 %d 個", f[1], want-2, len(f)-2), "一行只做一步；要處理更多值就拆成多行", "error", nil))
+				curUnit.u.Nodes = append(curUnit.u.Nodes, AlirNode{Opcode: OpBool})
+				continue
+			}
+			parseNodeRef := func(tok string, sp Span) uint32 {
+				ref := parseRefID(tok, sp)
+				if !misnumbered && ref >= id && strings.HasPrefix(tok, "@") {
+					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, fmt.Sprintf("@%d 引用了 %s，但只能引用前面已定義的編號", id, tok), "先定義再引用", "error", nil))
+				}
+				return ref
 			}
 			var node AlirNode
 			node.Opcode = op
 			switch op {
 			case OpInt:
-				v, _ := strconv.ParseInt(f[2], 10, 64)
-				node.Arg0 = curUnit.internInt(v)
+				node.Arg0 = curUnit.internInt(parseIntField(f[2], "ALIR int", sp))
 			case OpDec:
 				node.Arg0 = curUnit.internStr(f[2])
 			case OpStr:
@@ -1751,16 +1831,14 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			case OpBool:
 				if f[2] == "true" {
 					node.Flags = 1
+				} else if f[2] != "false" {
+					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR bool 只能是 true 或 false，實際 "+f[2], "", "error", nil))
 				}
 			case OpVar:
 				vn := strings.TrimPrefix(f[2], "%")
 				node.Arg0 = curUnit.internStr(vn)
 			case OpGet, OpVecMapSum:
-				if len(f) < 4 {
-					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR "+f[1]+" 缺少欄位名稱參數", "", "error", nil))
-					continue
-				}
-				node.Arg0 = parseRefID(f[2], sp)
+				node.Arg0 = parseNodeRef(f[2], sp)
 				node.Arg2 = curUnit.internStr(f[3])
 			case OpVecLit:
 				if _, tDiag := parseTypeRefFlatChecked(f[2], sp, 0); tDiag != nil {
@@ -1769,67 +1847,61 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 				node.Arg2 = curUnit.internStr(f[2])
 				off := uint32(len(curUnit.u.ExtraArgs))
 				for _, rt := range f[3:] {
-					curUnit.u.ExtraArgs = append(curUnit.u.ExtraArgs, parseRefID(rt, sp))
+					curUnit.u.ExtraArgs = append(curUnit.u.ExtraArgs, parseNodeRef(rt, sp))
 				}
 				node.Arg0 = off
 				node.Arg1 = uint32(len(f[3:]))
 			case OpForallVec, OpExistsVec, OpLet:
-				if len(f) < 5 {
-					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR "+f[1]+" 缺少運算元參數", "", "error", nil))
-					continue
-				}
 				node.Arg2 = curUnit.internStr(strings.TrimPrefix(f[2], "%"))
-				node.Arg0 = parseRefID(f[3], sp)
-				node.Arg1 = parseRefID(f[4], sp)
+				node.Arg0 = parseNodeRef(f[3], sp)
+				node.Arg1 = parseNodeRef(f[4], sp)
 			case OpScaleMul:
-				if len(f) < 6 {
-					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR scale_mul 缺少參數", "", "error", nil))
-					continue
-				}
-				node.Arg0 = parseRefID(f[2], sp)
-				node.Arg1 = parseRefID(f[3], sp)
-				node.Arg2 = parseRefID(f[4], sp)
+				node.Arg0 = parseNodeRef(f[2], sp)
+				node.Arg1 = parseNodeRef(f[3], sp)
+				node.Arg2 = parseNodeRef(f[4], sp)
 				node.Flags = roundModeToFlag(f[5])
+				if flagToRoundMode(node.Flags) != f[5] {
+					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "未知的捨入方式 "+f[5], "可用：round_floor、round_ceil、round_half_even", "error", nil))
+				}
 			case OpRecordLit:
 				node.Arg2 = curUnit.internStr(f[2])
 				off := uint32(len(curUnit.u.ExtraArgs))
 				for _, kv := range f[3:] {
 					fn, refTok, _ := strings.Cut(kv, "=")
-					curUnit.u.ExtraArgs = append(curUnit.u.ExtraArgs, curUnit.internStr(fn), parseRefID(refTok, sp))
+					curUnit.u.ExtraArgs = append(curUnit.u.ExtraArgs, curUnit.internStr(fn), parseNodeRef(refTok, sp))
 				}
 				node.Arg0 = off
 				node.Arg1 = uint32(len(f[3:]))
 			case OpAnd, OpOr, OpIn, OpOpinion, OpPromoteQuorum:
 				off := uint32(len(curUnit.u.ExtraArgs))
 				for _, rt := range f[2:] {
-					curUnit.u.ExtraArgs = append(curUnit.u.ExtraArgs, parseRefID(rt, sp))
+					curUnit.u.ExtraArgs = append(curUnit.u.ExtraArgs, parseNodeRef(rt, sp))
 				}
 				node.Arg0 = off
 				node.Arg1 = uint32(len(f[2:]))
 			case OpLen, OpNot, OpDate, OpTrim, OpUpper, OpLower, OpAbs, OpBelief, OpDisbelief, OpUncertainty, OpExpectedProb, OpVecSum:
-				node.Arg0 = parseRefID(f[2], sp)
+				node.Arg0 = parseNodeRef(f[2], sp)
 			case OpIf:
-				if len(f) < 5 {
-					diags = append(diags, makeDiag("E_SYNTAX", curUnit.u.Name, sp, "ALIR if 缺少分支參數", "", "error", nil))
-					continue
-				}
-				node.Arg0 = parseRefID(f[2], sp)
-				node.Arg1 = parseRefID(f[3], sp)
-				node.Arg2 = parseRefID(f[4], sp)
+				node.Arg0 = parseNodeRef(f[2], sp)
+				node.Arg1 = parseNodeRef(f[3], sp)
+				node.Arg2 = parseNodeRef(f[4], sp)
 			default:
-				node.Arg0 = parseRefID(f[2], sp)
-				if len(f) >= 4 {
-					node.Arg1 = parseRefID(f[3], sp)
-				}
+				node.Arg0 = parseNodeRef(f[2], sp)
+				node.Arg1 = parseNodeRef(f[3], sp)
 			}
 			curUnit.u.Nodes = append(curUnit.u.Nodes, node)
 		case curUnit != nil && (kw == "REQ" || kw == "INV" || kw == "ENS") && len(f) >= 3:
-			ref := AlirClauseRef{NodeID: parseRefID(f[1], sp), Code: unquoteALIR(f[2])}
+			ref := AlirClauseRef{NodeID: parseClauseRef(f[1], sp), Code: unquoteALIR(f[2])}
+			if len(f)%2 == 0 {
+				unknownLine(curUnit.u.Name, sp, line)
+			}
 			for j := 3; j+1 < len(f); j += 2 {
 				if f[j] == "NOTE" {
 					ref.Note = unquoteALIR(f[j+1])
 				} else if f[j] == "AUTHOR" {
 					ref.Author = unquoteALIR(f[j+1])
+				} else {
+					unknownLine(curUnit.u.Name, sp, line)
 				}
 			}
 			if kw == "ENS" {
@@ -1837,10 +1909,10 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			} else {
 				curUnit.u.Requires = append(curUnit.u.Requires, ref)
 			}
-		case curUnit != nil && kw == "EMIT" && len(f) >= 3:
-			curUnit.u.Emits = append(curUnit.u.Emits, AlirEmitRef{Field: f[1], NodeID: parseRefID(f[2], sp)})
+		case curUnit != nil && kw == "EMIT" && len(f) == 3:
+			curUnit.u.Emits = append(curUnit.u.Emits, AlirEmitRef{Field: f[1], NodeID: parseClauseRef(f[2], sp)})
 
-		case kw == "FLOW" && len(f) >= 2:
+		case kw == "FLOW" && len(f) == 2:
 			curFlow = &FlowDecl{Name: f[1], StateSpans: map[string]Span{}, GatePrincipals: map[string]string{}, Span: sp}
 		case kw == "ENDFLOW" && curFlow != nil:
 			prog.Flows = append(prog.Flows, *curFlow)
@@ -1853,8 +1925,8 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 					curFlow.StateSpans[s] = sp
 				}
 			case "START":
-				if len(f) < 2 {
-					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR START 缺少起始狀態", "", "error", nil))
+				if len(f) != 2 {
+					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR START 需要剛好一個起始狀態", "", "error", nil))
 					continue
 				}
 				curFlow.Start = f[1]
@@ -1865,28 +1937,30 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			case "GATES":
 				for _, gp := range f[1:] {
 					gn, pr, has := strings.Cut(gp, ":")
-					if !has || pr == "" {
+					if !has {
 						pr = "any"
+					} else if pr != "any" && pr != "human" && pr != "agent" && pr != "verifier" {
+						unknownLine(curFlow.Name, sp, line)
 					}
 					curFlow.Gates = append(curFlow.Gates, gn)
 					curFlow.GatePrincipals[gn] = pr
 				}
 			case "BUDGET":
-				if len(f) < 3 {
-					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR BUDGET 缺少名稱或上限", "", "error", nil))
+				if len(f) != 3 {
+					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR BUDGET 需要名稱和上限兩個參數", "", "error", nil))
 					continue
 				}
-				lim, _ := strconv.ParseInt(f[2], 10, 64)
+				lim := parseIntField(f[2], "ALIR BUDGET 上限", sp)
 				curFlow.Budgets = append(curFlow.Budgets, BudgetDecl{Name: f[1], Limit: lim, Span: sp})
 			case "REQ_GATE":
-				if len(f) < 3 {
-					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR REQ_GATE 缺少參數", "", "error", nil))
+				if len(f) != 3 {
+					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR REQ_GATE 需要動作和閘門兩個參數；多個閘門請分成多行", "", "error", nil))
 					continue
 				}
 				curFlow.RequireGates = append(curFlow.RequireGates, RequireGate{Effect: f[1], Gate: f[2], Span: sp})
 			case "REQ_RULE":
-				if len(f) < 3 {
-					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR REQ_RULE 缺少參數", "", "error", nil))
+				if len(f) != 3 {
+					diags = append(diags, makeDiag("E_SYNTAX", curFlow.Name, sp, "ALIR REQ_RULE 需要動作和規則兩個參數；多條規則請分成多行", "", "error", nil))
 					continue
 				}
 				curFlow.RequireRules = append(curFlow.RequireRules, RequireRule{Effect: f[1], Rule: f[2], Span: sp})
@@ -1896,6 +1970,9 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 					continue
 				}
 				e := EdgeDecl{From: f[1], To: f[2], Action: unquoteALIR(f[3]), Span: sp}
+				if len(f)%2 != 0 {
+					unknownLine(curFlow.Name, sp, line)
+				}
 				for j := 4; j+1 < len(f); j += 2 {
 					switch f[j] {
 					case "PASS":
@@ -1911,14 +1988,18 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 					case "BUD":
 						e.UsesBudgets = strings.Split(f[j+1], ",")
 					case "MAX":
-						mv, _ := strconv.ParseInt(f[j+1], 10, 64)
+						mv := parseIntField(f[j+1], "ALIR EDGE MAX", sp)
 						e.MaxLoops = &mv
+					default:
+						unknownLine(curFlow.Name, sp, line)
 					}
 				}
 				curFlow.Edges = append(curFlow.Edges, e)
+			default:
+				unknownLine(curFlow.Name, sp, line)
 			}
 
-		case kw == "PROTO" && len(f) >= 2:
+		case kw == "PROTO" && len(f) == 2:
 			curProto = &ProtocolDecl{Name: f[1], Span: sp}
 			protoRootNodes = nil
 			branchStack = nil
@@ -1938,18 +2019,18 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 			case "ROLES":
 				curProto.Roles = append(curProto.Roles, f[1:]...)
 			case "BUDGET":
-				if len(f) < 3 {
-					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR BUDGET 缺少名稱或上限", "", "error", nil))
+				if len(f) != 3 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR BUDGET 需要名稱和上限兩個參數", "", "error", nil))
 					continue
 				}
-				lim, _ := strconv.ParseInt(f[2], 10, 64)
+				lim := parseIntField(f[2], "ALIR BUDGET 上限", sp)
 				curProto.Budgets = append(curProto.Budgets, BudgetDecl{Name: f[1], Limit: lim, Span: sp})
 			case "DEADLINE":
-				if len(f) < 2 {
-					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR DEADLINE 缺少數值", "", "error", nil))
+				if len(f) != 2 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR DEADLINE 需要剛好一個數值", "", "error", nil))
 					continue
 				}
-				curProto.DeadlineMs, _ = strconv.ParseInt(f[1], 10, 64)
+				curProto.DeadlineMs = parseIntField(f[1], "ALIR DEADLINE", sp)
 			case "STEP":
 				if len(f) < 6 {
 					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR STEP 參數不足或協定堆疊無效", "", "error", nil))
@@ -1960,8 +2041,10 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 					diags = append(diags, *pDiag)
 				}
 				n := ProtoNode{Kind: "step", ID: f[1], From: f[2], To: f[3], MsgName: f[4], PayloadType: pRef, Span: sp}
-				if len(f) >= 8 && f[6] == "REQ_R" {
+				if len(f) == 8 && f[6] == "REQ_R" {
 					n.RequiresRules = strings.Split(f[7], ",")
+				} else if len(f) != 6 {
+					unknownLine(curProto.Name, sp, line)
 				}
 				appendProtoNode(n)
 			case "CHOICE":
@@ -1997,18 +2080,39 @@ func ParseALIR(text string) (ProgramAst, *AlirProgram, []Diagnostic) {
 				choiceStack = choiceStack[:len(choiceStack)-1]
 				appendProtoNode(ch)
 			case "LOOP":
-				if len(f) < 3 {
-					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR LOOP 缺少目標或預算參數", "", "error", nil))
+				if len(f) != 3 {
+					diags = append(diags, makeDiag("E_SYNTAX", curProto.Name, sp, "ALIR LOOP 需要目標和預算兩個參數", "", "error", nil))
 					continue
 				}
 				n := ProtoNode{Kind: "loop_to", LoopTarget: f[1], UsesBudgets: strings.Split(f[2], ","), Span: sp}
 				appendProtoNode(n)
+			default:
+				unknownLine(curProto.Name, sp, line)
 			}
+		default:
+			unknownLine("alir", sp, line)
 		}
 	}
+	reportUnclosed(Span{Line: len(lines), Col: 1})
 
 	prog.Digest = sha256.Sum256([]byte(FormatALIR(prog)))
 	return AlirToAst(prog), prog, diags
+}
+
+// alirFieldCount 回傳節點行的欄位數（含編號與算子）；variadic 表示後面可以再接更多引用。
+func alirFieldCount(op AlirOpcode) (n int, variadic bool) {
+	switch op {
+	case OpInt, OpDec, OpStr, OpBool, OpVar, OpLen, OpNot, OpDate, OpTrim, OpUpper, OpLower, OpAbs, OpBelief, OpDisbelief, OpUncertainty, OpExpectedProb, OpVecSum:
+		return 3, false
+	case OpForallVec, OpExistsVec, OpLet, OpIf:
+		return 5, false
+	case OpScaleMul, OpOpinion, OpPromoteQuorum:
+		return 6, false
+	case OpAnd, OpOr, OpIn, OpVecLit, OpRecordLit:
+		return 3, true
+	default:
+		return 4, false
+	}
 }
 
 // ---------- ALIR -> 人類審閱態 .alang 雙向投影 ----------

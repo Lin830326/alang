@@ -27,6 +27,7 @@ const (
 
 var (
 	ErrZ3Unavailable = errors.New("z3 executable not found in PATH")
+	errZ3Timeout     = errors.New("z3 worker query timeout")
 )
 
 type z3Worker struct {
@@ -131,7 +132,7 @@ func (w *z3Worker) query(script string, timeout time.Duration) (string, error) {
 			return res.out, nil
 		case <-timer.C:
 			w.close()
-			return "", errors.New("z3 worker query timeout")
+			return "", errZ3Timeout
 		}
 	}
 }
@@ -282,6 +283,11 @@ func (p *Z3SolverPool) Available() bool {
 
 // Query 透過常駐 Z3 求解池執行 SMT-LIB2 腳本，並自動套用 SHA-256 有界 LRU 證明快取。
 func (p *Z3SolverPool) Query(script string) (string, bool, error) {
+	return p.query(script, true)
+}
+
+// query 的 retryTimeout 為 false 時，逾時直接回 errZ3Timeout，由呼叫端拆成較小的查詢再問。
+func (p *Z3SolverPool) query(script string, retryTimeout bool) (string, bool, error) {
 	if strings.IndexByte(script, 0x1a) >= 0 {
 		return "", false, errors.New("z3 script contains forbidden Ctrl-Z (0x1a) control byte")
 	}
@@ -308,6 +314,10 @@ func (p *Z3SolverPool) Query(script string) (string, bool, error) {
 	out, qErr := w.query(script, 12*time.Second)
 	if qErr != nil {
 		w.close()
+		if !retryTimeout && errors.Is(qErr, errZ3Timeout) {
+			p.workers <- nil
+			return "", false, qErr
+		}
 		// 嘗試一次乾淨重啟重跑
 		w2, sErr := spawnZ3Worker(p.z3Path)
 		if sErr != nil {
