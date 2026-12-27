@@ -385,13 +385,14 @@ func compileParity(t *testing.T, path string) CompileResult {
 	return res
 }
 
+// readParityFile 統一換行，否則 Windows 和 Linux 的隨機資料會不同。
 func readParityFile(t *testing.T, path string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(raw)
+	return strings.ReplaceAll(string(raw), "\r\n", "\n")
 }
 
 func newParityUnit(spec int, kind, name string) parityUnit {
@@ -585,8 +586,7 @@ func parityDir(t *testing.T, units []parityUnit, driver string) string {
 // fillParity 填好範本裡的 //標記//。
 func fillParity(t *testing.T, dir, tmpl, name string, pairs ...string) {
 	t.Helper()
-	src := strings.ReplaceAll(readParityFile(t, filepath.Join(dir, tmpl)), "\r\n", "\n")
-	writeParity(t, dir, name, []byte(strings.NewReplacer(pairs...).Replace(src)))
+	writeParity(t, dir, name, []byte(strings.NewReplacer(pairs...).Replace(readParityFile(t, filepath.Join(dir, tmpl)))))
 }
 
 func writeParity(t *testing.T, dir, name string, body []byte) {

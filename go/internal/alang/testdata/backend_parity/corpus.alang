@@ -1,4 +1,4 @@
-; 跨語言比對用的規格：刻意涵蓋每種型別和運算子。新增運算子時，請在這裡補一條會用到它的條件。
+; 跨語言比對用的規格：刻意涵蓋每種型別和運算子。新增運算子時，請在這裡補一條會用到它的條件，並讓隨機資料有過有不過。
 (module "backend_parity_corpus")
 
 (type Role (enum "agent" "human" "service"))
@@ -18,8 +18,8 @@
   (require (not (= (lower name) "é")) "E_LOWER")
   (require (in kind "agent" "human") "E_IN_STR")
   (require (not (in a 7 -7)) "E_IN_INT")
-  (require (<= (abs (- a b)) (max 10 (min a 30))) "E_ABS")
-  (require (!= (= a 1) (= b 1)) "E_BOOL_NE")
+  (require (<= (abs (- a b)) (max 20 (min a 30))) "E_ABS")
+  (require (!= (= a 1) ok) "E_BOOL_NE")
   (require (< (+ m n) 1500.00) "E_DEC"))
 
 (rule nested
