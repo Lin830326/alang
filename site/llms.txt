@@ -25,9 +25,11 @@
 Note: When invoking `alang_cas` or `alang_bus` through a globally registered MCP server, pass the absolute workspace path as `store_dir` (e.g. `/path/to/repo/.alang-cas`).
 
 ## Companion Open-Source Ecosystem
-- [State-Loop](https://github.com/Lin830326/state-loop): Flagship zero-dep Node.js >= 24 `State over Action` + `Dual-Loop` execution & governance kernel (`0.0% ASR`, `0-token` crystallization, `1s` SQLite undo) with optional A-Lang Ω Z3 policy gates.
+- [State-Loop](https://github.com/Lin830326/state-loop): Flagship zero-dep Node.js >= 24 `State over Action` + `Dual-Loop` execution & governance kernel (`npx state-loop`, `v0.10.0` on npm, `0.0% ASR`, `0-token` crystallization, `1s` SQLite undo) with optional A-Lang Ω Z3 policy gates.
 - [A2A Verifiable Contract](https://github.com/Lin830326/a2a-alang-contract): Community A2A v1.0 extension reference implementation on `a2aproject/a2a-go/v2` with zero-Z3-trust Farkas verification.
 - [Phycord](https://github.com/Lin830326/phycord): Single-binary Go guardrail & 15-tool MCP server with stage-sliced memory and Ed25519 approval gates.
 - [AGY Doctor](https://github.com/Lin830326/agy-doctor): Single-binary Go diagnostic toolkit & embedded SEP-1865 MCP App governed by Z3 `doctor_gate`.
 - [UI Geometry Audit](https://github.com/Lin830326/ui-geometry-audit): Zero-dep, screenshot-free Chrome CDP DOM geometry & adversarial functional auditor with optional `specs/*.alang` verification.
+- [Architect Skill](https://github.com/Lin830326/architect-skill): Multi-agent `SKILL.md` for adversarial architecture & security reviews (`41.4% -> 0.0%` bypass rate) with optional A-Lang Ω Z3 proof offloading.
 - [gemcast](https://github.com/Lin830326/gemcast): Zero-npm-dependency local Chrome CDP worker + Antigravity plugin offloading heavy research/diagrams to Gemini Web under Fail-Closed DLP and A-Lang Z3 gates.
+- [Eng Toolkit](https://github.com/Lin830326/eng-toolkit): Unit-checked, reproducible multi-domain engineering calculation MCP server.
