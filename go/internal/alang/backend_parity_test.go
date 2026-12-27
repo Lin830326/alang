@@ -159,6 +159,9 @@ func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
 		{"upper ᾳ", "transform", "text", parityText("ᾳ")},
 		{"lower İ", "transform", "text", parityText("İ")},
 		{"lower final sigma", "transform", "text", parityText("ΑΣ")},
+		{"decimal with too many digits", "rule", "price", map[string]any{"amount": 5.004}},
+		{"decimal below the limit with too many digits", "rule", "price", map[string]any{"amount": 4.996}},
+		{"decimal with floating-point noise", "rule", "price", map[string]any{"amount": 0.1 + 0.2}},
 	}
 	var solid []string
 	var chunk strings.Builder
@@ -198,8 +201,6 @@ func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
 func TestKnownBackendDifferences(t *testing.T) {
 	evidence := map[string]any{"b": int64(800000), "d": int64(100000), "u": int64(100000), "a": int64(500000), "ancestry": uint64(1)}
 	known := []parityCase{
-		// 小數位數超過宣告時應該拒絕，WASM 的外層包裝卻先四捨五入再放行
-		{"decimal with too many digits", "rule", "price", map[string]any{"amount": 5.004}},
 		// 同一來源的證據不能算兩次，WASM 的介面沒有傳來源，所以擋不住
 		{"same evidence twice", "transform", "fuse", map[string]any{"left": evidence, "right": evidence}},
 		// 模組從 2000-01-01 起算天數，外層包裝從 1970-01-01 起算，範圍也比 VM 小
@@ -217,8 +218,23 @@ func TestKnownBackendDifferences(t *testing.T) {
 	}
 }
 
+// 小數也可以用文字傳入。Go 和 Rust 的輸入型別只收浮點數，不在此列。
+func TestDecimalStringsMatchVM(t *testing.T) {
+	var cases []parityCase
+	for _, s := range []string{
+		"4.99", "5.00", "5.000", "5.01", "5.004", "5.0040", "05.00", "5", "-0.00", "-0.01",
+		"", " 5.00", "5.00 ", "5.", ".5", "1e0", "+1", "1,000.00", "0x1",
+		"92233720368547758.08", "184467440737095516.16", "18446744073709551616", // 超過 64 位元，不可以繞回 0
+	} {
+		cases = append(cases, parityCase{strconv.Quote(s), "rule", "price", map[string]any{"amount": s}})
+	}
+	for name, differs := range parityDiffs(t, cases, "go", "rust") {
+		t.Errorf("%s: %v differ from the VM", name, differs)
+	}
+}
+
 // parityDiffs 讓每種語言執行指定的輸入，回傳結果和 VM 不同的語言。
-func parityDiffs(t *testing.T, cases []parityCase) map[string][]string {
+func parityDiffs(t *testing.T, cases []parityCase, skip ...string) map[string][]string {
 	t.Helper()
 	path := filepath.Join("testdata", "backend_parity", "edge_inputs.alang")
 	specs := []paritySpec{{path: path, res: compileParity(t, path)}}
@@ -230,6 +246,9 @@ func parityDiffs(t *testing.T, cases []parityCase) map[string][]string {
 	want := parityWant(t, specs, units)
 	differs := map[string][]string{}
 	for _, b := range parityBackends {
+		if slices.Contains(skip, b.name) {
+			continue
+		}
 		t.Run(b.name, func(t *testing.T) {
 			got := b.run(t, specs, units)
 			for i, c := range cases {
@@ -245,7 +264,7 @@ func parityDiffs(t *testing.T, cases []parityCase) map[string][]string {
 // wasmKnownGap 認出 TestKnownBackendDifferences 裡會在隨機資料出現的 WASM 差異。
 func wasmKnownGap(want parityResult) bool {
 	return slices.ContainsFunc(want.Errors, func(e string) bool {
-		return strings.HasSuffix(e, ":bad_precision") || strings.HasPrefix(e, "E_EPISTEMIC_ECHO_CHAMBER")
+		return strings.HasPrefix(e, "E_EPISTEMIC_ECHO_CHAMBER")
 	})
 }
 
