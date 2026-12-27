@@ -1,0 +1,26 @@
+; 各語言目前結果不同的地方，見 TestKnownBackendDifferences
+(module "backend_known_differences")
+
+(transform text
+  (inputs (s (str 0 8)))
+  (outputs (trimmed (str 0 24)) (up (str 0 24)) (low (str 0 24)))
+  (emit trimmed (trim s))
+  (emit up (upper s))
+  (emit low (lower s)))
+
+(rule price
+  (inputs (amount (decimal 0.00 9.00 2)))
+  (require (<= amount 5.00) "E_AMOUNT"))
+
+(rule deadline
+  (inputs (day date))
+  (require (<= day (date "2026-12-31")) "E_DAY"))
+
+(rule period
+  (inputs (from date) (to date))
+  (require (<= from to) "E_ORDER"))
+
+(transform fuse
+  (inputs (left opinion) (right opinion))
+  (outputs (merged opinion))
+  (emit merged (consensus left right)))

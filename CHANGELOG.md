@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- **Every Backend Is Compiled, Run & Compared (`go/internal/alang/backend_parity_test.go`)**:
+  - Add a test that generates the same random inputs for every rule, memory, and transform in the repository plus a corpus covering all types and operators, runs them through ALIR/ALBC, TypeScript, the skill guard, WebAssembly, Python, Go, and Rust, and compares each result with the built-in VM. In CI a missing toolchain fails the test instead of skipping it.
+  - Record the inputs on which backends still differ from the VM in `TestKnownBackendDifferences`.
+
 ## 2.4.2 (Rust String, Enum & Date Equality Fix)
 - **Rust String Equality Fix (`go/internal/alang/emitter_rust.go`)**:
   - Emit `==` instead of the A-Lang operator `=` when comparing `str`, `enum`, or `date` values, so `--target rust` output no longer fails to compile with `E0308: mismatched types`. Backed by `rust_string_equality_test.go`, which compiles and runs the generated code with `rustc`.
