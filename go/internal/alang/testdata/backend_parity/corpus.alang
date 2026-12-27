@@ -5,6 +5,7 @@
 (type Money (decimal -100.00 1000.00 2))
 (type Item (record (sku (str 1 6)) (qty (int 0 20)) (price Money) (role Role)))
 (type Order (record (type (int 0 9)) (lines (vec Item 0 3)) (due date)))
+(type Vote (record (voice opinion) (weight (int 0 9))))
 (type Reading (record (val (int -1000 1000)) (price Money) (day date)))
 
 (rule scalars
@@ -88,6 +89,13 @@
   (emit when (if pick d1 d2))
   (emit merged (if pick left right))
   (ensures (<= down up) "E_ORDER"))
+
+(transform fuse
+  (inputs (one opinion) (ballot Vote) (two opinion) (chain bool) (day date))
+  (outputs (merged opinion) (sure bool) (days (int -4000000 4000000)))
+  (emit merged (if chain (consensus (consensus one (get ballot voice)) two) (decay two 900000)))
+  (emit sure (and (not chain) (> (belief (consensus one two)) 500000)))
+  (emit days (date_diff day (date "2026-01-01"))))
 
 (transform build
   (inputs (sku (str 1 6)) (qty (int 0 20)) (price Money) (vote opinion) (other opinion) (checked bool) (draft Money (epistemic claim)))

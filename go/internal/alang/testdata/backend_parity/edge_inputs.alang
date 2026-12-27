@@ -1,4 +1,4 @@
-; 各語言最容易和 VM 不同的地方，見 TestBackendsMatchVMOnEdgeInputs 和 TestKnownBackendDifferences
+; 各語言最容易和 VM 不同的地方，見 TestBackendsMatchVMOnEdgeInputs
 (module "backend_edge_inputs")
 
 (transform text

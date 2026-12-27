@@ -116,9 +116,6 @@ func TestEveryBackendCompilesAndMatchesVM(t *testing.T) {
 				}
 				bad := 0
 				for j, c := range u.Cases {
-					if b.name == "wasm" && wasmKnownGap(want[i][j]) {
-						continue
-					}
 					compared++
 					w, g := parityKey(t, b.name, want[i][j]), parityKey(t, b.name, got[i][j])
 					if w == g {
@@ -174,6 +171,13 @@ func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
 		{"product that overflows 64 bits", "rule", "span", map[string]any{"from": "0001-01-01", "to": "9999-12-31"}},
 		{"dates in year 99", "rule", "period", map[string]any{"from": "0099-01-02", "to": "0099-01-01"}},
 	}
+	opinion := func(ancestry any) map[string]any {
+		return map[string]any{"b": int64(800000), "d": int64(100000), "u": int64(100000), "a": int64(500000), "ancestry": ancestry}
+	}
+	for _, pair := range [][2]uint64{{1, 1}, {1, 2}, {3, 2}, {2, 0}, {0, 1}, {0, 0}, {1 << 40, 1 << 40}, {1 << 40, 1 << 41}} {
+		cases = append(cases, parityCase{fmt.Sprintf("evidence from %#x and %#x", pair[0], pair[1]), "transform", "fuse",
+			map[string]any{"left": opinion(pair[0]), "right": opinion(pair[1])}})
+	}
 	var solid []string
 	var chunk strings.Builder
 	flush := func() {
@@ -204,23 +208,6 @@ func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
 
 	for name, differs := range parityDiffs(t, cases) {
 		t.Errorf("%s: %v differ from the VM", name, differs)
-	}
-}
-
-// TestKnownBackendDifferences 列出各語言目前和 VM 結果不同的輸入，隨機資料會避開它們。
-// 修好其中一項時這個測試會失敗：把該項移到 TestBackendsMatchVMOnEdgeInputs，並把它加回隨機資料。
-func TestKnownBackendDifferences(t *testing.T) {
-	evidence := map[string]any{"b": int64(800000), "d": int64(100000), "u": int64(100000), "a": int64(500000), "ancestry": uint64(1)}
-	known := []parityCase{
-		// 同一來源的證據不能算兩次，WASM 的介面沒有傳來源，所以擋不住
-		{"same evidence twice", "transform", "fuse", map[string]any{"left": evidence, "right": evidence}},
-	}
-	parityTool(t, "node")
-	differs := parityDiffs(t, known)
-	for _, k := range known {
-		if got := differs[k.name]; !slices.Equal(got, []string{"wasm"}) {
-			t.Errorf("%s: backends that differ from the VM are now %v, expected only wasm", k.name, got)
-		}
 	}
 }
 
@@ -265,13 +252,6 @@ func parityDiffs(t *testing.T, cases []parityCase, skip ...string) map[string][]
 		})
 	}
 	return differs
-}
-
-// wasmKnownGap 認出 TestKnownBackendDifferences 裡會在隨機資料出現的 WASM 差異。
-func wasmKnownGap(want parityResult) bool {
-	return slices.ContainsFunc(want.Errors, func(e string) bool {
-		return strings.HasPrefix(e, "E_EPISTEMIC_ECHO_CHAMBER")
-	})
 }
 
 // parityKey 把結果轉成可以直接比較的文字，並去掉不影響判定的差別：
@@ -854,7 +834,7 @@ func (g *parityGen) value(ty RType) any {
 		if g.spoil() {
 			u++
 		}
-		return map[string]any{"b": b, "d": d, "u": u, "a": g.r.Int63n(OpinionScale + 1), "ancestry": uint64(1) << g.r.Intn(4)}
+		return map[string]any{"b": b, "d": d, "u": u, "a": g.r.Int63n(OpinionScale + 1), "ancestry": uint64(g.r.Intn(16))}
 	}
 	panic("unsupported input type " + string(ty.Kind))
 }
