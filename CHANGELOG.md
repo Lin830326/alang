@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.4.2 (Rust String, Enum & Date Equality Fix)
 - **Rust String Equality Fix (`go/internal/alang/emitter_rust.go`)**:
   - Emit `==` instead of the A-Lang operator `=` when comparing `str`, `enum`, or `date` values, so `--target rust` output no longer fails to compile with `E0308: mismatched types`. Backed by `rust_string_equality_test.go`, which compiles and runs the generated code with `rustc`.
 
