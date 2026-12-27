@@ -162,6 +162,12 @@ func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
 		{"decimal with too many digits", "rule", "price", map[string]any{"amount": 5.004}},
 		{"decimal below the limit with too many digits", "rule", "price", map[string]any{"amount": 4.996}},
 		{"decimal with floating-point noise", "rule", "price", map[string]any{"amount": 0.1 + 0.2}},
+		{"date before a fixed date", "rule", "deadline", map[string]any{"day": "2026-01-01"}},
+		{"date equal to a fixed date", "rule", "deadline", map[string]any{"day": "2026-12-31"}},
+		{"date after a fixed date", "rule", "deadline", map[string]any{"day": "2027-01-01"}},
+		{"date with spaces around it", "rule", "period", map[string]any{"from": " 2026-01-01", "to": "2026-02-01"}},
+		{"date in year 0", "rule", "period", map[string]any{"from": "0000-01-01", "to": "2026-02-01"}},
+		{"first and last date", "rule", "period", map[string]any{"from": "2000-01-01", "to": "2099-12-31"}},
 	}
 	var solid []string
 	var chunk strings.Builder
@@ -203,9 +209,8 @@ func TestKnownBackendDifferences(t *testing.T) {
 	known := []parityCase{
 		// 同一來源的證據不能算兩次，WASM 的介面沒有傳來源，所以擋不住
 		{"same evidence twice", "transform", "fuse", map[string]any{"left": evidence, "right": evidence}},
-		// 模組從 2000-01-01 起算天數，外層包裝從 1970-01-01 起算，範圍也比 VM 小
-		{"date before a fixed date", "rule", "deadline", map[string]any{"day": "2026-01-01"}},
-		{"date with spaces around it", "rule", "period", map[string]any{"from": " 2026-01-01", "to": "2026-02-01"}},
+		// WASM 模組只接受 2000 到 2099 年（證明涵蓋的範圍），VM 接受 0001 到 9999 年
+		{"date before 2000", "rule", "period", map[string]any{"from": "1999-12-31", "to": "2026-02-01"}},
 		{"date in year 99", "rule", "period", map[string]any{"from": "0099-01-01", "to": "2026-02-01"}},
 		{"date in year 9999", "rule", "period", map[string]any{"from": "2026-02-01", "to": "9999-12-31"}},
 	}
@@ -823,7 +828,7 @@ func (g *parityGen) value(ty RType) any {
 		return ty.Values[g.r.Intn(len(ty.Values))]
 	case TyDate:
 		if g.spoil() {
-			return []string{"2026-02-30", "2026-1-1", "0000-01-01", "20260101"}[g.r.Intn(4)]
+			return []string{"2026-02-30", "2026-1-1", "0000-01-01", "20260101", " 2026-01-01"}[g.r.Intn(5)]
 		}
 		return g.dates[g.r.Intn(len(g.dates))].AddDate(0, 0, g.r.Intn(5)*g.r.Intn(120)-120).Format("2006-01-02")
 	case TyStr:

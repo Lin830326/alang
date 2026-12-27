@@ -48,6 +48,7 @@
   (require (or ok (<= (get r val) 500)) "E_VAL")
   (require (<= (get r price) cap) "E_CAP")
   (require (>= (date_diff (get r day) since) 0) "E_SINCE")
+  (require (<= since (date "2026-06-30")) "E_FIXED")
   (require (= (belief trustee) (max (belief trustee) (disbelief trustee))) "E_TRUST"))
 
 (memory ledger_guard
