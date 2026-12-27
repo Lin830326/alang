@@ -1311,12 +1311,12 @@ func emitDomainCheck(fb *wasmFuncBuilder, b *wasmBinding, ty RType) {
 		emitFailIfFalse(fb)
 
 	case TyDate:
-		// dayMin (0) <= v && v <= dayMax (36524)
+		// 和 VM 的 isIsoDateVM 相同，不限於證明涵蓋的 dayMin..dayMax；算術本身另有溢位檢查
 		fb.localGet(b.localIdx)
-		fb.i64Const(dayMin)
+		fb.i64Const(IsoToDay("0001-01-01"))
 		fb.op(wasmOpI64GeS)
 		fb.localGet(b.localIdx)
-		fb.i64Const(dayMax)
+		fb.i64Const(IsoToDay("9999-12-31"))
 		fb.op(wasmOpI64LeS)
 		fb.op(wasmOpI32And)
 		emitFailIfFalse(fb)
@@ -3304,7 +3304,7 @@ func EmitWasmDTS(manifest WasmAbiManifest) string {
 		"// 由 alang 自動產生（WASM ABI 型別宣告），請勿手動修改。",
 		"// 來源：" + sanitizeCommentText(manifest.SourceName),
 		"// 日期欄位可傳 YYYY-MM-DD 或整數。整數是從 2000-01-01 起算的天數（當天為 0），和 .wasm 匯出函式的參數相同。",
-		"// 只接受 2000-01-01 到 2099-12-31，超出範圍一律判為不通過。",
+		"// 可用的範圍是 0001-01-01 到 9999-12-31。",
 		"",
 		"export interface WasmOpinionInput {",
 		"  b: number | bigint;",

@@ -7,7 +7,7 @@
   - `.wasm.mjs` rejects decimals with more places than declared instead of rounding them, so `5.004` no longer passes a limit of `5.00`. Floating-point noise such as `0.1 + 0.2` is still accepted. Decimal strings follow the VM: `"5.000"` is accepted at scale 2, while surrounding spaces and values beyond 64 bits are rejected.
 - **WASM Wrapper Dates (`go/internal/alang/wasm_emitter.go`)**:
   - `.wasm.mjs` counts days from 2000-01-01 like the `.wasm` module itself, so comparing an input with a fixed date gives the right answer. Day integers keep the module's meaning, now stated in the generated `.d.ts`. Dates with surrounding spaces are rejected.
-  - Dates from 1970 to 1999, which the wrong starting day let through, are now rejected: the module only accepts 2000-01-01 to 2099-12-31. The `.wasm` binary itself is unchanged.
+  - The `.wasm` module and its wrapper now accept dates from 0001-01-01 to 9999-12-31 like the VM. The module used to reject everything outside 2000 to 2099, the range the proofs cover.
 - **Every Backend Is Compiled, Run & Compared (`go/internal/alang/backend_parity_test.go`)**:
   - Add a test that generates the same random inputs for every rule, memory, and transform in the repository plus a corpus covering all types and operators, runs them through ALIR/ALBC, TypeScript, the skill guard, WebAssembly, Python, Go, and Rust, and compares each result with the built-in VM. In CI a missing toolchain fails the test instead of skipping it.
   - Record the inputs on which backends still differ from the VM in `TestKnownBackendDifferences`.

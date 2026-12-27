@@ -30,6 +30,11 @@
   (inputs (from date) (to date))
   (require (<= from to) "E_ORDER"))
 
+; 證明只涵蓋 2000 到 2099 年，日期差得更遠時乘積會超過 64 位元，執行時要拒絕
+(rule span
+  (inputs (from date) (to date))
+  (require (>= (mul_bounded (date_diff to from) 250000000000000) 0) "E_SPAN"))
+
 (transform fuse
   (inputs (left opinion) (right opinion))
   (outputs (merged opinion))

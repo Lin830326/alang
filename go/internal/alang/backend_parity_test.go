@@ -167,7 +167,12 @@ func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
 		{"date after a fixed date", "rule", "deadline", map[string]any{"day": "2027-01-01"}},
 		{"date with spaces around it", "rule", "period", map[string]any{"from": " 2026-01-01", "to": "2026-02-01"}},
 		{"date in year 0", "rule", "period", map[string]any{"from": "0000-01-01", "to": "2026-02-01"}},
-		{"first and last date", "rule", "period", map[string]any{"from": "2000-01-01", "to": "2099-12-31"}},
+		{"first and last proven date", "rule", "period", map[string]any{"from": "2000-01-01", "to": "2099-12-31"}},
+		{"date before 2000", "rule", "period", map[string]any{"from": "1999-12-31", "to": "2026-02-01"}},
+		{"first and last date", "rule", "period", map[string]any{"from": "0001-01-01", "to": "9999-12-31"}},
+		{"product of a proven date range", "rule", "span", map[string]any{"from": "2000-01-01", "to": "2099-12-31"}},
+		{"product that overflows 64 bits", "rule", "span", map[string]any{"from": "0001-01-01", "to": "9999-12-31"}},
+		{"dates in year 99", "rule", "period", map[string]any{"from": "0099-01-02", "to": "0099-01-01"}},
 	}
 	var solid []string
 	var chunk strings.Builder
@@ -209,10 +214,6 @@ func TestKnownBackendDifferences(t *testing.T) {
 	known := []parityCase{
 		// 同一來源的證據不能算兩次，WASM 的介面沒有傳來源，所以擋不住
 		{"same evidence twice", "transform", "fuse", map[string]any{"left": evidence, "right": evidence}},
-		// WASM 模組只接受 2000 到 2099 年（證明涵蓋的範圍），VM 接受 0001 到 9999 年
-		{"date before 2000", "rule", "period", map[string]any{"from": "1999-12-31", "to": "2026-02-01"}},
-		{"date in year 99", "rule", "period", map[string]any{"from": "0099-01-01", "to": "2026-02-01"}},
-		{"date in year 9999", "rule", "period", map[string]any{"from": "2026-02-01", "to": "9999-12-31"}},
 	}
 	parityTool(t, "node")
 	differs := parityDiffs(t, known)
@@ -786,7 +787,8 @@ func newParityGen(name, src string) *parityGen {
 		}
 	}
 	g.strs = append(g.strs, parityOdd...)
-	g.dates = append(g.dates, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC))
+	g.dates = append(g.dates, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC),
+		time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(99, 12, 31, 0, 0, 0, 0, time.UTC), time.Date(9999, 9, 1, 0, 0, 0, 0, time.UTC))
 	return g
 }
 
