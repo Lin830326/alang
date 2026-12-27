@@ -131,7 +131,8 @@
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
 # 2. 編譯：TS / Python 3.12 / Go（含強型別 Flow Step<P>Typed） / Rust（--rust-serde 與 .into_result()） / WebAssembly（自動附帶 .abi.json/.d.ts/.wasm.mjs） / Dual-Brain Skill / ALIR / ALBC（TS/Py/Go/Rust 全目標支援 --emit-tests；TS/Py/Go 支援 HTTP/MCP Stub）
-alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
+# （這行不加 --strict：WASM 只放得下純數值單元，而這個檔案還有文字與向量單元）
+alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3
 alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts --emit-mcp-stub-dir dist/ts
 alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-tests-dir dist/py --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
 alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-tests-dir dist/go --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
@@ -141,6 +142,7 @@ alang build examples/omega_v2_fleet.alang --out-dir dist/skills --target skill -
 # 3. 零 Z3 信任證明憑證（含 Farkas 引理對偶證明與 Ed25519 簽章）
 alang cert issue  examples/omega_v2_fleet.alang --out fleet.cert.json [--priv <hex>]
 alang cert verify examples/omega_v2_fleet.alang --cert fleet.cert.json
+# issue 的回報若有 not_certified，代表那些性質 Z3 已證明、但憑證無法讓別人重驗，因此沒有寫進憑證
 
 # 4. 受約束解碼文法匯出與型別堆疊前綴自動機補全
 alang grammar  --format gbnf --spec examples/omega_v2_fleet.alang --out fleet.gbnf

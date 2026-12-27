@@ -1,8 +1,12 @@
 package alang
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"maps"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -572,12 +576,15 @@ type linBuilder struct {
 	emitMap     map[string]linExpr
 	emitExprs   map[string]*Expr
 	auxCounter  int
+	// scaleTerms 記錄每個 scale_mul 輔助變數代表哪個計算式（變數名 → 計算式摘要）
+	scaleTerms map[string]string
 }
 
 func newLinBuilder() *linBuilder {
 	return &linBuilder{
-		emitMap:   map[string]linExpr{},
-		emitExprs: map[string]*Expr{},
+		emitMap:    map[string]linExpr{},
+		emitExprs:  map[string]*Expr{},
+		scaleTerms: map[string]string{},
 	}
 }
 
@@ -595,6 +602,7 @@ func (b *linBuilder) clone() *linBuilder {
 		emitMap:     em,
 		emitExprs:   ee,
 		auxCounter:  b.auxCounter,
+		scaleTerms:  maps.Clone(b.scaleTerms),
 	}
 }
 
@@ -782,7 +790,73 @@ func (b *linBuilder) addScaleMulAux(lx linExpr, num, denom int64, mode, tag stri
 		return linExpr{}, false
 	}
 	b.constraints = append(b.constraints, c1, c2)
+	b.scaleTerms[yName] = b.scaleTermKey(lx, num, denom, mode)
 	return ly, true
+}
+
+// scaleTermKey 回傳計算式的摘要：輸入、分子、分母與捨入方式都相同才會相同。
+// 巢狀的 scale_mul 以其計算式摘要代入，不受輔助變數編號影響。
+func (b *linBuilder) scaleTermKey(lx linExpr, num, denom int64, mode string) string {
+	if mode != "round_ceil" && mode != "round_half_even" {
+		mode = "round_floor"
+	}
+	byTerm := map[string]*big.Int{}
+	for name, coeff := range lx.coeffs {
+		if inner, ok := b.scaleTerms[name]; ok {
+			name = "term:" + inner
+		}
+		if byTerm[name] == nil {
+			byTerm[name] = new(big.Int)
+		}
+		byTerm[name].Add(byTerm[name], coeff)
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%d/%d %s %s", num, denom, mode, lx.offset)
+	for _, name := range slices.Sorted(maps.Keys(byTerm)) {
+		fmt.Fprintf(h, "\n%s*%q", byTerm[name], name)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// sameTermConstraints 為重複出現的同一個 scale_mul 計算式補上「兩者相等」。
+// 每次出現都有自己的輔助變數與捨入誤差範圍，少了這個條件，兩個相同的式子會被當成可能差 1。
+func (b *linBuilder) sameTermConstraints() []LinearConstraint {
+	live := map[string]bool{}
+	for _, c := range b.constraints {
+		for name := range c.Coeffs {
+			if _, ok := b.scaleTerms[name]; ok {
+				live[name] = true
+			}
+		}
+	}
+	var out []LinearConstraint
+	first := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(live)) {
+		key := b.scaleTerms[name]
+		prev, seen := first[key]
+		if !seen {
+			first[key] = name
+			continue
+		}
+		out = append(out,
+			LinearConstraint{Label: "same_term:" + name + "<=" + prev, Coeffs: map[string]int64{name: 1, prev: -1}},
+			LinearConstraint{Label: "same_term:" + prev + "<=" + name, Coeffs: map[string]int64{prev: 1, name: -1}},
+		)
+	}
+	return out
+}
+
+// proveUnsat 先用原本的約束求證，證不出來才加入「同一計算式相等」再試一次；
+// 因此原本就證得出來的項目產出不變，先前簽發的憑證仍然驗得過。
+func (b *linBuilder) proveUnsat(theorem string, constraints []LinearConstraint) (*FarkasProof, bool) {
+	if fp, ok := ExtractFarkasProof(theorem, constraints); ok {
+		return fp, true
+	}
+	same := b.sameTermConstraints()
+	if len(same) == 0 {
+		return nil, false
+	}
+	return ExtractFarkasProof(theorem, append(cloneLinearConstraints(constraints), same...))
 }
 
 func (b *linBuilder) linearizeOpinionComp(e *Expr, comp string, useEmits bool) (linExpr, bool) {
@@ -1479,8 +1553,8 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 
 			loSet := append(cloneLinearConstraints(base.constraints), cLo)
 			hiSet := append(cloneLinearConstraints(base.constraints), cHi)
-			fpLo, provenLo := ExtractFarkasProof("output_within_bounds:"+o.Name+":lower", loSet)
-			fpHi, provenHi := ExtractFarkasProof("output_within_bounds:"+o.Name+":upper", hiSet)
+			fpLo, provenLo := base.proveUnsat("output_within_bounds:"+o.Name+":lower", loSet)
+			fpHi, provenHi := base.proveUnsat("output_within_bounds:"+o.Name+":upper", hiSet)
 			if provenLo && provenHi {
 				proofs = append(proofs, pruneZeroMultipliers(fpLo), pruneZeroMultipliers(fpHi))
 			} else {
@@ -1501,7 +1575,7 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 				if len(branches) > 1 {
 					thm = fmt.Sprintf("postcondition_proven:%s:branch_%d", ens.Code, idx)
 				}
-				fp, ok := ExtractFarkasProof(thm, br.constraints)
+				fp, ok := br.proveUnsat(thm, br.constraints)
 				if !ok {
 					allProven = false
 					break
@@ -1547,8 +1621,8 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 				prefix = fmt.Sprintf("epistemic_promotion_proven:quorum#%d", quorumCount)
 			}
 
-			fpB, provenB := ExtractFarkasProof(prefix+":belief", append(cloneLinearConstraints(bProm.constraints), cBeliefViol))
-			fpU, provenU := ExtractFarkasProof(prefix+":uncertainty", append(cloneLinearConstraints(bProm.constraints), cUncViol))
+			fpB, provenB := bProm.proveUnsat(prefix+":belief", append(cloneLinearConstraints(bProm.constraints), cBeliefViol))
+			fpU, provenU := bProm.proveUnsat(prefix+":uncertainty", append(cloneLinearConstraints(bProm.constraints), cUncViol))
 			if provenB && provenU {
 				if opPath != "" {
 					seenQuorum[dedupKey] = true
@@ -1575,7 +1649,7 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 				if len(branches) > 1 {
 					thm = fmt.Sprintf("%s:branch_%d", prefix, idx)
 				}
-				fp, ok := ExtractFarkasProof(thm, br.constraints)
+				fp, ok := br.proveUnsat(thm, br.constraints)
 				if !ok {
 					allProven = false
 					break

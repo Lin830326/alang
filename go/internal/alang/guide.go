@@ -13,7 +13,7 @@ func AlangGuideTopic(topic string) string {
 			"- 任何子指令加上 `--help` 均可查詢旗標與範例（例如 `alang check --help`、`alang cas --help`）。"
 
 	case "rule":
-		return `# A-Lang rule 最小範例（業務規則檢核）
+		return `; A-Lang rule 最小範例（業務規則檢核）
 (module "discount_policy")
 
 (rule discount_limit
@@ -28,7 +28,7 @@ func AlangGuideTopic(topic string) string {
 ; 執行：alang run policy.alang --unit discount_limit --input '{"discount_pct":20,"vip":false}' --exit-zero`
 
 	case "memory":
-		return `# A-Lang memory 最小範例（結晶記憶與跨代演化）
+		return `; A-Lang memory 最小範例（結晶記憶與跨代演化）
 (module "budget_memory")
 
 (memory dept_budget
@@ -49,7 +49,7 @@ func AlangGuideTopic(topic string) string {
 ; 稽核：alang cas history --store .alang-cas --compact`
 
 	case "transform":
-		return `# A-Lang transform 最小範例（定點縮放計價與後置證明）
+		return `; A-Lang transform 最小範例（定點縮放計價與後置證明）
 (module "pricing")
 
 (transform calc_net
@@ -63,7 +63,7 @@ func AlangGuideTopic(topic string) string {
   (ensures (<= net gross) "E_NET_LE_GROSS"))`
 
 	case "flow":
-		return `# A-Lang flow 最小範例（主體綁定不可自簽閘門）
+		return `; A-Lang flow 最小範例（主體綁定不可自簽閘門）
 (module "deploy_flow")
 
 (rule precheck
@@ -82,7 +82,7 @@ func AlangGuideTopic(topic string) string {
   (edge tested deployed (action "deploy") (passes human_approve) (effects prod_deploy)))`
 
 	case "protocol":
-		return `# A-Lang protocol 最小範例（MPST 多方協商協定）
+		return `; A-Lang protocol 最小範例（MPST 多方協商協定）
 (module "handoff_proto")
 
 (type Offer (record (price (int 100 10000)) (lead_days (int 1 30))))
@@ -95,7 +95,7 @@ func AlangGuideTopic(topic string) string {
   (step s2 (from seller) (to buyer) (msg ACCEPT Offer)))`
 
 	case "world", "lens":
-		return `# A-Lang world 最小範例（非數值語意狀態、視角盲區與伏筆交接）
+		return `; A-Lang world 最小範例（非數值語意狀態、視角盲區與伏筆交接）
 (module "story_ch15")
 
 (world chronicles
@@ -235,10 +235,12 @@ func AlangSubcommandHelp(sub string) string {
 	case "guide", "example":
 		return `用法：
   alang guide   [all|rule|memory|transform|flow|protocol|world|a2a|cas]
-  alang example [rule|memory|transform|flow|protocol|world|a2a|cas]
+  alang example [rule|memory|transform|flow|protocol|world|a2a|cas] [--out <file>]
+說明：
+  - --out 會寫出無 BOM UTF-8；Windows PowerShell 的 > 可能存成 UTF-16，alang 讀不了。
 範例：
   alang guide memory
-  alang example world`
+  alang example rule --out policy.alang`
 	case "explain":
 		return `用法：alang explain <file> [--z3] [--strict] [--out <file.md>]
 範例：alang explain policy.alang --z3 --out policy.explain.md`

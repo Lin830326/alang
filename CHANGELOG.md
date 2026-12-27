@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+- **Examples You Can Save and Check (`go/internal/alang/guide.go`, `go/cmd/alang/main.go`)**:
+  - `alang example <topic>` starts with an A-Lang comment (`;`) instead of `#`, so the saved output passes `alang check`. This covers `rule`, `memory`, `transform`, `flow`, `protocol`, and `world`.
+  - Add `alang example <topic> --out <file>`, which writes UTF-8. In Windows PowerShell, `>` can write UTF-16, which `alang` cannot read.
+- **Certificates Verify Again (`go/internal/alang/farkas_checker.go`, `go/internal/alang/proof_cert.go`)**:
+  - Since 2.4.0, `alang cert verify` rejected the certificate of a `transform` that uses the same `scale_mul` expression more than once, including `examples/omega_v2_fleet.alang`. The proof treated each use as a separate rounded value. It now adds that equal expressions are equal. Verification is as strict as before, and certificates that verified before still do.
+  - `alang cert issue` and `alang_cert` check every certificate before they return it. A property that Z3 proved but the certificate cannot prove without Z3 is left out and listed under `not_certified`.
+- **README Commands (`README.md`, `docs/translations/README.zh-TW.md`, `AI_GUIDE.md`)**:
+  - Drop `--strict` from the WASM build of `omega_v2_fleet.alang`: WASM holds numeric units only, and strict mode refuses a partial export.
+  - The `alang a2a partial-eval` command named a unit that does not exist. It now uses `procurement_invariants`.
+  - New test `readme_commands_test.go` runs the documented commands that use files in `examples/`.
+
 ## 2.4.2 (Rust String, Enum & Date Equality Fix)
 - **Rust String Equality Fix (`go/internal/alang/emitter_rust.go`)**:
   - Emit `==` instead of the A-Lang operator `=` when comparing `str`, `enum`, or `date` values, so `--target rust` output no longer fails to compile with `E0308: mismatched types`. Backed by `rust_string_equality_test.go`, which compiles and runs the generated code with `rustc`.
