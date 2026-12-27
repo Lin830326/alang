@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **`trim`, `upper` & `lower` Match the Built-in VM (`go/internal/alang/case_table.go`, `emitter_ts.go`, `emitter_py.go`, `emitter_rust.go`, `src/case_table.ts`)**:
+  - Generated TypeScript, skill guard, and Python code now trims exactly the Unicode `White_Space` characters, and TypeScript, skill guard, Python, and Rust code maps case one character to one character like the VM (`ß` stays `ß`, `İ` becomes `i`, a final `Σ` becomes `σ`). Previously each language used its own rules and its own Unicode version. The case table (about 1.5 KB per direction) is emitted only when a spec uses `upper` or `lower`.
 - **Every Backend Is Compiled, Run & Compared (`go/internal/alang/backend_parity_test.go`)**:
   - Add a test that generates the same random inputs for every rule, memory, and transform in the repository plus a corpus covering all types and operators, runs them through ALIR/ALBC, TypeScript, the skill guard, WebAssembly, Python, Go, and Rust, and compares each result with the built-in VM. In CI a missing toolchain fails the test instead of skipping it.
   - Record the inputs on which backends still differ from the VM in `TestKnownBackendDifferences`.

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -140,63 +141,108 @@ func TestEveryBackendCompilesAndMatchesVM(t *testing.T) {
 	}
 }
 
-// TestKnownBackendDifferences 列出各語言目前和 VM 結果不同的輸入，隨機資料會避開它們。
-// 修好其中一項時這個測試會失敗：把該項從表格刪掉，並把它加回隨機資料。
-func TestKnownBackendDifferences(t *testing.T) {
-	evidence := map[string]any{"b": int64(800000), "d": int64(100000), "u": int64(100000), "a": int64(500000), "ancestry": uint64(1)}
-	text := func(s string) map[string]any { return map[string]any{"s": s} }
-	fullCaseMapping := []string{"python", "rust", "skill", "ts"}
-	known := []struct {
-		name, kind, unit string
-		input            map[string]any
-		differs          []string
-	}{
-		{"trim U+FEFF", "transform", "text", text("\ufeffa"), []string{"skill", "ts"}},
-		{"trim U+0085", "transform", "text", text("\u0085a"), []string{"skill", "ts"}},
-		{"trim U+001C", "transform", "text", text("\x1ca"), []string{"python"}},
-		{"upper ß", "transform", "text", text("ß"), fullCaseMapping},
-		{"lower İ", "transform", "text", text("İ"), fullCaseMapping},
-		{"lower final sigma", "transform", "text", text("ΑΣ"), fullCaseMapping},
-		// 小數位數超過宣告時應該拒絕，WASM 的外層包裝卻先四捨五入再放行
-		{"decimal with too many digits", "rule", "price", map[string]any{"amount": 5.004}, []string{"wasm"}},
-		// 期限內的日期被 WASM 判成過期：模組從 2000-01-01 起算天數，外層包裝從 1970-01-01 起算
-		{"date compared with a fixed date", "rule", "deadline", map[string]any{"day": "2026-01-01"}, []string{"wasm"}},
-		{"date with spaces around it", "rule", "period", map[string]any{"from": " 2026-01-01", "to": "2026-02-01"}, []string{"wasm"}},
-		// 同一來源的證據不能算兩次，WASM 的介面沒有傳來源，所以擋不住
-		{"same evidence twice", "transform", "fuse", map[string]any{"left": evidence, "right": evidence}, []string{"wasm"}},
+// parityCase 是一筆指定的輸入。
+type parityCase struct {
+	name, kind, unit string
+	input            map[string]any
+}
+
+func parityText(s string) map[string]any { return map[string]any{"s": s} }
+
+// TestBackendsMatchVMOnEdgeInputs 收錄曾經和 VM 結果不同、已經修好的輸入，並讓每個 Unicode 字元都跑過 trim、upper、lower。
+func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
+	cases := []parityCase{
+		{"trim U+FEFF", "transform", "text", parityText("\ufeffa")},
+		{"trim U+0085", "transform", "text", parityText("\u0085a")},
+		{"trim U+001C", "transform", "text", parityText("\x1ca")},
+		{"upper ß", "transform", "text", parityText("ß")},
+		{"upper ᾳ", "transform", "text", parityText("ᾳ")},
+		{"lower İ", "transform", "text", parityText("İ")},
+		{"lower final sigma", "transform", "text", parityText("ΑΣ")},
+	}
+	var solid []string
+	var chunk strings.Builder
+	flush := func() {
+		if chunk.Len() > 0 {
+			cases = append(cases, parityCase{fmt.Sprintf("casing, characters up to %+q", solid[len(solid)-1]), "transform", "casing", parityText(chunk.String())})
+			chunk.Reset()
+		}
+	}
+	for c := rune(0); c <= unicode.MaxRune; c++ {
+		if !utf8.ValidRune(c) {
+			continue
+		}
+		s := string(c)
+		if strings.TrimSpace(s) == "" { // 每個空白各跑一筆，其餘的合併
+			cases = append(cases, parityCase{fmt.Sprintf("trim %+q", s), "transform", "text", parityText(s + "a" + s)})
+		} else {
+			solid = append(solid, s)
+		}
+		chunk.WriteRune(c)
+		if c%4096 == 4095 {
+			flush()
+		}
+	}
+	flush()
+	for part := range slices.Chunk(solid, 1024) {
+		cases = append(cases, parityCase{fmt.Sprintf("trim, characters from %+q", part[0]), "rule", "solid", map[string]any{"chars": part}})
 	}
 
-	path := filepath.Join("testdata", "backend_parity", "known_differences.alang")
-	specs := []paritySpec{{path: path, res: compileParity(t, path)}}
-	units := make([]parityUnit, len(known))
-	for i, k := range known {
-		units[i] = newParityUnit(0, k.kind, k.unit)
-		units[i].Cases = []map[string]any{k.input}
+	for name, differs := range parityDiffs(t, cases) {
+		t.Errorf("%s: %v differ from the VM", name, differs)
 	}
-	want := parityWant(t, specs, units)
-	differs := make([][]string, len(known))
-	ran := map[string]bool{}
-	for _, b := range parityBackends {
-		t.Run(b.name, func(t *testing.T) {
-			got := b.run(t, specs, units)
-			ran[b.name] = true
-			for i := range known {
-				if got[i] != nil && parityKey(t, b.name, got[i][0]) != parityKey(t, b.name, want[i][0]) {
-					differs[i] = append(differs[i], b.name)
-				}
-			}
-		})
+}
+
+// TestKnownBackendDifferences 列出各語言目前和 VM 結果不同的輸入，隨機資料會避開它們。
+// 修好其中一項時這個測試會失敗：把該項移到 TestBackendsMatchVMOnEdgeInputs，並把它加回隨機資料。
+func TestKnownBackendDifferences(t *testing.T) {
+	evidence := map[string]any{"b": int64(800000), "d": int64(100000), "u": int64(100000), "a": int64(500000), "ancestry": uint64(1)}
+	known := []parityCase{
+		// 小數位數超過宣告時應該拒絕，WASM 的外層包裝卻先四捨五入再放行
+		{"decimal with too many digits", "rule", "price", map[string]any{"amount": 5.004}},
+		// 同一來源的證據不能算兩次，WASM 的介面沒有傳來源，所以擋不住
+		{"same evidence twice", "transform", "fuse", map[string]any{"left": evidence, "right": evidence}},
+		// 模組從 2000-01-01 起算天數，外層包裝從 1970-01-01 起算，範圍也比 VM 小
+		{"date before a fixed date", "rule", "deadline", map[string]any{"day": "2026-01-01"}},
+		{"date with spaces around it", "rule", "period", map[string]any{"from": " 2026-01-01", "to": "2026-02-01"}},
+		{"date in year 99", "rule", "period", map[string]any{"from": "0099-01-01", "to": "2026-02-01"}},
+		{"date in year 9999", "rule", "period", map[string]any{"from": "2026-02-01", "to": "9999-12-31"}},
 	}
-	for i, k := range known {
-		expect := slices.DeleteFunc(slices.Clone(k.differs), func(name string) bool { return !ran[name] })
-		slices.Sort(differs[i])
-		if !slices.Equal(differs[i], expect) {
-			t.Errorf("%s: backends that differ from the VM are now %v, the table says %v", k.name, differs[i], expect)
+	parityTool(t, "node")
+	differs := parityDiffs(t, known)
+	for _, k := range known {
+		if got := differs[k.name]; !slices.Equal(got, []string{"wasm"}) {
+			t.Errorf("%s: backends that differ from the VM are now %v, expected only wasm", k.name, got)
 		}
 	}
 }
 
-// wasmKnownGap 認出 TestKnownBackendDifferences 裡會在隨機資料出現的兩項 WASM 差異。
+// parityDiffs 讓每種語言執行指定的輸入，回傳結果和 VM 不同的語言。
+func parityDiffs(t *testing.T, cases []parityCase) map[string][]string {
+	t.Helper()
+	path := filepath.Join("testdata", "backend_parity", "edge_inputs.alang")
+	specs := []paritySpec{{path: path, res: compileParity(t, path)}}
+	units := make([]parityUnit, len(cases))
+	for i, c := range cases {
+		units[i] = newParityUnit(0, c.kind, c.unit)
+		units[i].Cases = []map[string]any{c.input}
+	}
+	want := parityWant(t, specs, units)
+	differs := map[string][]string{}
+	for _, b := range parityBackends {
+		t.Run(b.name, func(t *testing.T) {
+			got := b.run(t, specs, units)
+			for i, c := range cases {
+				if got[i] != nil && parityKey(t, b.name, got[i][0]) != parityKey(t, b.name, want[i][0]) {
+					differs[c.name] = append(differs[c.name], b.name)
+				}
+			}
+		})
+	}
+	return differs
+}
+
+// wasmKnownGap 認出 TestKnownBackendDifferences 裡會在隨機資料出現的 WASM 差異。
 func wasmKnownGap(want parityResult) bool {
 	return slices.ContainsFunc(want.Errors, func(e string) bool {
 		return strings.HasSuffix(e, ":bad_precision") || strings.HasPrefix(e, "E_EPISTEMIC_ECHO_CHAMBER")
@@ -693,8 +739,8 @@ type parityGen struct {
 var (
 	parityNumRe = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
 	parityStrRe = regexp.MustCompile(`"([^"\\]*)"`)
-	// 各語言 trim、upper、lower 結果不同的字元列在 TestKnownBackendDifferences，不放進來
-	parityOdd = []string{"", " ", " a ", "\t甲\n", "\u3000甲乙", "\u00a0ab", "😀", "😀😀", "é", "É", "e\u0301", "ſ", "a\u200b", "\"\\", "AB", "ab "}
+	parityOdd   = []string{"", " ", " a ", "\t甲\n", "\u3000甲乙", "\u00a0ab", "😀", "😀😀", "é", "É", "e\u0301", "ſ", "a\u200b", "\"\\", "AB", "ab ",
+		"\ufeffab", "\u0085ab", "\x1cab", "ß", "ŉ", "ᾳ", "İ", "ΑΣ"}
 )
 
 func newParityGen(name, src string) *parityGen {

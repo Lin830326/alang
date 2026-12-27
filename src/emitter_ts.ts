@@ -3,6 +3,7 @@
  * 輸出也遵守 Node 原生 type stripping 規範（不用 enum / namespace / 參數屬性）。
  */
 
+import { CASE_TABLE_NOTE, LOWER_TABLE, UPPER_TABLE, WHITE_SPACE_ESC, usesOp } from './case_table.ts';
 import type { EdgeDecl, Expr, FlowDecl, ProgramAst, RType, RuleDecl, TransformDecl } from './types.ts';
 
 const pascal = (name: string): string =>
@@ -51,11 +52,11 @@ function js(e: Expr): string {
         case 'len':
           return 'codePoints(' + a[0] + ')';
         case 'trim':
-          return '(' + a[0] + '.trim())';
+          return 'alangTrim(' + a[0] + ')';
         case 'upper':
-          return '(' + a[0] + '.toUpperCase())';
+          return 'alangMapCase(' + a[0] + ', _UPPER)';
         case 'lower':
-          return '(' + a[0] + '.toLowerCase())';
+          return 'alangMapCase(' + a[0] + ', _LOWER)';
         case 'if':
           return '(' + a[0] + ' ? ' + a[1] + ' : ' + a[2] + ')';
         case 'and':
@@ -337,6 +338,41 @@ function usesDecimalAst(ast: ProgramAst): boolean {
   );
 }
 
+function emitTextHelpers(ast: ProgramAst, out: string[]): void {
+  if (usesOp(ast, 'trim')) {
+    out.push('');
+    out.push('function alangTrim(s: string): string {');
+    out.push("  const ws = '" + WHITE_SPACE_ESC + "';");
+    out.push('  let i = 0, j = s.length;');
+    out.push('  while (i < j && ws.includes(s.charAt(i))) i++;');
+    out.push('  while (j > i && ws.includes(s.charAt(j - 1))) j--;');
+    out.push('  return s.slice(i, j);');
+    out.push('}');
+  }
+  const upper = usesOp(ast, 'upper');
+  const lower = usesOp(ast, 'lower');
+  if (upper || lower) {
+    out.push('');
+    out.push('// ' + CASE_TABLE_NOTE);
+    out.push('function alangCaseMap(table: string): Map<string, string> {');
+    out.push('  const map = new Map<string, string>();');
+    out.push('  let c = 0;');
+    out.push("  for (const run of table.split(' ')) {");
+    out.push("    const [gap, count, delta] = run.split('.').map((x) => parseInt(x, 36)) as [number, number, number];");
+    out.push('    c += gap;');
+    out.push('    for (let i = 0; i < count; i++) {');
+    out.push('      map.set(String.fromCodePoint(c), String.fromCodePoint(c + delta));');
+    out.push('      c += Math.abs(delta) === 1 ? 2 : 1;');
+    out.push('    }');
+    out.push('  }');
+    out.push('  return map;');
+    out.push('}');
+    out.push("const alangMapCase = (s: string, map: Map<string, string>): string => Array.from(s, (ch) => map.get(ch) ?? ch).join('');");
+  }
+  if (upper) out.push("const _UPPER = alangCaseMap('" + UPPER_TABLE + "');");
+  if (lower) out.push("const _LOWER = alangCaseMap('" + LOWER_TABLE + "');");
+}
+
 export function emitTypeScript(ast: ProgramAst, sourceName: string): string {
   const out: string[] = [];
   out.push('// 由 alang 自動產生，請勿手動修改。');
@@ -366,6 +402,7 @@ export function emitTypeScript(ast: ProgramAst, sourceName: string): string {
     out.push('');
     out.push('const fromDecimal = (scaled: number, scale: number): number => Math.round(scaled) / 10 ** scale;');
   }
+  emitTextHelpers(ast, out);
   out.push('');
   out.push('export type RuleResult = { ok: true } | { ok: false; errors: string[] };');
   for (const rule of ast.rules) emitRule(rule, out);
