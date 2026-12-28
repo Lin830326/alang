@@ -1311,7 +1311,7 @@ func emitDomainCheck(fb *wasmFuncBuilder, b *wasmBinding, ty RType) {
 		emitFailIfFalse(fb)
 
 	case TyDate:
-		// dayMin (0) <= v && v <= dayMax (36524)
+		// dayMin <= v && v <= dayMax
 		fb.localGet(b.localIdx)
 		fb.i64Const(dayMin)
 		fb.op(wasmOpI64GeS)
@@ -3392,6 +3392,8 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"export const ABI = " + abiCompact + ";",
 		"",
 		"const DAY_MS = 86_400_000;",
+		"// 日期一律換成從 2000-01-01 起算的天數（當天為 0），和 .wasm 匯出函式的參數相同；直接傳整數時也是這個意思。",
+		"const EPOCH_MS = Date.UTC(2000, 0, 1);",
 		"",
 		"function toI64Int(v, label) {",
 		"  if (typeof v === 'bigint') return v;",
@@ -3431,23 +3433,23 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"",
 		"function isoDateToDaysI64(v, label) {",
 		"  if (typeof v === 'bigint') return v;",
-		"  if (typeof v === 'number' && Number.isInteger(v)) return BigInt(v);",
+		"  if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);",
 		"  if (typeof v === 'string') {",
-		"    const m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(v.trim());",
+		"    const m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(v);",
 		"    if (!m) throw new TypeError(`WASM date ${label} expected YYYY-MM-DD`);",
 		"    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);",
-		"    const ms = Date.UTC(y, mo - 1, d);",
-		"    const dt = new Date(ms);",
-		"    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {",
+		"    const dt = new Date(EPOCH_MS);",
+		"    dt.setUTCFullYear(y, mo - 1, d); // Date.UTC 會把 0 到 99 年當成 1900 年代",
+		"    if (y === 0 || dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {",
 		"      throw new RangeError(`WASM date ${label} invalid calendar date: ${v}`);",
 		"    }",
-		"    return BigInt(Math.trunc(ms / DAY_MS));",
+		"    return BigInt((dt.getTime() - EPOCH_MS) / DAY_MS);",
 		"  }",
 		"  throw new TypeError(`WASM date ${label} expected YYYY-MM-DD string or day integer`);",
 		"}",
 		"",
 		"function daysI64ToIsoDate(days) {",
-		"  const d = new Date(Number(days) * DAY_MS);",
+		"  const d = new Date(EPOCH_MS + Number(days) * DAY_MS);",
 		"  return d.toISOString().slice(0, 10);",
 		"}",
 		"",

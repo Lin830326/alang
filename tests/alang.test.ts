@@ -859,3 +859,26 @@ test('v2.2.0 強化：CLI partial-eval 預設淨空 known 與 build --emit-http-
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('日期與文字：Z3 證明時看的範圍和執行時接受的一致', () => {
+  const cases: [string, string, unknown][] = [
+    // 只看 2000 到 2099 年的話，這幾條會被說成恆真，也找不到反例
+    ['(v date)', '(>= v (date "1950-01-01"))', '1949-12-31'],
+    ['(v date)', '(<= v (date "2150-01-01"))', '2150-01-02'],
+    ['(v date)', '(>= v (date "0050-06-01"))', '0050-05-31'],
+    ['(v (str 1 6))', '(!= v "黑名單客戶甲")', '黑名單客戶甲'],
+    // 對照：原本就看得出來的
+    ['(v date)', '(>= v (date "2010-01-01"))', '2009-12-31'],
+    ['(v (str 1 6))', '(!= v "BADGUY")', 'BADGUY'],
+  ];
+  for (const [input, cond, refused] of cases) {
+    const r = compile(`(rule r (inputs ${input}) (require ${cond} "E"))`, { z3: true });
+    assert.deepEqual(r.diagnostics.map((d) => d.code), [], cond);
+    assert.deepEqual(r.proofs?.[0]?.require_counterexamples.E, { v: refused }, cond);
+  }
+  const never = compile('(rule r (inputs (v date)) (require (< v (date "0001-01-01")) "E"))', { z3: true });
+  assert.equal(never.ok, false);
+  // 這六個字元不是跳脫後的 "a"
+  const both = compile('(rule r (inputs (v (str 1 6))) (require (= v "\\\\u{61}") "E1") (require (= v "a") "E2"))', { z3: true });
+  assert.ok(codes(both).has('E_RULE_CONTRADICTION'), JSON.stringify(both.diagnostics));
+});

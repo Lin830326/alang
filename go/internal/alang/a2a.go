@@ -1510,7 +1510,8 @@ func a2aBuildPublicProposal(witness map[string]any, peerKnown map[string]any) ma
 
 // SolveResidualA2AWithBaseDir 在 SolveResidualA2AWithKnown 基礎上支援對含 (import ...) 之對等規格傳入 peerBaseDir，
 // 並強制驗證 ResidualPacket 的 WorldHash 與 ALANG/ALIR 一致性（R2-CRYPTO-3），同時於 PublicProposal 排除呼叫方私密 known 鍵（F24）。
-func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnown map[string]any, residual ResidualPacket, objective map[string]string, priority []string) (ResidualSolveResult, error) {
+func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnown map[string]any, residual ResidualPacket, objective map[string]string, priority []string) (result ResidualSolveResult, err error) {
+	defer catchSmtGiveUp(&err, "E_A2A_SMT_UNSUPPORTED: ")
 	if err := VerifyResidualPacketIntegrity(residual); err != nil {
 		return ResidualSolveResult{}, err
 	}

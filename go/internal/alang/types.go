@@ -175,6 +175,15 @@ type PromotionObligation struct {
 	MaxUncertainty int64
 	GuardExpr      *Expr // promote_verified 的布林守衛運算式
 	Span           Span
+	Scope          string // 出現在 "require" | "emit" | "ensures"
+}
+
+// evidence 回傳晉升時要成立的條件或意見。
+func (p PromotionObligation) evidence() *Expr {
+	if p.Kind == "quorum" {
+		return p.OpExpr
+	}
+	return p.GuardExpr
 }
 
 // PathGuard 記錄短路控制流（and / or / implies / if）中先於目前子運算式求值的路徑守衛條件。

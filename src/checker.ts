@@ -396,7 +396,7 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
     case 'date_diff': {
       const x = a as RType;
       const y = b as RType;
-      if (x.kind === 'date' && y.kind === 'date') return { kind: 'int', min: -36524, max: 36524 };
+      if (x.kind === 'date' && y.kind === 'date') return { kind: 'int', min: -3652058, max: 3652058 };
       return castError(
         'date_diff 只能用在 (date, date)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
         '兩個參數都必須是 date 型別或 (date "YYYY-MM-DD")',

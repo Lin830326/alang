@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased (Rule Comparison Matches Execution)
+- **Old/New Rule Comparison and Proofs Match the Interpreter (`go/internal/alang/memory_engine.go`, `verifier_rule.go`, `smt_encode.go`)**:
+  - Some looser rules could be reported as unchanged. `alang memory evolve`, `alang cas commit` and `check --z3` now read a rule the way `alang run` does, for dates outside 2000–2099, text outside ASCII, names used again in a `let`, `forall_vec` or `exists_vec`, lists inside lists, and `scale_mul` when the two versions have different numbers of decimals. Compare rules again if you accepted a change to one of these with 2.4.2 or earlier.
+  - Count an input as refused when a calculation in the rule fails, such as an integer overflow, an index out of range or an invalid `opinion`. The interpreter refuses it too.
+  - Check a `promote_*` gate in `ensures` with the output it names, not with an input of the same name. A gate that depends on the loop variable of `forall_vec` or `exists_vec` was accepted as proven and is now refused with `E_UNPROVEN_PROMOTION_GATE`; index and overflow checks of that kind are left to the runtime check with a warning.
+  - Keep two `consensus` results apart when they depend on a `let` or on the loop variable of a long vector. `check --z3` treated them as one value and could prove them equal.
+  - Leave `expected_prob` to the runtime check when the base rate of the opinion is not a constant. `check --z3` could use a wrong base rate or crash.
+  - Compare versions with very wide integer ranges, more than half of int64, without running forever.
+  - Finish the comparison of large tables, such as 32 rows of 8 values, which could stop with `z3 evolution check inconclusive`.
+  - Leave list items outside their declared range out of `domain_survival_ratio`, and need fewer Z3 calls for it.
+  - Compare versions with different numbers of decimals when a rule reads the number from a list item, a long list or a record chosen with `if`, or multiplies it with `mul_bounded`. A tighter or unchanged rule could be reported as looser. A wider range with fewer decimals could be reported as tighter when it was in a list of more than 32 items that each hold another such list.
+  - For an input with more decimals than the old version allows, read the old rule with the larger number of decimals of the two versions. The extra decimals alone are no change, and a higher limit is looser. A rule that rounds with `scale_mul` can still become tighter or looser, because it now rounds to more decimals.
+  - Stop with an error when an expression cannot be translated for Z3, instead of comparing something else. `memory` reports `E_MEMORY_SMT_UNSUPPORTED` with the reason, for example nesting deeper than 256 levels or characters above U+2FFFF; `rule` and `transform` leave the condition to the runtime check and no longer list it as proven.
+  - List `all_requires_satisfiable` and `no_dead_requires` only when Z3 checked every `require`, and `output_within_bounds:<field>` only when it checked every branch that sets the field.
+  - Use the same date range everywhere: 0001-01-01 to 9999-12-31. Date limits outside 2000–2099 no longer cause `W_TAUTOLOGY` or `W_OVERCONSTRAINED_COLLAPSE`, and `a2a solve` without a limit on a date can now answer with a date before 2000 or after 2099. Examples in generated `SKILL.md` files may show different dates.
+  - A spec that only held for dates in 2000–2099 now fails `check --z3` and `build`, for example with `E_OUTPUT_OUT_OF_RANGE` when `date_diff` goes to an output of `(int -36524 36524)`. Such inputs were already accepted and failed when the rule ran. Limit the dates with a `require`, or widen the output.
+- **WASM Wrapper Dates (`go/internal/alang/wasm_emitter.go`)**:
+  - Count dates given as text from 2000-01-01, as the compiled rules do. The wrapper counted from 1970-01-01, so a rule that compares an input date with a fixed date could give the wrong answer, and dates after 2069 were refused. Rebuild WASM output made with 2.4.2 or earlier, and check decisions that were made with it.
+  - Read and write dates before 1970 and in years 1–99 the same way as the interpreter.
+- **TypeScript Engine (`src/verifier_rule.ts`, `src/checker.ts`)**:
+  - Apply the same date range and text encoding.
+
 ## 2.4.2 (Rust String, Enum & Date Equality Fix)
 - **Rust String Equality Fix (`go/internal/alang/emitter_rust.go`)**:
   - Emit `==` instead of the A-Lang operator `=` when comparing `str`, `enum`, or `date` values, so `--target rust` output no longer fails to compile with `E0308: mismatched types`. Backed by `rust_string_equality_test.go`, which compiles and runs the generated code with `rustc`.

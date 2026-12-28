@@ -49,14 +49,18 @@ interface VerifiableUnit {
 
 const ZERO = 'ZERO';
 const DAY_EPOCH_MS = Date.UTC(2000, 0, 1);
-const DAY_MIN = 0; // 2000-01-01
-const DAY_MAX = 36524; // 2099-12-31
+// 必須和產生的程式碼接受的日期一樣寬：範圍外的日期如果執行時收、證明時不看，證明就不成立。
+const DAY_MIN = -730119; // 0001-01-01
+const DAY_MAX = 2921939; // 9999-12-31
 const MS_PER_DAY = 86_400_000;
+const SMT_MAX_CHAR = 0x2ffff; // SMT-LIB 字串能表示的最大字元
 const codePoints = (s: string): number => Array.from(s).length;
 
 export function isoToDay(iso: string): number {
   const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
-  return Math.round((Date.UTC(y, m - 1, d) - DAY_EPOCH_MS) / MS_PER_DAY);
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, m - 1, d); // Date.UTC 會把 0 到 99 年當成 1900 年代
+  return Math.round((dt.getTime() - DAY_EPOCH_MS) / MS_PER_DAY);
 }
 
 export function dayToIso(day: number): string {
@@ -175,8 +179,8 @@ function domain(inputs: { name: string; ty: RType }[]): { nodes: string[]; edges
     } else if (ty.kind === 'date') {
       const n = 'd:' + name;
       nodes.push(n);
-      edges.push({ from: ZERO, to: n, w: DAY_MAX, label: 'domain ' + name + ' <= 2099-12-31' });
-      edges.push({ from: n, to: ZERO, w: -DAY_MIN, label: 'domain ' + name + ' >= 2000-01-01' });
+      edges.push({ from: ZERO, to: n, w: DAY_MAX, label: 'domain ' + name + ' <= ' + dayToIso(DAY_MAX) });
+      edges.push({ from: n, to: ZERO, w: -DAY_MIN, label: 'domain ' + name + ' >= ' + dayToIso(DAY_MIN) });
     }
   }
   return { nodes, edges };
@@ -223,13 +227,26 @@ function cycleInfo(cycle: DEdge[]): { conflicting_requires: string[]; constraint
 
 const UNSUPPORTED_SMT_OPS = new Set(['trim', 'upper', 'lower']);
 
+/** Z3 沒有 U+2FFFF 以上的字元，也沒有單獨的代理字元。 */
+function smtCanHold(s: string): boolean {
+  return s.isWellFormed() && Array.from(s).every((c) => (c.codePointAt(0) as number) <= SMT_MAX_CHAR);
+}
+
 function canSmt(e: Expr): boolean {
+  if (e.kind === 'str') return smtCanHold(e.value);
   if (e.kind !== 'call') return true;
   if (UNSUPPORTED_SMT_OPS.has(e.op)) return false;
   return e.args.every(canSmt);
 }
 
-const smtStr = (s: string): string => '"' + s.replace(/"/g, '""') + '"';
+/** Z3 會把原樣寫入的 UTF-8 當成一串位元組（一個中文字算成三個字），所以 ASCII 可見字元以外都要寫成 \u{...}；反斜線也是，避免被當成跳脫。 */
+const smtStr = (s: string): string =>
+  '"' +
+  Array.from(s, (c) => {
+    if (c === '"') return '""';
+    return c === '\\' || c < ' ' || c > '~' ? '\\u{' + (c.codePointAt(0) as number).toString(16) + '}' : c;
+  }).join('') +
+  '"';
 const smtInt = (n: number): string => (n < 0 ? '(- ' + -n + ')' : String(n));
 
 function smt(e: Expr): string {
@@ -313,7 +330,7 @@ function declare(name: string, ty: RType): string[] {
     case 'bool':
       return ['(declare-const ' + name + ' Bool)'];
     case 'date':
-      return ['(declare-const ' + name + ' Int)', '(assert (and (>= ' + name + ' ' + DAY_MIN + ') (<= ' + name + ' ' + DAY_MAX + ')))'];
+      return ['(declare-const ' + name + ' Int)', '(assert (and (>= ' + name + ' ' + smtInt(DAY_MIN) + ') (<= ' + name + ' ' + smtInt(DAY_MAX) + ')))'];
     case 'enum':
       return [
         '(declare-const ' + name + ' String)',
@@ -408,7 +425,7 @@ function parseSmtList(text: string): SmtSx | null {
 function smtValToJs(sx: SmtSx, ty: RType): unknown {
   let raw: unknown;
   if (typeof sx === 'object' && !Array.isArray(sx)) {
-    raw = sx.str;
+    raw = sx.str.replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)));
   } else if (typeof sx === 'string') {
     if (sx === 'true') raw = true;
     else if (sx === 'false') raw = false;
