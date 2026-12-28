@@ -8,8 +8,9 @@
   - Keep two `consensus` results apart when they depend on a `let` or on the loop variable of a long vector. `check --z3` treated them as one value and could prove them equal.
   - Leave `expected_prob` to the runtime check when the base rate of the opinion is not a constant. `check --z3` could use a wrong base rate or crash.
   - Compare versions with very wide integer ranges, more than half of int64, without running forever.
-  - Finish the comparison of large tables, such as 32 rows of 8 values, which could stop with `z3 evolution check inconclusive`.
-  - Leave list items outside their declared range out of `domain_survival_ratio`, and need fewer Z3 calls for it.
+  - Finish the comparison of more large tables, such as a limit on a rounded amount in 32 rows of 8 values, which stopped with `z3 evolution check inconclusive`. The solver limit is still 500,000 steps. Harder tables can still stop that way, and the change is then refused.
+  - Estimate `domain_survival_ratio` for tables in seconds. The estimate could take far longer than the comparison itself, for example 40 seconds for 4 rows of 8 values. A value that Z3 cannot decide no longer counts as refused, which could make the ratio wrong.
+  - Leave list items outside their declared range out of `domain_survival_ratio`.
   - Compare versions with different numbers of decimals when a rule reads the number from a list item, a long list or a record chosen with `if`, or multiplies it with `mul_bounded`. A tighter or unchanged rule could be reported as looser. A wider range with fewer decimals could be reported as tighter when it was in a list of more than 32 items that each hold another such list.
   - For an input with more decimals than the old version allows, read the old rule with the larger number of decimals of the two versions. The extra decimals alone are no change, and a higher limit is looser. A rule that rounds with `scale_mul` can still become tighter or looser, because it now rounds to more decimals.
   - Stop with an error when an expression cannot be translated for Z3, instead of comparing something else. `memory` reports `E_MEMORY_SMT_UNSUPPORTED` with the reason, for example nesting deeper than 256 levels or characters above U+2FFFF; `rule` and `transform` leave the condition to the runtime check and no longer list it as proven.

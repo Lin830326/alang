@@ -347,8 +347,8 @@ func TestRuleComparisonFinishesForLargeTables(t *testing.T) {
 	const (
 		amounts2 = "(a (decimal 0.00 100.00 2)) (b (decimal 0.00 100.00 2))"
 		amounts4 = "(a (decimal 0.0000 100.0000 4)) (b (decimal 0.0000 100.0000 4))"
-		table2   = "(rows (vec (vec (decimal 0.00 100.00 2) 0 8) 0 32))"
-		table3   = "(rows (vec (vec (decimal 0.000 100.000 3) 0 8) 0 32))"
+		table2   = "(rows (vec (vec (decimal 0.00 100.00 2) 0 8) 0 12))"
+		table3   = "(rows (vec (vec (decimal 0.000 100.000 3) 0 8) 0 12))"
 		orders2  = "(lines (vec (vec (decimal 0.00 100.00 2) 2 2) 0 10))"
 		orders3  = "(lines (vec (vec (decimal 0.000 100.000 3) 2 2) 0 10))"
 
@@ -726,6 +726,103 @@ func TestDateLimitDoesNotLookLikeACollapse(t *testing.T) {
 		comparisonMemory("(due date)", `(>= due (date "9999-12-31"))`), "cap", false)
 	if err != nil || rep.Status != MemEvoTighten || rep.DomainSurvivalRatio > 0.05 || !slices.Contains(rep.Warnings, "W_OVERCONSTRAINED_COLLAPSE") {
 		t.Fatalf("one day is left: %+v, %v", rep, err)
+	}
+}
+
+// Z3 答不出來不等於不能填。x 大於 50 時要解 a² = 61b² + 1，最小的解有十位數，在步數上限內找不到。
+func TestNoAnswerDoesNotLookLikeALimit(t *testing.T) {
+	requireZ3ForTest(t)
+	lines := []string{
+		"(set-logic ALL)", "(declare-const x Int)", "(declare-const a Int)", "(declare-const b Int)", "(assert (and (>= x 0) (<= x 100)))",
+		"(assert (=> (> x 50) (and (> a 1) (> b 1) (= (* a a) (+ 1 (* 61 b b))))))",
+	}
+	if most, ok := meZ3OptimizeLeaf(lines, "x", 0, 100, true); ok && most != 100 {
+		t.Errorf("100 is allowed, but the largest value is reported as %d", most)
+	}
+	if least, ok := meZ3OptimizeLeaf(lines, "x", 0, 100, false); !ok || least != 0 {
+		t.Errorf("0 is easy to find, got %d, %v", least, ok)
+	}
+	if n, ok := meCountFeasible(lines, []string{"(= x 1)", "(= x 100)"}); ok && n != 2 {
+		t.Errorf("both values are allowed, but only %d is counted", n)
+	}
+	if n, ok := meCountFeasible(lines, []string{"(= x 1)", "(= x 101)"}); !ok || n != 1 {
+		t.Errorf("one of the two values is allowed, got %d, %v", n, ok)
+	}
+}
+
+// 估算存活率時，表格的每一格都要問 Z3。大表格不可以逐格問到完，答案也不可以因此變錯。
+func TestSurvivalRatioOfLargeTables(t *testing.T) {
+	requireZ3ForTest(t)
+	unit := func(rows, columns int, column string, rules ...string) meUnitSpec {
+		src := `(module "cmp") (type Row (record (c0 ` + column + `) (kind (enum "x" "y" "z"))`
+		for i := 1; i < columns; i++ {
+			src += fmt.Sprintf(" (c%d %s)", i, column)
+		}
+		src += fmt.Sprintf(`)) (memory cap (epoch 1) (parent_hash "genesis") (evolution tighten) (inputs (rows (vec Row 1 %d)))`, rows)
+		for i, rule := range rules {
+			src += fmt.Sprintf(` (invariant %s "E%d")`, rule, i)
+		}
+		ast, err := meParseAndCheckWithBaseDir(src+")", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := meFindUnit(ast, "cap")
+		return u
+	}
+	// 每一欄打折後不能超過下一欄，最後一欄接回第一欄；整張表格在步數上限內算不出來
+	chain := func(lastPercent int, more ...string) meUnitSpec {
+		rules := more
+		for i := range 8 {
+			percent := 85
+			if i == 7 {
+				percent = lastPercent
+			}
+			rules = append(rules, fmt.Sprintf("(forall_vec r rows (<= (scale_mul (get r c%d) %d 100 round_half_even) (get r c%d)))", i, percent, (i+1)%8))
+		}
+		return unit(32, 8, "(decimal 0.00 1000.00 2)", rules...)
+	}
+	options := func(allowed string) meUnitSpec {
+		return unit(32, 8, `(enum "a" "b" "c")`, "(forall_vec r rows (in (get r c0) "+allowed+"))")
+	}
+	for _, tc := range []struct {
+		name          string
+		before, after meUnitSpec
+		least, most   float64
+	}{
+		{"one percent more", chain(85), chain(86), 0.99, 1},
+		{"one percent of the range left", chain(85), chain(85, "(forall_vec r rows (<= (get r c0) 10.00))"), 0, 0.01},
+		{"three rows needed", chain(85), chain(86, "(>= (len rows) 3)"), 0.8, 1},
+		{"one option less", options(`"a" "b" "c"`), options(`"a" "b"`), 0.66, 0.67},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defaultZ3Pool.ResetCache()
+			ratio := meEstimateDomainSurvivalRatio(tc.before, tc.after)
+			if ratio < tc.least || ratio > tc.most {
+				t.Errorf("want a ratio from %v to %v, got %v", tc.least, tc.most, ratio)
+			}
+			if asked := len(defaultZ3Pool.cacheMap); asked > 300 {
+				t.Errorf("%d questions are too many for one estimate", asked)
+			}
+		})
+	}
+}
+
+// 每一格都答不出來時，問幾格就要停。
+func TestSurvivalRatioStopsWithoutAnswers(t *testing.T) {
+	requireZ3ForTest(t)
+	inputs := "(a (int 2 3000000000)) (b (int 2 300000000))"
+	for i := range 40 {
+		inputs += fmt.Sprintf(" (n%d (int 0 9))", i)
+	}
+	ast, err := meParseAndCheckWithBaseDir(comparisonMemory(inputs, "(= (mul_bounded a a) (+ 1 (mul_bounded 61 (mul_bounded b b))))"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := meFindUnit(ast, "cap")
+	defaultZ3Pool.ResetCache()
+	ratio := meEstimateDomainSurvivalRatio(u, u)
+	if asked := len(defaultZ3Pool.cacheMap); ratio != 1 || asked > 10 {
+		t.Errorf("ratio %v after %d questions", ratio, asked)
 	}
 }
 

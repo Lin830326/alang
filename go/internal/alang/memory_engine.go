@@ -2059,8 +2059,7 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 	}
 	slices.Sort(declNames)
 
-	// 這一次要同時看兩版的條件，式子比別的查詢大；32 列、每列 8 個值的清單大約要 90 萬步
-	lines := []string{fmt.Sprintf("(set-option :rlimit %d)", 4*DefaultZ3Rlimit), "(set-logic ALL)"}
+	lines := []string{"(set-logic ALL)"}
 	for _, k := range declNames {
 		lines = append(lines, meSmtDeclLine(k, declMap[k]))
 	}
@@ -2203,6 +2202,7 @@ func meOldRules(u meUnitSpec, commonScales map[string]int, domain, readable []st
 
 // meZ3OptimizeLeaf 使用確定性二分搜尋在 Z3 互動模式下求單一有界整數葉變數的精確最大或最小值。
 // 範圍可以比 int64 的一半還寬，所以距離用 uint64 計算，否則會溢位而一直找不完。
+// Z3 有一次答不出來就回傳 false：那不等於無解，當成無解往下找會得到錯的邊界，而且每一次都要用完步數上限。
 func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximize bool) (int64, bool) {
 	if lo > hi {
 		return 0, false
@@ -2213,35 +2213,35 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 	}
 	found := false
 
-	// 輔助查詢函數
-	probe := func(cond string) (int64, bool) {
+	// 輔助查詢函數；known 是 false 表示 Z3 答不出來
+	probe := func(cond string) (val int64, sat, known bool) {
 		script := strings.Join(baseLines, "\n") + "\n(assert " + cond + ")\n(echo \"__Q__\")\n(check-sat)\n(echo \"__V__\")\n(get-value (" + leafName + "))\n"
 		out, _, err := defaultZ3Pool.Query(script)
 		if err != nil {
-			return 0, false
+			return 0, false, false
 		}
 		sec := splitSections(out)
-		if firstWord(sec["__Q__"]) != "sat" {
-			return 0, false
+		if ans := firstWord(sec["__Q__"]); ans != "sat" {
+			return 0, false, ans == "unsat"
 		}
 		vBlock := sec["__V__"]
 		idx := strings.IndexByte(vBlock, '(')
 		if idx < 0 {
-			return 0, false
+			return 0, false, false
 		}
 		sx, ok := parseSmtSx(vBlock[idx:])
 		if !ok || !sx.isLst || len(sx.items) == 0 {
-			return 0, false
+			return 0, false, false
 		}
 		pair := sx.items[0]
 		if !pair.isLst || len(pair.items) != 2 {
-			return 0, false
+			return 0, false, false
 		}
 		raw := smtValToGo(pair.items[1], RType{Kind: TyInt})
 		if n, ok := raw.(int64); ok {
-			return n, true
+			return n, true, true
 		}
-		return 0, false
+		return 0, false, false
 	}
 
 	// 大部分欄位沒有被規則縮小，先試型別的邊界，通常一次就有答案
@@ -2249,12 +2249,12 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 	if maximize {
 		atEdge = fmt.Sprintf("(= %s %s)", leafName, smtInt(hi))
 	}
-	if val, ok := probe(atEdge); ok {
-		return val, true
+	if val, sat, known := probe(atEdge); sat || !known {
+		return val, sat
 	}
 
 	// 先抓任意可行解縮小搜尋區間
-	initVal, okInit := probe("true")
+	initVal, okInit, _ := probe("true")
 	if !okInit {
 		return 0, false
 	}
@@ -2266,7 +2266,10 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 		}
 		for lo < hi {
 			mid := hi - int64(uint64(hi-lo)/2)
-			val, sat := probe(fmt.Sprintf("(>= %s %s)", leafName, smtInt(mid)))
+			val, sat, known := probe(fmt.Sprintf("(>= %s %s)", leafName, smtInt(mid)))
+			if !known {
+				return 0, false
+			}
 			if sat {
 				if val < mid {
 					val = mid
@@ -2283,7 +2286,10 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 		}
 		for lo < hi {
 			mid := lo + int64(uint64(hi-lo)/2)
-			val, sat := probe(fmt.Sprintf("(<= %s %s)", leafName, smtInt(mid)))
+			val, sat, known := probe(fmt.Sprintf("(<= %s %s)", leafName, smtInt(mid)))
+			if !known {
+				return 0, false
+			}
 			if sat {
 				if val > mid {
 					val = mid
@@ -2324,6 +2330,37 @@ func meBuildUnitBaseLines(u meUnitSpec) ([]string, []meLeafVar) {
 		}
 	}
 	return lines, leaves
+}
+
+// meLeafRange 回傳數值或日期欄位在 [lo, hi] 裡能填的最小與最大值。
+func meLeafRange(lines []string, lf meLeafVar, lo, hi int64) (least, most int64, ok bool) {
+	if least, ok = meZ3OptimizeLeaf(lines, lf.smtSym, lo, hi, false); ok {
+		most, ok = meZ3OptimizeLeaf(lines, lf.smtSym, lo, hi, true)
+	}
+	return least, most, ok
+}
+
+// meLeafChoices 列出選項或是非欄位每一個值的條件。
+func meLeafChoices(lf meLeafVar) []string {
+	if lf.ty.Kind == TyBool {
+		return []string{lf.smtSym, "(not " + lf.smtSym + ")"}
+	}
+	conds := make([]string, len(lf.ty.Values))
+	for i, v := range lf.ty.Values {
+		conds[i] = fmt.Sprintf("(= %s %s)", lf.smtSym, smtStr(v))
+	}
+	return conds
+}
+
+// meShortestLists 把每一個清單固定成型別允許的最短長度。
+func meShortestLists(leaves []meLeafVar) []string {
+	var lines []string
+	for _, lf := range leaves {
+		if strings.HasPrefix(lf.key, structuredLenKey("")) && !lf.isArray {
+			lines = append(lines, fmt.Sprintf("(assert (= %s %s))", lf.smtSym, smtInt(lf.ty.Min)))
+		}
+	}
+	return lines
 }
 
 type meNumBound struct {
@@ -2414,14 +2451,43 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 
 	var probed []meNumBound
 	boxRatio := 1.0
-	probedCount := 0
+
+	// 表格可能有幾百格，每一格都要問 Z3 好幾次，所以數值格最多看 8 格，選項和是非格最多看 32 格。
+	// 有清單時先用較少的步數問整張表格，答不出來就把清單固定成最短再問，後面的格子也這樣問：
+	// 清單越長條件越多，最短時能填的範圍通常就是答案。這樣還答不出來的格子不算進存活率，有 3 格就不再問。
+	const maxNumbers, maxChoices, maxMisses = 8, 32, 3
+	oldAsk, newAsk := oldLines, newLines
+	oldShort, newShort := meShortestLists(oldLeaves), meShortestLists(newLeaves)
+	wholeTable := len(oldShort)+len(newShort) > 0
+	if wholeTable {
+		limit := []string{fmt.Sprintf("(set-option :rlimit %d)", DefaultZ3Rlimit/5)}
+		oldAsk, newAsk = append(limit, oldLines...), append(limit, newLines...)
+	}
+	probedCount, choiceCount, misses := 0, 0, 0
+	measure := func(ask func() bool) bool {
+		if misses >= maxMisses {
+			return false
+		}
+		if ask() {
+			return true
+		}
+		if wholeTable {
+			wholeTable = false
+			oldAsk, newAsk = append(oldLines, oldShort...), append(newLines, newShort...)
+			if ask() {
+				return true
+			}
+		}
+		misses++
+		return false
+	}
 
 	// 1. 針對數值／日期葉變數以 Z3 二分搜尋求精確緊界 [min, max]
 	for _, olf := range oldLeaves {
 		if olf.isArray {
 			continue
 		}
-		if probedCount >= 8 {
+		if probedCount >= maxNumbers {
 			break
 		}
 		nlf, exists := newLeafMap[olf.key]
@@ -2436,16 +2502,19 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 				oLo, oHi = dayMin, dayMax
 				nLo, nHi = dayMin, dayMax
 			}
-			oldMin, ok1 := meZ3OptimizeLeaf(oldLines, olf.smtSym, oLo, oHi, false)
-			oldMax, ok2 := meZ3OptimizeLeaf(oldLines, olf.smtSym, oLo, oHi, true)
-			newMin, ok3 := meZ3OptimizeLeaf(newLines, nlf.smtSym, nLo, nHi, false)
-			newMax, ok4 := meZ3OptimizeLeaf(newLines, nlf.smtSym, nLo, nHi, true)
+			var oldMin, oldMax, newMin, newMax int64
+			ok := measure(func() (ok bool) {
+				if oldMin, oldMax, ok = meLeafRange(oldAsk, olf, oLo, oHi); ok {
+					newMin, newMax, ok = meLeafRange(newAsk, nlf, nLo, nHi)
+				}
+				return ok
+			})
 			if olf.ty.Kind == TyDate {
 				lo, hi := meDateWindow([2]int64{oldMin, oldMax}, [2]int64{newMin, newMax})
 				oldMin, oldMax = max(oldMin, lo), min(oldMax, hi)
 				newMin, newMax = max(newMin, lo), min(newMax, hi)
 			}
-			if ok1 && ok2 && ok3 && ok4 && oldMax >= oldMin && newMax >= newMin {
+			if ok && oldMax >= oldMin && newMax >= newMin {
 				probed = append(probed, meNumBound{
 					name: olf.key, oldMin: oldMin, oldMax: oldMax, newMin: newMin, newMax: newMax,
 				})
@@ -2469,27 +2538,19 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 				}
 				probedCount++
 			}
-		case TyEnum:
-			if len(olf.ty.Values) > 0 {
-				oldFeas := meCountFeasibleEnumValues(oldLines, olf.smtSym, olf.ty.Values)
-				newFeas := meCountFeasibleEnumValues(newLines, nlf.smtSym, nlf.ty.Values)
-				if oldFeas > 0 {
-					r := float64(newFeas) / float64(oldFeas)
-					if r > 1.0 {
-						r = 1.0
-					}
-					boxRatio *= r
-				}
+		case TyEnum, TyBool:
+			if choiceCount >= maxChoices {
+				continue
 			}
-		case TyBool:
-			oldFeas := meCountFeasibleBoolValues(oldLines, olf.smtSym)
-			newFeas := meCountFeasibleBoolValues(newLines, nlf.smtSym)
-			if oldFeas > 0 {
-				r := float64(newFeas) / float64(oldFeas)
-				if r > 1.0 {
-					r = 1.0
+			var oldFeas, newFeas int
+			if measure(func() (ok bool) {
+				if oldFeas, ok = meCountFeasible(oldAsk, meLeafChoices(olf)); ok {
+					newFeas, ok = meCountFeasible(newAsk, meLeafChoices(nlf))
 				}
-				boxRatio *= r
+				return ok
+			}) {
+				boxRatio *= min(1, float64(newFeas)/float64(oldFeas))
+				choiceCount++
 			}
 		}
 	}
@@ -2500,10 +2561,10 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 		oldLeafSet[olf.key] = true
 	}
 	for _, nlf := range newLeaves {
-		if oldLeafSet[nlf.key] {
+		if oldLeafSet[nlf.key] || nlf.isArray {
 			continue
 		}
-		if probedCount >= 8 {
+		if probedCount >= maxNumbers {
 			break
 		}
 		switch nlf.ty.Kind {
@@ -2512,13 +2573,16 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 			if nlf.ty.Kind == TyDate {
 				nLo, nHi = dayMin, dayMax
 			}
-			newMin, ok3 := meZ3OptimizeLeaf(newLines, nlf.smtSym, nLo, nHi, false)
-			newMax, ok4 := meZ3OptimizeLeaf(newLines, nlf.smtSym, nLo, nHi, true)
+			var newMin, newMax int64
+			ok := measure(func() (ok bool) {
+				newMin, newMax, ok = meLeafRange(newAsk, nlf, nLo, nHi)
+				return ok
+			})
 			if nlf.ty.Kind == TyDate {
 				nLo, nHi = meDateWindow([2]int64{newMin, newMax})
 				newMin, newMax = max(newMin, nLo), min(newMax, nHi)
 			}
-			if ok3 && ok4 && nHi >= nLo && newMax >= newMin {
+			if ok && nHi >= nLo && newMax >= newMin {
 				// 對新欄位在抽樣盒使用完整宣告區間 [nLo, nHi]，以真實反映新約束篩除比例
 				probed = append(probed, meNumBound{
 					name: nlf.key, oldMin: nLo, oldMax: nHi, newMin: newMin, newMax: newMax,
@@ -2534,22 +2598,18 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 				}
 				probedCount++
 			}
-		case TyEnum:
-			if len(nlf.ty.Values) > 0 {
-				newFeas := meCountFeasibleEnumValues(newLines, nlf.smtSym, nlf.ty.Values)
-				r := float64(newFeas) / float64(len(nlf.ty.Values))
-				if r > 1.0 {
-					r = 1.0
-				}
-				boxRatio *= r
+		case TyEnum, TyBool:
+			if choiceCount >= maxChoices {
+				continue
 			}
-		case TyBool:
-			newFeas := meCountFeasibleBoolValues(newLines, nlf.smtSym)
-			r := float64(newFeas) / 2.0
-			if r > 1.0 {
-				r = 1.0
+			choices, newFeas := meLeafChoices(nlf), 0
+			if measure(func() (ok bool) {
+				newFeas, ok = meCountFeasible(newAsk, choices)
+				return ok
+			}) {
+				boxRatio *= float64(newFeas) / float64(len(choices))
+				choiceCount++
 			}
-			boxRatio *= r
 		}
 	}
 
@@ -2637,50 +2697,29 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 	return math.Round(ratio*10000) / 10000
 }
 
-func meCountFeasibleEnumValues(baseLines []string, sym string, values []string) int {
+// meCountFeasible 數一數有幾個條件還能成立。Z3 有一個答不出來就回傳 false；兩版規則都有解，
+// 所以一個都不成立時也回傳 false，那表示清單固定成最短後已經無解，不能拿來估算。
+func meCountFeasible(baseLines, conds []string) (int, bool) {
 	lines := slices.Clone(baseLines)
-	for i, v := range values {
-		lines = append(lines,
-			fmt.Sprintf(`(echo "__E_%d__")`, i),
-			"(push 1)",
-			fmt.Sprintf("(assert (= %s %s))", sym, smtStr(v)),
-			"(check-sat)",
-			"(pop 1)",
-		)
+	for i, cond := range conds {
+		lines = append(lines, fmt.Sprintf(`(echo "__E_%d__")`, i), "(push 1)", "(assert "+cond+")", "(check-sat)", "(pop 1)")
 	}
 	out, _, err := defaultZ3Pool.Query(strings.Join(lines, "\n"))
 	if err != nil {
-		return len(values)
+		return 0, false
 	}
 	sec := splitSections(out)
 	cnt := 0
-	for i := range values {
-		if firstWord(sec[fmt.Sprintf("__E_%d__", i)]) == "sat" {
+	for i := range conds {
+		switch firstWord(sec[fmt.Sprintf("__E_%d__", i)]) {
+		case "sat":
 			cnt++
+		case "unsat":
+		default:
+			return 0, false
 		}
 	}
-	return cnt
-}
-
-func meCountFeasibleBoolValues(baseLines []string, sym string) int {
-	lines := slices.Clone(baseLines)
-	lines = append(lines,
-		`(echo "__B_0__")`, "(push 1)", "(assert "+sym+")", "(check-sat)", "(pop 1)",
-		`(echo "__B_1__")`, "(push 1)", "(assert (not "+sym+"))", "(check-sat)", "(pop 1)",
-	)
-	out, _, err := defaultZ3Pool.Query(strings.Join(lines, "\n"))
-	if err != nil {
-		return 2
-	}
-	sec := splitSections(out)
-	cnt := 0
-	if firstWord(sec["__B_0__"]) == "sat" {
-		cnt++
-	}
-	if firstWord(sec["__B_1__"]) == "sat" {
-		cnt++
-	}
-	return cnt
+	return cnt, cnt > 0
 }
 
 func meScalarFromInt(ty RType, v int64) any {
