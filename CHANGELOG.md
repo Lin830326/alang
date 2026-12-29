@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+- **`trim`, `upper` & `lower` Match the Built-in VM (`go/internal/alang/case_table.go`, `emitter_ts.go`, `emitter_py.go`, `emitter_rust.go`, `src/case_table.ts`)**:
+  - Generated TypeScript, skill guard, and Python code now trims exactly the Unicode `White_Space` characters, and TypeScript, skill guard, Python, and Rust code maps case one character to one character like the VM (`ß` stays `ß`, `İ` becomes `i`, a final `Σ` becomes `σ`). Previously each language used its own rules and its own Unicode version. The case table (about 1.5 KB per direction) is emitted only when a spec uses `upper` or `lower`.
+- **WASM Wrapper Decimals (`go/internal/alang/wasm_emitter.go`)**:
+  - `.wasm.mjs` rejects decimals with more places than declared instead of rounding them, so `5.004` no longer passes a limit of `5.00`. Floating-point noise such as `0.1 + 0.2` is still accepted. Decimal strings follow the VM: `"5.000"` is accepted at scale 2, while surrounding spaces and values beyond 64 bits are rejected.
+- **WASM Wrapper Dates (`go/internal/alang/wasm_emitter.go`)**:
+  - `.wasm.mjs` counts days from 2000-01-01 like the `.wasm` module itself, so comparing an input with a fixed date gives the right answer. Day integers keep the module's meaning, now stated in the generated `.d.ts`. Dates with surrounding spaces are rejected.
+  - The `.wasm` module and its wrapper now accept dates from 0001-01-01 to 9999-12-31 like the VM. The module used to reject everything outside 2000 to 2099, the range the proofs cover.
+- **WASM Rejects Evidence Counted Twice (`go/internal/alang/wasm_emitter.go`)**:
+  - `consensus` of two opinions that share a source now fails in WebAssembly like in the VM. `.wasm.mjs` passes each input's `ancestry` to the module through a new export, `alang_set_ancestry(slot, mask)`, which only modules that use `consensus` have. Existing exports keep their names and parameters.
+  - Programs that call the `.wasm` exports directly get the same results as before until they call `alang_set_ancestry` ahead of each call. Outputs still do not carry `ancestry`.
+- **Every Backend Is Compiled, Run & Compared (`go/internal/alang/backend_parity_test.go`)**:
+  - Add a test that generates the same random inputs for every rule, memory, and transform in the repository plus a corpus covering all types and operators, runs them through ALIR/ALBC, TypeScript, the skill guard, WebAssembly, Python, Go, and Rust, and compares each result with the built-in VM. In CI a missing toolchain fails the test instead of skipping it.
+  - Run the inputs on which backends used to differ, and every Unicode character through `trim`, `upper`, and `lower`, in `TestBackendsMatchVMOnEdgeInputs`.
+
 ## 2.4.2 (Rust String, Enum & Date Equality Fix)
 - **Rust String Equality Fix (`go/internal/alang/emitter_rust.go`)**:
   - Emit `==` instead of the A-Lang operator `=` when comparing `str`, `enum`, or `date` values, so `--target rust` output no longer fails to compile with `E0308: mismatched types`. Backed by `rust_string_equality_test.go`, which compiles and runs the generated code with `rustc`.

@@ -495,9 +495,9 @@ func rustExprModeCtx(e *Expr, bound, boundRef, inFields map[string]string, seq *
 		case "trim":
 			return "(::std::string::String::from((" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ").trim()))"
 		case "upper":
-			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ").to_uppercase())"
+			return "alang_map_case(" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ", ALANG_UPPER)"
 		case "lower":
-			return "((" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ").to_lowercase())"
+			return "alang_map_case(" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ", ALANG_LOWER)"
 		case "date_diff":
 			return "date_diff(" + rustStrRefCtx(e.Args[0], bound, boundRef, inFields, seq, inTry, reg) + ", " + rustStrRefCtx(e.Args[1], bound, boundRef, inFields, seq, inTry, reg) + ")"
 		case "in":
@@ -1124,6 +1124,7 @@ func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions
 			"",
 		)
 	}
+	out = append(out, rustTextHelpers(ast)...)
 	if needSub {
 		out = append(out,
 			"fn alang_sub(a: i64, b: i64) -> ::std::result::Result<i64, &'static str> {",

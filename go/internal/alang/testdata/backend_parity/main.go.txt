@@ -1,0 +1,42 @@
+// 逐一執行產生的 Go，把結果寫成 JSON。//IMPORTS//、//UNITS// 由測試填入。
+package main
+
+import (
+	"encoding/json"
+	"os"
+//IMPORTS//
+)
+
+func run[I, O any](f func(I) O) func(json.RawMessage) any {
+	return func(raw json.RawMessage) any {
+		var in I
+		check(json.Unmarshal(raw, &in))
+		return f(in)
+	}
+}
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+var units = []func(json.RawMessage) any{
+//UNITS//
+}
+
+func main() {
+	raw, err := os.ReadFile("cases.json")
+	check(err)
+	var in []struct{ Cases []json.RawMessage }
+	check(json.Unmarshal(raw, &in))
+	out := make([][]any, len(in))
+	for i, u := range in {
+		for _, c := range u.Cases {
+			out[i] = append(out[i], units[i](c))
+		}
+	}
+	body, err := json.Marshal(out)
+	check(err)
+	check(os.WriteFile("out.json", body, 0o644))
+}
