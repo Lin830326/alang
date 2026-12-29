@@ -87,11 +87,11 @@ const sameTermSpec = `(module "m")
 
 func TestSameScaleMulExpressionIsOneValue(t *testing.T) {
 	res := compileForCert(t, sameTermSpec, "", false)
-	proofs, unproven := inspectUnitFarkasObligations(res.Ast, "pay")
-	if len(unproven) != 0 {
+	claims := reproveUnit(res.Ast, "pay")
+	if unproven := claims.unproven(); len(unproven) != 0 {
 		t.Fatalf("unproven: %v", unproven)
 	}
-	for _, fp := range proofs {
+	for _, fp := range claims.farkas {
 		if err := VerifyFarkasProof(fp); err != nil {
 			t.Fatalf("%s: %v", fp.Theorem, err)
 		}
@@ -130,9 +130,8 @@ func TestDifferentScaleMulExpressionsStayDifferent(t *testing.T) {
 	run := func(name, src string) {
 		t.Run(name, func(t *testing.T) {
 			res := compileForCert(t, src, "", false)
-			proofs, unproven := inspectUnitFarkasObligations(res.Ast, "f")
-			if !slices.Contains(unproven, "postcondition_proven:E_FALSE") {
-				t.Fatalf("false postcondition was not reported as unproven: unproven=%v proofs=%d", unproven, len(proofs))
+			if claims := reproveUnit(res.Ast, "f"); !slices.Contains(claims.unproven(), "postcondition_proven:E_FALSE") {
+				t.Fatalf("false postcondition was not reported as unproven: %+v", claims)
 			}
 			forged, err := IssueProofCertificates(res.Ast, []RuleProof{{
 				Unit: "f", Kind: "transform", ProvenProperties: []string{"postcondition_proven:E_FALSE"},

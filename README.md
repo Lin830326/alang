@@ -345,7 +345,7 @@ alang/
 - **Stability**: Core policy units (`rule`, `transform`, `flow`) and multi-target emitters (`ts`, `py`, `go`, `rust`, `wasm`) are the most stable surface; newer modules (`world`/`lens`, `.albc` bytecode format, and `a2a` extensions) are still evolving and may adjust across minor releases.
 - **WASM subset**: Pure-numeric WebAssembly (`--target wasm`) exports scalar/numeric units (`int`, `decimal`, `bool`, `date`, `opinion`, numeric `record`); units containing `str`, `enum`, or `vec` are safely skipped during `.wasm` emission while remaining fully supported in TS, Python 3.12, Go, Rust, and the native VM.
 - **Z3 conservative skips**: String transforms (`trim`, `upper`, `lower`), non-linear `consensus`, and `record_lit` clauses are conservatively skipped on the Z3 SMT side for that specific clause while keeping full static checking, runtime parity, and proofs on all remaining clauses.
-- **Farkas scope**: Farkas dual proofs apply to straight-line linear arithmetic constraints (`QF_LRA`/`QF_LIA` relaxations); units with branching or vector quantifiers still carry Ed25519-signed ALIR digests and VM-replayed positive/negative witnesses in their Proof Certificates.
+- **Farkas scope**: Farkas dual proofs apply to straight-line linear arithmetic constraints (`QF_LRA`/`QF_LIA` relaxations); units with branching or vector quantifiers still carry Ed25519-signed ALIR digests and VM-replayed positive/negative witnesses in their Proof Certificates. A certificate lists only properties that can be proven again without Z3; `alang cert issue` reports the others under `not_certified`, and `alang cert verify --strict-complete` refuses a unit that has any.
 
 ---
 

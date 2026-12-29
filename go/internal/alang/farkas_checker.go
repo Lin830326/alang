@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"slices"
 	"sort"
@@ -575,6 +576,8 @@ type linBuilder struct {
 	constraints []LinearConstraint
 	emitMap     map[string]linExpr
 	emitExprs   map[string]*Expr
+	// sharedNames 記錄和某個輸入同名的輸出；後置條件裡的這個名稱是輸出，不是輸入
+	sharedNames map[string]bool
 	auxCounter  int
 	// scaleTerms 記錄每個 scale_mul 輔助變數代表哪個計算式（變數名 → 計算式摘要）
 	scaleTerms map[string]string
@@ -582,9 +585,10 @@ type linBuilder struct {
 
 func newLinBuilder() *linBuilder {
 	return &linBuilder{
-		emitMap:    map[string]linExpr{},
-		emitExprs:  map[string]*Expr{},
-		scaleTerms: map[string]string{},
+		emitMap:     map[string]linExpr{},
+		emitExprs:   map[string]*Expr{},
+		sharedNames: map[string]bool{},
+		scaleTerms:  map[string]string{},
 	}
 }
 
@@ -601,6 +605,7 @@ func (b *linBuilder) clone() *linBuilder {
 		constraints: cloneLinearConstraints(b.constraints),
 		emitMap:     em,
 		emitExprs:   ee,
+		sharedNames: b.sharedNames,
 		auxCounter:  b.auxCounter,
 		scaleTerms:  maps.Clone(b.scaleTerms),
 	}
@@ -622,10 +627,15 @@ func (b *linBuilder) addBound(varName string, minVal, maxVal int64) {
 	}
 }
 
-// ---------- R1 結構化無碰撞變數鍵（u:<name> / f:<parent>.<field> / len:<base> / op:<base>.<comp> / elem:<base>.<i> / aux:<kind>:<n>） ----------
+// ---------- R1 結構化無碰撞變數鍵（u:<name> / o:<name> / f:<parent>.<field> / len:<base> / op:<base>.<comp> / elem:<base>.<i> / aux:<kind>:<n>） ----------
 
 func structuredUserKey(name string) string {
 	return "u:" + name
+}
+
+// structuredOutputKey 用在和輸入同名、又無法化為線性式的輸出：只知道它是另一個值。
+func structuredOutputKey(name string) string {
+	return "o:" + name
 }
 
 func structuredFieldKey(parentKey, field string) string {
@@ -662,8 +672,8 @@ func extractStructuredKeyIdentifiers(key string) []string {
 	var walk func(s string)
 	walk = func(s string) {
 		switch {
-		case strings.HasPrefix(s, "u:"):
-			if id := strings.TrimPrefix(s, "u:"); id != "" {
+		case strings.HasPrefix(s, "u:"), strings.HasPrefix(s, "o:"):
+			if id := s[len("u:"):]; id != "" {
 				out = append(out, id)
 			}
 		case strings.HasPrefix(s, "f:"):
@@ -738,22 +748,29 @@ func (b *linBuilder) addDomain(key string, ty RType) {
 	}
 }
 
-func linearPath(e *Expr) (string, bool) {
+// linearPath 回傳 e 在約束裡的變數名稱；useEmits 代表 e 寫在後置條件裡，看得到輸出。
+func (b *linBuilder) linearPath(e *Expr, useEmits bool) (string, bool) {
 	if e == nil {
 		return "", false
 	}
 	if e.Kind == ExprVar {
+		if useEmits && b.sharedNames[e.Name] {
+			if p, ok := b.linearPath(b.emitExprs[e.Name], false); ok {
+				return p, true // 原樣輸出某個輸入
+			}
+			return structuredOutputKey(e.Name), true
+		}
 		return structuredUserKey(e.Name), true
 	}
 	if e.Kind == ExprCall && e.Op == "get" && len(e.Args) == 1 {
-		parent, ok := linearPath(e.Args[0])
+		parent, ok := b.linearPath(e.Args[0], useEmits)
 		if !ok {
 			return "", false
 		}
 		return structuredFieldKey(parent, e.Name), true
 	}
 	if e.Kind == ExprCall && (e.Op == "promote_quorum" || e.Op == "promote_verified") && len(e.Args) >= 1 {
-		return linearPath(e.Args[0])
+		return b.linearPath(e.Args[0], useEmits)
 	}
 	return "", false
 }
@@ -874,7 +891,7 @@ func (b *linBuilder) linearizeOpinionComp(e *Expr, comp string, useEmits bool) (
 	if e.Kind == ExprCall {
 		switch e.Op {
 		case "get":
-			p, ok := linearPath(e)
+			p, ok := b.linearPath(e, useEmits)
 			if !ok {
 				return linExpr{}, false
 			}
@@ -956,7 +973,8 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 		if e.Ty != nil && e.Ty.Kind != TyInt && e.Ty.Kind != TyDecimal && e.Ty.Kind != TyDate {
 			return linExpr{}, false
 		}
-		return linVar(structuredUserKey(e.Name)), true
+		p, _ := b.linearPath(e, useEmits)
+		return linVar(p), true
 	case ExprCall:
 		switch e.Op {
 		case "date":
@@ -967,7 +985,7 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 			if e.Ty != nil && e.Ty.Kind != TyInt && e.Ty.Kind != TyDecimal && e.Ty.Kind != TyDate {
 				return linExpr{}, false
 			}
-			p, ok := linearPath(e)
+			p, ok := b.linearPath(e, useEmits)
 			if !ok {
 				return linExpr{}, false
 			}
@@ -979,7 +997,7 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 			if e.Args[0].Kind == ExprStr {
 				return linConst(int64(utf8.RuneCountInString(e.Args[0].Str))), true
 			}
-			if p, ok := linearPath(e.Args[0]); ok {
+			if p, ok := b.linearPath(e.Args[0], useEmits); ok {
 				return linVar(structuredLenKey(p)), true
 			}
 		case "+":
@@ -1124,6 +1142,178 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 		}
 	}
 	return linExpr{}, false
+}
+
+// impossible 證明在目前的約束下，x <= y + extra 不可能成立。
+func (b *linBuilder) impossible(x, y linExpr, extra int64) bool {
+	c, ok := linLeConstraint(x, y, extra, "negated_goal")
+	if !ok {
+		return false
+	}
+	_, ok = b.proveUnsat("", append(cloneLinearConstraints(b.constraints), c))
+	return ok
+}
+
+// provesRange 證明 e 的值一定在 lo..hi 之間。if 的兩邊分開證明，各自加上走到那一邊的條件。
+func (b *linBuilder) provesRange(e *Expr, lo, hi int64, useEmits bool) bool {
+	if r, ok := valueRange(e, nil); ok && r.within(lo, hi) {
+		return true
+	}
+	if e != nil && e.Kind == ExprCall && e.Op == "if" {
+		yes, no := b.clone(), b.clone()
+		yes.addPremiseBool(e.Args[0], false, "if", useEmits)
+		no.addPremiseBool(e.Args[0], true, "else", useEmits)
+		return yes.provesRange(e.Args[1], lo, hi, useEmits) && no.provesRange(e.Args[2], lo, hi, useEmits)
+	}
+	b = b.clone()
+	v, ok := b.linearizeExpr(e, useEmits)
+	return ok && b.impossible(v, linConst(lo), -1) && b.impossible(linConst(hi), v, -1)
+}
+
+// intRange 是一個整數值的上下限（decimal 以最小單位計）。
+type intRange struct{ lo, hi *big.Int }
+
+func (r intRange) within(lo, hi int64) bool {
+	return r.lo.Cmp(big.NewInt(lo)) >= 0 && r.hi.Cmp(big.NewInt(hi)) <= 0
+}
+
+// hull 回傳同時包住 r 與 q 的範圍；times 回傳兩個範圍相乘的範圍。
+func (r intRange) hull(q intRange) intRange { return intRange{minBig(r.lo, q.lo), maxBig(r.hi, q.hi)} }
+
+func (r intRange) times(q intRange) intRange {
+	at := func(x, y *big.Int) intRange { p := new(big.Int).Mul(x, y); return intRange{p, p} }
+	return at(r.lo, q.lo).hull(at(r.lo, q.hi)).hull(at(r.hi, q.lo)).hull(at(r.hi, q.hi))
+}
+
+// valueRange 從輸入宣告的範圍逐層算出 e 的上下限，不看任何條件；算不出來時 ok 是 false。
+// 後置條件裡的輸出也可以用宣告的範圍：輸出超出範圍時，執行在算後置條件之前就停止。
+// let 是目前看得到的 let 名稱，算不出上下限的對應 nil；不可以改用 e.Ty，型別推導給 vec_sum 的是固定的範圍，不一定包住實際的值。
+func valueRange(e *Expr, let map[string]*intRange) (r intRange, ok bool) {
+	if e == nil {
+		return r, false
+	}
+	typed := func(ty *RType) (intRange, bool) {
+		if ty == nil || ty.Kind != TyInt && ty.Kind != TyDecimal {
+			return intRange{}, false
+		}
+		return intRange{big.NewInt(ty.Min), big.NewInt(ty.Max)}, true
+	}
+	// 直接從輸入讀出來的值一定符合宣告的型別
+	fromInput := func(e *Expr) bool {
+		for e.Kind == ExprCall && (e.Op == "get" || e.Op == "at") {
+			e = e.Args[0]
+		}
+		_, bound := let[e.Name]
+		return e.Kind == ExprVar && !bound
+	}
+	switch e.Kind {
+	case ExprInt:
+		return intRange{big.NewInt(e.Int), big.NewInt(e.Int)}, true
+	case ExprDec:
+		return typed(e.Ty)
+	case ExprVar:
+		if v := let[e.Name]; v != nil {
+			return *v, true
+		}
+		if fromInput(e) {
+			return typed(e.Ty)
+		}
+		return r, false
+	case ExprCall:
+	default:
+		return r, false
+	}
+
+	switch e.Op {
+	case "get", "at":
+		if fromInput(e) {
+			return typed(e.Ty)
+		}
+	case "belief", "disbelief", "uncertainty", "expected_prob", "date_diff":
+		return typed(e.Ty) // 意見與日期的值一定合法，型別推導給的就是上下限
+	case "len", "vec_sum", "vec_map_sum":
+		vec := e.Args[0]
+		if !fromInput(vec) || vec.Ty == nil || vec.Ty.Kind != TyVec || vec.Ty.Elem == nil {
+			return r, false
+		}
+		size := intRange{big.NewInt(vec.Ty.Min), big.NewInt(vec.Ty.Max)}
+		if e.Op == "len" {
+			return size, true
+		}
+		elem := vec.Ty.Elem
+		for i := range elem.Fields {
+			if e.Op == "vec_map_sum" && elem.Fields[i].Name == e.Name {
+				elem = &elem.Fields[i].Ty
+				break
+			}
+		}
+		one, ok := typed(elem)
+		if !ok {
+			return r, false
+		}
+		return size.times(one), true
+	case "let":
+		inner := maps.Clone(let)
+		if inner == nil {
+			inner = map[string]*intRange{}
+		}
+		inner[e.Name] = nil
+		if v, ok := valueRange(e.Args[0], let); ok {
+			inner[e.Name] = &v
+		}
+		return valueRange(e.Args[1], inner)
+	case "if":
+		yes, ok1 := valueRange(e.Args[1], let)
+		no, ok2 := valueRange(e.Args[2], let)
+		if ok1 && ok2 {
+			return yes.hull(no), true
+		}
+	case "promote_quorum", "promote_verified":
+		return valueRange(e.Args[0], let)
+	case "+", "-", "min", "max", "mul_bounded":
+		r, ok = valueRange(e.Args[0], let)
+		for _, arg := range e.Args[1:] {
+			q, okQ := valueRange(arg, let)
+			if !ok || !okQ {
+				return r, false
+			}
+			switch e.Op {
+			case "+":
+				r = intRange{new(big.Int).Add(r.lo, q.lo), new(big.Int).Add(r.hi, q.hi)}
+			case "-":
+				r = intRange{new(big.Int).Sub(r.lo, q.hi), new(big.Int).Sub(r.hi, q.lo)}
+			case "min":
+				r = intRange{minBig(r.lo, q.lo), minBig(r.hi, q.hi)}
+			case "max":
+				r = intRange{maxBig(r.lo, q.lo), maxBig(r.hi, q.hi)}
+			case "mul_bounded":
+				r = r.times(q)
+			}
+		}
+		return r, ok
+	case "abs":
+		if v, ok := valueRange(e.Args[0], let); ok {
+			neg := intRange{new(big.Int).Neg(v.hi), new(big.Int).Neg(v.lo)}
+			return intRange{maxBig(new(big.Int), maxBig(v.lo, neg.lo)), maxBig(v.hi, neg.hi)}, true
+		}
+	case "scale_mul": // 捨入不會改變大小順序，所以兩端的值就是上下限
+		if v, ok := valueRange(e.Args[0], let); ok && v.lo.IsInt64() && v.hi.IsInt64() {
+			x, err1 := ScaleMulBig(v.lo.Int64(), e.Args[1].Int, e.Args[2].Int, e.RoundMode)
+			y, err2 := ScaleMulBig(v.hi.Int64(), e.Args[1].Int, e.Args[2].Int, e.RoundMode)
+			if err1 == nil && err2 == nil {
+				return intRange{x, x}.hull(intRange{y, y}), true
+			}
+		}
+	}
+	return r, false
+}
+
+// provesIndex 證明 (at vec idx) 的索引一定在向量長度之內。
+func (b *linBuilder) provesIndex(vec, idx *Expr, useEmits bool) bool {
+	b = b.clone()
+	i, okIdx := b.linearizeExpr(idx, useEmits)
+	size, okSize := b.linearizeExpr(&Expr{Kind: ExprCall, Op: "len", Args: []*Expr{vec}}, useEmits)
+	return okIdx && okSize && b.impossible(i, linConst(0), -1) && b.impossible(size, i, 0)
 }
 
 func negateCmpOp(op string) string {
@@ -1436,22 +1626,48 @@ func buildPositiveGoalBranches(base *linBuilder, expr *Expr, label string, useEm
 //   - postcondition_proven:<code>（transform ensures 後置條件）
 //   - epistemic_promotion_proven:quorum（主觀邏輯共識晉升門檻）
 func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
-	proofs, _ := inspectUnitFarkasObligations(ast, unitName)
-	return proofs
+	return reproveUnit(ast, unitName).farkas
 }
 
-// inspectUnitFarkasObligations 回傳單元所有可線性證明的 Farkas 證明以及「線性化成功但無法證明（可能數學違規）」的義務清單（R8 / CRYPTO-5）。
-func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProof, []string) {
+// unitClaims 是檢查程式不靠 Z3、自己把單元重新證明一次的結果。
+type unitClaims struct {
+	farkas []FarkasProof   // 寫進憑證的證明
+	names  []string        // 單元必須成立的性質，依出現順序
+	proven map[string]bool // 同一個名稱底下的義務全部證得出來才是 true
+}
+
+func (c *unitClaims) add(name string, proven bool) {
+	before, seen := c.proven[name]
+	if !seen {
+		c.names = append(c.names, name)
+	}
+	c.proven[name] = proven && (before || !seen)
+}
+
+// leaveToRuntime 記下留到執行期才檢查的範圍：不可以宣稱已經證明，但和 check --strict 一樣，不算缺少的義務。
+func (c *unitClaims) leaveToRuntime(name string) { c.proven[name] = false }
+
+func (c *unitClaims) unproven() []string {
+	return slices.DeleteFunc(slices.Clone(c.names), func(name string) bool { return c.proven[name] })
+}
+
+// reproveUnit 逐一證明單元的義務。無法化為線性式的義務也要列出來，並算成沒有證明：
+// 憑證宣稱的性質只有在 proven 裡是 true 才可以相信（R8 / CRYPTO-5）。
+func reproveUnit(ast ProgramAst, unitName string) unitClaims {
+	claims := unitClaims{proven: map[string]bool{}}
 	var u *verifiableUnit
 	for _, r := range ast.Rules {
 		if r.Name == unitName {
 			u = &verifiableUnit{
-				unit:       r.Name,
-				kind:       "rule",
-				span:       r.Span,
-				inputs:     r.Resolved,
-				requires:   r.Requires,
-				promotions: r.Promotions,
+				unit:        r.Name,
+				kind:        "rule",
+				span:        r.Span,
+				inputs:      r.Resolved,
+				requires:    r.Requires,
+				promotions:  r.Promotions,
+				indexBounds: r.IndexBounds,
+
+				scaleMulOverflows: r.ScaleMulOverflows,
 			}
 			break
 		}
@@ -1460,12 +1676,15 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 		for _, m := range ast.Memories {
 			if m.Name == unitName {
 				u = &verifiableUnit{
-					unit:       m.Name,
-					kind:       "memory",
-					span:       m.Span,
-					inputs:     m.Resolved,
-					requires:   m.Invariants,
-					promotions: m.Promotions,
+					unit:        m.Name,
+					kind:        "memory",
+					span:        m.Span,
+					inputs:      m.Resolved,
+					requires:    m.Invariants,
+					promotions:  m.Promotions,
+					indexBounds: m.IndexBounds,
+
+					scaleMulOverflows: m.ScaleMulOverflows,
 				}
 				break
 			}
@@ -1475,43 +1694,55 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 		for _, t := range ast.Transforms {
 			if t.Name == unitName {
 				u = &verifiableUnit{
-					unit:       t.Name,
-					kind:       "transform",
-					span:       t.Span,
-					inputs:     t.ResolvedInputs,
-					requires:   t.Requires,
-					outputs:    t.ResolvedOutputs,
-					emits:      t.Emits,
-					ensures:    t.Ensures,
-					promotions: t.Promotions,
+					unit:        t.Name,
+					kind:        "transform",
+					span:        t.Span,
+					inputs:      t.ResolvedInputs,
+					requires:    t.Requires,
+					outputs:     t.ResolvedOutputs,
+					emits:       t.Emits,
+					ensures:     t.Ensures,
+					promotions:  t.Promotions,
+					indexBounds: t.IndexBounds,
+
+					scaleMulOverflows: t.ScaleMulOverflows,
 				}
 				break
 			}
 		}
 	}
 	if u == nil {
-		return nil, nil
+		return claims
 	}
 
-	base := newLinBuilder()
-	for _, f := range u.inputs {
-		base.addDomain(structuredUserKey(f.Name), f.Ty)
-	}
-	for _, req := range u.requires {
-		label := `require "` + req.Code + `"`
-		if u.kind == "memory" {
-			label = `invariant "` + req.Code + `"`
+	// assuming 回傳型別範圍加上前 n 條 require 的約束
+	assuming := func(n int) *linBuilder {
+		b := newLinBuilder()
+		for _, f := range u.inputs {
+			b.addDomain(structuredUserKey(f.Name), f.Ty)
 		}
-		base.addPremiseBool(req.Expr, false, label, false)
+		for _, req := range u.requires[:n] {
+			label := `require "` + req.Code + `"`
+			if u.kind == "memory" {
+				label = `invariant "` + req.Code + `"`
+			}
+			b.addPremiseBool(req.Expr, false, label, false)
+		}
+		return b
 	}
+	base := assuming(len(u.requires))
 
 	// 1. 檢查單元前置條件自身是否矛盾（rule_contradiction）
 	if fp, ok := ExtractFarkasProof("rule_contradiction", base.constraints); ok {
-		return []FarkasProof{pruneZeroMultipliers(fp)}, nil
+		claims.farkas = []FarkasProof{pruneZeroMultipliers(fp)}
+		claims.add("all_requires_satisfiable", false)
+		return claims
 	}
 
-	var proofs []FarkasProof
-	var unproven []string
+	names := map[string]bool{}
+	for _, f := range u.inputs {
+		names[f.Name] = true
+	}
 
 	// 2. Transform：線性化所有 emit 綁定，證明 output_within_bounds:<field> 與 postcondition_proven:<code>
 	if u.kind == "transform" {
@@ -1527,38 +1758,43 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 			}
 		}
 
+		for _, o := range u.outputs {
+			base.sharedNames[o.Name] = names[o.Name]
+		}
+
 		// 2a. output_within_bounds:<field>（需同時證明 emit < min 與 emit > max 皆 UNSAT）
 		for _, o := range u.outputs {
-			var minVal, maxVal int64
-			switch o.Ty.Kind {
-			case TyInt, TyDecimal:
-				minVal, maxVal = o.Ty.Min, o.Ty.Max
-			case TyDate:
-				minVal, maxVal = dayMin, dayMax
-			default:
+			proven := false
+			if o.Ty.Kind == TyInt || o.Ty.Kind == TyDecimal || o.Ty.Kind == TyDate {
+				minVal, maxVal := o.Ty.Min, o.Ty.Max
+				if o.Ty.Kind == TyDate {
+					minVal, maxVal = dayMin, dayMax
+				}
+				if emitLin, ok := base.emitMap[o.Name]; ok {
+					// 下界違規：emit < minVal <=> emit - minVal <= -1
+					cLo, okLo := linLeConstraint(emitLin, linConst(minVal), -1, fmt.Sprintf("negated_goal: %s < %d", o.Name, minVal))
+					// 上界違規：emit > maxVal <=> maxVal - emit <= -1
+					cHi, okHi := linLeConstraint(linConst(maxVal), emitLin, -1, fmt.Sprintf("negated_goal: %s > %d", o.Name, maxVal))
+					if okLo && okHi {
+						fpLo, provenLo := base.proveUnsat("output_within_bounds:"+o.Name+":lower", append(cloneLinearConstraints(base.constraints), cLo))
+						fpHi, provenHi := base.proveUnsat("output_within_bounds:"+o.Name+":upper", append(cloneLinearConstraints(base.constraints), cHi))
+						if proven = provenLo && provenHi; proven {
+							claims.farkas = append(claims.farkas, pruneZeroMultipliers(fpLo), pruneZeroMultipliers(fpHi))
+						}
+					}
+				}
+				proven = proven || base.provesRange(base.emitExprs[o.Name], minVal, maxVal, false)
+			}
+			if proven {
+				claims.add("output_within_bounds:"+o.Name, true)
 				continue
 			}
-			emitLin, ok := base.emitMap[o.Name]
-			if !ok {
-				continue
+			checked, leftToRuntime := emitRangeFields(o, base.emitExprs[o.Name])
+			for _, field := range checked {
+				claims.add("output_within_bounds:"+field, false)
 			}
-
-			// 下界違規：emit < minVal <=> emit - minVal <= -1
-			cLo, okLo := linLeConstraint(emitLin, linConst(minVal), -1, fmt.Sprintf("negated_goal: %s < %d", o.Name, minVal))
-			// 上界違規：emit > maxVal <=> maxVal - emit <= -1
-			cHi, okHi := linLeConstraint(linConst(maxVal), emitLin, -1, fmt.Sprintf("negated_goal: %s > %d", o.Name, maxVal))
-			if !okLo || !okHi {
-				continue
-			}
-
-			loSet := append(cloneLinearConstraints(base.constraints), cLo)
-			hiSet := append(cloneLinearConstraints(base.constraints), cHi)
-			fpLo, provenLo := base.proveUnsat("output_within_bounds:"+o.Name+":lower", loSet)
-			fpHi, provenHi := base.proveUnsat("output_within_bounds:"+o.Name+":upper", hiSet)
-			if provenLo && provenHi {
-				proofs = append(proofs, pruneZeroMultipliers(fpLo), pruneZeroMultipliers(fpHi))
-			} else {
-				unproven = append(unproven, "output_within_bounds:"+o.Name)
+			for _, field := range leftToRuntime {
+				claims.leaveToRuntime("output_within_bounds:" + field)
 			}
 		}
 
@@ -1566,6 +1802,7 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 		for _, ens := range u.ensures {
 			branches, ok := buildNegatedGoalBranches(base, ens.Expr, fmt.Sprintf(`negated_ensures "%s"`, ens.Code), true)
 			if !ok || len(branches) == 0 {
+				claims.add("postcondition_proven:"+ens.Code, false)
 				continue
 			}
 			branchProofs := make([]FarkasProof, 0, len(branches))
@@ -1583,10 +1820,9 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 				branchProofs = append(branchProofs, pruneZeroMultipliers(fp))
 			}
 			if allProven {
-				proofs = append(proofs, branchProofs...)
-			} else {
-				unproven = append(unproven, "postcondition_proven:"+ens.Code)
+				claims.farkas = append(claims.farkas, branchProofs...)
 			}
+			claims.add("postcondition_proven:"+ens.Code, allProven)
 		}
 	}
 
@@ -1595,15 +1831,18 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 	quorumCount := 0
 	verifiedCount := 0
 	for _, p := range u.promotions {
+		name := "epistemic_promotion_proven:" + p.Kind
+		inEnsures := p.Scope == "ensures"
 		if p.Kind == "quorum" && p.OpExpr != nil {
 			bProm := base.clone()
-			bExpr, okB := bProm.linearizeOpinionComp(p.OpExpr, "b", false)
-			uExpr, okU := bProm.linearizeOpinionComp(p.OpExpr, "u", false)
+			bExpr, okB := bProm.linearizeOpinionComp(p.OpExpr, "b", inEnsures)
+			uExpr, okU := bProm.linearizeOpinionComp(p.OpExpr, "u", inEnsures)
 			if !okB || !okU {
+				claims.add(name, false)
 				continue
 			}
 			// 避免同一 transform 中重複引用相同 promote_quorum 產生重複證明
-			opPath, _ := linearPath(p.OpExpr)
+			opPath, _ := bProm.linearPath(p.OpExpr, inEnsures)
 			dedupKey := fmt.Sprintf("%s|%d|%d", opPath, p.MinBelief, p.MaxUncertainty)
 			if opPath != "" && seenQuorum[dedupKey] {
 				continue
@@ -1612,6 +1851,7 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 			cBeliefViol, okBV := linLeConstraint(bExpr, linConst(p.MinBelief), -1, fmt.Sprintf("negated_goal: belief < %d", p.MinBelief))
 			cUncViol, okUV := linLeConstraint(linConst(p.MaxUncertainty), uExpr, -1, fmt.Sprintf("negated_goal: uncertainty > %d", p.MaxUncertainty))
 			if !okBV || !okUV {
+				claims.add(name, false)
 				continue
 			}
 
@@ -1627,14 +1867,17 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 				if opPath != "" {
 					seenQuorum[dedupKey] = true
 				}
-				proofs = append(proofs, pruneZeroMultipliers(fpB), pruneZeroMultipliers(fpU))
+				claims.farkas = append(claims.farkas, pruneZeroMultipliers(fpB), pruneZeroMultipliers(fpU))
 			} else {
 				quorumCount--
-				unproven = append(unproven, prefix)
 			}
+			claims.add(name, provenB && provenU)
 		} else if p.Kind == "verified" && p.GuardExpr != nil {
-			branches, ok := buildNegatedGoalBranches(base, p.GuardExpr, "negated_promote_verified", false)
+			// 條件本身就是 require 的內容時不必再證明；後置條件裡的名稱可能是輸出，不適用
+			required := !inEnsures && impliedByRequires(u.requires, p.GuardExpr)
+			branches, ok := buildNegatedGoalBranches(base, p.GuardExpr, "negated_promote_verified", inEnsures)
 			if !ok || len(branches) == 0 {
+				claims.add(name, required)
 				continue
 			}
 			verifiedCount++
@@ -1657,15 +1900,82 @@ func inspectUnitFarkasObligations(ast ProgramAst, unitName string) ([]FarkasProo
 				branchProofs = append(branchProofs, pruneZeroMultipliers(fp))
 			}
 			if allProven {
-				proofs = append(proofs, branchProofs...)
+				claims.farkas = append(claims.farkas, branchProofs...)
 			} else {
 				verifiedCount--
-				unproven = append(unproven, prefix)
 			}
+			claims.add(name, allProven || required)
+		} else {
+			claims.add(name, false)
 		}
 	}
 
-	return proofs, unproven
+	// 4. index_in_bounds 與 no_int64_overflow。at 回傳算式所在位置可以依靠的約束，以及判斷算式是否只用到輸入與輸出的函式；
+	// 量詞的迴圈變數不算在內，因為巢狀迴圈可以重複使用同一個名稱。
+	at := func(scope string, requireIdx int, guards []PathGuard) (*linBuilder, func(*Expr) bool) {
+		b, visible := base.clone(), maps.Clone(names)
+		switch scope {
+		case "require":
+			b = assuming(max(requireIdx, 0)) // 只能依靠排在它前面的 require
+		case "ensures":
+			for _, o := range u.outputs {
+				visible[o.Name] = true
+			}
+		}
+		known := func(e *Expr) bool { return exprFreeVarsDefined(e, visible) }
+		for _, g := range guards {
+			if known(g.Expr) {
+				b.addPremiseBool(g.Expr, g.Negated, "path_guard", scope == "ensures")
+			}
+		}
+		return b, known
+	}
+	for _, ib := range u.indexBounds {
+		b, known := at(ib.Scope, ib.RequireIdx, ib.PathGuards)
+		claims.add("index_in_bounds", known(ib.VecExpr) && known(ib.IdxExpr) && b.provesIndex(ib.VecExpr, ib.IdxExpr, ib.Scope == "ensures"))
+	}
+	for _, ob := range u.scaleMulOverflows {
+		b, known := at(ob.Scope, ob.RequireIdx, ob.PathGuards)
+		claims.add("no_int64_overflow", known(ob.Expr) && b.provesRange(ob.Expr, math.MinInt64+1, math.MaxInt64-1, ob.Scope == "ensures"))
+	}
+
+	return claims
+}
+
+// emitRangeFields 列出輸出裡型別沒有保證範圍的欄位：checked 是 Z3 會檢查的，leftToRuntime 是 Z3 也看不懂、留到執行期才檢查的。
+func emitRangeFields(o ResolvedField, emit *Expr) (checked, leftToRuntime []string) {
+	var checks []oobCheck
+	var labels []string
+	collectEmitRangeChecks(o.Name, emit, o.Ty, newNamespacedSmtCtx(newSmtConsensusTable()), nil, &checks, &labels, map[string]bool{}, true, true)
+	for _, c := range checks {
+		checked = append(checked, c.field)
+	}
+	for _, label := range labels {
+		leftToRuntime = append(leftToRuntime, strings.TrimPrefix(label, "runtime_enforced:emit:"))
+	}
+	return checked, leftToRuntime
+}
+
+// impliedByRequires 判斷 goal 的每一個 and 項目，是否都一字不差地寫在某條 require 裡。
+func impliedByRequires(requires []RequireClause, goal *Expr) bool {
+	required := map[string]bool{}
+	for _, req := range requires {
+		for _, part := range andParts(req.Expr) {
+			required[FormatExprSExpr(part)] = true
+		}
+	}
+	return !slices.ContainsFunc(andParts(goal), func(part *Expr) bool { return !required[FormatExprSExpr(part)] })
+}
+
+func andParts(e *Expr) []*Expr {
+	if e == nil || e.Kind != ExprCall || e.Op != "and" {
+		return []*Expr{e}
+	}
+	var parts []*Expr
+	for _, arg := range e.Args {
+		parts = append(parts, andParts(arg)...)
+	}
+	return parts
 }
 
 func gcdInt64(a, b int64) int64 {
