@@ -2278,7 +2278,7 @@ func runCertCmd(args []string) {
 			printJSON(singleReport(specFile, res, true, nil))
 			os.Exit(1)
 		}
-		certs, err := alang.IssueAllProofCertificates(res.Ast, res.Proofs, privHex)
+		certs, notCertified, err := alang.IssueCheckedProofCertificates(res.Ast, res.Proofs, privHex)
 		if err != nil {
 			printJSON(map[string]any{"ok": false, "error": "cert_issue_failed", "file": filepath.ToSlash(specFile), "message": err.Error()})
 			os.Exit(1)
@@ -2289,6 +2289,9 @@ func runCertCmd(args []string) {
 			"strict":       strict,
 			"count":        len(certs),
 			"certificates": certs,
+		}
+		if len(notCertified) > 0 {
+			rep["not_certified"] = notCertified
 		}
 		if outFile != "" {
 			var buf bytes.Buffer
@@ -2979,10 +2982,23 @@ func main() {
 		if cmd != "guide" {
 			topic = "memory"
 		}
-		if len(args) >= 2 {
-			topic = args[1]
+		if pos := positionalArgs(args[1:], map[string]bool{"--out": true}); len(pos) >= 1 {
+			topic = pos[0]
 		}
-		fmt.Println(alang.AlangGuideTopic(topic))
+		text := alang.AlangGuideTopic(topic)
+		if out := argVal(args[1:], "--out"); out != "" {
+			if strings.HasPrefix(text, "未知主題") {
+				printJSON(map[string]any{"ok": false, "error": "unknown_topic", "message": text})
+				os.Exit(2)
+			}
+			if err := safeWriteFileNoSymlink(out, []byte(text+"\n"), 0o644); err != nil {
+				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": out, "message": err.Error()})
+				os.Exit(2)
+			}
+			printJSON(map[string]any{"ok": true, "out": filepath.ToSlash(out)})
+			return
+		}
+		fmt.Println(text)
 		return
 	}
 	if cmd == "version" || cmd == "--version" || cmd == "-v" {

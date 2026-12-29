@@ -218,7 +218,8 @@ alang cas status --store .alang-cas
 alang check examples/omega_v2_fleet.alang --z3 --strict
 
 # Compile to WASM (+ .abi.json / .d.ts / .wasm.mjs), TS, Python 3.12, Go (typed Flow RuleInput), Rust (+ --rust-serde), or Skill — with multi-target --emit-tests & HTTP/MCP stubs
-alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3 --strict
+# (no --strict: WASM holds numeric units only, and this file also has text and vector units)
+alang build examples/omega_v2_fleet.alang --out dist/fleet.wasm --target wasm --z3
 alang build examples/omega_v2_fleet.alang --out-dir dist/py --target py --z3 --strict --emit-tests-dir dist/py --emit-http-stub-dir dist/py --emit-mcp-stub-dir dist/py
 alang build examples/omega_v2_fleet.alang --out-dir dist/ts --target ts --z3 --strict --emit-tests-dir dist/ts --emit-http-stub-dir dist/ts
 alang build examples/omega_v2_fleet.alang --out-dir dist/go --target go --z3 --strict --emit-tests-dir dist/go --emit-http-stub-dir dist/go --emit-mcp-stub-dir dist/go
@@ -230,7 +231,7 @@ alang cert issue  examples/omega_v2_fleet.alang --out fleet.cert.json
 alang cert verify examples/omega_v2_fleet.alang --cert fleet.cert.json
 
 # Secret-redacted symbolic residual partial-eval & zero-LLM native VM execution
-alang a2a partial-eval examples/omega_supply_chain.alang --unit seller_quote --known '{"secret_cost":6900}'
+alang a2a partial-eval examples/omega_supply_chain.alang --unit procurement_invariants --known '{"cost":6900}'
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 

@@ -38,6 +38,16 @@
   - Files written by `alang` are unaffected. Hand-written files that relied on the old behaviour now fail to compile.
 - **Hard Arithmetic Proofs Are Retried One Question at a Time (`go/internal/alang/verifier_rule.go`)**:
   - When the batched Z3 script returns `unknown` or times out, ask each unanswered question on its own, with the same `rlimit`. Correct specs with several `scale_mul` steps no longer fail with `E_Z3_UNKNOWN` / `E_Z3_ERROR`; questions that stay unanswered are still rejected.
+- **Examples You Can Save and Check (`go/internal/alang/guide.go`, `go/cmd/alang/main.go`)**:
+  - `alang example <topic>` starts with an A-Lang comment (`;`) instead of `#`, so the saved output passes `alang check`. This covers `rule`, `memory`, `transform`, `flow`, `protocol`, and `world`.
+  - Add `alang example <topic> --out <file>`, which writes UTF-8. In Windows PowerShell, `>` can write UTF-16, which `alang` cannot read.
+- **Certificates Verify Again (`go/internal/alang/farkas_checker.go`, `go/internal/alang/proof_cert.go`)**:
+  - Since 2.4.0, `alang cert verify` rejected the certificate of a `transform` that uses the same `scale_mul` expression more than once, including `examples/omega_v2_fleet.alang`. The proof treated each use as a separate rounded value. It now adds that equal expressions are equal. Verification is as strict as before. Certificates from earlier releases still verify, except where the proof uses the date range, as for a `date` output: issue those again.
+  - `alang cert issue` and `alang_cert` check every certificate before they return it. A property that Z3 proved but the certificate cannot prove without Z3 is left out and listed under `not_certified`.
+- **README Commands (`README.md`, `docs/translations/README.zh-TW.md`, `AI_GUIDE.md`)**:
+  - Drop `--strict` from the WASM build of `omega_v2_fleet.alang`: WASM holds numeric units only, and strict mode refuses a partial export.
+  - The `alang a2a partial-eval` command named a unit that does not exist. It now uses `procurement_invariants`.
+  - New test `readme_commands_test.go` runs the documented commands that use files in `examples/`.
 
 ## 2.4.2 (Rust String, Enum & Date Equality Fix)
 - **Rust String Equality Fix (`go/internal/alang/emitter_rust.go`)**:

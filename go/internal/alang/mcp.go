@@ -2636,17 +2636,21 @@ func (s *mcpServer) runCert(rawArgs json.RawMessage) mcpCallResult {
 		if err != nil {
 			return mcpErrResult(err.Error())
 		}
-		certs, err := IssueAllProofCertificates(res.Ast, res.Proofs, priv)
+		certs, notCertified, err := IssueCheckedProofCertificates(res.Ast, res.Proofs, priv)
 		if err != nil {
 			return mcpErrResult("簽發 ProofCertificate 失敗：" + err.Error())
 		}
-		return mcpJSONResult(map[string]any{
+		rep := map[string]any{
 			"ok":           true,
 			"file":         sourceName,
 			"strict":       strict,
 			"count":        len(certs),
 			"certificates": certs,
-		})
+		}
+		if len(notCertified) > 0 {
+			rep["not_certified"] = notCertified
+		}
+		return mcpJSONResult(rep)
 
 	case "verify":
 		res := Compile(src, CompileOptions{Z3: false, Strict: false, SourceName: sourceName, BaseDir: baseDir})

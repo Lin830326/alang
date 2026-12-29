@@ -425,10 +425,7 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 	if len(unprovenLinear) > 0 && hasLinearProofClaim(cert.ProvenProperties) {
 		for _, prop := range cert.ProvenProperties {
 			for _, u := range unprovenLinear {
-				if prop == u ||
-					strings.HasPrefix(u, prop+":") ||
-					((prop == "ensures_satisfied" || prop == "postcondition_proven" || strings.HasPrefix(prop, "postcondition_proven:")) && strings.HasPrefix(u, "ensures:")) ||
-					(prop == "output_within_bounds" && strings.HasPrefix(u, "output_within_bounds:")) {
+				if claimCovers(prop, u) {
 					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: claimed linear property %q for %s %q is mathematically unprovable via Farkas (%s)", prop, cert.Kind, cert.Unit, u)
 				}
 			}
@@ -464,6 +461,57 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 	}
 
 	return nil
+}
+
+// claimCovers 判斷憑證宣稱的性質 prop 是否涵蓋義務 obligation。
+func claimCovers(prop, obligation string) bool {
+	return prop == obligation ||
+		strings.HasPrefix(obligation, prop+":") ||
+		((prop == "ensures_satisfied" || prop == "postcondition_proven" || strings.HasPrefix(prop, "postcondition_proven:")) && strings.HasPrefix(obligation, "ensures:")) ||
+		(prop == "output_within_bounds" && strings.HasPrefix(obligation, "output_within_bounds:"))
+}
+
+// NotCertifiedClaim 是 Z3 已證明、但憑證無法讓別人不靠 Z3 重驗的性質；它不會寫進憑證。
+type NotCertifiedClaim struct {
+	Unit     string `json:"unit"`
+	Kind     string `json:"kind"`
+	Property string `json:"property"`
+	Reason   string `json:"reason"`
+}
+
+// IssueCheckedProofCertificates 簽發全部憑證，並保證每一份都通過 VerifyProofCertificate：
+// 驗證端無法重驗的性質不寫進憑證，另外列出；簽完再逐份自我驗證一次。
+func IssueCheckedProofCertificates(ast ProgramAst, proofs []RuleProof, privHex string) ([]ProofCertificate, []NotCertifiedClaim, error) {
+	var notCertified []NotCertifiedClaim
+	checkable := slices.Clone(proofs)
+	for i, p := range checkable {
+		if !hasLinearProofClaim(p.ProvenProperties) {
+			continue
+		}
+		_, unproven := inspectUnitFarkasObligations(ast, p.Unit)
+		kept := make([]string, 0, len(p.ProvenProperties))
+		for _, prop := range p.ProvenProperties {
+			if !slices.ContainsFunc(unproven, func(u string) bool { return claimCovers(prop, u) }) {
+				kept = append(kept, prop)
+				continue
+			}
+			notCertified = append(notCertified, NotCertifiedClaim{
+				Unit: p.Unit, Kind: p.Kind, Property: prop,
+				Reason: "Z3 已證明，但無法產生可獨立重驗的證明，因此沒有寫進憑證；cert verify --strict-complete 會因為少了它而拒絕",
+			})
+		}
+		checkable[i].ProvenProperties = kept
+	}
+	certs, err := IssueAllProofCertificates(ast, checkable, privHex)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, c := range certs {
+		if err := VerifyProofCertificate(c, ast); err != nil {
+			return nil, nil, fmt.Errorf("issued certificate for %s %q does not verify: %w", c.Kind, c.Unit, err)
+		}
+	}
+	return certs, notCertified, nil
 }
 
 func hasLinearProofClaim(props []string) bool {
