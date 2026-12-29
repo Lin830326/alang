@@ -42,7 +42,7 @@
   - `alang example <topic>` starts with an A-Lang comment (`;`) instead of `#`, so the saved output passes `alang check`. This covers `rule`, `memory`, `transform`, `flow`, `protocol`, and `world`.
   - Add `alang example <topic> --out <file>`, which writes UTF-8. In Windows PowerShell, `>` can write UTF-16, which `alang` cannot read.
 - **Certificates Verify Again (`go/internal/alang/farkas_checker.go`, `go/internal/alang/proof_cert.go`)**:
-  - Since 2.4.0, `alang cert verify` rejected the certificate of a `transform` that uses the same `scale_mul` expression more than once, including `examples/omega_v2_fleet.alang`. The proof treated each use as a separate rounded value. It now adds that equal expressions are equal. Verification is as strict as before, and certificates that verified before still do.
+  - Since 2.4.0, `alang cert verify` rejected the certificate of a `transform` that uses the same `scale_mul` expression more than once, including `examples/omega_v2_fleet.alang`. The proof treated each use as a separate rounded value. It now adds that equal expressions are equal. Verification is as strict as before. Certificates from earlier releases still verify, except where the proof uses the date range, as for a `date` output: issue those again.
   - `alang cert issue` and `alang_cert` check every certificate before they return it. A property that Z3 proved but the certificate cannot prove without Z3 is left out and listed under `not_certified`.
 - **README Commands (`README.md`, `docs/translations/README.zh-TW.md`, `AI_GUIDE.md`)**:
   - Drop `--strict` from the WASM build of `omega_v2_fleet.alang`: WASM holds numeric units only, and strict mode refuses a partial export.
