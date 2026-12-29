@@ -1,4 +1,4 @@
-# A-Lang Ω (alang v2.4.3)
+# A-Lang Ω (alang v2.5.0)
 
 > Mathematical guardrails, four-brain crystallized memory, and zero-trust multi-agent protocols for AI agents — verified by Z3 in milliseconds, compiled to WebAssembly, TypeScript, Python 3.12, Go, Rust, and Agent Skills with zero external runtime dependencies.
 
@@ -9,7 +9,7 @@
 
 ## Canonical Repository References
 - [AGENTS.md](https://raw.githubusercontent.com/Lin830326/alang/main/AGENTS.md): Repository architecture map, Windows/Linux build & test commands, and CI attribution rules for coding agents.
-- [AI_GUIDE.md](https://raw.githubusercontent.com/Lin830326/alang/main/AI_GUIDE.md): Complete one-page v2.4.3 syntax, operator table, error code table, and CLI/MCP reference for AI coding agents.
+- [AI_GUIDE.md](https://raw.githubusercontent.com/Lin830326/alang/main/AI_GUIDE.md): Complete one-page v2.5.0 syntax, operator table, error code table, and CLI/MCP reference for AI coding agents.
 - [docs/COGNITIVE_MEMORY.md](https://raw.githubusercontent.com/Lin830326/alang/main/docs/COGNITIVE_MEMORY.md): Four-Brain Cognitive Memory anchor (Neocortex `.md`, Hippocampus graph, PFC+ACC Z3/flow, Cerebellum `.alang-cas`/VM).
 - [specs/alang_cognitive_architecture.alang](https://raw.githubusercontent.com/Lin830326/alang/main/specs/alang_cognitive_architecture.alang): Dogfooded Epoch 3 memory ledger specification and serverless swarm handoff protocol.
 - [examples/omega_v2_fleet.alang](https://raw.githubusercontent.com/Lin830326/alang/main/examples/omega_v2_fleet.alang): Flagship modular DAG import, bounded vector quantifiers, and 1.1 KB WASM pricing spec.

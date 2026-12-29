@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.0 (Check Rules From Any Program)
 - **Check Rules From Any Language With One Long-Running Process (`go/internal/alang/eval.go`)**:
   - Add `alang eval --stdio --allow-root <dir>`. It reads one JSON request per line, checks the input against a `rule` or `memory` in a compiled `.albc` file, and answers with one JSON line. It uses no Z3 and no network and reads nothing outside `<dir>`, not even through links.
   - Only an input that passes gets `"ok":true`. `E_RULE` lists the conditions that failed with their notes, and `E_INPUT_TYPE` lists each wrong field as a path such as `["lines",1,"qty"]` with a reason. The error texts of `alang run` do not keep the two apart when a rule has a code like `qty:not_integer`.
