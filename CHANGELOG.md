@@ -7,7 +7,7 @@
   - Each file is read and compiled once, on first use, and stays the same until the process restarts.
   - `docs/INTEGRATION.md` describes the format and has a short Python client.
 - **JSON Numbers Are Read as Written (`go/internal/alang/vm.go`)**:
-  - Commands that take JSON input, such as `alang run` and `alang mcp`, read some numbers through floating point, which changed them before the rule saw them: `0.99999999999999999999` counted as the integer 1, `9007199254740993.0` as 9007199254740992, and `-9223372036854775809` as the smallest int64. Now `1`, `1.0` and `1e0` are still the integer 1, and a number that is not exactly an integer, has more decimals than declared or is out of range is refused.
+  - Commands that take JSON input, such as `alang run` and `alang mcp`, read some numbers through floating point, which changed them before the rule saw them: `0.99999999999999999999` counted as the integer 1, `9007199254740993.0` as 9007199254740992, and `-9223372036854775809` as the smallest int64. Now `1`, `1.0` and `1e0` are still the integer 1, and a number that is not exactly an integer, has more decimals than declared or is out of range is refused. This can refuse data that used to pass: a tiny remainder such as `5.551115123125783e-17` in a decimal field counted as 0 and is now `bad_precision`. Written without the exponent, it was already refused.
 - **Lists of the Wrong Length (`go/internal/alang/vm.go`)**:
   - Report a list that is longer or shorter than declared as `bad_length` only, and do not check its items as well. Generated code already did this. A 4 MB list of empty records took 1.4 GB of memory in `alang run`; it now takes about 160 MB.
 
