@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- **JSON Numbers Are Read as Written (`go/internal/alang/vm.go`)**:
+  - Commands that take JSON input, such as `alang run` and `alang mcp`, read some numbers through floating point, which changed them before the rule saw them: `0.99999999999999999999` counted as the integer 1, `9007199254740993.0` as 9007199254740992, and `-9223372036854775809` as the smallest int64. Now `1`, `1.0` and `1e0` are still the integer 1, and a number that is not exactly an integer, has more decimals than declared or is out of range is refused.
+- **Lists of the Wrong Length (`go/internal/alang/vm.go`)**:
+  - Report a list that is longer or shorter than declared as `bad_length` only, and do not check its items as well. Generated code already did this. A 4 MB list of empty records took 1.4 GB of memory in `alang run`; it now takes about 160 MB.
+
 ## 2.4.3 (Proofs, Rule Comparison & WebAssembly Match the Interpreter)
 - **Old/New Rule Comparison and Proofs Match the Interpreter (`go/internal/alang/memory_engine.go`, `verifier_rule.go`, `smt_encode.go`)**:
   - Some looser rules could be reported as unchanged. `alang memory evolve`, `alang cas commit` and `check --z3` now read a rule the way `alang run` does, for dates outside 2000–2099, text outside ASCII, names used again in a `let`, `forall_vec` or `exists_vec`, lists inside lists, and `scale_mul` when the two versions have different numbers of decimals. Compare rules again if you accepted a change to one of these with 2.4.2 or earlier.
