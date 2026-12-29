@@ -235,6 +235,7 @@ alang cert verify examples/omega_v2_fleet.alang --cert fleet.cert.json
 alang a2a partial-eval examples/omega_supply_chain.alang --unit procurement_invariants --known '{"cost":6900}'
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang inspect --json examples/omega_v2_fleet.alang   # list every unit with its input fields, types, ranges, and error codes
+alang diff    ../old/policy.alang policy.alang       # list the rules that became looser, each with an input the old version refuses
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 
 # Serverless Zero-Trust Multi-Agent Bus (bind committed CAS memories into negotiation sessions)
@@ -324,7 +325,7 @@ Explore full flagship specifications in:
 ```text
 alang/
 ├── go/                        Pure Go 1.27 compiler, flat-register VM, Z3 pool, WASM/Stub/Farkas/CAS/Bus/LSP & 13-tool MCP
-│   ├── cmd/alang/             CLI (check, build, ir, run, eval, inspect, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
+│   ├── cmd/alang/             CLI (check, build, ir, run, eval, inspect, diff, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
 │   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
 ├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.5.0 commands
 ├── site/                      Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)

@@ -6,7 +6,7 @@ If you are an AI coding agent exploring or modifying this repository, read `llms
 
 ## Architecture Map
 
-- **`go/cmd/alang/`** — Primary Go 1.27 CLI (`check`, `build`, `ir`, `run`, `eval`, `inspect`, `memory`, `a2a`, `bus`, `grammar`, `complete`, `cert`, `cas`, `serve`, `lsp`, `explain`, `example`, `mcp`, `version`).
+- **`go/cmd/alang/`** — Primary Go 1.27 CLI (`check`, `build`, `ir`, `run`, `eval`, `inspect`, `diff`, `memory`, `a2a`, `bus`, `grammar`, `complete`, `cert`, `cas`, `serve`, `lsp`, `explain`, `example`, `mcp`, `version`).
 - **`go/internal/alang/`** — Core compiler & formal verification engine:
   - Parser, DAG import resolver, static checker (`checker.go`, `alir.go`)
   - Z3 SMT encoders & rule/evolution verifiers (`smt_encode.go`, `verifier_rule.go`, `memory_engine.go`, `solver_pool.go`)

@@ -306,6 +306,17 @@ func AlangSubcommandHelp(sub string) string {
 範例：
   alang inspect --json policy.alang
 欄位的寫法：docs/INTEGRATION.md`
+	case "diff":
+		return `用法：alang diff <old> <new> [--json]
+說明：比較兩份規格，列出哪條規則變鬆了，每一處附一筆新版收下、舊版拒絕的輸入。
+  - 比較 rule 和 memory，需要 Z3；例子都用 alang 的直譯器跑過兩版確認。
+  - transform、flow、protocol 和 world 只看內容有沒有改，改了就列為「看不出來」。
+  - 兩個檔案都可以是 .alang、.alir 或 .albc。
+結束代碼：0 沒有變鬆；1 有單元變鬆、被刪除，或看不出來；2 沒有比較（例如檔案有錯、找不到 Z3）。
+範例：
+  git worktree add --detach ../old HEAD    （取出上次提交的整份規格，包括引用的檔案）
+  alang diff ../old/policy.alang policy.alang
+--json 的格式：docs/INTEGRATION.md`
 	case "complete":
 		return `用法：alang complete --prefix <alir_text_or_@file>`
 	case "serve":
@@ -328,6 +339,7 @@ func AlangSubcommandHelp(sub string) string {
   alang cert     <issue|verify> <spec_file> ...
   alang ir       <file> [--to alir|alang|albc] [--stats]
   alang inspect  --json <file> [--root <dir>]   (列出單元和它需要的欄位)
+  alang diff     <old> <new> [--json]   (列出哪條規則變鬆，附例子)
   alang explain  <file> [--z3] [--strict] [--out <file.md>]
   alang mcp      [--allow-root <dir>]... [--allow-write] [--keyring <file.json>]...
   alang serve | lsp | version
