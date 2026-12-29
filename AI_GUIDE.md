@@ -113,13 +113,14 @@
 | `E_IMPLICIT_CAST_FORBIDDEN` / `E_DECIMAL_PRECISION` | 型別或 `decimal` `scale` 不符，或小數位超標 | 對齊型別與 `scale` |
 | `E_NONLINEAR_ARITH_FORBIDDEN` | `scale_mul` 分子/分母或 `decay` 係數非常數 | 改為編譯期整數字面量 |
 | `E_OPINION_SIMPLEX` / `E_EPISTEMIC_ECHO_CHAMBER` | `opinion` 不滿足 `b+d+u=1000000` 或 `consensus` 共享證據祖先 | 修正分量總和或確保獨立來源 |
-| `E_EPISTEMIC_TAINT_VIOLATION` / `E_UNPROVEN_PROMOTION_GATE` | `claim`/`untrusted` 未晉升流入高可信欄位，或缺少 Z3 可證前置條件 | 補 `(require ...)` 與 `promote_quorum`/`promote_verified` |
+| `E_EPISTEMIC_TAINT_VIOLATION` / `E_UNPROVEN_PROMOTION_GATE` | `claim`/`untrusted` 未晉升流入高可信欄位，或缺少 Z3 可證前置條件 | 補 `(require ...)` 與 `promote_quorum`/`promote_verified`；條件用到 `forall_vec`/`exists_vec` 的迴圈變數時無法事先證明，把晉升移到量詞外面 |
 | `E_UNSAT_REQUIRE` / `E_RULE_CONTRADICTION` | 規則矛盾（附 `unsat_core`） | 修正衝突條件 |
 | `E_OUTPUT_OUT_OF_RANGE` / `E_POSTCONDITION_VIOLATED` | 輸出越界或 `ensures` 不恆成立（附反例） | 修正 `emit` 或補前置 `require` |
 | `W_DEAD_REQUIRE` / `W_TAUTOLOGY` / `W_OVERCONSTRAINED_COLLAPSE` | 死規則、永真條件、或記憶收緊過度（< 5% 存活域） | 刪除冗餘條件或調整約束邊界 |
 | `E_GATE_BYPASS` / `E_RULE_BYPASS` / `E_UNBOUNDED_LOOP` | 可繞過閘門／規則／記憶觸發副作用或無界迴圈 | 補 `passes`/`requires_rule`/`uses_budget` |
 | `E_PROTOCOL_CAUSAL_GAP` / `E_PROTOCOL_UNBOUNDED_LOOP` | `protocol` 因果斷裂或無預算迴圈 | 由前步參與角色發起、為 `loop_to` 加 `uses_budget` |
 | `E_MEMORY_ILLEGAL_RELAXATION` / `E_ALBC_INTEGRITY_MISMATCH` | 未授權放寬記憶不變量，或 `.albc` 雜湊篡改 | 設 `(evolution relax)` 並獲人工授權，或重編 `.albc` |
+| `E_MEMORY_SMT_UNSUPPORTED` | 新舊記憶無法比對：含 Z3 不支援的運算、巢狀超過 256 層，或文字含 U+2FFFF 以上的字元 | 依訊息裡的原因改寫條件；比不出來就不會放行 |
 | `E_INVALID_PROOF_CERTIFICATE` / `E_INVALID_FARKAS_PROOF` | 憑證雜湊、Ed25519 簽章、見證回放或 Farkas 代數對偶驗證失敗 | 以最新版規格與正確金鑰重新 `alang cert issue` |
 | `E_PROTOCOL_ROLE_IMPERSONATION` / `E_PROTOCOL_HASH_MISMATCH` | AL2A 簽章公鑰與綁定角色不符、缺少簽章或 `protocol_hash` 不符 | 先透過 `alang bus join` 綁定角色公鑰，並以對應私鑰與正確 `--proto-hash` 送出 |
 | `E_PROTOCOL_PAYLOAD_INVALID` / `E_PROTOCOL_RULE_MISSING` | 協定步驟 `payload` 不符宣告型別值域，或嚴格模式下漏附 `requires_rule` 輸入 | 依步驟宣告的 `RType` 修正 `payload` 並補齊 `--rule-inputs` |

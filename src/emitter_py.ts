@@ -3,6 +3,7 @@
  * 嚴格禁止隱式轉換：檢查 int 一律用 `type(v) is int`（不讓 bool 被當成 0/1）。
  */
 
+import { CASE_TABLE_NOTE, LOWER_TABLE, UPPER_TABLE, WHITE_SPACE_ESC, usesOp } from './case_table.ts';
 import type { EdgeDecl, Expr, FlowDecl, ProgramAst, RType, RuleDecl, TransformDecl } from './types.ts';
 
 const pascal = (name: string): string =>
@@ -50,11 +51,11 @@ function pyExpr(e: Expr): string {
         case 'len':
           return 'len(' + a[0] + ')';
         case 'trim':
-          return '(' + a[0] + '.strip())';
+          return '(' + a[0] + '.strip(_WHITE_SPACE))';
         case 'upper':
-          return '(' + a[0] + '.upper())';
+          return '(' + a[0] + '.translate(_UPPER))';
         case 'lower':
-          return '(' + a[0] + '.lower())';
+          return '(' + a[0] + '.translate(_LOWER))';
         case 'if':
           return '(' + a[1] + ' if ' + a[0] + ' else ' + a[2] + ')';
         case 'and':
@@ -329,6 +330,32 @@ function usesDecimalAst(ast: ProgramAst): boolean {
   );
 }
 
+function emitTextHelpers(ast: ProgramAst, out: string[]): void {
+  if (usesOp(ast, 'trim')) {
+    out.push('');
+    out.push('_WHITE_SPACE = "' + WHITE_SPACE_ESC + '"');
+  }
+  const upper = usesOp(ast, 'upper');
+  const lower = usesOp(ast, 'lower');
+  if (upper || lower) {
+    out.push('');
+    out.push('# ' + CASE_TABLE_NOTE);
+    out.push('def _case_map(table: str) -> dict[int, int]:');
+    out.push('    m: dict[int, int] = {}');
+    out.push('    c = 0');
+    out.push('    for run in table.split(" "):');
+    out.push('        gap, count, delta = (int(x, 36) for x in run.split("."))');
+    out.push('        c += gap');
+    out.push('        for _ in range(count):');
+    out.push('            m[c] = c + delta');
+    out.push('            c += 2 if abs(delta) == 1 else 1');
+    out.push('    return m');
+    out.push('');
+  }
+  if (upper) out.push('_UPPER = _case_map("' + UPPER_TABLE + '")');
+  if (lower) out.push('_LOWER = _case_map("' + LOWER_TABLE + '")');
+}
+
 export function emitPython(ast: ProgramAst, sourceName: string): string {
   const out: string[] = [];
   out.push('# 由 alang 自動產生，請勿手動修改。');
@@ -369,6 +396,7 @@ export function emitPython(ast: ProgramAst, sourceName: string): string {
     out.push('def _from_decimal(scaled: int, scale: int) -> float:');
     out.push('    return round(scaled) / (10 ** scale)');
   }
+  emitTextHelpers(ast, out);
   out.push('');
   out.push('def _get(data: Any, name: str) -> Any:');
   out.push('    return data.get(name) if isinstance(data, dict) else getattr(data, name, None)');

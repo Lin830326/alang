@@ -59,6 +59,7 @@ type typeCtx struct {
 	diags         *[]Diagnostic
 }
 
+// letFrame 是目前位置看得到的區域名稱：let 有值；量詞的迴圈變數沒有單一的值，val 是 nil。
 type letFrame struct {
 	name string
 	val  *Expr
@@ -80,6 +81,16 @@ type checkEnv struct {
 	pathGuards        []PathGuard
 }
 
+// withFrame 記下一個新的區域名稱。
+func (e *checkEnv) withFrame(fr letFrame) []letFrame {
+	return append(slices.Clone(e.letFrames), fr)
+}
+
+// quantifierElemName 不是合法的識別字，不會和任何輸入欄位同名。
+func quantifierElemName(name string) string { return name + "[*]" }
+
+// wrapLetFrames 讓 target 離開原本的位置後仍然是同一個意思：let 的名稱包回它的值；
+// 量詞的迴圈變數改成獨特的名稱，不可以被當成同名的輸入欄位拿去證明。
 func (e *checkEnv) wrapLetFrames(target *Expr) *Expr {
 	if target == nil || e == nil || len(e.letFrames) == 0 {
 		return target
@@ -87,6 +98,10 @@ func (e *checkEnv) wrapLetFrames(target *Expr) *Expr {
 	cur := target
 	for i := len(e.letFrames) - 1; i >= 0; i-- {
 		fr := e.letFrames[i]
+		if fr.val == nil {
+			cur = renameFreeVar(cur, fr.name, quantifierElemName(fr.name))
+			continue
+		}
 		cur = &Expr{
 			Kind:      ExprCall,
 			Op:        "let",
@@ -98,6 +113,40 @@ func (e *checkEnv) wrapLetFrames(target *Expr) *Expr {
 		}
 	}
 	return cur
+}
+
+// renameFreeVar 回傳把自由變數 name 改名後的運算式；沒有用到時回傳原本的節點。
+func renameFreeVar(e *Expr, name, newName string) *Expr {
+	if e == nil {
+		return nil
+	}
+	if e.Kind == ExprVar && e.Name == name {
+		cp := *e
+		cp.Name = newName
+		return &cp
+	}
+	if e.Kind != ExprCall {
+		return e
+	}
+	rebinds := (e.Op == "let" || e.Op == "forall_vec" || e.Op == "exists_vec") && e.Name == name
+	var args []*Expr
+	for i, arg := range e.Args {
+		if rebinds && i == 1 {
+			continue // 裡面的 name 是另一個變數
+		}
+		if renamed := renameFreeVar(arg, name, newName); renamed != arg {
+			if args == nil {
+				args = slices.Clone(e.Args)
+			}
+			args[i] = renamed
+		}
+	}
+	if args == nil {
+		return e
+	}
+	cp := *e
+	cp.Args = args
+	return &cp
 }
 
 func (e *checkEnv) wrapPathGuards() []PathGuard {
@@ -1298,15 +1347,11 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		}
 		innerLitOps[e.Name] = containsLiteralOpinionEnv(valExpr, env.letLitOpinions)
 
-		innerFrames := make([]letFrame, len(env.letFrames)+1)
-		copy(innerFrames, env.letFrames)
-		innerFrames[len(env.letFrames)] = letFrame{name: e.Name, val: valExpr}
-
 		innerEnv := &checkEnv{
 			types:             innerTypes,
 			bad:               innerBad,
 			varSources:        innerSources,
-			letFrames:         innerFrames,
+			letFrames:         env.withFrame(letFrame{name: e.Name, val: valExpr}),
 			letDecLits:        innerDecLits,
 			letLitOpinions:    innerLitOps,
 			ctx:               env.ctx,
@@ -1395,7 +1440,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			types:             innerTypes,
 			bad:               innerBad,
 			varSources:        innerSources,
-			letFrames:         env.letFrames,
+			letFrames:         env.withFrame(letFrame{name: e.Name}),
 			letDecLits:        innerDecLits,
 			letLitOpinions:    innerLitOps,
 			ctx:               env.ctx,
@@ -1872,6 +1917,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				MinBelief:      e.Args[2].Int,
 				MaxUncertainty: e.Args[3].Int,
 				Span:           e.Span,
+				Scope:          env.scope,
 			})
 		}
 		cp := promoteRTypeEpistemic(a, EpGrounded)
@@ -1898,6 +1944,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				Kind:      "verified",
 				GuardExpr: wrappedGuard,
 				Span:      e.Span,
+				Scope:     env.scope,
 			})
 		}
 		cp := promoteRTypeEpistemic(a, EpVerified)
@@ -2039,7 +2086,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		return &RType{Kind: TyDate, Epistemic: EpAxiom}
 	case "date_diff":
 		if a.Kind == TyDate && b.Kind == TyDate {
-			return &RType{Kind: TyInt, Min: -36524, Max: 36524, Epistemic: joinedEp}
+			return &RType{Kind: TyInt, Min: dayMin - dayMax, Max: dayMax - dayMin, Epistemic: joinedEp}
 		}
 		return castErr("date_diff 只能用在 (date, date)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩個參數都必須是 date 型別或 (date \"YYYY-MM-DD\")")
 	case "in":
