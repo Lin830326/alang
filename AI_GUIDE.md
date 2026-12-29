@@ -165,6 +165,7 @@ alang bus transcript --store .alang-cas --session <sid> --out transcript.json
 alang lsp
 alang ir      examples/omega_v2_fleet.alang --to alir --stats
 alang inspect --json examples/omega_v2_fleet.alang   # 列出每個單元需要的欄位、型別、範圍和錯誤碼，格式見 docs/INTEGRATION.md
+alang diff    ../old/policy.alang policy.alang [--json]   # 改完規則後列出哪條變鬆，各附一筆舊版會拒絕的輸入；結束代碼 0 才是沒有變鬆，格式見 docs/INTEGRATION.md
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang eval    --stdio --allow-root rules   # 給其他程式長時間開著用的規則檢查，每行一個 JSON 要求，格式見 docs/INTEGRATION.md
 alang memory  evolve|merge|query|synthesize ...

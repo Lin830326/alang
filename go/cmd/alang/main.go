@@ -2923,6 +2923,65 @@ func runLensCmd(args []string) {
 	fmt.Print(alang.FormatWorldLens(targetWorld, actor, false))
 }
 
+// runDiffCmd 比較兩份規格。結束代碼 0 是沒有變鬆，1 是有單元變鬆、被刪除或看不出來，2 是沒有比較。
+func runDiffCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("diff")
+	}
+	asJSON := hasFlag(args, "--json")
+	fail := func(report map[string]any) {
+		if asJSON {
+			report["ok"] = false
+			printJSON(report)
+		} else {
+			fmt.Fprintln(os.Stderr, "alang diff error:", report["message"])
+		}
+		os.Exit(2)
+	}
+	files, flagErr := parseStrictArgs("diff", args, nil, map[string]bool{"--json": true})
+	if flagErr != nil {
+		fail(flagErr)
+	}
+	if len(files) != 2 {
+		fail(map[string]any{"error": "missing_files", "message": "用法是 alang diff <old> <new> [--json]，要剛好兩個檔案"})
+	}
+	var specs [2]alang.ProgramAst
+	for i, file := range files {
+		src, isAlbc, err := readSpecSource(file)
+		if err != nil {
+			code := "cannot_read_file"
+			if isAlbc {
+				code = "albc_decode_failed"
+			}
+			fail(map[string]any{"error": code, "file": file, "message": err.Error()})
+		}
+		res := alang.Compile(src, alang.CompileOptions{SourceName: filepath.Base(file), BaseDir: filepath.Dir(file)})
+		if !res.Ok {
+			message := file + " 沒有通過檢查"
+			for _, d := range res.Diagnostics {
+				if d.Severity == "error" {
+					message += fmt.Sprintf("\n  %s %s：%s", d.Code, d.Unit, d.Message)
+				}
+			}
+			fail(map[string]any{"error": "check_failed", "file": file, "message": message, "diagnostics": res.Diagnostics})
+		}
+		specs[i] = res.Ast
+	}
+	report, err := alang.DiffSpecs(specs[0], specs[1])
+	if err != nil {
+		fail(map[string]any{"error": "diff_failed", "message": err.Error()})
+	}
+	report.Old, report.New = filepath.ToSlash(files[0]), filepath.ToSlash(files[1])
+	if asJSON {
+		printJSON(report)
+	} else {
+		fmt.Print(report.Text())
+	}
+	if !report.Ok {
+		os.Exit(1)
+	}
+}
+
 func runEvalCmd(args []string) {
 	if wantsHelp(args) {
 		printHelpAndExit("eval")
@@ -3076,6 +3135,10 @@ func main() {
 	}
 	if cmd == "run" {
 		runVMCmd(args[1:])
+		return
+	}
+	if cmd == "diff" {
+		runDiffCmd(args[1:])
 		return
 	}
 	if cmd == "eval" {

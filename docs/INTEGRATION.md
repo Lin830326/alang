@@ -89,6 +89,66 @@ alang inspect --json policy.alang
 | `vec` | 清單 | 項數 `min`、`max`，每一項的型別 `items` |
 | `opinion` | `{"b":…,"d":…,"u":…,"a":…}`，都是 0 到 1000000 的整數，前三個加起來是 1000000 | |
 
+改了規則以後，用 `alang diff` 看有沒有哪條變鬆。它比較新舊兩版的每個 `rule` 和 `memory`，變鬆的地方各附一筆新版收下、舊版拒絕的輸入。需要 Z3。下面是把 `policy.alang` 的折扣上限從 25 改成 30，和上次提交的版本比較：
+
+```bash
+git worktree add --detach ../old HEAD
+alang diff ../old/policy.alang policy.alang
+git worktree remove ../old
+```
+
+```text
+變鬆 rule discount_limit
+  E_NON_VIP_CAP（一般客戶折扣不可超過 25%）
+    新版收下，舊版拒絕：{"discount_pct":26,"vip":false}
+
+共 1 個單元：變鬆 1
+```
+
+舊版要整個資料夾一起取出來。只取出一個檔案時，它引用的檔案會用到現在的版本，那裡面變鬆的規則就不會列出來。
+
+結束代碼 0 是沒有變鬆；1 是有單元變鬆、被刪除，或看不出來；2 是沒有比較，例如檔案有錯或找不到 Z3。給程式用時加 `--json`：
+
+```json
+{
+  "ok": false,
+  "old": "../old/policy.alang",
+  "new": "policy.alang",
+  "units": [
+    {
+      "kind": "rule",
+      "name": "discount_limit",
+      "status": "looser",
+      "looser": [
+        {
+          "code": "E_NON_VIP_CAP",
+          "note": "一般客戶折扣不可超過 25%",
+          "example": {"discount_pct": 26, "vip": false}
+        }
+      ]
+    }
+  ]
+}
+```
+
+| `status` | 意思 |
+| :--- | :--- |
+| `looser` | 變鬆：至少有一筆輸入，新版收下、舊版拒絕 |
+| `removed` | 新版沒有這個單元。舊版每條條件會拒絕的輸入列在 `looser` |
+| `unknown` | 看不出有沒有變鬆，原因在 `message` |
+| `tighter` | 沒有變鬆，而且多擋了一些輸入 |
+| `not_looser` | 沒有變鬆，看不出有沒有多擋 |
+| `added` | 舊版沒有這個單元 |
+| `same` | 兩版收下的輸入完全相同 |
+
+- 只要有一個單元是前三種，`ok` 就是 `false`。
+- 每個單元的不同之處列在 `looser`、`tighter` 和 `unknown`。每一項是一條條件（`code` 和 `note`），或一個欄位：`field` 例如 `lines[].qty`，`reason` 和下面 `alang eval` 的相同，另外 `missing` 是例子沒有填這個欄位。
+- 比較的是收不收同一筆輸入，不是寫法。條件換個寫法，或改成欄位的範圍，都是 `same`。欄位改名是舊的不用再填、新的一定要填，兩邊各列一項。
+- 例子都用 alang 的直譯器跑過兩版。Z3 沒有答案，或例子跑出來不符合時，列在 `unknown`，不會當成沒有變。
+- `transform`、`flow`、`protocol` 和 `world` 只看內容有沒有改，改了就是 `unknown`。
+- `alang memory evolve` 決定一個單元能不能換成新版，只附一筆例子。小數位數變多，或拿掉條件沒有用到的欄位，它不算放寬；`alang diff` 會列出來。
+- 沒有比較時回 `{"ok": false, "error": …, "message": …}`。
+
 ### 方式 B：透過 `alang mcp`（內建 13 支工具）接入 AI 平台
 
 同一個 `alang` 單一執行檔內建零依賴 stdio JSON-RPC 2.0 MCP Server，暴露全部 **13 支工具**：

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- **See Which Rule Became Looser (`go/internal/alang/diff.go`)**:
+  - Add `alang diff <old> <new>`. It compares every `rule` and `memory` of two specifications and lists each condition and field that became looser, with an input that the new version accepts and the old one refuses. The built-in VM confirms every such input. It also lists what became stricter and which units were added or removed. It needs Z3.
+  - What it cannot decide is listed as `unknown` and never counts as unchanged. A changed `transform`, `flow`, `protocol` or `world` is listed that way too, because only rules are compared.
+  - It ends with 1 when a unit became looser, was removed or could not be decided, so a build can stop there. `--json` is for programs; `docs/INTEGRATION.md` describes the format.
+
 ## 2.5.0 (Check Rules From Any Program)
 - **Check Rules From Any Language With One Long-Running Process (`go/internal/alang/eval.go`)**:
   - Add `alang eval --stdio --allow-root <dir>`. It reads one JSON request per line, checks the input against a `rule` or `memory` in a compiled `.albc` file, and answers with one JSON line. It uses no Z3 and no network and reads nothing outside `<dir>`, not even through links.
