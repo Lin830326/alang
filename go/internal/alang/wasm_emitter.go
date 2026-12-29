@@ -1402,12 +1402,12 @@ func emitDomainCheck(fb *wasmFuncBuilder, b *wasmBinding, ty RType) {
 		emitFailIfFalse(fb)
 
 	case TyDate:
-		// 和 VM 的 isIsoDateVM 相同，不限於證明涵蓋的 dayMin..dayMax；算術本身另有溢位檢查
+		// dayMin <= v && v <= dayMax，和 VM 的 isIsoDateVM 相同
 		fb.localGet(b.localIdx)
-		fb.i64Const(IsoToDay("0001-01-01"))
+		fb.i64Const(dayMin)
 		fb.op(wasmOpI64GeS)
 		fb.localGet(b.localIdx)
-		fb.i64Const(IsoToDay("9999-12-31"))
+		fb.i64Const(dayMax)
 		fb.op(wasmOpI64LeS)
 		fb.op(wasmOpI32And)
 		emitFailIfFalse(fb)

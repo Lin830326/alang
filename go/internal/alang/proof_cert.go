@@ -398,7 +398,7 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 	// 反例見證完整性：若單元含可 SMT 驗證之 require/invariant，不可透過留空 Counterexamples 逃避覆蓋檢核
 	var smtReqCodes []string
 	for _, req := range unitRequires {
-		if canSmt(req.Expr) {
+		if _, ok := smtClause(req.Expr, newNamespacedSmtCtx(newSmtConsensusTable()), false); ok {
 			smtReqCodes = append(smtReqCodes, req.Code)
 		}
 	}
