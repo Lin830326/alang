@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- **List the Fields a Rule Needs (`go/internal/alang/inspect.go`)**:
+  - Add `alang inspect --json <file>`. It lists every unit in an `.alang`, `.alir` or `.albc` file with its input fields, their types and ranges, and the code and note of each condition, so programs no longer have to take them from `.alir` text. A `transform` also lists its outputs. A `flow`, `protocol` or `world` has no input fields and is listed by name.
+  - `docs/INTEGRATION.md` describes the format.
 - **Texts Survive Compiling (`go/internal/alang/alir.go`)**:
   - Compiled files with `<`, `>`, `&` or a control character in a text could not be used. A rule with the note `amount > 100 needs approval` passed `alang check`, but `alang run` refused its `.albc` file with a syntax error, and `alang a2a solve` refused a packet made from it as `E_RESIDUAL_MISMATCH`. When such a file also had imports, the memory store took the first commit and refused the next one as `E_CAS_SOURCE_TAMPERED`. The texts are now written back as they were. The hashes of `.alir` and `.albc` files stay the same. A store that already took such a commit still refuses the next one and has to be created again.
   - Notes and authors on the conditions of a `transform` are no longer lost when a compiled file is read back.

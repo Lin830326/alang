@@ -164,6 +164,7 @@ alang bus transcript --store .alang-cas --session <sid> --out transcript.json
 # （遠端 HTTP 模式：alang serve --addr 127.0.0.1:18945 --store .alang-cas，並將 --store 改為 --server http://127.0.0.1:18945）
 alang lsp
 alang ir      examples/omega_v2_fleet.alang --to alir --stats
+alang inspect --json examples/omega_v2_fleet.alang   # 列出每個單元需要的欄位、型別、範圍和錯誤碼，格式見 docs/INTEGRATION.md
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
 alang memory  evolve|merge|query|synthesize ...
 alang a2a     partial-eval <file> --known <json> [--redact-known | --keep-known]   # 預設自動淨空 known 私密輸入，防止底價外洩

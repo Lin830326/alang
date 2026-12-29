@@ -232,6 +232,7 @@ alang cert verify examples/omega_v2_fleet.alang --cert fleet.cert.json
 # 符號殘差部分求值（預設自動淨空 known 私密底價）與零 LLM 原生 VM 執行
 alang a2a partial-eval examples/omega_supply_chain.alang --unit procurement_invariants --known '{"cost":6900}'
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
+alang inspect --json examples/omega_v2_fleet.alang   # 列出每個單元需要的欄位、型別、範圍和錯誤碼
 alang explain examples/omega_v2_fleet.alang --z3 --strict --out fleet.explain.md
 
 # 免 Server 零信任多 Agent 匯流排（可將已提交 CAS 記憶綁定釘選至協商會話）
@@ -318,7 +319,7 @@ alang serve --addr 127.0.0.1:8080 --store .alang-cas
 ```text
 alang/
 ├── go/                        純 Go 1.27 編譯器、平面暫存器 VM、Z3 求解器池、WASM/Stub/Farkas/CAS/Bus/LSP 與 13 支 MCP 工具
-│   ├── cmd/alang/             CLI（check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp）
+│   ├── cmd/alang/             CLI（check, build, ir, run, inspect, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp）
 │   └── internal/alang/        Parser、DAG imports、Checker、Z3 驗證器、轉譯器（TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub）、Farkas、CAS 與 Bus
 ├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.4.3 自動委派純 Go 核心引擎
 ├── site/                      Quickstart 與手冊靜態網站（0 依賴、雙語切換、llms.txt 與 .md 純文字鏡像）
