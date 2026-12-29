@@ -2117,6 +2117,14 @@ func alirFieldCount(op AlirOpcode) (n int, variadic bool) {
 
 // ---------- ALIR -> 人類審閱態 .alang 雙向投影 ----------
 
+var alangEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`)
+
+// alangQ 把文字寫成 .alang 的字串。.alang 只認得這四種跳脫，其他字元都照原樣寫；
+// jsonQ 會把 < 寫成 \u003c，這樣的 .alang 讀不回來。
+func alangQ(s string) string {
+	return `"` + alangEscapes.Replace(s) + `"`
+}
+
 func formatTypeRefSExpr(ref TypeRef) string {
 	var base string
 	if ref.IsNamed {
@@ -2139,7 +2147,7 @@ func formatTypeRefSExpr(ref TypeRef) string {
 		case TyEnum:
 			parts := make([]string, len(s.Values))
 			for i, v := range s.Values {
-				parts[i] = jsonQ(v)
+				parts[i] = alangQ(v)
 			}
 			base = "(enum " + strings.Join(parts, " ") + ")"
 		case TyVec:
@@ -2172,7 +2180,7 @@ func FormatExprSExpr(e *Expr) string {
 	case ExprDec:
 		return e.Str
 	case ExprStr:
-		return jsonQ(e.Str)
+		return alangQ(e.Str)
 	case ExprBool:
 		if e.Bool {
 			return "true"
@@ -2231,6 +2239,17 @@ func formatFieldSExpr(f InputDecl) string {
 	return fmt.Sprintf("(%s %s)", f.Name, formatTypeRefSExpr(f.Type))
 }
 
+func formatClauseSExpr(keyword string, c RequireClause) string {
+	s := fmt.Sprintf("  (%s %s %s", keyword, FormatExprSExpr(c.Expr), alangQ(c.Code))
+	if c.Note != "" {
+		s += " (note " + alangQ(c.Note) + ")"
+	}
+	if c.Author != "" {
+		s += " (author " + alangQ(c.Author) + ")"
+	}
+	return s + ")\n"
+}
+
 func formatProtoNodesSExpr(sb *strings.Builder, nodes []ProtoNode, indent string) {
 	for _, n := range nodes {
 		switch n.Kind {
@@ -2259,20 +2278,20 @@ func ProjectToAlang(p *AlirProgram) string {
 	ast := AlirToAst(p)
 	var sb strings.Builder
 	if ast.Module != "" {
-		fmt.Fprintf(&sb, "(module %s)\n\n", jsonQ(ast.Module))
+		fmt.Fprintf(&sb, "(module %s)\n\n", alangQ(ast.Module))
 	}
 	for _, imp := range ast.Imports {
 		if imp.PinSHA256 != "" {
-			fmt.Fprintf(&sb, "(import %s (sha256 %s))\n", jsonQ(imp.Path), jsonQ(imp.PinSHA256))
+			fmt.Fprintf(&sb, "(import %s (sha256 %s))\n", alangQ(imp.Path), alangQ(imp.PinSHA256))
 		} else {
-			fmt.Fprintf(&sb, "(import %s)\n", jsonQ(imp.Path))
+			fmt.Fprintf(&sb, "(import %s)\n", alangQ(imp.Path))
 		}
 	}
 	if len(ast.Imports) > 0 {
 		sb.WriteByte('\n')
 	}
 	if ast.Skill != nil {
-		fmt.Fprintf(&sb, "(skill %s (when %s))\n\n", jsonQ(ast.Skill.Name), jsonQ(ast.Skill.When))
+		fmt.Fprintf(&sb, "(skill %s (when %s))\n\n", alangQ(ast.Skill.Name), alangQ(ast.Skill.When))
 	}
 	for _, td := range ast.Types {
 		fmt.Fprintf(&sb, "(type %s %s)\n", td.Name, formatTypeRefSExpr(td.Ref))
@@ -2287,14 +2306,7 @@ func ProjectToAlang(p *AlirProgram) string {
 		}
 		sb.WriteString(")\n")
 		for _, req := range r.Requires {
-			extra := ""
-			if req.Note != "" {
-				extra += " (note " + jsonQ(req.Note) + ")"
-			}
-			if req.Author != "" {
-				extra += " (author " + jsonQ(req.Author) + ")"
-			}
-			fmt.Fprintf(&sb, "  (require %s %s%s)\n", FormatExprSExpr(req.Expr), jsonQ(req.Code), extra)
+			sb.WriteString(formatClauseSExpr("require", req))
 		}
 		sb.WriteString(")\n\n")
 	}
@@ -2309,31 +2321,24 @@ func ProjectToAlang(p *AlirProgram) string {
 		}
 		sb.WriteString(")\n")
 		for _, req := range tr.Requires {
-			fmt.Fprintf(&sb, "  (require %s %s)\n", FormatExprSExpr(req.Expr), jsonQ(req.Code))
+			sb.WriteString(formatClauseSExpr("require", req))
 		}
 		for _, em := range tr.Emits {
 			fmt.Fprintf(&sb, "  (emit %s %s)\n", em.Field, FormatExprSExpr(em.Expr))
 		}
 		for _, ens := range tr.Ensures {
-			fmt.Fprintf(&sb, "  (ensures %s %s)\n", FormatExprSExpr(ens.Expr), jsonQ(ens.Code))
+			sb.WriteString(formatClauseSExpr("ensures", ens))
 		}
 		sb.WriteString(")\n\n")
 	}
 	for _, m := range ast.Memories {
-		fmt.Fprintf(&sb, "(memory %s\n  (epoch %d)\n  (parent_hash %s)\n  (evolution %s)\n  (inputs", m.Name, m.Epoch, jsonQ(m.ParentHash), m.Evolution)
+		fmt.Fprintf(&sb, "(memory %s\n  (epoch %d)\n  (parent_hash %s)\n  (evolution %s)\n  (inputs", m.Name, m.Epoch, alangQ(m.ParentHash), m.Evolution)
 		for _, in := range m.Inputs {
 			sb.WriteString(" " + formatFieldSExpr(in))
 		}
 		sb.WriteString(")\n")
 		for _, inv := range m.Invariants {
-			extra := ""
-			if inv.Note != "" {
-				extra += " (note " + jsonQ(inv.Note) + ")"
-			}
-			if inv.Author != "" {
-				extra += " (author " + jsonQ(inv.Author) + ")"
-			}
-			fmt.Fprintf(&sb, "  (invariant %s %s%s)\n", FormatExprSExpr(inv.Expr), jsonQ(inv.Code), extra)
+			sb.WriteString(formatClauseSExpr("invariant", inv))
 		}
 		sb.WriteString(")\n\n")
 	}
@@ -2367,7 +2372,7 @@ func ProjectToAlang(p *AlirProgram) string {
 			fmt.Fprintf(&sb, "  (require_rule %s %s)\n", rr.Effect, rr.Rule)
 		}
 		for _, e := range fl.Edges {
-			fmt.Fprintf(&sb, "  (edge %s %s (action %s)", e.From, e.To, jsonQ(e.Action))
+			fmt.Fprintf(&sb, "  (edge %s %s (action %s)", e.From, e.To, alangQ(e.Action))
 			if len(e.Passes) > 0 {
 				sb.WriteString(" (passes " + strings.Join(e.Passes, " ") + ")")
 			}

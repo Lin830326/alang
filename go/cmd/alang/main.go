@@ -3129,6 +3129,9 @@ func main() {
 	case "smt", "mermaid":
 		cmdValFlags = map[string]bool{"--root": true}
 		cmdBoolFlags = map[string]bool{}
+	case "inspect":
+		cmdValFlags = map[string]bool{"--root": true}
+		cmdBoolFlags = map[string]bool{"--json": true}
 	case "explain":
 		cmdValFlags = map[string]bool{"--out": true, "--root": true}
 		cmdBoolFlags = map[string]bool{"--z3": true, "--strict": true}
@@ -3642,7 +3645,7 @@ func main() {
 			fmt.Println(alang.GenerateSmtLib2(tr.Name, tr.ResolvedInputs, tr.Requires))
 		}
 
-	case "mermaid":
+	case "mermaid", "inspect":
 		if isDir {
 			usage()
 		}
@@ -3660,7 +3663,16 @@ func main() {
 			printJSON(singleReport(files[0], res, false, nil))
 			os.Exit(1)
 		}
-		fmt.Println(alang.EmitMermaid(res.Ast))
+		if cmd == "mermaid" {
+			fmt.Println(alang.EmitMermaid(res.Ast))
+			return
+		}
+		units, err := alang.InspectUnits(res.Ast)
+		if err != nil {
+			printJSON(map[string]any{"ok": false, "error": "too_many_fields", "file": files[0], "message": err.Error()})
+			os.Exit(1)
+		}
+		printJSON(map[string]any{"ok": true, "file": filepath.ToSlash(files[0]), "units": units})
 
 	case "explain":
 		if isDir {
