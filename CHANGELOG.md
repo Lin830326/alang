@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.4.3 (Proofs, Rule Comparison & WebAssembly Match the Interpreter)
 - **Old/New Rule Comparison and Proofs Match the Interpreter (`go/internal/alang/memory_engine.go`, `verifier_rule.go`, `smt_encode.go`)**:
   - Some looser rules could be reported as unchanged. `alang memory evolve`, `alang cas commit` and `check --z3` now read a rule the way `alang run` does, for dates outside 2000–2099, text outside ASCII, names used again in a `let`, `forall_vec` or `exists_vec`, lists inside lists, and `scale_mul` when the two versions have different numbers of decimals. Compare rules again if you accepted a change to one of these with 2.4.2 or earlier.
   - Count an input as refused when a calculation in the rule fails, such as an integer overflow, an index out of range or an invalid `opinion`. The interpreter refuses it too.
@@ -16,7 +16,7 @@
   - Stop with an error when an expression cannot be translated for Z3, instead of comparing something else. `memory` reports `E_MEMORY_SMT_UNSUPPORTED` with the reason, for example nesting deeper than 256 levels or characters above U+2FFFF; `rule` and `transform` leave the condition to the runtime check and no longer list it as proven.
   - List `all_requires_satisfiable` and `no_dead_requires` only when Z3 checked every `require`, and `output_within_bounds:<field>` only when it checked every branch that sets the field.
   - Use the same date range everywhere: 0001-01-01 to 9999-12-31. Date limits outside 2000–2099 no longer cause `W_TAUTOLOGY` or `W_OVERCONSTRAINED_COLLAPSE`, and `a2a solve` without a limit on a date can now answer with a date before 2000 or after 2099. Examples in generated `SKILL.md` files may show different dates.
-  - A spec that only held for dates in 2000–2099 now fails `check --z3` and `build`, for example with `E_OUTPUT_OUT_OF_RANGE` when `date_diff` goes to an output of `(int -36524 36524)`. Such inputs were already accepted and failed when the rule ran. Limit the dates with a `require`, or widen the output.
+  - A spec that only held for dates in 2000–2099 now fails `check --z3` and `build --z3`, for example with `E_OUTPUT_OUT_OF_RANGE` when `date_diff` goes to an output of `(int -36524 36524)`. Such inputs were already accepted and failed when the rule ran. Limit the dates with a `require`, or widen the output.
 - **TypeScript Engine (`src/verifier_rule.ts`, `src/checker.ts`)**:
   - Apply the same date range and text encoding.
 - **`trim`, `upper` & `lower` Match the Built-in VM (`go/internal/alang/case_table.go`, `emitter_ts.go`, `emitter_py.go`, `emitter_rust.go`, `src/case_table.ts`)**:
@@ -42,7 +42,7 @@
   - `alang example <topic>` starts with an A-Lang comment (`;`) instead of `#`, so the saved output passes `alang check`. This covers `rule`, `memory`, `transform`, `flow`, `protocol`, and `world`.
   - Add `alang example <topic> --out <file>`, which writes UTF-8. In Windows PowerShell, `>` can write UTF-16, which `alang` cannot read.
 - **Certificates Verify Again (`go/internal/alang/farkas_checker.go`, `go/internal/alang/proof_cert.go`)**:
-  - Since 2.4.0, `alang cert verify` rejected the certificate of a `transform` that uses the same `scale_mul` expression more than once, including `examples/omega_v2_fleet.alang`. The proof treated each use as a separate rounded value. It now adds that equal expressions are equal. Verification is as strict as before. Certificates from earlier releases still verify, except where the proof uses the date range, as for a `date` output, or where a listed property cannot be proven again (see the next entry): issue those again.
+  - Since 2.4.0, `alang cert verify` rejected the certificate of a `transform` that uses the same `scale_mul` expression more than once, including `examples/omega_v2_fleet.alang`. The proof treated each use as a separate rounded value. It now adds that equal expressions are equal. Verification is as strict as before. Issue these certificates again. Other certificates from earlier releases still verify, except where the proof uses the date range, as for a `date` output, or where a listed property cannot be proven again (see the next entry): issue those again too.
   - `alang cert issue` and `alang_cert` check every certificate before they return it. A property that Z3 proved but the certificate cannot prove without Z3 is left out and listed under `not_certified`.
 - **Certificates Cannot Claim What Is Not Proven (`go/internal/alang/farkas_checker.go`, `go/internal/alang/proof_cert.go`)**:
   - `alang cert verify` accepted every listed property that it could not write as a linear proof: a postcondition that compares an `enum`, the range of an output computed with `if`, `index_in_bounds`, even a name that does not exist. A wrong or forged certificate could pass, also with `--strict-complete`. Every property in `proven_properties` is now proven again from the specification, and the certificate is refused with `E_INVALID_FARKAS_PROOF` if that fails. Verify certificates again if you accepted them from someone else with 2.4.2 or earlier.
