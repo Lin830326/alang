@@ -2374,9 +2374,9 @@ func AuditDocAgainstWorldWithOptions(w WorldDecl, docContent string, opts AuditD
 }
 
 func formatWorldForbidSExpr(sb *strings.Builder, indent string, fb WorldForbidRule, emitSticky bool) {
-	fmt.Fprintf(sb, "%s(forbid %s %s", indent, jsonQ(fb.Description), jsonQ(fb.Code))
+	fmt.Fprintf(sb, "%s(forbid %s %s", indent, alangQ(fb.Description), alangQ(fb.Code))
 	if len(fb.Keywords) > 0 {
-		fmt.Fprintf(sb, " (keywords %s)", jsonQ(strings.Join(fb.Keywords, ",")))
+		fmt.Fprintf(sb, " (keywords %s)", alangQ(strings.Join(fb.Keywords, ",")))
 	}
 	if emitSticky && fb.Sticky {
 		sb.WriteString(" (sticky)")
@@ -2385,10 +2385,10 @@ func formatWorldForbidSExpr(sb *strings.Builder, indent string, fb WorldForbidRu
 		fmt.Fprintf(sb, " (until_resolved %s)", fb.UntilResolved)
 	}
 	if len(fb.Units) > 0 {
-		fmt.Fprintf(sb, " (unit %s)", jsonQ(strings.Join(fb.Units, ",")))
+		fmt.Fprintf(sb, " (unit %s)", alangQ(strings.Join(fb.Units, ",")))
 	}
 	if len(fb.Cooccur) > 0 {
-		fmt.Fprintf(sb, " (cooccur %s)", jsonQ(strings.Join(fb.Cooccur, ",")))
+		fmt.Fprintf(sb, " (cooccur %s)", alangQ(strings.Join(fb.Cooccur, ",")))
 	}
 	if fb.Audience != "" {
 		fmt.Fprintf(sb, " (audience %s)", fb.Audience)
@@ -2401,7 +2401,7 @@ func FormatWorldSExpr(sb *strings.Builder, w WorldDecl) {
 	fmt.Fprintf(sb, "(world %s\n", w.Name)
 	fmt.Fprintf(sb, "  (epoch %d)\n", w.Epoch)
 	if w.ParentHash != "" {
-		fmt.Fprintf(sb, "  (parent %s)\n", jsonQ(w.ParentHash))
+		fmt.Fprintf(sb, "  (parent %s)\n", alangQ(w.ParentHash))
 	}
 	for _, e := range w.Entities {
 		fmt.Fprintf(sb, "  (entity %s", e.ID)
@@ -2410,33 +2410,33 @@ func FormatWorldSExpr(sb *strings.Builder, w WorldDecl) {
 		}
 		for _, a := range e.Attrs {
 			if a.Since != "" {
-				fmt.Fprintf(sb, "\n    (attr %s %s (since %s))", a.Key, jsonQ(a.Value), jsonQ(a.Since))
+				fmt.Fprintf(sb, "\n    (attr %s %s (since %s))", a.Key, alangQ(a.Value), alangQ(a.Since))
 			} else {
-				fmt.Fprintf(sb, "\n    (attr %s %s)", a.Key, jsonQ(a.Value))
+				fmt.Fprintf(sb, "\n    (attr %s %s)", a.Key, alangQ(a.Value))
 			}
 		}
 		sb.WriteString(")\n")
 	}
 	for _, f := range w.Facts {
-		fmt.Fprintf(sb, "  (fact %s %s", f.ID, jsonQ(f.Summary))
+		fmt.Fprintf(sb, "  (fact %s %s", f.ID, alangQ(f.Summary))
 		if len(f.Keywords) > 0 {
-			fmt.Fprintf(sb, " (keywords %s)", jsonQ(strings.Join(f.Keywords, ",")))
+			fmt.Fprintf(sb, " (keywords %s)", alangQ(strings.Join(f.Keywords, ",")))
 		}
 		if len(f.Units) > 0 {
-			fmt.Fprintf(sb, " (unit %s)", jsonQ(strings.Join(f.Units, ",")))
+			fmt.Fprintf(sb, " (unit %s)", alangQ(strings.Join(f.Units, ",")))
 		}
 		if len(f.Cooccur) > 0 {
-			fmt.Fprintf(sb, " (cooccur %s)", jsonQ(strings.Join(f.Cooccur, ",")))
+			fmt.Fprintf(sb, " (cooccur %s)", alangQ(strings.Join(f.Cooccur, ",")))
 		}
 		if f.Since != "" {
-			fmt.Fprintf(sb, " (since %s)", jsonQ(f.Since))
+			fmt.Fprintf(sb, " (since %s)", alangQ(f.Since))
 		}
 		sb.WriteString(")\n")
 	}
 	for _, r := range w.Rels {
 		fmt.Fprintf(sb, "  (rel %s %s %s", r.Kind, r.From, r.To)
 		if r.Note != "" {
-			fmt.Fprintf(sb, " (note %s)", jsonQ(r.Note))
+			fmt.Fprintf(sb, " (note %s)", alangQ(r.Note))
 		}
 		sb.WriteString(")\n")
 	}
@@ -2456,7 +2456,7 @@ func FormatWorldSExpr(sb *strings.Builder, w WorldDecl) {
 	for _, th := range w.Threads {
 		fmt.Fprintf(sb, "  (thread %s (status %s)", th.ID, th.Status)
 		if th.PlantedAt != "" {
-			fmt.Fprintf(sb, " (planted_at %s)", jsonQ(th.PlantedAt))
+			fmt.Fprintf(sb, " (planted_at %s)", alangQ(th.PlantedAt))
 		}
 		if th.HasDeadline {
 			fmt.Fprintf(sb, " (must_resolve_by %d)", th.MustResolveBy)
@@ -2465,7 +2465,7 @@ func FormatWorldSExpr(sb *strings.Builder, w WorldDecl) {
 			fmt.Fprintf(sb, " (owner %s)", th.Owner)
 		}
 		if th.Note != "" {
-			fmt.Fprintf(sb, " (note %s)", jsonQ(th.Note))
+			fmt.Fprintf(sb, " (note %s)", alangQ(th.Note))
 		}
 		sb.WriteString(")\n")
 	}
@@ -2480,16 +2480,16 @@ func FormatWorldSExpr(sb *strings.Builder, w WorldDecl) {
 	for _, ho := range w.Handoffs {
 		fmt.Fprintf(sb, "  (handoff %s", ho.ID)
 		if ho.Target != "" {
-			fmt.Fprintf(sb, "\n    (target %s)", jsonQ(ho.Target))
+			fmt.Fprintf(sb, "\n    (target %s)", alangQ(ho.Target))
 		}
 		if ho.Goal != "" {
-			fmt.Fprintf(sb, "\n    (goal %s)", jsonQ(ho.Goal))
+			fmt.Fprintf(sb, "\n    (goal %s)", alangQ(ho.Goal))
 		}
 		if len(ho.MustAdvance) > 0 {
 			fmt.Fprintf(sb, "\n    (must_advance %s)", strings.Join(ho.MustAdvance, " "))
 		}
 		for _, kp := range ho.MustKeep {
-			fmt.Fprintf(sb, "\n    (must_keep %s.%s %s", kp.Entity, kp.Attr, jsonQ(kp.Expected))
+			fmt.Fprintf(sb, "\n    (must_keep %s.%s %s", kp.Entity, kp.Attr, alangQ(kp.Expected))
 			if kp.UntilResolved != "" {
 				fmt.Fprintf(sb, " (until_resolved %s)", kp.UntilResolved)
 			}
@@ -2500,7 +2500,7 @@ func FormatWorldSExpr(sb *strings.Builder, w WorldDecl) {
 			formatWorldForbidSExpr(sb, "    ", fb, true)
 		}
 		for _, lk := range ho.ForbidLeaks {
-			fmt.Fprintf(sb, "\n    (forbid_leak %s %s %s", lk.Entity, lk.Fact, jsonQ(lk.Code))
+			fmt.Fprintf(sb, "\n    (forbid_leak %s %s %s", lk.Entity, lk.Fact, alangQ(lk.Code))
 			if lk.Audience != "" {
 				fmt.Fprintf(sb, " (audience %s)", lk.Audience)
 			}

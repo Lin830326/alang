@@ -10,6 +10,12 @@
   - Commands that take JSON input, such as `alang run` and `alang mcp`, read some numbers through floating point, which changed them before the rule saw them: `0.99999999999999999999` counted as the integer 1, `9007199254740993.0` as 9007199254740992, and `-9223372036854775809` as the smallest int64. Now `1`, `1.0` and `1e0` are still the integer 1, and a number that is not exactly an integer, has more decimals than declared or is out of range is refused. This can refuse data that used to pass: a tiny remainder such as `5.551115123125783e-17` in a decimal field counted as 0 and is now `bad_precision`. Written without the exponent, it was already refused.
 - **Lists of the Wrong Length (`go/internal/alang/vm.go`)**:
   - Report a list that is longer or shorter than declared as `bad_length` only, and do not check its items as well. Generated code already did this. A 4 MB list of empty records took 1.4 GB of memory in `alang run`; it now takes about 160 MB.
+- **List the Fields a Rule Needs (`go/internal/alang/inspect.go`)**:
+  - Add `alang inspect --json <file>`. It lists every unit in an `.alang`, `.alir` or `.albc` file with its input fields, their types and ranges, and the code and note of each condition, so programs no longer have to take them from `.alir` text. A `transform` also lists its outputs. A `flow`, `protocol` or `world` has no input fields and is listed by name.
+  - `docs/INTEGRATION.md` describes the format.
+- **Texts Survive Compiling (`go/internal/alang/alir.go`)**:
+  - Compiled files with `<`, `>`, `&` or a control character in a text could not be used. A rule with the note `amount > 100 needs approval` passed `alang check`, but `alang run` refused its `.albc` file with a syntax error, and `alang a2a solve` refused a packet made from it as `E_RESIDUAL_MISMATCH`. When such a file also had imports, the memory store took the first commit and refused the next one as `E_CAS_SOURCE_TAMPERED`. The texts are now written back as they were. The hashes of `.alir` and `.albc` files stay the same. A store that already took such a commit still refuses the next one and has to be created again.
+  - Notes and authors on the conditions of a `transform` are no longer lost when a compiled file is read back.
 
 ## 2.4.3 (Proofs, Rule Comparison & WebAssembly Match the Interpreter)
 - **Old/New Rule Comparison and Proofs Match the Interpreter (`go/internal/alang/memory_engine.go`, `verifier_rule.go`, `smt_encode.go`)**:

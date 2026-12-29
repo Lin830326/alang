@@ -298,6 +298,14 @@ func AlangSubcommandHelp(sub string) string {
 範例：
   alang mcp --allow-root ./proj-a --allow-root ./proj-b
   alang mcp --allow-root ./proj-a --allow-write --keyring ./keys.json`
+	case "inspect":
+		return `用法：alang inspect --json <file> [--root <dir>]
+說明：列出 .alang / .alir / .albc 裡的每個單元，和它需要的欄位、型別、範圍，以及每條條件的錯誤碼和說明。
+  - 給要執行規則的程式用，不必自己解析規格。只列出內容，不證明規則；證明用 alang check --z3 --strict。
+  - flow、protocol 和 world 沒有輸入欄位，只列名稱。
+範例：
+  alang inspect --json policy.alang
+欄位的寫法：docs/INTEGRATION.md`
 	case "complete":
 		return `用法：alang complete --prefix <alir_text_or_@file>`
 	case "serve":
@@ -319,6 +327,7 @@ func AlangSubcommandHelp(sub string) string {
   alang complete --prefix <alir_or_@file>
   alang cert     <issue|verify> <spec_file> ...
   alang ir       <file> [--to alir|alang|albc] [--stats]
+  alang inspect  --json <file> [--root <dir>]   (列出單元和它需要的欄位)
   alang explain  <file> [--z3] [--strict] [--out <file.md>]
   alang mcp      [--allow-root <dir>]... [--allow-write] [--keyring <file.json>]...
   alang serve | lsp | version

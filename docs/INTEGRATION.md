@@ -45,6 +45,50 @@ alang build specs/pricing.alang --out dist/pricing.wasm --target wasm --z3 --str
 alang build specs/pricing.alang --out-dir dist/skills   --target skill --z3 --strict
 ```
 
+要知道一份規格有哪些規則、各要填哪些欄位，用 `alang inspect --json`，不必自己解析規格。`.alang`、`.alir` 和 `.albc` 都能讀：
+
+```bash
+alang example rule --out policy.alang
+alang inspect --json policy.alang
+```
+
+```json
+{
+  "ok": true,
+  "file": "policy.alang",
+  "units": [
+    {
+      "kind": "rule",
+      "name": "discount_limit",
+      "inputs": [
+        {"name": "discount_pct", "kind": "int", "min": 0, "max": 100},
+        {"name": "vip", "kind": "bool"}
+      ],
+      "conditions": [
+        {"code": "E_NON_VIP_CAP", "note": "一般客戶折扣不可超過 25%"},
+        {"code": "E_HARD_CAP"}
+      ]
+    }
+  ]
+}
+```
+
+- `inputs` 的欄位都要填。`conditions` 是不成立時會回報的錯誤碼，`note` 是規格裡的說明，沒有寫就沒有這一項。
+- 單元的 `kind` 是 `rule`、`memory`、`transform`、`flow`、`protocol` 或 `world`。`transform` 另外有 `outputs`；後三種沒有輸入欄位，只列名稱。
+- 檔案不能用時回 `"ok": false`，結束代碼不是 0。`inspect` 只列出內容，不證明規則；證明用 `alang check --z3 --strict`。
+
+| 欄位的 `kind` | 要填的值 | 另外列出 |
+| :--- | :--- | :--- |
+| `int` | 整數 | 最小 `min`、最大 `max` |
+| `decimal` | 數字，也可以寫成文字，例如 `"0.30"` | `min`、`max`、最多幾位小數 `scale` |
+| `str` | 文字 | 字數 `min`、`max` |
+| `bool` | `true` 或 `false` | |
+| `date` | 文字，例如 `"2026-01-31"` | |
+| `enum` | `values` 其中一個 | 可以用的文字 `values` |
+| `record` | 物件 | 裡面的欄位 `fields` |
+| `vec` | 清單 | 項數 `min`、`max`，每一項的型別 `items` |
+| `opinion` | `{"b":…,"d":…,"u":…,"a":…}`，都是 0 到 1000000 的整數，前三個加起來是 1000000 | |
+
 ### 方式 B：透過 `alang mcp`（內建 13 支工具）接入 AI 平台
 
 同一個 `alang` 單一執行檔內建零依賴 stdio JSON-RPC 2.0 MCP Server，暴露全部 **13 支工具**：
