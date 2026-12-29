@@ -43,7 +43,7 @@ type verifiableUnit struct {
 // 測試可注入之 Z3 求解器掛鉤（正式環境預設委派至 defaultZ3Pool）。
 var (
 	ruleZ3Available = func() bool { return defaultZ3Pool.Available() }
-	ruleZ3Query     = func(script string) (string, bool, error) { return defaultZ3Pool.Query(script) }
+	ruleZ3Query     = func(script string) (string, bool, error) { return defaultZ3Pool.query(script, false) }
 )
 
 const (
@@ -3337,6 +3337,91 @@ func z3OutputHasError(stdout string) (string, bool) {
 	return "", false
 }
 
+// z3Ask 是一個要問 Z3 的問題：在 assume 全部成立時，有沒有符合的輸入。
+type z3Ask struct {
+	id     string
+	assume []string
+	model  bool // 要不要順便取回那組輸入
+}
+
+func (a z3Ask) batchLines(varList string) []string {
+	return a.lines("(check-sat-assuming ("+strings.Join(a.assume, " ")+"))", varList)
+}
+
+func (a z3Ask) lines(check, varList string) []string {
+	out := []string{`(echo "__Q_` + a.id + `__")`, check}
+	if a.model {
+		out = append(out, `(echo "__V_`+a.id+`__")`, "(get-value ("+varList+"))")
+	}
+	if a.id == "main" {
+		out = append(out, `(echo "__C_main__")`, "(get-unsat-core)")
+	}
+	return out
+}
+
+// askAlone 只問這一題，把答案寫進 sec；兩種問法都沒有答案就保持 unknown。
+// 直接斷言時 Z3 會用處理乘除與捨入的完整策略，改用假設則走增量求解；各有對方答不出的題，所以依序都試。
+func (a z3Ask) askAlone(sec map[string]string, preamble, varList string) (string, error) {
+	qKey := "__Q_" + a.id + "__"
+	sec[qKey] = "unknown"
+	asserts := ""
+	for _, s := range a.assume {
+		asserts += "(assert " + s + ")\n"
+	}
+	for _, lines := range [][]string{a.lines(asserts+"(check-sat)", varList), a.batchLines(varList)} {
+		stdout, _, err := ruleZ3Query(preamble + "\n" + strings.Join(lines, "\n"))
+		if err != nil {
+			return "unknown", err
+		}
+		for k, v := range splitSections(stdout) {
+			if k != "" || v != "" {
+				sec[k] = v
+			}
+		}
+		if ans := firstWord(sec[qKey]); ans != "unknown" {
+			return ans, nil
+		}
+	}
+	return "unknown", nil
+}
+
+// askUnansweredAlone 把整批沒有答案的問題（unknown，或整批逾時）各自單獨再問，步數上限不變。
+func askUnansweredAlone(sec map[string]string, preamble string, asks []z3Ask, varList string) {
+	for _, a := range asks {
+		if idx, isDom := strings.CutPrefix(a.id, "dom_"); isDom && firstWord(sec["__Q_neg_"+idx+"__"]) == "sat" {
+			continue // 只有死規則才需要看 dom
+		}
+		if ans := firstWord(sec["__Q_"+a.id+"__"]); ans != "" && ans != "unknown" {
+			continue
+		}
+		ans, err := a.askAlone(sec, preamble, varList)
+		if a.id == "main" && ans == "unsat" {
+			sec["__C_main__"] = "(" + strings.Join(minimalConflict(a, preamble), " ") + ")"
+			return
+		}
+		if err != nil { // 連單獨一題都逾時：剩下的不再等，一律當作沒有答案
+			for _, rest := range asks {
+				if key := "__Q_" + rest.id + "__"; sec[key] == "" {
+					sec[key] = "unknown"
+				}
+			}
+			return
+		}
+	}
+}
+
+// minimalConflict 逐條拿掉條件，留下真正互相矛盾的那幾條。
+func minimalConflict(main z3Ask, preamble string) []string {
+	core := main.assume
+	for _, s := range main.assume {
+		without := slices.DeleteFunc(slices.Clone(core), func(x string) bool { return x == s })
+		if ans, _ := (z3Ask{id: "core", assume: without}).askAlone(map[string]string{}, preamble, ""); ans == "unsat" {
+			core = without
+		}
+	}
+	return core
+}
+
 func firstWord(s string) string {
 	fields := strings.Fields(s)
 	if len(fields) == 0 {
@@ -4114,17 +4199,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		bodyLines = append(bodyLines, "(declare-const "+ec.sym+" Bool)", "(assert (= "+ec.sym+" (not "+ec.smt+")))")
 	}
 
-	var queryLines []string
-	assumeAll := "()"
-	if len(allProps) > 0 {
-		assumeAll = "(" + strings.Join(allProps, " ") + ")"
-	}
-	queryLines = append(queryLines, `(echo "__Q_main__")`, "(check-sat-assuming "+assumeAll+")")
-	if len(varNames) > 0 {
-		queryLines = append(queryLines, `(echo "__V_main__")`, "(get-value ("+varList+"))")
-	}
-	queryLines = append(queryLines, `(echo "__C_main__")`, "(get-unsat-core)")
-
+	hasVars := len(varNames) > 0
+	asks := []z3Ask{{id: "main", assume: allProps, model: hasVars}}
 	for _, r := range smtReqs {
 		others := make([]string, len(allProps))
 		for i, s := range allProps {
@@ -4134,46 +4210,28 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				others[i] = s
 			}
 		}
-		queryLines = append(queryLines, fmt.Sprintf(`(echo "__Q_neg_%d__")`, r.idx), "(check-sat-assuming ("+strings.Join(others, " ")+"))")
-		if len(varNames) > 0 {
-			queryLines = append(queryLines, fmt.Sprintf(`(echo "__V_neg_%d__")`, r.idx), "(get-value ("+varList+"))")
-		}
-		queryLines = append(queryLines, fmt.Sprintf(`(echo "__Q_dom_%d__")`, r.idx), "(check-sat-assuming ((not "+r.sym+")))")
+		asks = append(asks,
+			z3Ask{id: fmt.Sprintf("neg_%d", r.idx), assume: others, model: hasVars},
+			z3Ask{id: fmt.Sprintf("dom_%d", r.idx), assume: []string{"(not " + r.sym + ")"}})
 	}
 	for _, oob := range outChecks {
-		assump := append(slices.Clone(allProps), oob.sym)
-		queryLines = append(queryLines, fmt.Sprintf(`(echo "__Q_oob_%d__")`, oob.idx), "(check-sat-assuming ("+strings.Join(assump, " ")+"))")
-		if len(varNames) > 0 {
-			queryLines = append(queryLines, fmt.Sprintf(`(echo "__V_oob_%d__")`, oob.idx), "(get-value ("+varList+"))")
-		}
+		asks = append(asks, z3Ask{id: fmt.Sprintf("oob_%d", oob.idx), assume: append(slices.Clone(allProps), oob.sym), model: hasVars})
 	}
 	for _, ec := range ensChecks {
-		assump := append(slices.Clone(allProps), ec.sym)
-		queryLines = append(queryLines, fmt.Sprintf(`(echo "__Q_ens_%d__")`, ec.idx), "(check-sat-assuming ("+strings.Join(assump, " ")+"))")
-		if len(varNames) > 0 {
-			queryLines = append(queryLines, fmt.Sprintf(`(echo "__V_ens_%d__")`, ec.idx), "(get-value ("+varList+"))")
-		}
+		asks = append(asks, z3Ask{id: fmt.Sprintf("ens_%d", ec.idx), assume: append(slices.Clone(allProps), ec.sym), model: hasVars})
 	}
 	for _, pc := range promChecks {
-		assump := append(slices.Clone(allProps), pc.sym)
-		queryLines = append(queryLines, fmt.Sprintf(`(echo "__Q_prom_%d__")`, pc.idx), "(check-sat-assuming ("+strings.Join(assump, " ")+"))")
-		if len(varNames) > 0 {
-			queryLines = append(queryLines, fmt.Sprintf(`(echo "__V_prom_%d__")`, pc.idx), "(get-value ("+varList+"))")
-		}
+		asks = append(asks, z3Ask{id: fmt.Sprintf("prom_%d", pc.idx), assume: append(slices.Clone(allProps), pc.sym), model: hasVars})
 	}
 	for _, ic := range idxChecks {
-		assump := append(slices.Clone(ic.assump), ic.sym)
-		queryLines = append(queryLines, fmt.Sprintf(`(echo "__Q_idx_%d__")`, ic.idx), "(check-sat-assuming ("+strings.Join(assump, " ")+"))")
-		if len(varNames) > 0 {
-			queryLines = append(queryLines, fmt.Sprintf(`(echo "__V_idx_%d__")`, ic.idx), "(get-value ("+varList+"))")
-		}
+		asks = append(asks, z3Ask{id: fmt.Sprintf("idx_%d", ic.idx), assume: append(slices.Clone(ic.assump), ic.sym), model: hasVars})
 	}
 	for _, oc := range ovfChecks {
-		assump := append(slices.Clone(oc.assump), oc.sym)
-		queryLines = append(queryLines, fmt.Sprintf(`(echo "__Q_ovf_%d__")`, oc.idx), "(check-sat-assuming ("+strings.Join(assump, " ")+"))")
-		if len(varNames) > 0 {
-			queryLines = append(queryLines, fmt.Sprintf(`(echo "__V_ovf_%d__")`, oc.idx), "(get-value ("+varList+"))")
-		}
+		asks = append(asks, z3Ask{id: fmt.Sprintf("ovf_%d", oc.idx), assume: append(slices.Clone(oc.assump), oc.sym), model: hasVars})
+	}
+	var queryLines []string
+	for _, a := range asks {
+		queryLines = append(queryLines, a.batchLines(varList)...)
 	}
 
 	// 組裝最終腳本：input 宣告 -> consensus 單純形宣告 -> scalar output 宣告 -> 義務斷言 -> 查詢
@@ -4182,10 +4240,10 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	lines = append(lines, consTbl.declLines()...)
 	lines = append(lines, outDeclLines...)
 	lines = append(lines, bodyLines...)
-	lines = append(lines, queryLines...)
+	preamble := strings.Join(lines, "\n")
 
-	stdout, _, err := ruleZ3Query(strings.Join(lines, "\n"))
-	if err != nil {
+	stdout, _, err := ruleZ3Query(preamble + "\n" + strings.Join(queryLines, "\n"))
+	if err != nil && !errors.Is(err, errZ3Timeout) {
 		if errors.Is(err, ErrZ3Unavailable) {
 			*diags = append(*diags, makeDiag("E_Z3_UNAVAILABLE", u.unit, u.span,
 				"Z3 求解器不可用（fail-closed）："+err.Error(),
@@ -4199,6 +4257,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	}
 
 	sec := splitSections(stdout)
+	askUnansweredAlone(sec, preamble, asks, varList)
 	// Fail-Closed：檢查所有前置宣告／斷言區段（sec[""]）與每個查詢區段（__Q_*__）是否含 Z3 (error ...)（CORE-2）；
 	// 同時排除已知批次查詢在 sat 後呼叫 (get-unsat-core) 或 unsat 後呼叫 (get-value) 的預期無模型訊息，僅在 sat 時檢查對應 __V_*__、unsat 時檢查 __C_main__。
 	if errLine, hasErr := z3OutputHasError(sec[""]); hasErr {

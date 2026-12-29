@@ -33,6 +33,11 @@
 - **Every Backend Is Compiled, Run & Compared (`go/internal/alang/backend_parity_test.go`)**:
   - Add a test that generates the same random inputs for every rule, memory, and transform in the repository plus a corpus covering all types and operators, runs them through ALIR/ALBC, TypeScript, the skill guard, WebAssembly, Python, Go, and Rust, and compares each result with the built-in VM. In CI a missing toolchain fails the test instead of skipping it.
   - Run the inputs on which backends used to differ, and every Unicode character through `trim`, `upper`, and `lower`, in `TestBackendsMatchVMOnEdgeInputs`.
+- **ALIR Is Read Exactly or Rejected (`go/internal/alang/alir.go`)**:
+  - Reject every `.alir` line the parser cannot read in full with `E_SYNTAX` and its line number. Skipped or repeated node numbers, forward or missing references, misspelled keywords (`REQUIRE`), extra or missing operands (`add @0 @1 @2`), malformed `int` / `bool` literals, unknown rounding modes and gate principals, and missing `ENDUNIT` / `ENDFLOW` / `ENDPROTO` were previously ignored or replaced by a default, so a rule could change or disappear and still pass `--z3 --strict`.
+  - Files written by `alang` are unaffected. Hand-written files that relied on the old behaviour now fail to compile.
+- **Hard Arithmetic Proofs Are Retried One Question at a Time (`go/internal/alang/verifier_rule.go`)**:
+  - When the batched Z3 script returns `unknown` or times out, ask each unanswered question on its own, with the same `rlimit`. Correct specs with several `scale_mul` steps no longer fail with `E_Z3_UNKNOWN` / `E_Z3_ERROR`; questions that stay unanswered are still rejected.
 
 ## 2.4.2 (Rust String, Enum & Date Equality Fix)
 - **Rust String Equality Fix (`go/internal/alang/emitter_rust.go`)**:
