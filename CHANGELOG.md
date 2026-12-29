@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- **Texts Survive Compiling (`go/internal/alang/alir.go`)**:
+  - Compiled files with `<`, `>`, `&` or a control character in a text could not be used. A rule with the note `amount > 100 needs approval` passed `alang check`, but `alang run` refused its `.albc` file with a syntax error, and `alang a2a solve` refused a packet made from it as `E_RESIDUAL_MISMATCH`. When such a file also had imports, the memory store took the first commit and refused the next one as `E_CAS_SOURCE_TAMPERED`. The texts are now written back as they were. The hashes of `.alir` and `.albc` files stay the same. A store that already took such a commit still refuses the next one and has to be created again.
+  - Notes and authors on the conditions of a `transform` are no longer lost when a compiled file is read back.
+
 ## 2.4.3 (Proofs, Rule Comparison & WebAssembly Match the Interpreter)
 - **Old/New Rule Comparison and Proofs Match the Interpreter (`go/internal/alang/memory_engine.go`, `verifier_rule.go`, `smt_encode.go`)**:
   - Some looser rules could be reported as unchanged. `alang memory evolve`, `alang cas commit` and `check --z3` now read a rule the way `alang run` does, for dates outside 2000–2099, text outside ASCII, names used again in a `let`, `forall_vec` or `exists_vec`, lists inside lists, and `scale_mul` when the two versions have different numbers of decimals. Compare rules again if you accepted a change to one of these with 2.4.2 or earlier.

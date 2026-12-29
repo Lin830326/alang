@@ -624,7 +624,7 @@ func EmitProtocolMermaid(proto ProtocolDecl) string {
 		for _, n := range nodes {
 			switch n.Kind {
 			case "step":
-				payload := formatTypeRefSExpr(n.PayloadType)
+				payload := explainSanitizeInline(formatTypeRefSExpr(n.PayloadType))
 				label := n.ID + ": " + n.MsgName
 				if payload != "" {
 					label += " (" + payload + ")"
