@@ -2923,6 +2923,26 @@ func runLensCmd(args []string) {
 	fmt.Print(alang.FormatWorldLens(targetWorld, actor, false))
 }
 
+func runEvalCmd(args []string) {
+	if wantsHelp(args) {
+		printHelpAndExit("eval")
+	}
+	pos, flagErr := parseStrictArgs("eval", args, map[string]bool{"--allow-root": true}, map[string]bool{"--stdio": true})
+	if flagErr != nil {
+		fmt.Fprintln(os.Stderr, "alang eval error:", flagErr["message"])
+		os.Exit(2)
+	}
+	roots := argVals(args, "--allow-root")
+	if len(pos) > 0 || len(roots) != 1 || !hasFlag(args, "--stdio") {
+		fmt.Fprintln(os.Stderr, "alang eval error: 用法是 alang eval --stdio --allow-root <dir>，資料夾要剛好一個")
+		os.Exit(2)
+	}
+	if err := alang.ServeEval(os.Stdin, os.Stdout, roots[0]); err != nil {
+		fmt.Fprintln(os.Stderr, "alang eval error:", err)
+		os.Exit(1)
+	}
+}
+
 func runServeCmd(args []string) {
 	if wantsHelp(args) {
 		printHelpAndExit("serve")
@@ -3056,6 +3076,10 @@ func main() {
 	}
 	if cmd == "run" {
 		runVMCmd(args[1:])
+		return
+	}
+	if cmd == "eval" {
+		runEvalCmd(args[1:])
 		return
 	}
 	if cmd == "memory" {

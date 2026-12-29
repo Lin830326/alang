@@ -165,6 +165,7 @@ alang bus transcript --store .alang-cas --session <sid> --out transcript.json
 alang lsp
 alang ir      examples/omega_v2_fleet.alang --to alir --stats
 alang run     examples/omega_v2_fleet.alang --unit wasm_net_pricing --input '{"gross_amount":200.00,"fleet_fee":20.00}'
+alang eval    --stdio --allow-root rules   # 給其他程式長時間開著用的規則檢查，每行一個 JSON 要求，格式見 docs/INTEGRATION.md
 alang memory  evolve|merge|query|synthesize ...
 alang a2a     partial-eval <file> --known <json> [--redact-known | --keep-known]   # 預設自動淨空 known 私密輸入，防止底價外洩
 alang a2a     solve|keygen|sign-token ...

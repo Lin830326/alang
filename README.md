@@ -247,6 +247,9 @@ alang bus transcript --store .alang-cas --session <sid>
 alang mcp --keyring keyring.json
 alang lsp
 alang serve --addr 127.0.0.1:8080 --store .alang-cas
+
+# Check rules from your own Node / Python / .NET program: one long-running process, one JSON request per line (docs/INTEGRATION.md)
+alang eval --stdio --allow-root rules
 ```
 
 ---
@@ -320,7 +323,7 @@ Explore full flagship specifications in:
 ```text
 alang/
 ├── go/                        Pure Go 1.27 compiler, flat-register VM, Z3 pool, WASM/Stub/Farkas/CAS/Bus/LSP & 13-tool MCP
-│   ├── cmd/alang/             CLI (check, build, ir, run, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
+│   ├── cmd/alang/             CLI (check, build, ir, run, eval, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp)
 │   └── internal/alang/        Parser, DAG imports, checker, Z3 verifiers, emitters (TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub), Farkas, CAS & Bus
 ├── src/                       Node >= 24 pure-TS compiler (0 deps) + automatic Go binary delegation for v2.4.3 commands
 ├── site/                      Quickstart & Manual documentation site (0 deps, bilingual, llms.txt + .md mirrors)

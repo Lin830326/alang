@@ -24,7 +24,7 @@
 
 ---
 
-## 第二步：在業務專案接入（CLI / MCP 任選）
+## 第二步：在業務專案接入（CLI / MCP / 常駐行程任選）
 
 ### 方式 A：直接用單一執行檔 `alang` 編譯多語言與 WebAssembly
 
@@ -76,6 +76,77 @@ alang build specs/pricing.alang --out-dir dist/skills   --target skill --z3 --st
 - 進場先以 `alang cas status --store .alang-cas` 喚醒專案不變量。
 - 修改 `specs/*.alang` 後必須執行 `alang check specs --z3 --strict` 直到 `ok: true`。
 - `src/specs_generated/` 由 `alang build` 自動產生，禁止人工或 AI 手改。
+```
+
+### 方式 C：在自己的程式裡檢查規則（`alang eval --stdio`）
+
+Node、Python、.NET 等程式要在執行時檢查規則，可以開一個 `alang eval`，一直留著用。它只讀指定資料夾裡編譯好的 `.albc`，不使用 Z3 和網路。先把規格編譯好：
+
+```bash
+alang example rule --out policy.alang
+alang check policy.alang --z3 --strict
+alang ir policy.alang --to albc --out rules/policy.albc
+alang eval --stdio --allow-root rules
+```
+
+啟動之後，每行送一個 JSON 要求，它依送出的順序各回一行；關閉 stdin 就結束。
+
+```text
+→ {"v":1,"id":"1","op":"eval","input":{"path":"policy.albc","unit":"discount_limit","input":{"discount_pct":20,"vip":false}}}
+← {"v":1,"id":"1","ok":true,"result":{}}
+→ {"v":1,"id":"2","op":"eval","input":{"path":"policy.albc","unit":"discount_limit","input":{"discount_pct":30,"vip":false}}}
+← {"v":1,"id":"2","ok":false,"error":{"code":"E_RULE","message":"discount_limit 有 1 項條件不成立","retry":"no","details":{"issues":[{"code":"E_NON_VIP_CAP","note":"一般客戶折扣不可超過 25%"}]}}}
+→ {"v":1,"id":"3","op":"eval","input":{"path":"policy.albc","unit":"discount_limit","input":{"discount_pct":"30%","vip":false}}}
+← {"v":1,"id":"3","ok":false,"error":{"code":"E_INPUT_TYPE","message":"輸入有 1 處不符合 discount_limit 的宣告","retry":"no","details":{"issues":[{"path":["discount_pct"],"reason":"not_integer"}]}}}
+```
+
+要求的欄位都要填：`v` 是 1，`id` 是 1 到 128 個字的文字，`op` 是 `eval`；`path` 是資料夾裡的相對路徑，`unit` 是 `rule` 或 `memory` 的名稱，最裡面的 `input` 是要檢查的資料。
+
+**只有 `"ok":true` 是通過。** 其他回覆、逾時、行程結束，都要當成沒有通過。
+
+| `error.code` | 意思 | `details` |
+| :--- | :--- | :--- |
+| `E_RULE` | 規則不成立 | `issues`：條件的 `code` 和規格裡的說明 `note`。算不出結果時（例如整數溢位），原因在 `cause` |
+| `E_INPUT_TYPE` | 資料不符合宣告，規則沒有執行 | `issues`：位置 `path`（例如 `["lines",1,"qty"]`）和 `reason` |
+| `E_NOT_FOUND` | 沒有這個檔案，或檔案裡沒有這個 `unit` | 沒有這個 `unit` 時，`units` 是可以用的名稱 |
+| `E_FILE` | 檔案不能用：不是 `.albc`、已損壞，或規格沒有通過檢查 | |
+| `E_INPUT`、`E_UNSUPPORTED`、`E_LIMIT` | 要求寫錯、不認得的 `op`、一行超過 4 MiB | |
+| `E_INTERNAL` | alang 本身出錯 | |
+
+- `retry` 是 `no` 時，同樣的要求再送一次也沒用；是 `human` 時，要有人修檔案或 alang。
+- `details` 最多列 100 項，其餘的數量在 `omitted`。
+- `reason` 有 `not_integer`、`not_number`、`out_of_range`、`bad_precision`（小數位數太多）、`not_string`、`bad_length`（清單的長度不對時，不再檢查裡面的項目）、`not_boolean`、`not_in_enum`、`bad_date`、`not_record`、`not_vec`、`not_opinion`、`bad_opinion`。沒有填的欄位會得到它那個型別的原因，例如 `not_integer`。
+- 檔案第一次用到時讀取，之後不再重讀。換了規則要重新啟動。
+- 數字照寫的內容判斷，不會先轉成浮點數。兩位小數的欄位收到 `0.30000000000000004` 是 `bad_precision`，請先四捨五入，或用文字 `"0.30"` 傳。
+
+Python 的接法如下，其他語言相同。逾時會結束行程，之後要建立新的 `Rules`：
+
+```python
+import json, subprocess, threading
+
+class Rules:
+    def __init__(self, folder, alang="alang"):
+        self.lock = threading.Lock()
+        self.process = subprocess.Popen([alang, "eval", "--stdio", "--allow-root", folder],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def check(self, path, unit, values, timeout=10):
+        """通過時傳回空的清單，否則傳回問題。沒有得到明確的答案就丟出例外，不會當成通過。"""
+        request = {"v": 1, "id": "1", "op": "eval", "input": {"path": path, "unit": unit, "input": values}}
+        with self.lock:
+            timer = threading.Timer(timeout, self.process.kill)
+            timer.start()
+            try:
+                self.process.stdin.write(json.dumps(request).encode() + b"\n")
+                self.process.stdin.flush()
+                reply = json.loads(self.process.stdout.readline())
+            finally:
+                timer.cancel()
+        if reply["ok"] is True:
+            return []
+        if reply["error"]["code"] in ("E_RULE", "E_INPUT_TYPE"):
+            return reply["error"]["details"]["issues"]
+        raise RuntimeError(reply["error"]["message"])
 ```
 
 ---

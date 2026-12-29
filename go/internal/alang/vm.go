@@ -1496,14 +1496,29 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 
 // ---------- 規則、結晶記憶與轉換直譯執行入口 ----------
 
+// failedClause 是一條不成立的條件；err 不是 nil 時，代表算到一半出錯。
+type failedClause struct {
+	*RequireClause
+	err error
+}
+
+func failedClausesVM(clauses []RequireClause, env map[string]any) []failedClause {
+	var failed []failedClause
+	for i := range clauses {
+		if ok, err := evalBoolVM(clauses[i].Expr, env); err != nil || !ok {
+			failed = append(failed, failedClause{&clauses[i], err})
+		}
+	}
+	return failed
+}
+
 func evalClausesVM(clauses []RequireClause, env map[string]any) []string {
 	var errs []string
-	for _, cl := range clauses {
-		ok, err := evalBoolVM(cl.Expr, env)
-		if err != nil {
-			errs = append(errs, err.Error())
-		} else if !ok {
-			errs = append(errs, cl.Code)
+	for _, f := range failedClausesVM(clauses, env) {
+		if f.err != nil {
+			errs = append(errs, f.err.Error())
+		} else {
+			errs = append(errs, f.Code)
 		}
 	}
 	return errs

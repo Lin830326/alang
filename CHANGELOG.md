@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- **Check Rules From Any Language With One Long-Running Process (`go/internal/alang/eval.go`)**:
+  - Add `alang eval --stdio --allow-root <dir>`. It reads one JSON request per line, checks the input against a `rule` or `memory` in a compiled `.albc` file, and answers with one JSON line. It uses no Z3 and no network and reads nothing outside `<dir>`, not even through links.
+  - Only an input that passes gets `"ok":true`. `E_RULE` lists the conditions that failed with their notes, and `E_INPUT_TYPE` lists each wrong field as a path such as `["lines",1,"qty"]` with a reason. The error texts of `alang run` do not keep the two apart when a rule has a code like `qty:not_integer`.
+  - Each file is read and compiled once, on first use, and stays the same until the process restarts.
+  - `docs/INTEGRATION.md` describes the format and has a short Python client.
 - **JSON Numbers Are Read as Written (`go/internal/alang/vm.go`)**:
   - Commands that take JSON input, such as `alang run` and `alang mcp`, read some numbers through floating point, which changed them before the rule saw them: `0.99999999999999999999` counted as the integer 1, `9007199254740993.0` as 9007199254740992, and `-9223372036854775809` as the smallest int64. Now `1`, `1.0` and `1e0` are still the integer 1, and a number that is not exactly an integer, has more decimals than declared or is out of range is refused.
 - **Lists of the Wrong Length (`go/internal/alang/vm.go`)**:
