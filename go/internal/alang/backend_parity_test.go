@@ -256,7 +256,6 @@ func parityDiffs(t *testing.T, cases []parityCase, skip ...string) map[string][]
 
 // parityKey 把結果轉成可以直接比較的文字，並去掉不影響判定的差別：
 //   - VM 的錯誤會多附說明（"E_X: 說明"），只比代碼。
-//   - 陣列長度不合時，VM 會繼續列出元素的錯誤，其他語言到此為止。
 //   - 小數最多 6 位，更後面的是浮點誤差。
 //   - 沒有證據來源時，Rust 寫 0，其他語言不寫。
 //   - WASM 只回傳通過與否和數值，沒有錯誤代碼和證據來源。
@@ -266,15 +265,9 @@ func parityKey(t *testing.T, backend string, r parityResult) string {
 	if r.Ok {
 		out["value"] = tidyParityValue(r.Value, backend == "wasm")
 	} else if backend != "wasm" {
-		var codes, cut []string
+		var codes []string
 		for _, e := range r.Errors {
 			code, _, _ := strings.Cut(e, ": ")
-			if slices.ContainsFunc(cut, func(p string) bool { return strings.HasPrefix(code, p) }) {
-				continue
-			}
-			if p, ok := strings.CutSuffix(code, ":bad_length"); ok {
-				cut = append(cut, p+"[")
-			}
 			codes = append(codes, code)
 		}
 		out["errors"] = codes

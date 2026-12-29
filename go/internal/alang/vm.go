@@ -2,6 +2,7 @@ package alang
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -68,6 +69,43 @@ func isIsoDateVM(v string) bool {
 	return t.Format("2006-01-02") == v
 }
 
+// plainJSONNumber 把 JSON 數字改寫成沒有指數、小數結尾沒有 0 的樣子，值不變：1.250e1 變成 12.5，5.0 變成 5。
+// 不可以先轉成浮點數再判斷：0.99999999999999999999 會變成 1。不是數字時原樣傳回。
+func plainJSONNumber(raw string) string {
+	mantissa, exp := raw, int64(0)
+	if i := strings.IndexAny(raw, "eE"); i >= 0 {
+		var err error
+		exp, err = strconv.ParseInt(raw[i+1:], 10, 32) // 太大時得到 32 位元的上下限
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			return raw
+		}
+		mantissa = raw[:i]
+	}
+	if _, reason := parseExactDecimalStringVM(mantissa, 0); reason == "not_number" {
+		return raw
+	}
+	body, negative := strings.CutPrefix(mantissa, "-")
+	whole, frac, _ := strings.Cut(body, ".")
+	digits := strings.TrimLeft(whole+frac, "0")
+	point := int64(len(digits)-len(frac)) + exp // 小數點在 digits 的第幾個字後面
+	digits = strings.TrimRight(digits, "0")
+	const far = 64 // 補這麼多 0 就一定超出任何型別的範圍或位數，不必照指數全補
+	switch n := int64(len(digits)); {
+	case n == 0:
+		return "0"
+	case point <= 0:
+		digits = "0." + strings.Repeat("0", int(min(-point, far))) + digits
+	case point < n:
+		digits = digits[:point] + "." + digits[point:]
+	default:
+		digits += strings.Repeat("0", int(min(point-n, far)))
+	}
+	if negative {
+		return "-" + digits
+	}
+	return digits
+}
+
 func toInt64Strict(raw any) (int64, bool) {
 	switch v := raw.(type) {
 	case int:
@@ -114,13 +152,8 @@ func toInt64Strict(raw any) (int64, bool) {
 		}
 		return int64(fv), true
 	case json.Number:
-		if n, err := v.Int64(); err == nil {
-			return n, true
-		}
-		if fv, err := v.Float64(); err == nil {
-			return toInt64Strict(fv)
-		}
-		return 0, false
+		n, err := strconv.ParseInt(plainJSONNumber(v.String()), 10, 64)
+		return n, err == nil
 	default:
 		return 0, false
 	}
@@ -159,13 +192,8 @@ func toUint64Strict(raw any) (uint64, bool) {
 		}
 		return uint64(v), true
 	case json.Number:
-		if u, err := strconv.ParseUint(v.String(), 10, 64); err == nil {
-			return u, true
-		}
-		if fv, err := v.Float64(); err == nil {
-			return toUint64Strict(fv)
-		}
-		return 0, false
+		u, err := strconv.ParseUint(plainJSONNumber(v.String()), 10, 64)
+		return u, err == nil
 	default:
 		return 0, false
 	}
@@ -274,9 +302,7 @@ func toDecimalVM(raw any, scale int) (int64, string) {
 	case string:
 		return parseExactDecimalStringVM(v, scale)
 	case json.Number:
-		if sc, reason := parseExactDecimalStringVM(v.String(), scale); reason != "not_number" {
-			return sc, reason
-		}
+		return parseExactDecimalStringVM(plainJSONNumber(v.String()), scale)
 	case int:
 		return scaleInt64ExactVM(int64(v), scale)
 	case int8:
@@ -554,7 +580,8 @@ func validateVMValue(raw any, fieldPath string, ty RType, errs *[]string) any {
 		}
 		n := rv.Len()
 		if int64(n) < ty.Min || int64(n) > ty.Max {
-			push("bad_length")
+			push("bad_length") // 不再看裡面的元素，和產生的程式碼相同；很長的清單才不會用掉大量記憶體
+			return []any{}
 		}
 		elems := make([]any, n)
 		for i := 0; i < n; i++ {
@@ -1469,14 +1496,29 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 
 // ---------- 規則、結晶記憶與轉換直譯執行入口 ----------
 
+// failedClause 是一條不成立的條件；err 不是 nil 時，代表算到一半出錯。
+type failedClause struct {
+	*RequireClause
+	err error
+}
+
+func failedClausesVM(clauses []RequireClause, env map[string]any) []failedClause {
+	var failed []failedClause
+	for i := range clauses {
+		if ok, err := evalBoolVM(clauses[i].Expr, env); err != nil || !ok {
+			failed = append(failed, failedClause{&clauses[i], err})
+		}
+	}
+	return failed
+}
+
 func evalClausesVM(clauses []RequireClause, env map[string]any) []string {
 	var errs []string
-	for _, cl := range clauses {
-		ok, err := evalBoolVM(cl.Expr, env)
-		if err != nil {
-			errs = append(errs, err.Error())
-		} else if !ok {
-			errs = append(errs, cl.Code)
+	for _, f := range failedClausesVM(clauses, env) {
+		if f.err != nil {
+			errs = append(errs, f.err.Error())
+		} else {
+			errs = append(errs, f.Code)
 		}
 	}
 	return errs

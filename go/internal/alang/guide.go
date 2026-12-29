@@ -182,6 +182,18 @@ func AlangSubcommandHelp(sub string) string {
   --exit-zero  業務判定 ok=false 時仍回傳 exit code 0（便於腳本串接；語法/檔案錯誤仍為非 0）
 範例：
   alang run policy.alang --unit discount_limit --input '{"discount_pct":20,"vip":false}' --exit-zero`
+	case "eval":
+		return `用法：alang eval --stdio --allow-root <dir>
+說明：給其他程式長時間開著用的規則檢查。每行送一個 JSON 要求，依序各回一行；stdin 關閉就結束。
+  - 只檢查 <dir> 裡編譯好的 .albc，只支援 rule 和 memory，不使用 Z3 和網路。
+  - 檔案第一次用到時讀取，之後不再重讀；換了規則要重新啟動。
+  - 符合規則才回 "ok":true。error.code 分得出規則不成立（E_RULE）和輸入的型別不對（E_INPUT_TYPE）。
+範例：
+  alang ir policy.alang --to albc --out rules/policy.albc
+  alang eval --stdio --allow-root rules
+  送出 {"v":1,"id":"1","op":"eval","input":{"path":"policy.albc","unit":"discount_limit","input":{"discount_pct":20,"vip":false}}}
+  收到 {"v":1,"id":"1","ok":true,"result":{}}
+完整格式：docs/INTEGRATION.md`
 	case "memory":
 		return `用法：
   alang memory evolve --old <f1> --new <f2> [--unit <name>] [--human-authorized] [--cap-token <json|@file>] [--trust-pub <64-hex>]
@@ -304,6 +316,7 @@ func AlangSubcommandHelp(sub string) string {
   alang check    <file_or_dir> [--z3] [--strict] [--root <dir>]
   alang build    <file_or_dir> (--out <file> | --out-dir <dir>) [--target ts|py|go|rust|wasm|skill|alir|albc] [--root <dir>]
   alang run      <file> --unit <name> [--input <json>] [--exit-zero]
+  alang eval     --stdio --allow-root <dir>   (常駐行程，每行一個 JSON 要求)
   alang lens     <file> [--world <name>] [--actor <id>] [--compact] [--audit-doc <md>] [--audience internal|external] [--evolve-from <prev.alang>]
   alang guide    [topic]   /   alang example [topic]
   alang cas      <status|commit|history|audit|verify-proof|init-trust|rotate-trust|authorize-relax> [--store <dir>] [--compact]
