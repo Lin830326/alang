@@ -238,7 +238,7 @@ func TestPhaseC3_EmitTestsPythonAndRustEndToEnd(t *testing.T) {
 	if !resPy.Ok || resPy.TestsCode == "" {
 		t.Fatalf("py compile/emit-tests failed: %+v", resPy.Diagnostics)
 	}
-	if pyBin, err := exec.LookPath("python3"); err == nil {
+	if pyBin := findTool("python3", "python"); pyBin != "" {
 		tmp := t.TempDir()
 		if err := os.WriteFile(filepath.Join(tmp, "c3.py"), []byte(resPy.Code), 0o644); err != nil {
 			t.Fatal(err)

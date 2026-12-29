@@ -21,6 +21,7 @@
   <a href="#crystallized-memory-architecture">Crystallized memory</a> ·
   <a href="#see-it-in-action">Example spec</a> ·
   <a href="#formal-guarantees-at-a-glance">Guarantees</a> ·
+  <a href="#status-and-limitations">Status &amp; limitations</a> ·
   <a href="https://lin830326.github.io/alang/extensions/verifiable-contract/v1">A2A Extension v1</a> ·
   <a href="llms.txt"><code>llms.txt</code></a>
 </p>
@@ -334,11 +335,16 @@ alang/
 
 ---
 
-## Honest limitations
+<a id="status-and-limitations"></a>
 
-- Pure-numeric WebAssembly (`--target wasm`) exports scalar/numeric units (`int`, `decimal`, `bool`, `date`, `opinion`, numeric `record`); units containing `str`, `enum`, or `vec` are safely skipped during `.wasm` emission while remaining fully supported in TS, Python 3.12, Go, Rust, and the native VM.
-- String transforms (`trim`, `upper`, `lower`), non-linear `consensus`, and `record_lit` clauses are conservatively skipped on the Z3 SMT side for that specific clause while keeping full static checking, runtime parity, and proofs on all remaining clauses.
-- Farkas dual proofs apply to straight-line linear arithmetic constraints (`QF_LRA`/`QF_LIA` relaxations); units with branching or vector quantifiers still carry Ed25519-signed ALIR digests and VM-replayed positive/negative witnesses in their Proof Certificates.
+## Status, trust boundary & honest limitations
+
+- **Audit status**: A-Lang Ω (`v2.4.x`) is actively developed and **has not yet undergone an independent third-party security or formal-methods audit**. Treat it as a CI/development guardrail and a defense-in-depth layer — do not rely on it as the sole security boundary for high-stakes financial, medical, or regulated production systems without independent verification.
+- **Trusted Computing Base (TCB)**: Proofs check internal consistency and invariants of the `.alang` specification. End-to-end safety still depends on the correctness of the A-Lang compiler and emitters, the underlying Z3 solver (except where independently checked by the pure-Go Farkas verifier via `alang cert`), and the host application actually invoking the generated guards rather than bypassing them.
+- **Stability**: Core policy units (`rule`, `transform`, `flow`) and multi-target emitters (`ts`, `py`, `go`, `rust`, `wasm`) are the most stable surface; newer modules (`world`/`lens`, `.albc` bytecode format, and `a2a` extensions) are still evolving and may adjust across minor releases.
+- **WASM subset**: Pure-numeric WebAssembly (`--target wasm`) exports scalar/numeric units (`int`, `decimal`, `bool`, `date`, `opinion`, numeric `record`); units containing `str`, `enum`, or `vec` are safely skipped during `.wasm` emission while remaining fully supported in TS, Python 3.12, Go, Rust, and the native VM.
+- **Z3 conservative skips**: String transforms (`trim`, `upper`, `lower`), non-linear `consensus`, and `record_lit` clauses are conservatively skipped on the Z3 SMT side for that specific clause while keeping full static checking, runtime parity, and proofs on all remaining clauses.
+- **Farkas scope**: Farkas dual proofs apply to straight-line linear arithmetic constraints (`QF_LRA`/`QF_LIA` relaxations); units with branching or vector quantifiers still carry Ed25519-signed ALIR digests and VM-replayed positive/negative witnesses in their Proof Certificates.
 
 ---
 

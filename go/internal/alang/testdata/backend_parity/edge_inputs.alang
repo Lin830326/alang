@@ -1,0 +1,41 @@
+; 各語言最容易和 VM 不同的地方，見 TestBackendsMatchVMOnEdgeInputs
+(module "backend_edge_inputs")
+
+(transform text
+  (inputs (s (str 0 8)))
+  (outputs (trimmed (str 0 24)) (up (str 0 24)) (low (str 0 24)))
+  (emit trimmed (trim s))
+  (emit up (upper s))
+  (emit low (lower s)))
+
+(transform casing
+  (inputs (s (str 0 4096)))
+  (outputs (up (str 0 4096)) (low (str 0 4096)))
+  (emit up (upper s))
+  (emit low (lower s)))
+
+(rule solid
+  (inputs (chars (vec (str 1 1) 0 1024)))
+  (require (forall_vec c chars (= (trim c) c)) "E_TRIM"))
+
+(rule price
+  (inputs (amount (decimal 0.00 9.00 2)))
+  (require (<= amount 5.00) "E_AMOUNT"))
+
+(rule deadline
+  (inputs (day date))
+  (require (<= day (date "2026-12-31")) "E_DAY"))
+
+(rule period
+  (inputs (from date) (to date))
+  (require (<= from to) "E_ORDER"))
+
+; 日期差約 101 年以上時乘積會超過 64 位元，執行時要拒絕
+(rule span
+  (inputs (from date) (to date))
+  (require (>= (mul_bounded (date_diff to from) 250000000000000) 0) "E_SPAN"))
+
+(transform fuse
+  (inputs (left opinion) (right opinion))
+  (outputs (merged opinion))
+  (emit merged (consensus left right)))

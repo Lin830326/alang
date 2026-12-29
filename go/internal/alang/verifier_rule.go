@@ -47,11 +47,14 @@ var (
 )
 
 const (
-	dZero        = "ZERO"
-	dayMin       = int64(0)
-	dayMax       = int64(36524)
+	dZero = "ZERO"
+	// 0001-01-01 到 9999-12-31，相對於 2000-01-01 的日數。必須和執行時接受的日期一致：
+	// 證明的範圍比較小，拿掉範圍外的日期限制就會被當成沒有差別
+	dayMin       = int64(-730119)
+	dayMax       = int64(2921939)
 	maxVecUnroll = int64(32)
 	maxSmtDepth  = 256
+	smtMaxChar   = 0x2FFFF      // SMT-LIB 字串能表示的最大字元
 	epoch2000Off = int64(10957) // 2000-01-01 相對於 1970-01-01 的日數
 )
 
@@ -367,8 +370,8 @@ func domainGraph(inputs []ResolvedField) ([]string, []dEdge) {
 			n := "d:" + f.Name
 			nodes = append(nodes, n)
 			edges = append(edges,
-				dEdge{from: dZero, to: n, w: big.NewInt(dayMax), label: "domain " + f.Name + " <= 2099-12-31"},
-				dEdge{from: n, to: dZero, w: big.NewInt(-dayMin), label: "domain " + f.Name + " >= 2000-01-01"},
+				dEdge{from: dZero, to: n, w: big.NewInt(dayMax), label: "domain " + f.Name + " <= " + DayToIso(dayMax)},
+				dEdge{from: n, to: dZero, w: big.NewInt(-dayMin), label: "domain " + f.Name + " >= " + DayToIso(dayMin)},
 			)
 		}
 	}
@@ -732,6 +735,9 @@ func sanitizeSmtComment(s string) string {
 }
 
 func smtStr(s string) string {
+	if !utf8.ValidString(s) {
+		return smtGiveUp("the text is not valid UTF-8")
+	}
 	var sb strings.Builder
 	sb.Grow(len(s) + 2)
 	sb.WriteByte('"')
@@ -739,11 +745,12 @@ func smtStr(s string) string {
 		switch {
 		case r == '"':
 			sb.WriteString(`""`)
-		case r == '\\':
-			// SMT-LIB 2.6 將 \u{...} 視為 Unicode 跳脫，故字面反斜線必須編碼為 \u{5c}，防止 \u{61} 與 "a" 誤判相等
-			sb.WriteString(`\u{5c}`)
-		case r < 0x20 || r == 0x7f:
-			// 包含 0x1a (Windows Ctrl-Z EOF)、換行與 NUL 皆轉義為 \u{<hex>}，防止截斷常駐 Z3 stdin 管線
+		case r > smtMaxChar:
+			return smtGiveUp(fmt.Sprintf("the text contains U+%X, and Z3 has no character above U+%X", r, smtMaxChar))
+		case r == '\\' || r < 0x20 || r >= 0x7f:
+			// 反斜線：SMT-LIB 2.6 把 \u{...} 當成跳脫，原樣寫入會讓 \u{61} 等於 "a"。
+			// 控制字元：Ctrl-Z、換行與 NUL 會截斷常駐 Z3 的輸入。
+			// ASCII 以外：Z3 會把原樣寫入的 UTF-8 當成一串位元組，一個中文字算成三個字。
 			fmt.Fprintf(&sb, `\u{%x}`, r)
 		default:
 			sb.WriteRune(r)
@@ -974,6 +981,25 @@ type smtCtx struct {
 	arrElem    map[string]smtArrElemRef
 	namespaced bool
 	cons       *smtConsensusTable
+	lets       []smtLetBinding // 外層的 let，由外到內
+	loops      []string        // 外層長清單量詞的索引符號
+}
+
+type smtLetBinding struct{ sym, val string }
+
+// closed 把外層 let 的值補進來，讓這段文字離開原本的位置意思也不變。值會隨量詞的變數改變時辦不到。
+func (c *smtCtx) closed(text string) string {
+	for _, l := range slices.Backward(c.lets) {
+		if strings.Contains(text, l.sym) {
+			text = fmt.Sprintf("(let ((%s %s)) %s)", l.sym, l.val, text)
+		}
+	}
+	for _, sym := range c.loops {
+		if strings.Contains(text, sym) {
+			return smtNoExactForm()
+		}
+	}
+	return text
 }
 
 func newSmtCtx(subst map[string]string) *smtCtx {
@@ -1008,6 +1034,8 @@ func (c *smtCtx) clone() *smtCtx {
 	}
 	if c != nil {
 		nc.cons = c.cons
+		nc.lets = slices.Clip(c.lets)
+		nc.loops = slices.Clip(c.loops)
 		for k, v := range c.sym {
 			nc.sym[k] = v
 		}
@@ -1070,11 +1098,19 @@ func smtDefaultVal(ty *RType) string {
 	}
 }
 
-func (c *smtCtx) withBoundExpr(name string, val *Expr) *smtCtx {
+// rebind 回傳一份環境，name 的舊綁定全部移除，由呼叫端接著設定新的。
+// let、量詞和暫時變數都可以重複使用外層的名稱；留著舊綁定，運算式就會讀到外層的值。
+func (c *smtCtx) rebind(name string) *smtCtx {
 	nc := c.clone()
 	delete(nc.sym, name)
+	delete(nc.expr, name)
 	delete(nc.path, name)
 	delete(nc.arrElem, name)
+	return nc
+}
+
+func (c *smtCtx) withBoundExpr(name string, val *Expr) *smtCtx {
+	nc := c.rebind(name)
 	nc.expr[name] = boundExpr{e: val, ctx: c}
 	return nc
 }
@@ -1156,8 +1192,18 @@ func smtExprPathCtx(e *Expr, ctx *smtCtx) (smtPath, bool) {
 	}
 	switch e.Kind {
 	case ExprVar:
+		// let 或量詞綁定的名稱可以和輸入欄位同名，要先看綁定，不可以直接當成輸入欄位
+		if be, ok := ctx.lookupExpr(e.Name); ok {
+			return smtExprPathCtx(be.e, be.ctx)
+		}
+		if _, ok := ctx.lookupArrElem(e.Name); ok {
+			return smtPath{}, false
+		}
 		if p, ok := ctx.lookupPath(e.Name); ok {
 			return p, true
+		}
+		if _, ok := ctx.lookupSym(e.Name); ok {
+			return smtPath{}, false
 		}
 		return smtUserPath(e.Name), true
 	case ExprCall:
@@ -1177,6 +1223,9 @@ func smtExprPathCtx(e *Expr, ctx *smtCtx) (smtPath, bool) {
 
 func smtPathExprCtx(e *Expr, ctx *smtCtx) string {
 	if e.Kind == ExprVar {
+		if be, ok := ctx.lookupExpr(e.Name); ok {
+			return smtPathExprCtx(be.e, be.ctx)
+		}
 		if rep, ok := ctx.lookupSym(e.Name); ok {
 			return rep
 		}
@@ -1190,7 +1239,7 @@ func smtPathExprCtx(e *Expr, ctx *smtCtx) string {
 			return smtPathExprCtx(e.Args[0], ctx)
 		}
 	}
-	return "unknown"
+	return smtNoExactForm()
 }
 
 func smtPathExpr(e *Expr, subst map[string]string) string {
@@ -1222,11 +1271,11 @@ func smtVecLen(e *Expr, ctx *smtCtx) string {
 
 func smtVecLenCtx(e *Expr, ctx *smtCtx, depth int) string {
 	if depth >= maxSmtDepth {
-		return "0"
+		return smtTooDeep()
 	}
 	v, vctx := resolveVecExprCtx(e, ctx, depth)
 	if v == nil {
-		return "0"
+		return smtNoExactForm()
 	}
 	if v.Kind == ExprVar {
 		if ar, ok := vctx.lookupArrElem(v.Name); ok {
@@ -1255,6 +1304,7 @@ func smtVecLenCtx(e *Expr, ctx *smtCtx, depth int) string {
 		if p, ok := smtExprPathCtx(v, vctx); ok {
 			return p.childVecLen().leafSym()
 		}
+		return smtNoExactForm()
 	}
 	return smtPathExprCtx(v, vctx) + "__len"
 }
@@ -1266,11 +1316,11 @@ func smtAtFieldAccess(vecExpr, idxExpr *Expr, fields []string, resTy *RType, ctx
 
 func smtAtFieldAccessWithIdx(vecExpr *Expr, idxSmt string, fields []string, resTy *RType, ctx *smtCtx, depth int) string {
 	if depth >= maxSmtDepth {
-		return smtDefaultVal(resTy)
+		return smtTooDeep()
 	}
 	v, vctx := resolveVecExprCtx(vecExpr, ctx, depth)
 	if v == nil {
-		return smtDefaultVal(resTy)
+		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall && v.Op == "if" {
 		// 關鍵：v 已於 vctx 中展開（如輸出同名遮蔽輸入），遞迴兩分支必須傳遞 vctx（而非外層 ctx）並沿用已求值的 idxSmt，徹底避免無限遞迴
@@ -1305,17 +1355,16 @@ func smtAtFieldAccessWithIdx(vecExpr *Expr, idxSmt string, fields []string, resT
 				elemCtx = vctx
 			} else if vctx.isNamespaced() {
 				if bp, ok := smtExprPathCtx(v.Args[0], vctx); ok {
-					sub := vctx.clone()
+					sub := vctx.rebind("__outer")
 					sub.path["__outer"] = bp.childVecElem(k)
 					elemExpr = &Expr{Kind: ExprVar, Name: "__outer", Ty: v.Ty}
 					elemCtx = sub
 				}
 			}
-			if elemExpr != nil {
-				outerElems[k] = smtAtFieldAccessWithIdx(elemExpr, idxSmt, fields, resTy, elemCtx, depth+1)
-			} else {
-				outerElems[k] = smtDefaultVal(resTy)
+			if elemExpr == nil {
+				return smtNoExactForm()
 			}
+			outerElems[k] = smtAtFieldAccessWithIdx(elemExpr, idxSmt, fields, resTy, elemCtx, depth+1)
 		}
 		return smtBuildAtIteD(outerIdx, outerElems, resTy, depth+1, vctx.isNamespaced())
 	}
@@ -1333,7 +1382,10 @@ func smtAtFieldAccessWithIdx(vecExpr *Expr, idxSmt string, fields []string, resT
 			return smtBuildAtIteD(idxSmt, elems, resTy, depth, true)
 		}
 	}
-	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
+	if v.Ty == nil || v.Ty.Kind != TyVec {
+		return smtNoExactForm()
+	}
+	if v.Ty.Max <= 0 {
 		return smtDefaultVal(resTy)
 	}
 	if v.Ty.Max > maxVecUnroll {
@@ -1354,7 +1406,7 @@ func smtAtFieldAccessWithIdx(vecExpr *Expr, idxSmt string, fields []string, resT
 					smtAtFieldAccessWithIdx(g2, idxSmt, fields, resTy, vctx, depth+1),
 				)
 			}
-			return smtDefaultVal(resTy)
+			return smtNoExactForm()
 		}
 		base := smtPathExprCtx(v, vctx)
 		suffix := ""
@@ -1382,7 +1434,7 @@ func smtAtFieldAccessWithIdx(vecExpr *Expr, idxSmt string, fields []string, resT
 				smtAtFieldAccessWithIdx(g2, idxSmt, fields, resTy, vctx, depth+1),
 			)
 		}
-		return smtDefaultVal(resTy)
+		return smtNoExactForm()
 	}
 	base := smtPathExprCtx(v, vctx)
 	suffix := ""
@@ -1401,8 +1453,11 @@ func smtFieldAccess(e *Expr, fields []string, resTy *RType, ctx *smtCtx) string 
 }
 
 func smtFieldAccessCtx(e *Expr, fields []string, resTy *RType, ctx *smtCtx, depth int) string {
-	if e == nil || depth >= maxSmtDepth {
-		return smtDefaultVal(resTy)
+	if e == nil {
+		return smtNoExactForm()
+	}
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	if len(fields) == 0 {
 		return smtExprCtxD(e, ctx, depth+1)
@@ -1455,7 +1510,7 @@ func smtFieldAccessCtx(e *Expr, fields []string, resTy *RType, ctx *smtCtx, dept
 					return smtFieldAccessCtx(e.Args[i], fields[1:], resTy, ctx, depth+1)
 				}
 			}
-			return smtDefaultVal(resTy)
+			return smtNoExactForm()
 		case "at":
 			idxSmt := smtExprCtxD(e.Args[1], ctx, depth+1)
 			return smtAtFieldAccessWithIdx(e.Args[0], idxSmt, fields, resTy, ctx, depth+1)
@@ -1471,7 +1526,7 @@ func smtFieldAccessCtx(e *Expr, fields []string, resTy *RType, ctx *smtCtx, dept
 			return smtFieldAccessCtx(e.Args[0], fields, resTy, ctx, depth+1)
 		}
 	}
-	return smtDefaultVal(resTy)
+	return smtNoExactForm()
 }
 
 func smtFieldChainEndsInVec(ty *RType, fields []string) bool {
@@ -1498,11 +1553,11 @@ func smtVecSum(vecExpr *Expr, field string, ctx *smtCtx) string {
 
 func smtVecSumCtx(vecExpr *Expr, field string, ctx *smtCtx, depth int) string {
 	if depth >= maxSmtDepth {
-		return "0"
+		return smtTooDeep()
 	}
 	v, vctx := resolveVecExprCtx(vecExpr, ctx, depth)
 	if v == nil {
-		return "0"
+		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall && v.Op == "if" {
 		return fmt.Sprintf("(ite %s %s %s)",
@@ -1528,17 +1583,20 @@ func smtVecSumCtx(vecExpr *Expr, field string, ctx *smtCtx, depth int) string {
 		}
 		return "(+ " + strings.Join(terms, " ") + ")"
 	}
-	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
+	if v.Ty == nil || v.Ty.Kind != TyVec {
+		return smtNoExactForm()
+	}
+	if v.Ty.Max <= 0 {
 		return "0"
 	}
 	maxN := int(v.Ty.Max)
 	if int64(maxN) > maxVecUnroll {
-		maxN = int(maxVecUnroll)
+		return smtNoExactForm()
 	}
 	if vctx.isNamespaced() {
 		basePath, ok := smtExprPathCtx(v, vctx)
 		if !ok {
-			return "0"
+			return smtNoExactForm()
 		}
 		lenSmt := basePath.childVecLen().leafSym()
 		terms := make([]string, maxN)
@@ -1580,11 +1638,11 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 		emptyVal = "true"
 	}
 	if depth >= maxSmtDepth {
-		return emptyVal
+		return smtTooDeep()
 	}
 	v, vctx := resolveVecExprCtx(vecExpr, vecCtx, depth)
 	if v == nil {
-		return emptyVal
+		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall && v.Op == "if" {
 		// 關鍵：vec 分支走 vctx 避免同名遮蔽無限遞迴，同時保留 bodyCtx 供量詞主體解析其餘輸出變數
@@ -1600,9 +1658,7 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 		}
 		clauses := make([]string, len(v.Args))
 		for i, arg := range v.Args {
-			sub := bodyCtx.clone()
-			delete(sub.sym, varName)
-			delete(sub.path, varName)
+			sub := bodyCtx.rebind(varName)
 			sub.expr[varName] = boundExpr{e: arg, ctx: vctx}
 			clauses[i] = smtExprCtxD(bodyExpr, sub, depth+1)
 		}
@@ -1614,22 +1670,23 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 		}
 		return "(or " + strings.Join(clauses, " ") + ")"
 	}
-	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
+	if v.Ty == nil || v.Ty.Kind != TyVec {
+		return smtNoExactForm()
+	}
+	if v.Ty.Max <= 0 {
 		return emptyVal
 	}
 	if v.Ty.Max > maxVecUnroll {
 		if vctx.isNamespaced() {
 			basePath, ok := smtExprPathCtx(v, vctx)
 			if !ok || v.Ty.Elem == nil {
-				return emptyVal
+				return smtNoExactForm()
 			}
 			lenSmt := basePath.childVecLen().leafSym()
 			qSym := smtQuoteSym(fmt.Sprintf("q:%d:%s", depth, varName))
-			sub := bodyCtx.clone()
-			delete(sub.expr, varName)
-			delete(sub.sym, varName)
-			delete(sub.path, varName)
+			sub := bodyCtx.rebind(varName)
 			sub.arrElem[varName] = smtArrElemRef{basePath: basePath.childVecArr(), idxSmt: qSym, ty: *v.Ty.Elem}
+			sub.loops = append(sub.loops, qSym)
 			p := smtExprCtxD(bodyExpr, sub, depth+1)
 			if isForall {
 				return fmt.Sprintf("(forall ((%s Int)) (=> (and (>= %s 0) (< %s %s)) %s))", qSym, qSym, qSym, lenSmt, p)
@@ -1639,8 +1696,7 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 		base := smtPathExprCtx(v, vctx)
 		lenSmt := base + "__len"
 		qSym := smtQuoteSym(fmt.Sprintf("q:%d:%s", depth, varName))
-		sub := bodyCtx.clone()
-		delete(sub.expr, varName)
+		sub := bodyCtx.rebind(varName)
 		sub.sym[varName] = fmt.Sprintf("(select %s__arr %s)", base, qSym)
 		p := smtExprCtxD(bodyExpr, sub, depth+1)
 		if isForall {
@@ -1654,10 +1710,7 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 			maxN := int(v.Ty.Max)
 			clauses := make([]string, maxN)
 			for i := 0; i < maxN; i++ {
-				sub := bodyCtx.clone()
-				delete(sub.expr, varName)
-				delete(sub.sym, varName)
-				delete(sub.path, varName)
+				sub := bodyCtx.rebind(varName)
 				sub.arrElem[varName] = smtArrElemRef{basePath: ar.basePath.childVecElem(i), idxSmt: ar.idxSmt, ty: *v.Ty.Elem}
 				p := smtExprCtxD(bodyExpr, sub, depth+1)
 				if isForall {
@@ -1679,14 +1732,12 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 	if vctx.isNamespaced() {
 		basePath, ok := smtExprPathCtx(v, vctx)
 		if !ok {
-			return emptyVal
+			return smtNoExactForm()
 		}
 		lenSmt := basePath.childVecLen().leafSym()
 		clauses := make([]string, maxN)
 		for i := 0; i < maxN; i++ {
-			sub := bodyCtx.clone()
-			delete(sub.expr, varName)
-			delete(sub.sym, varName)
+			sub := bodyCtx.rebind(varName)
 			sub.path[varName] = basePath.childVecElem(i)
 			p := smtExprCtxD(bodyExpr, sub, depth+1)
 			if isForall {
@@ -1707,8 +1758,7 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 	lenSmt := base + "__len"
 	clauses := make([]string, maxN)
 	for i := 0; i < maxN; i++ {
-		sub := bodyCtx.clone()
-		delete(sub.expr, varName)
+		sub := bodyCtx.rebind(varName)
 		sub.sym[varName] = fmt.Sprintf("%s__elem_%d", base, i)
 		p := smtExprCtxD(bodyExpr, sub, depth+1)
 		if isForall {
@@ -1748,8 +1798,11 @@ func smtOpinionCompCtx(e *Expr, comp string, ctx *smtCtx) string {
 }
 
 func smtOpinionCompCtxD(e *Expr, comp string, ctx *smtCtx, depth int) string {
-	if e == nil || depth >= maxSmtDepth {
-		return "0"
+	if e == nil {
+		return smtNoExactForm()
+	}
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	if e.Kind == ExprVar {
 		if be, ok := ctx.lookupExpr(e.Name); ok {
@@ -1807,18 +1860,15 @@ func smtOpinionCompCtxD(e *Expr, comp string, ctx *smtCtx, depth int) string {
 				}
 			}
 			if ctx != nil && ctx.cons != nil {
-				b0 := smtOpinionCompCtxD(e.Args[0], "b", ctx, depth+1)
-				d0 := smtOpinionCompCtxD(e.Args[0], "d", ctx, depth+1)
-				u0 := smtOpinionCompCtxD(e.Args[0], "u", ctx, depth+1)
-				a0 := smtOpinionCompCtxD(e.Args[0], "a", ctx, depth+1)
-				b1 := smtOpinionCompCtxD(e.Args[1], "b", ctx, depth+1)
-				d1 := smtOpinionCompCtxD(e.Args[1], "d", ctx, depth+1)
-				u1 := smtOpinionCompCtxD(e.Args[1], "u", ctx, depth+1)
-				a1 := smtOpinionCompCtxD(e.Args[1], "a", ctx, depth+1)
-				ent := ctx.cons.getOrAdd(b0, d0, u0, a0, b1, d1, u1, a1)
+				// 結果宣告在最外層、以文字辨認，所以內容不能依賴這裡才有的名稱
+				part := func(arg int, comp string) string {
+					return ctx.closed(smtOpinionCompCtxD(e.Args[arg], comp, ctx, depth+1))
+				}
+				ent := ctx.cons.getOrAdd(part(0, "b"), part(0, "d"), part(0, "u"), part(0, "a"),
+					part(1, "b"), part(1, "d"), part(1, "u"), part(1, "a"))
 				return ent.comp(comp)
 			}
-			return "0"
+			return smtNoExactForm()
 		case "decay":
 			f := e.Args[1].Int
 			b0 := smtOpinionCompCtxD(e.Args[0], "b", ctx, depth+1)
@@ -1846,18 +1896,18 @@ func smtOpinionCompCtxD(e *Expr, comp string, ctx *smtCtx, depth int) string {
 			return smtOpinionCompCtxD(e.Args[0], comp, ctx, depth+1)
 		}
 	}
-	return "0"
+	return smtNoExactForm()
 }
 
 // smtEqCtx 針對純量、TyVec（含 vec_lit 逐元素展開）、TyRecord（逐欄位）與 TyOpinion（四分量）產生精確的 SMT-LIB2 結構相等約束。
 func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
-	if depth >= maxSmtDepth || l == nil || r == nil {
-		return "false"
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	l, lctx = resolveVecExprCtx(l, lctx, depth)
 	r, rctx = resolveVecExprCtx(r, rctx, depth)
 	if l == nil || r == nil {
-		return "false"
+		return smtNoExactForm()
 	}
 	ty := l.Ty
 	if ty == nil {
@@ -1900,12 +1950,11 @@ func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
 				}
 				return "(and " + strings.Join(clauses, " ") + ")"
 			}
+			if l.Ty == nil || r.Ty == nil {
+				return smtNoExactForm()
+			}
 			lenL := smtVecLenCtx(l, lctx, depth+1)
 			lenR := smtVecLenCtx(r, rctx, depth+1)
-			elemTy := ty.Elem
-			if elemTy == nil && r.Ty != nil {
-				elemTy = r.Ty.Elem
-			}
 			isLargeVec := func(v *Expr) bool {
 				return v != nil && (v.Kind != ExprCall || v.Op != "vec_lit") && v.Ty != nil && v.Ty.Kind == TyVec && v.Ty.Max > maxVecUnroll
 			}
@@ -1920,28 +1969,25 @@ func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
 									Kind: ExprCall,
 									Op:   "at",
 									Args: []*Expr{v, {Kind: ExprVar, Name: idxVarName, Ty: &RType{Kind: TyInt, Min: 0, Max: v.Ty.Max}}},
-									Ty:   elemTy,
+									Ty:   v.Ty.Elem,
 								}, &smtCtx{namespaced: true, cons: vctx.cons, sym: map[string]string{idxVarName: qSym}, arrElem: vctx.arrElem}
 							}
 						}
-						if basePath, ok := smtExprPathCtx(v, vctx); ok && v.Ty != nil && v.Ty.Max > maxVecUnroll && elemTy != nil {
-							return &Expr{Kind: ExprVar, Name: "__elem", Ty: elemTy}, &smtCtx{
+						if basePath, ok := smtExprPathCtx(v, vctx); ok && v.Ty.Max > maxVecUnroll && v.Ty.Elem != nil {
+							return &Expr{Kind: ExprVar, Name: "__elem", Ty: v.Ty.Elem}, &smtCtx{
 								namespaced: true,
 								cons:       vctx.cons,
-								arrElem:    map[string]smtArrElemRef{"__elem": {basePath: basePath.childVecArr(), idxSmt: qSym, ty: *elemTy}},
+								arrElem:    map[string]smtArrElemRef{"__elem": {basePath: basePath.childVecArr(), idxSmt: qSym, ty: *v.Ty.Elem}},
 							}
 						}
 					}
-					sub := vctx.clone()
-					delete(sub.expr, idxVarName)
-					delete(sub.path, idxVarName)
-					delete(sub.arrElem, idxVarName)
+					sub := vctx.rebind(idxVarName)
 					sub.sym[idxVarName] = qSym
 					return &Expr{
 						Kind: ExprCall,
 						Op:   "at",
 						Args: []*Expr{v, {Kind: ExprVar, Name: idxVarName, Ty: &RType{Kind: TyInt, Min: 0, Max: 1024}}},
-						Ty:   elemTy,
+						Ty:   v.Ty.Elem,
 					}, sub
 				}
 				elExpr, elCtx := vecElemSymAt(l, lctx)
@@ -1971,7 +2017,7 @@ func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
 				if v.Kind == ExprVar || (v.Kind == ExprCall && v.Op == "get") {
 					if vctx.isNamespaced() {
 						if basePath, ok := smtExprPathCtx(v, vctx); ok {
-							return &Expr{Kind: ExprVar, Name: "__elem", Ty: elemTy}, &smtCtx{
+							return &Expr{Kind: ExprVar, Name: "__elem", Ty: v.Ty.Elem}, &smtCtx{
 								namespaced: true,
 								cons:       vctx.cons,
 								path:       map[string]smtPath{"__elem": basePath.childVecElem(idx)},
@@ -1979,14 +2025,14 @@ func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
 						}
 					} else {
 						base := smtPathExprCtx(v, vctx)
-						return &Expr{Kind: ExprVar, Name: "__elem", Ty: elemTy}, &smtCtx{sym: map[string]string{"__elem": fmt.Sprintf("%s__elem_%d", base, idx)}}
+						return &Expr{Kind: ExprVar, Name: "__elem", Ty: v.Ty.Elem}, &smtCtx{sym: map[string]string{"__elem": fmt.Sprintf("%s__elem_%d", base, idx)}}
 					}
 				}
 				return &Expr{
 					Kind: ExprCall,
 					Op:   "at",
 					Args: []*Expr{v, {Kind: ExprInt, Int: int64(idx), Ty: &RType{Kind: TyInt, Min: int64(idx), Max: int64(idx)}}},
-					Ty:   elemTy,
+					Ty:   v.Ty.Elem,
 				}, vctx
 			}
 			clauses := make([]string, 0, maxN+1)
@@ -2062,8 +2108,11 @@ func smtExprCtx(e *Expr, ctx *smtCtx) string {
 }
 
 func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
-	if e == nil || depth >= maxSmtDepth {
-		return smtDefaultVal(nil)
+	if e == nil {
+		return smtNoExactForm()
+	}
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	switch e.Kind {
 	case ExprInt:
@@ -2072,7 +2121,7 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 		if e.Ty != nil && e.Ty.Kind == TyDecimal {
 			return smtInt(e.Ty.Min)
 		}
-		return "0"
+		return smtNoExactForm()
 	case ExprStr:
 		return smtStr(e.Str)
 	case ExprBool:
@@ -2111,11 +2160,9 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 				} else {
 					letSym = fmt.Sprintf("__let_%d_%s", depth, e.Name)
 				}
-				next := ctx.clone()
-				delete(next.expr, e.Name)
-				delete(next.path, e.Name)
-				delete(next.arrElem, e.Name)
+				next := ctx.rebind(e.Name)
 				next.sym[e.Name] = letSym
+				next.lets = append(next.lets, smtLetBinding{letSym, valSmt})
 				bodySmt := smtExprCtxD(e.Args[1], next, depth+1)
 				return fmt.Sprintf("(let ((%s %s)) %s)", letSym, valSmt, bodySmt)
 			}
@@ -2133,9 +2180,6 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 			return smtVecQuantCtx(true, e.Name, e.Args[0], ctx, e.Args[1], ctx, depth+1)
 		case "exists_vec":
 			return smtVecQuantCtx(false, e.Name, e.Args[0], ctx, e.Args[1], ctx, depth+1)
-		case "vec_lit":
-			// 獨立出現時回傳其長度常數；在 =/!=/in/len/at/vec_sum/vec_map_sum/forall_vec/exists_vec 中已完整展開
-			return smtInt(int64(len(e.Args)))
 		case "len":
 			if e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
 				return smtVecLenCtx(e.Args[0], ctx, depth+1)
@@ -2152,7 +2196,7 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 		case "expected_prob":
 			b := smtOpinionCompCtxD(e.Args[0], "b", ctx, depth+1)
 			u := smtOpinionCompCtxD(e.Args[0], "u", ctx, depth+1)
-			aConst := e.Args[0].Args[3].Int
+			aConst := smtBaseRate(e.Args[0])
 			return fmt.Sprintf("(+ %s %s)", b, smtScaleMulD(u, aConst, OpinionScale, "round_floor", depth+1, ctx.isNamespaced()))
 		case "promote_quorum", "promote_verified":
 			return smtExprCtxD(e.Args[0], ctx, depth+1)
@@ -2216,7 +2260,7 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 			return "(ite " + a[0] + " " + a[1] + " " + a[2] + ")"
 		}
 	}
-	return "true"
+	return smtNoExactForm()
 }
 
 // smtLeafVar 記錄展平後的 SMT 葉節點變數及其所屬型別，供 get-value 還原巢狀結構。
@@ -2246,7 +2290,7 @@ func smtDeclareLeaves(name string, ty RType, leaves *[]smtLeafVar) []string {
 		*leaves = append(*leaves, smtLeafVar{smtName: name, ty: ty})
 		return []string{
 			"(declare-const " + name + " Int)",
-			fmt.Sprintf("(assert (and (>= %s %d) (<= %s %d)))", name, dayMin, name, dayMax),
+			fmt.Sprintf("(assert (and (>= %s %s) (<= %s %s)))", name, smtInt(dayMin), name, smtInt(dayMax)),
 		}
 	case TyEnum:
 		*leaves = append(*leaves, smtLeafVar{smtName: name, ty: ty})
@@ -2334,7 +2378,7 @@ func smtDeclareLeavesNS(p smtPath, ty RType, leaves *[]smtLeafVar, maxLeaves int
 		}
 		return []string{
 			"(declare-const " + sym + " Int)",
-			fmt.Sprintf("(assert (and (>= %s %d) (<= %s %d)))", sym, dayMin, sym, dayMax),
+			fmt.Sprintf("(assert (and (>= %s %s) (<= %s %s)))", sym, smtInt(dayMin), sym, smtInt(dayMax)),
 		}, nil
 	case TyEnum:
 		sym := p.leafSym()
@@ -2451,7 +2495,7 @@ func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, m
 		sel := fmt.Sprintf("(%s %s)", sym, idxVar)
 		*out = append(*out,
 			"(declare-fun "+sym+" (Int) Int)",
-			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= %s %d) (<= %s %d))))", idxVar, sel, dayMin, sel, dayMax),
+			fmt.Sprintf("(assert (forall ((%s Int)) (and (>= %s %s) (<= %s %s))))", idxVar, sel, smtInt(dayMin), sel, smtInt(dayMax)),
 		)
 	case TyEnum:
 		sym := arrPath.arrLeafSym()
@@ -2512,6 +2556,12 @@ func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, m
 	return nil
 }
 
+// smtDeclareInput 宣告一個輸入欄位；型別裡有 Z3 無法表示的列舉文字時回傳錯誤。
+func smtDeclareInput(f ResolvedField, leaves *[]smtLeafVar) (decls []string, err error) {
+	defer catchSmtGiveUp(&err, "")
+	return smtDeclareLeavesNS(smtUserPath(f.Name), f.Ty, leaves, MaxTypeSmtLeaves)
+}
+
 func smtDeclare(name string, ty RType) []string {
 	var dummy []smtLeafVar
 	return smtDeclareLeaves(name, ty, &dummy)
@@ -2521,7 +2571,7 @@ func GenerateSmtLib2(name string, inputs []ResolvedField, requires []RequireClau
 	header := []string{"; alang -> SMT-LIB2：" + sanitizeSmtComment(name), "(set-logic ALL)"}
 	var leaves []smtLeafVar
 	for _, f := range inputs {
-		decls, err := smtDeclareLeavesNS(smtUserPath(f.Name), f.Ty, &leaves, MaxTypeSmtLeaves)
+		decls, err := smtDeclareInput(f, &leaves)
 		if err != nil {
 			header = append(header, "; (error: "+sanitizeSmtComment(err.Error())+")")
 			break
@@ -2533,8 +2583,8 @@ func GenerateSmtLib2(name string, inputs []ResolvedField, requires []RequireClau
 	var body []string
 	for _, req := range requires {
 		body = append(body, `; require "`+sanitizeSmtComment(req.Code)+`"`)
-		if canSmtOpt(req.Expr, true) {
-			body = append(body, "(assert "+smtExprCtx(req.Expr, inCtx)+")")
+		if reqSmt, ok := smtClause(req.Expr, inCtx, true); ok {
+			body = append(body, "(assert "+reqSmt+")")
 		} else {
 			body = append(body, "; (runtime_enforced: 含非 SMT 運算子或大向量)")
 		}
@@ -3495,8 +3545,7 @@ func collectEmitRangeChecks(
 		return
 	}
 	if expr.Kind == ExprCall && expr.Op == "if" {
-		if canSmtOpt(expr.Args[0], allowConsensus) {
-			condSmt := smtExprCtx(expr.Args[0], ctx)
+		if condSmt, ok := smtClause(expr.Args[0], ctx, allowConsensus); ok {
 			collectEmitRangeChecks(prefix, expr.Args[1], target, ctx, append(slices.Clone(guards), condSmt), checks, runtimeEnforced, seenRE, allowConsensus, isTopScalar)
 			collectEmitRangeChecks(prefix, expr.Args[2], target, ctx, append(slices.Clone(guards), "(not "+condSmt+")"), checks, runtimeEnforced, seenRE, allowConsensus, isTopScalar)
 			return
@@ -3634,8 +3683,14 @@ func collectEmitRangeChecks(
 			}
 		}
 		if target.Elem != nil && (expr.Ty == nil || expr.Ty.Elem == nil || !staticBoundsSubset(*expr.Ty.Elem, *target.Elem)) {
-			if canSmtVecOpt(expr, allowConsensus) && target.Max <= maxVecUnroll {
-				lenSmt := smtVecLen(expr, ctx)
+			canVec := canSmtVecOpt(expr, allowConsensus)
+			var lenSmt string
+			if canVec {
+				var err error
+				lenSmt, err = tryEncodeSmt(func() string { return smtVecLen(expr, ctx) })
+				canVec = err == nil
+			}
+			if canVec && target.Max <= maxVecUnroll {
 				for i := int64(0); i < target.Max; i++ {
 					elemGuard := fmt.Sprintf("(< %d %s)", i, lenSmt)
 					var actualElemTy *RType
@@ -3651,7 +3706,7 @@ func collectEmitRangeChecks(
 					}
 					collectEmitRangeChecks(fmt.Sprintf("%s[%d]", prefix, i), atExpr, *target.Elem, ctx, append(slices.Clone(guards), elemGuard), checks, runtimeEnforced, seenRE, allowConsensus, false)
 				}
-			} else if canSmtVecOpt(expr, allowConsensus) && target.Max > maxVecUnroll && canSmtStructType(target.Elem) && !typeHasLargeVec(target.Elem) {
+			} else if canVec && target.Max > maxVecUnroll && canSmtStructType(target.Elem) && !typeHasLargeVec(target.Elem) {
 				idx := len(*checks)
 				*checks = append(*checks, oobCheck{
 					idx:    idx,
@@ -3675,8 +3730,11 @@ func collectEmitRangeChecks(
 }
 
 func smtElemOutOfRangeCond(elemExpr *Expr, target RType, ctx *smtCtx, depth int) string {
-	if depth >= maxSmtDepth || elemExpr == nil {
-		return "false"
+	if elemExpr == nil {
+		return smtNoExactForm()
+	}
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	switch target.Kind {
 	case TyInt, TyDecimal:
@@ -3684,7 +3742,7 @@ func smtElemOutOfRangeCond(elemExpr *Expr, target RType, ctx *smtCtx, depth int)
 		return fmt.Sprintf("(or (< %s %s) (> %s %s))", e, smtInt(target.Min), e, smtInt(target.Max))
 	case TyDate:
 		e := smtExprCtxD(elemExpr, ctx, depth+1)
-		return fmt.Sprintf("(or (< %s %d) (> %s %d))", e, dayMin, e, dayMax)
+		return fmt.Sprintf("(or (< %s %s) (> %s %s))", e, smtInt(dayMin), e, smtInt(dayMax))
 	case TyStr:
 		e := smtExprCtxD(elemExpr, ctx, depth+1)
 		return fmt.Sprintf("(or (< (str.len %s) %d) (> (str.len %s) %d))", e, target.Min, e, target.Max)
@@ -3725,7 +3783,7 @@ func smtElemOutOfRangeCond(elemExpr *Expr, target RType, ctx *smtCtx, depth int)
 		}
 	case TyVec:
 		if target.Elem == nil || target.Max > maxVecUnroll {
-			return "false"
+			return smtNoExactForm()
 		}
 		lenSmt := smtVecLenCtx(elemExpr, ctx, depth+1)
 		clauses := []string{fmt.Sprintf("(or (< %s %d) (> %s %d))", lenSmt, target.Min, lenSmt, target.Max)}
@@ -3753,11 +3811,11 @@ func smtElemOutOfRangeCond(elemExpr *Expr, target RType, ctx *smtCtx, depth int)
 
 func smtLargeVecOutOfRangeCond(oobIdx int, vecExpr *Expr, target RType, ctx *smtCtx) string {
 	if target.Elem == nil || vecExpr == nil {
-		return "false"
+		return smtNoExactForm()
 	}
 	v, vctx := resolveVecExprCtx(vecExpr, ctx, 0)
 	if v == nil {
-		return "false"
+		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall && v.Op == "if" {
 		return fmt.Sprintf("(ite %s %s %s)",
@@ -3786,10 +3844,7 @@ func smtLargeVecOutOfRangeCond(oobIdx int, vecExpr *Expr, target RType, ctx *smt
 	}
 	if elemExpr == nil {
 		idxName := fmt.Sprintf("__oob_idx_%d", oobIdx)
-		subCtx = vctx.clone()
-		delete(subCtx.expr, idxName)
-		delete(subCtx.path, idxName)
-		delete(subCtx.arrElem, idxName)
+		subCtx = vctx.rebind(idxName)
 		subCtx.sym[idxName] = qSym
 		elemExpr = &Expr{
 			Kind: ExprCall,
@@ -3819,11 +3874,11 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	inputNames := make(map[string]bool, len(u.inputs))
 	for _, f := range u.inputs {
 		inputNames[f.Name] = true
-		decls, err := smtDeclareLeavesNS(smtUserPath(f.Name), f.Ty, &leaves, MaxTypeSmtLeaves)
+		decls, err := smtDeclareInput(f, &leaves)
 		if err != nil {
 			*diags = append(*diags, makeDiag("E_TYPE_EXPANSION_LIMIT", u.unit, u.span,
-				fmt.Sprintf("單元 %s 展平為 SMT 葉節點時超過上限 %d：%v", u.unit, MaxTypeSmtLeaves, err),
-				"減少深層巢狀 record/vec 結構或拆分為較小單元", "error",
+				fmt.Sprintf("單元 %s 的輸入無法展平為 SMT 葉節點（上限 %d）：%v", u.unit, MaxTypeSmtLeaves, err),
+				"減少深層巢狀 record/vec 結構或拆分為較小單元；若原因是文字，改用 Z3 能表示的字元", "error",
 				map[string]any{"max_leaves": MaxTypeSmtLeaves}))
 			return "error", nil
 		}
@@ -3844,18 +3899,19 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		req RequireClause
 		idx int
 		sym string
+		smt string
 	}
 	var smtReqs []smtReq
 	var allProps []string
 	for idx, req := range u.requires {
-		if canSmtOpt(req.Expr, allowConsensus) {
+		if reqSmt, ok := smtClause(req.Expr, inputCtx, allowConsensus); ok {
 			sym := smtQuoteSym(fmt.Sprintf("s:p:%d", idx))
-			smtReqs = append(smtReqs, smtReq{req: req, idx: idx, sym: sym})
+			smtReqs = append(smtReqs, smtReq{req: req, idx: idx, sym: sym, smt: reqSmt})
 			allProps = append(allProps, sym)
-		} else if u.kind == "memory" {
+		} else if u.kind == "memory" && !meCanCompare(req.Expr) {
 			*diags = append(*diags, makeDiag("E_MEMORY_SMT_UNSUPPORTED", u.unit, req.Span,
-				fmt.Sprintf("memory %s 的 invariant %q 含 Z3 不支援之運算子（或超過 vec 展開上限 %d），無法進行形式化演化驗證", u.unit, req.Code, maxVecUnroll),
-				"將條件改寫為 Z3 可驗證之線性／布林／有界向量 (<=32) 約束", "error", nil))
+				fmt.Sprintf("memory %s 的 invariant %q 含 Z3 不支援之運算子（或超過 vec 展開上限 %d、巢狀深度上限 %d），無法進行形式化演化驗證", u.unit, req.Code, maxVecUnroll, maxSmtDepth),
+				"將條件改寫為 Z3 可驗證之線性／布林／有界向量 (<=32) 約束，並拆開過深的巢狀", "error", nil))
 		} else {
 			appendRuntimeEnforced(&runtimeEnforced, seenRE, "require:"+req.Code)
 		}
@@ -3877,7 +3933,12 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			if em.Field != o.Name {
 				continue
 			}
+			scalarOut := o.Ty.Kind != TyVec && o.Ty.Kind != TyRecord && o.Ty.Kind != TyOpinion
 			canFull := canSmtOpt(em.Expr, allowConsensus)
+			var emSmt string
+			if canFull && scalarOut {
+				emSmt, canFull = smtClause(em.Expr, inputCtx, allowConsensus)
+			}
 			canComposite := canSmtElemOpt(em.Expr, allowConsensus)
 			canLenOnly := canSmtVecLenOpt(em.Expr, allowConsensus)
 			if canFull || canComposite || canLenOnly {
@@ -3887,11 +3948,11 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 					safeOutCtx.expr[o.Name] = boundExpr{e: em.Expr, ctx: inputCtx}
 					allowedIdxVars[o.Name] = true
 				}
-				if canFull && o.Ty.Kind != TyVec && o.Ty.Kind != TyRecord && o.Ty.Kind != TyOpinion {
+				if canFull && scalarOut {
 					outSym := smtOutputSym(o.Name)
 					outDeclLines = append(outDeclLines,
 						"(declare-const "+outSym+" "+smtScalarSort(o.Ty.Kind)+")",
-						"(assert (= "+outSym+" "+smtExprCtx(em.Expr, inputCtx)+"))",
+						"(assert (= "+outSym+" "+emSmt+"))",
 					)
 					delete(ensCtx.expr, o.Name)
 					ensCtx.sym[o.Name] = outSym
@@ -3920,44 +3981,23 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		ens RequireClause
 		idx int
 		sym string
+		smt string
 	}
 	var ensChecks []ensCheck
 	for idx, ens := range u.ensures {
-		if canSmtOpt(ens.Expr, allowConsensus) && exprFreeVarsDefined(ens.Expr, allowedEnsVars) {
+		var ensSmt string
+		ok := exprFreeVarsDefined(ens.Expr, allowedEnsVars)
+		if ok {
+			ensSmt, ok = smtClause(ens.Expr, ensCtx, allowConsensus)
+		}
+		if ok {
 			sym := smtQuoteSym(fmt.Sprintf("s:ens:%d", idx))
-			ensChecks = append(ensChecks, ensCheck{ens: ens, idx: idx, sym: sym})
+			ensChecks = append(ensChecks, ensCheck{ens: ens, idx: idx, sym: sym, smt: ensSmt})
 		} else {
 			appendRuntimeEnforced(&runtimeEnforced, seenRE, "ensures:"+ens.Code)
 			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, ens.Span,
 				fmt.Sprintf("後置條件 ensures %q 無法編碼為 SMT 約束，Z3 未能證明其成立（將於執行期驗證）", ens.Code),
 				"改寫 ensures 表達式為 Z3 可驗證形式，或補齊可驗證之中間欄位", "warning", nil))
-		}
-	}
-
-	type promCheck struct {
-		prom PromotionObligation
-		idx  int
-		sym  string
-	}
-	var promChecks []promCheck
-	for idx, p := range u.promotions {
-		var condSmt string
-		if p.Kind == "quorum" && canSmtOpt(p.OpExpr, allowConsensus) {
-			b := smtOpinionCompCtx(p.OpExpr, "b", inputCtx)
-			uc := smtOpinionCompCtx(p.OpExpr, "u", inputCtx)
-			condSmt = fmt.Sprintf("(and (>= %s %s) (<= %s %s))", b, smtInt(p.MinBelief), uc, smtInt(p.MaxUncertainty))
-		} else if p.Kind == "verified" && canSmtOpt(p.GuardExpr, allowConsensus) {
-			condSmt = smtExprCtx(p.GuardExpr, inputCtx)
-		}
-		if condSmt != "" {
-			sym := smtQuoteSym(fmt.Sprintf("s:prom:%d", idx))
-			bodyLines = append(bodyLines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" (not "+condSmt+")))")
-			promChecks = append(promChecks, promCheck{prom: p, idx: idx, sym: sym})
-		} else {
-			appendRuntimeEnforced(&runtimeEnforced, seenRE, "promotion:"+p.Kind)
-			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, p.Span,
-				fmt.Sprintf("認知晉升閘門 promote_%s 條件無法編碼為 SMT 約束，Z3 未能驗證門檻守衛（將於執行期驗證）", p.Kind),
-				"確保 promote_* 條件僅使用 Z3 可驗證之確定性約束", "warning", nil))
 		}
 	}
 
@@ -3983,6 +4023,44 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		}
 	}
 
+	type promCheck struct {
+		prom PromotionObligation
+		idx  int
+		sym  string
+	}
+	var promChecks []promCheck
+	for idx, p := range u.promotions {
+		ctxForProm, allowedVars, _ := resolveScopeCtx(p.Scope, -1)
+		if evidence := p.evidence(); evidence != nil && !exprFreeVarsDefined(evidence, allowedVars) {
+			appendRuntimeEnforced(&runtimeEnforced, seenRE, "promotion:"+p.Kind)
+			*diags = append(*diags, makeDiag("E_UNPROVEN_PROMOTION_GATE", u.unit, p.Span,
+				fmt.Sprintf("promote_%s 的條件用到量詞的迴圈變數，或 Z3 不知道內容的輸出欄位，沒辦法在執行前證明它一定成立", p.Kind),
+				"讓條件只使用輸入欄位，例如把晉升移到 forall_vec / exists_vec 外面", "error", nil))
+			continue
+		}
+		var condSmt string
+		if p.Kind == "quorum" && canSmtOpt(p.OpExpr, allowConsensus) {
+			// 編碼失敗時是空字串，走下面的不支援分支
+			condSmt, _ = tryEncodeSmt(func() string {
+				b := smtOpinionCompCtx(p.OpExpr, "b", ctxForProm)
+				uc := smtOpinionCompCtx(p.OpExpr, "u", ctxForProm)
+				return fmt.Sprintf("(and (>= %s %s) (<= %s %s))", b, smtInt(p.MinBelief), uc, smtInt(p.MaxUncertainty))
+			})
+		} else if p.Kind == "verified" {
+			condSmt, _ = smtClause(p.GuardExpr, ctxForProm, allowConsensus)
+		}
+		if condSmt != "" {
+			sym := smtQuoteSym(fmt.Sprintf("s:prom:%d", idx))
+			bodyLines = append(bodyLines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" (not "+condSmt+")))")
+			promChecks = append(promChecks, promCheck{prom: p, idx: idx, sym: sym})
+		} else {
+			appendRuntimeEnforced(&runtimeEnforced, seenRE, "promotion:"+p.Kind)
+			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, p.Span,
+				fmt.Sprintf("認知晉升閘門 promote_%s 條件無法編碼為 SMT 約束，Z3 未能驗證門檻守衛（將於執行期驗證）", p.Kind),
+				"確保 promote_* 條件僅使用 Z3 可驗證之確定性約束", "warning", nil))
+		}
+	}
+
 	type idxCheck struct {
 		ib     IndexBoundObligation
 		idx    int
@@ -3992,16 +4070,24 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	var idxChecks []idxCheck
 	for idx, ib := range u.indexBounds {
 		ctxForIdx, allowedVars, assumpBase := resolveScopeCtx(ib.Scope, ib.RequireIdx)
+		var oobCond string
 		if canSmtVecLenOpt(ib.VecExpr, allowConsensus) && canSmtOpt(ib.IdxExpr, allowConsensus) &&
 			exprFreeVarsDefined(ib.VecExpr, allowedVars) && exprFreeVarsDefined(ib.IdxExpr, allowedVars) {
+			// 編碼失敗時是空字串，走下面的不支援分支
+			oobCond, _ = tryEncodeSmt(func() string {
+				idxSmt := smtExprCtx(ib.IdxExpr, ctxForIdx)
+				lenSmt := smtVecLen(ib.VecExpr, ctxForIdx)
+				return fmt.Sprintf("(or (< %s 0) (>= %s %s))", idxSmt, idxSmt, lenSmt)
+			})
+		}
+		if oobCond != "" {
 			sym := smtQuoteSym(fmt.Sprintf("s:idx:%d", idx))
-			idxSmt := smtExprCtx(ib.IdxExpr, ctxForIdx)
-			lenSmt := smtVecLen(ib.VecExpr, ctxForIdx)
-			oobCond := fmt.Sprintf("(or (< %s 0) (>= %s %s))", idxSmt, idxSmt, lenSmt)
 			var guardExprs []string
 			for _, g := range ib.PathGuards {
-				if g.Expr != nil && canSmtOpt(g.Expr, allowConsensus) && exprFreeVarsDefined(g.Expr, allowedVars) {
-					gs := smtExprCtx(g.Expr, ctxForIdx)
+				if g.Expr == nil || !exprFreeVarsDefined(g.Expr, allowedVars) {
+					continue
+				}
+				if gs, ok := smtClause(g.Expr, ctxForIdx, allowConsensus); ok {
 					if g.Negated {
 						gs = "(not " + gs + ")"
 					}
@@ -4034,14 +4120,20 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	var ovfChecks []ovfCheck
 	for idx, ob := range u.scaleMulOverflows {
 		ctxForOvf, allowedVars, assumpBase := resolveScopeCtx(ob.Scope, ob.RequireIdx)
-		if canSmtOpt(ob.Expr, allowConsensus) && exprFreeVarsDefined(ob.Expr, allowedVars) {
+		var valSmt string
+		ok := exprFreeVarsDefined(ob.Expr, allowedVars)
+		if ok {
+			valSmt, ok = smtClause(ob.Expr, ctxForOvf, allowConsensus)
+		}
+		if ok {
 			sym := smtQuoteSym(fmt.Sprintf("s:ovf:%d", idx))
-			valSmt := smtExprCtx(ob.Expr, ctxForOvf)
 			ovfCond := fmt.Sprintf("(or (< %s %s) (> %s %s))", valSmt, smtInt(math.MinInt64), valSmt, smtInt(math.MaxInt64))
 			var guardExprs []string
 			for _, g := range ob.PathGuards {
-				if g.Expr != nil && canSmtOpt(g.Expr, allowConsensus) && exprFreeVarsDefined(g.Expr, allowedVars) {
-					gs := smtExprCtx(g.Expr, ctxForOvf)
+				if g.Expr == nil || !exprFreeVarsDefined(g.Expr, allowedVars) {
+					continue
+				}
+				if gs, ok := smtClause(g.Expr, ctxForOvf, allowConsensus); ok {
 					if g.Negated {
 						gs = "(not " + gs + ")"
 					}
@@ -4065,39 +4157,46 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	}
 
 	for _, r := range smtReqs {
-		bodyLines = append(bodyLines, "(declare-const "+r.sym+" Bool)", "(assert (= "+r.sym+" "+smtExprCtx(r.req.Expr, inputCtx)+"))")
+		bodyLines = append(bodyLines, "(declare-const "+r.sym+" Bool)", "(assert (= "+r.sym+" "+r.smt+"))")
 	}
+	encodedChecks := make([]oobCheck, 0, len(outChecks))
 	for _, oob := range outChecks {
 		oobCtx := inputCtx
 		if oob.ctx != nil {
 			oobCtx = oob.ctx
 		}
-		var violCond string
-		switch oob.kind {
-		case "str":
-			e := smtExprCtx(oob.expr, oobCtx)
-			violCond = fmt.Sprintf("(or (< (str.len %s) %d) (> (str.len %s) %d))", e, oob.ty.Min, e, oob.ty.Max)
-		case "opinion":
-			b := smtOpinionCompCtx(oob.expr, "b", oobCtx)
-			d := smtOpinionCompCtx(oob.expr, "d", oobCtx)
-			uc := smtOpinionCompCtx(oob.expr, "u", oobCtx)
-			a := smtOpinionCompCtx(oob.expr, "a", oobCtx)
-			violCond = fmt.Sprintf("(or (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (not (= (+ %s (+ %s %s)) %d)))",
-				b, b, OpinionScale, d, d, OpinionScale, uc, uc, OpinionScale, a, a, OpinionScale, b, d, uc, OpinionScale)
-		case "vec_array":
-			violCond = smtLargeVecOutOfRangeCond(oob.idx, oob.expr, oob.ty, oobCtx)
-		default:
-			e := smtExprCtx(oob.expr, oobCtx)
-			violCond = fmt.Sprintf("(or (< %s %s) (> %s %s))", e, smtInt(oob.ty.Min), e, smtInt(oob.ty.Max))
+		violCond, err := tryEncodeSmt(func() string {
+			switch oob.kind {
+			case "str":
+				e := smtExprCtx(oob.expr, oobCtx)
+				return fmt.Sprintf("(or (< (str.len %s) %d) (> (str.len %s) %d))", e, oob.ty.Min, e, oob.ty.Max)
+			case "opinion":
+				b := smtOpinionCompCtx(oob.expr, "b", oobCtx)
+				d := smtOpinionCompCtx(oob.expr, "d", oobCtx)
+				uc := smtOpinionCompCtx(oob.expr, "u", oobCtx)
+				a := smtOpinionCompCtx(oob.expr, "a", oobCtx)
+				return fmt.Sprintf("(or (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (< %s 0) (> %s %d) (not (= (+ %s (+ %s %s)) %d)))",
+					b, b, OpinionScale, d, d, OpinionScale, uc, uc, OpinionScale, a, a, OpinionScale, b, d, uc, OpinionScale)
+			case "vec_array":
+				return smtLargeVecOutOfRangeCond(oob.idx, oob.expr, oob.ty, oobCtx)
+			default:
+				e := smtExprCtx(oob.expr, oobCtx)
+				return fmt.Sprintf("(or (< %s %s) (> %s %s))", e, smtInt(oob.ty.Min), e, smtInt(oob.ty.Max))
+			}
+		})
+		if err != nil {
+			appendRuntimeEnforced(&runtimeEnforced, seenRE, "emit:"+oob.field)
+			continue
 		}
+		encodedChecks = append(encodedChecks, oob)
 		if len(oob.guards) > 0 {
 			violCond = "(and " + strings.Join(oob.guards, " ") + " " + violCond + ")"
 		}
 		bodyLines = append(bodyLines, "(declare-const "+oob.sym+" Bool)", "(assert (= "+oob.sym+" "+violCond+"))")
 	}
+	outChecks = encodedChecks
 	for _, ec := range ensChecks {
-		e := smtExprCtx(ec.ens.Expr, ensCtx)
-		bodyLines = append(bodyLines, "(declare-const "+ec.sym+" Bool)", "(assert (= "+ec.sym+" (not "+e+")))")
+		bodyLines = append(bodyLines, "(declare-const "+ec.sym+" Bool)", "(assert (= "+ec.sym+" (not "+ec.smt+")))")
 	}
 
 	hasVars := len(varNames) > 0
@@ -4247,7 +4346,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		Unit:                   u.unit,
 		Kind:                   u.kind,
 		RequireCounterexamples: map[string]map[string]any{},
-		ProvenProperties:       []string{"all_requires_satisfiable"},
+		ProvenProperties:       []string{},
 		RuntimeEnforced:        runtimeEnforced,
 	}
 	if len(varNames) > 0 {
@@ -4298,7 +4397,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			recordBadSubQuery("neg:"+r.req.Code, negAns, r.req.Span)
 		}
 	}
-	seenProven := map[string]bool{"all_requires_satisfiable": true}
+	seenProven := map[string]bool{}
 	appendProven := func(prop string) {
 		if !seenProven[prop] {
 			seenProven[prop] = true
@@ -4306,16 +4405,29 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		}
 	}
 
-	if !hasDeadOrTaut && len(smtReqs) > 0 {
-		appendProven("no_dead_requires")
+	// 有條件留給執行期檢查時，Z3 沒有看過全部的條件
+	if len(smtReqs) == len(u.requires) {
+		appendProven("all_requires_satisfiable")
+		if !hasDeadOrTaut && len(smtReqs) > 0 {
+			appendProven("no_dead_requires")
+		}
 	}
 
+	// 上層欄位有分支留給執行期檢查時，底下的欄位也還沒全部檢查過
+	leftToRuntime := func(field string) bool {
+		for i := 1; i <= len(field); i++ {
+			if (i == len(field) || field[i] == '.' || field[i] == '[') && seenRE["runtime_enforced:emit:"+field[:i]] {
+				return true
+			}
+		}
+		return false
+	}
 	var oobFieldOrder []string
 	oobFieldAllProven := map[string]bool{}
 	for _, oob := range outChecks {
 		if _, exists := oobFieldAllProven[oob.field]; !exists {
 			oobFieldOrder = append(oobFieldOrder, oob.field)
-			oobFieldAllProven[oob.field] = !seenRE["runtime_enforced:emit:"+oob.field]
+			oobFieldAllProven[oob.field] = !leftToRuntime(oob.field)
 		}
 		oobAns := firstWord(sec[fmt.Sprintf("__Q_oob_%d__", oob.idx)])
 		if oobAns == "sat" {

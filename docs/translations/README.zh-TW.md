@@ -21,6 +21,7 @@
   <a href="#三層結晶記憶架構">結晶記憶</a> ·
   <a href="#規格範例">規格範例</a> ·
   <a href="#核心形式化保證">核心保證</a> ·
+  <a href="#狀態與邊界限制">狀態與限制</a> ·
   <a href="https://lin830326.github.io/alang/extensions/verifiable-contract/v1">A2A 擴充規格 v1</a> ·
   <a href="../../llms.txt"><code>llms.txt</code></a>
 </p>
@@ -332,11 +333,16 @@ alang/
 
 ---
 
-## 誠實的邊界限制
+<a id="狀態與邊界限制"></a>
 
-- 純數值 WebAssembly（`--target wasm`）匯出標量與數值單元（`int`、`decimal`、`bool`、`date`、`opinion`、純數值 `record`）；含 `str`、`enum` 或 `vec` 的單元在編譯 `.wasm` 時會安全略過，並維持在 TS、Python 3.12、Go、Rust 與原生 VM 的完整支援。
-- 字串轉換（`trim`、`upper`、`lower`）、非線性 `consensus` 與 `record_lit` 條款在 Z3 SMT 層保守略過該條款，但仍保留完整靜態檢查、執行期跨語言等價與其餘條款的數學證明。
-- Farkas 對偶證明適用於直線線性算術約束（`QF_LRA`/`QF_LIA` 鬆弛）；含分支或向量量詞的單元在 Proof Certificate 內仍附帶 Ed25519 簽章之 ALIR 摘要與 VM 正反例回放。
+## 專案狀態、信任邊界與誠實限制
+
+- **安全審計狀態**：A-Lang Ω（`v2.4.x`）仍在持續積極演進中，**目前尚未經過獨立第三方安全或形式化方法審計**。建議將其定位為開發／CI 護欄與縱深防禦（defense-in-depth）的一層；在未經獨立驗證前，請勿將其作為高風險金融、醫療或受法規監管生產系統的唯一安全邊界。
+- **可信運算基礎（TCB）**：A-Lang 證明的是 `.alang` 規格內部的邏輯一致性與不變量；端到端安全性仍取決於 A-Lang 編譯器與轉譯器的正確性、底層 Z3 求解器（除非另外透過 `alang cert` 的純 Go Farkas 驗證器獨立核驗），以及宿主應用程式確有呼叫生成的防護函式而未在應用層繞過。
+- **介面穩定度**：核心規則單元（`rule`、`transform`、`flow`）與多目標轉譯器（`ts`、`py`、`go`、`rust`、`wasm`）為最穩定的介面；較新的模組（`world`／`lens`、`.albc` 位元組碼格式與 `a2a` 擴充）仍在演進中，minor 版本間可能會微調。
+- **WASM 支援子集**：純數值 WebAssembly（`--target wasm`）匯出標量與數值單元（`int`、`decimal`、`bool`、`date`、`opinion`、純數值 `record`）；含 `str`、`enum` 或 `vec` 的單元在編譯 `.wasm` 時會安全略過，並維持在 TS、Python 3.12、Go、Rust 與原生 VM 的完整支援。
+- **Z3 保守略過條款**：字串轉換（`trim`、`upper`、`lower`）、非線性 `consensus` 與 `record_lit` 條款在 Z3 SMT 層保守略過該條款，但仍保留完整靜態檢查、執行期跨語言等價與其餘條款的數學證明。
+- **Farkas 對偶適用範圍**：Farkas 對偶證明適用於直線線性算術約束（`QF_LRA`/`QF_LIA` 鬆弛）；含分支或向量量詞的單元在 Proof Certificate 內仍附帶 Ed25519 簽章之 ALIR 摘要與 VM 正反例回放。
 
 ---
 

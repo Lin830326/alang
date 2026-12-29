@@ -4,8 +4,14 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 2.2.x   | :white_check_mark: |
-| < 2.2   | :x:                |
+| 2.4.x   | :white_check_mark: |
+| < 2.4   | :x:                |
+
+## Audit Status & Trust Boundary
+
+A-Lang Ω has **not yet undergone an independent third-party security or formal-methods audit**. Use it as a CI/development guardrail and a defense-in-depth layer rather than the sole security boundary for high-stakes financial, medical, or regulated systems.
+
+Formal proofs cover internal consistency of `.alang` specifications; end-to-end enforcement also relies on the A-Lang compiler/emitters, the Z3 solver (unless independently verified via `alang cert`'s pure-Go Farkas checker), and the host application invoking the generated guards.
 
 ## Reporting a Vulnerability
 

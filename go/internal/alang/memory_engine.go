@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -154,20 +155,84 @@ func meSmtDeclLine(sym, sortSpec string) string {
 }
 
 type meBoundExpr struct {
-	e   *Expr
-	env *meSmtEnv
+	e      *Expr
+	env    *meSmtEnv
+	bounds *meBoundsCache
 }
 
-type meArrElemRef struct {
-	baseKey string
-	idxSmt  string
+// meBoundsCache 記住綁定值的值域；一個名稱用很多次時不必每次重算。
+type meBoundsCache struct{ lo, hi *big.Int }
+
+func (b meBoundExpr) intBounds(depth int) (lo, hi *big.Int) {
+	if b.bounds.lo == nil {
+		b.bounds.lo, b.bounds.hi = meIntBounds(b.e, b.env, depth)
+	}
+	return b.bounds.lo, b.bounds.hi
+}
+
+// meInputRef 指向一份輸入資料：key 是它的結構化鍵，ty 是它宣告的型別。
+// 清單有幾個元素、怎麼宣告都要看 ty。運算式的型別可能比較寬：(if c a b) 是兩邊合起來的，a 不一定有那麼多元素。
+// idx 不是空白時，它在一份長清單的第 idx 個元素裡：長清單的每個欄位是以索引為參數的函數，要套用到 idx 上。
+type meInputRef struct {
+	key, idx string
+	ty       *RType
+}
+
+// leaf 回傳同一個位置底下另一個鍵的 SMT 寫法。
+func (r meInputRef) leaf(key string) string {
+	if r.idx == "" {
+		return meSmtSym(key)
+	}
+	return "(" + meSmtSym(key) + " " + r.idx + ")"
+}
+
+func (r meInputRef) field(name string) meInputRef {
+	return meInputRef{key: structuredFieldKey(r.key, name), idx: r.idx, ty: meFieldType(r.ty, name)}
+}
+
+// elem 回傳清單的第 i 個元素。
+func (r meInputRef) elem(i int64) (meInputRef, bool) {
+	switch {
+	case r.ty == nil || i < 0 || i >= r.ty.Max:
+		return meInputRef{}, false
+	case r.ty.Max <= maxVecUnroll:
+		return meInputRef{key: structuredElemKey(r.key, i), idx: r.idx, ty: r.ty.Elem}, true
+	case r.isArray():
+		return r.arrayElem(smtInt(i)), true
+	}
+	return meInputRef{}, false
+}
+
+func (r meInputRef) isArray() bool {
+	return r.idx == "" && r.ty != nil && meIsArrayEncoded(r.ty)
+}
+
+// arrayElem 回傳長清單的第 idx 個元素，idx 是 SMT 的寫法。
+func (r meInputRef) arrayElem(idx string) meInputRef {
+	return meInputRef{key: structuredArrKey(r.key), idx: idx, ty: r.ty.Elem}
+}
+
+// meIsArrayEncoded：太長而不逐一展開的清單。
+func meIsArrayEncoded(vecTy *RType) bool {
+	return vecTy.Max > maxVecUnroll && vecTy.Elem != nil && !typeHasLargeVec(vecTy.Elem)
+}
+
+// meUnrolledElems 回傳逐一宣告的元素個數。元素裡還有長清單的長清單只宣告第一個，用來比較元素的型別。
+func meUnrolledElems(vecTy *RType) int64 {
+	switch {
+	case vecTy.Max <= maxVecUnroll:
+		return vecTy.Max
+	case meIsArrayEncoded(vecTy):
+		return 0
+	}
+	return 1
 }
 
 type meSmtEnv struct {
 	commonScales map[string]int
-	sym          map[string]string
+	finerInputs  bool // 輸入的小數位數比這份規格寫的多，見 meSmtScaleMul
+	input        map[string]meInputRef
 	expr         map[string]meBoundExpr
-	arrElem      map[string]meArrElemRef
 }
 
 func structuredArrKey(parent string) string {
@@ -177,56 +242,66 @@ func structuredArrKey(parent string) string {
 func newMeSmtEnv(commonScales map[string]int) *meSmtEnv {
 	return &meSmtEnv{
 		commonScales: commonScales,
-		sym:          map[string]string{},
+		input:        map[string]meInputRef{},
 		expr:         map[string]meBoundExpr{},
-		arrElem:      map[string]meArrElemRef{},
 	}
 }
 
 func (env *meSmtEnv) clone() *meSmtEnv {
 	ne := &meSmtEnv{
 		commonScales: nil,
-		sym:          map[string]string{},
+		input:        map[string]meInputRef{},
 		expr:         map[string]meBoundExpr{},
-		arrElem:      map[string]meArrElemRef{},
 	}
 	if env != nil {
 		ne.commonScales = env.commonScales
-		for k, v := range env.sym {
-			ne.sym[k] = v
+		ne.finerInputs = env.finerInputs
+		for k, v := range env.input {
+			ne.input[k] = v
 		}
 		for k, v := range env.expr {
 			ne.expr[k] = v
 		}
-		for k, v := range env.arrElem {
-			ne.arrElem[k] = v
-		}
 	}
+	return ne
+}
+
+// rebind 回傳一份環境，name 的舊綁定全部移除，由呼叫端接著設定新的。
+// let、量詞和暫時變數都可以重複使用外層的名稱；留著舊綁定，運算式就會讀到外層的值。
+func (env *meSmtEnv) rebind(name string) *meSmtEnv {
+	ne := env.clone()
+	delete(ne.input, name)
+	delete(ne.expr, name)
+	return ne
+}
+
+// withInput 把 name 綁定到一份輸入資料。
+func (env *meSmtEnv) withInput(name string, ref meInputRef) *meSmtEnv {
+	ne := env.rebind(name)
+	ne.input[name] = ref
 	return ne
 }
 
 func (env *meSmtEnv) withBoundExpr(name string, val *Expr) *meSmtEnv {
-	ne := env.clone()
-	delete(ne.sym, name)
-	delete(ne.arrElem, name)
-	ne.expr[name] = meBoundExpr{e: val, env: env}
+	return env.withValue(name, val, env)
+}
+
+// withValue 把 name 綁定到 val；val 裡的名稱用 valEnv 解析。
+func (env *meSmtEnv) withValue(name string, val *Expr, valEnv *meSmtEnv) *meSmtEnv {
+	ne := env.rebind(name)
+	ne.expr[name] = meBoundExpr{e: val, env: valEnv, bounds: &meBoundsCache{}}
 	return ne
 }
 
-func (env *meSmtEnv) lookupArrElem(name string) (meArrElemRef, bool) {
-	if env == nil || env.arrElem == nil {
-		return meArrElemRef{}, false
+// lookupInput 回傳變數指向的輸入資料；沒有綁定過就是同名的輸入欄位。
+// 變數也可能綁定到運算式，要先看 lookupExpr。
+func (env *meSmtEnv) lookupInput(v *Expr) meInputRef {
+	if env != nil {
+		if ref, ok := env.input[v.Name]; ok {
+			return ref
+		}
 	}
-	v, ok := env.arrElem[name]
-	return v, ok
-}
-
-func (env *meSmtEnv) lookupSym(name string) (string, bool) {
-	if env == nil || env.sym == nil {
-		return "", false
-	}
-	v, ok := env.sym[name]
-	return v, ok
+	return meInputRef{key: structuredUserKey(v.Name), ty: v.Ty}
 }
 
 func (env *meSmtEnv) lookupExpr(name string) (meBoundExpr, bool) {
@@ -248,6 +323,15 @@ func (env *meSmtEnv) declScaleOf(key string, ty *RType) int {
 		}
 	}
 	return orig
+}
+
+// maxScale 是這次比較裡最多的小數位數。用得比需要的多不影響結果，兩邊會乘上同樣的倍數。
+func (env *meSmtEnv) maxScale() int {
+	best := 0
+	for _, scale := range env.commonScales {
+		best = max(best, scale)
+	}
+	return best
 }
 
 func meSmtSym(key string) string {
@@ -318,20 +402,17 @@ func meCheckAndPlanTypes(key string, oldTy, newTy RType, commonScales map[string
 		}
 	case TyVec:
 		if oldTy.Elem != nil && newTy.Elem != nil {
-			maxN := max(oldTy.Max, newTy.Max)
-			if maxN > maxVecUnroll {
-				if err := meCheckAndPlanTypes(structuredArrKey(key), *oldTy.Elem, *newTy.Elem, commonScales); err != nil {
+			// 兩版宣告元素的方式可能不同，每一種都要排進來；漏掉的話，同一個符號在兩版會是不同的小數位數
+			var keys []string
+			if meIsArrayEncoded(&oldTy) || meIsArrayEncoded(&newTy) {
+				keys = append(keys, structuredArrKey(key))
+			}
+			for i := range max(meUnrolledElems(&oldTy), meUnrolledElems(&newTy), 1) {
+				keys = append(keys, structuredElemKey(key, i))
+			}
+			for _, elemKey := range keys {
+				if err := meCheckAndPlanTypes(elemKey, *oldTy.Elem, *newTy.Elem, commonScales); err != nil {
 					return err
-				}
-			} else if maxN <= 0 {
-				if err := meCheckAndPlanTypes(structuredElemKey(key, 0), *oldTy.Elem, *newTy.Elem, commonScales); err != nil {
-					return err
-				}
-			} else {
-				for i := int64(0); i < maxN; i++ {
-					if err := meCheckAndPlanTypes(structuredElemKey(key, i), *oldTy.Elem, *newTy.Elem, commonScales); err != nil {
-						return err
-					}
 				}
 			}
 		}
@@ -409,7 +490,7 @@ func meCollectDeclsAndDomain(key string, ty RType, commonScales map[string]int, 
 		if err != nil {
 			return err
 		}
-		*domConds = append(*domConds, fmt.Sprintf("(and (>= %s %d) (<= %s %d))", sym, dayMin, sym, dayMax))
+		*domConds = append(*domConds, fmt.Sprintf("(and (>= %s %s) (<= %s %s))", sym, smtInt(dayMin), sym, smtInt(dayMax)))
 	case TyEnum:
 		sym, err := regDecl(key, "String", ty, 0)
 		if err != nil {
@@ -452,16 +533,12 @@ func meCollectDeclsAndDomain(key string, ty RType, commonScales map[string]int, 
 		}
 		*domConds = append(*domConds, fmt.Sprintf("(and (>= %s %d) (<= %s %d))", lsym, ty.Min, lsym, ty.Max))
 		if ty.Elem != nil && ty.Max > 0 {
-			if ty.Max > maxVecUnroll && !typeHasLargeVec(ty.Elem) {
+			if meIsArrayEncoded(&ty) {
 				if err := meCollectArrayDeclsAndDomain(structuredArrKey(key), lsym, *ty.Elem, commonScales, enforceGridDivisibility, declMap, domConds, leaves); err != nil {
 					return err
 				}
 			} else {
-				unrollN := ty.Max
-				if unrollN > maxVecUnroll {
-					unrollN = 1
-				}
-				for i := int64(0); i < unrollN; i++ {
+				for i := range meUnrolledElems(&ty) {
 					elemKey := structuredElemKey(key, i)
 					var elemConds []string
 					if err := meCollectDeclsAndDomain(elemKey, *ty.Elem, commonScales, enforceGridDivisibility, declMap, &elemConds, leaves); err != nil {
@@ -543,7 +620,7 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 		}
 		q := qSym("")
 		sel := fmt.Sprintf("(%s %s)", sym, q)
-		*domConds = append(*domConds, wrapForall("", fmt.Sprintf("(and (>= %s %d) (<= %s %d))", sel, dayMin, sel, dayMax)))
+		*domConds = append(*domConds, wrapForall("", fmt.Sprintf("(and (>= %s %s) (<= %s %s))", sel, smtInt(dayMin), sel, smtInt(dayMax))))
 	case TyEnum:
 		sym, err := regArr(arrKey, "String", ty, 0)
 		if err != nil {
@@ -604,7 +681,25 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 	return nil
 }
 
+// meResolveVecExpr 去掉 let、綁定的名稱和晉升，回傳真正的運算式。
+// 結果是清單時只會是 vec_lit、if，或 meInputPath 找得到的輸入資料。
 func meResolveVecExpr(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
+	if e != nil && e.Ty != nil && e.Ty.Kind == TyVec {
+		return meResolveSource(e, env, depth)
+	}
+	return meStripBindings(e, env, depth)
+}
+
+// meResolveSource 和 meResolveVecExpr 一樣，但 record 也會解析到底：record_lit、if 或輸入資料。
+func meResolveSource(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
+	e, env = meStripBindings(e, env, depth)
+	if e != nil && e.Kind == ExprCall && (e.Op == "get" || e.Op == "at") {
+		return meSpreadAccess(e, env, depth)
+	}
+	return e, env
+}
+
+func meStripBindings(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	for steps := depth; e != nil && steps < maxSmtDepth; steps++ {
 		if e.Kind == ExprCall && (e.Op == "promote_quorum" || e.Op == "promote_verified") && len(e.Args) >= 1 {
 			e = e.Args[0]
@@ -627,38 +722,155 @@ func meResolveVecExpr(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	return e, env
 }
 
-func mePathKey(e *Expr, env *meSmtEnv) (string, bool) {
+// meSpreadAccess 處理從別的資料取出來的清單，例如 (at m i) 或 (get (if c a b) tags)。
+// 來源要執行時才知道，就拆成 if，每一支各讀一個固定的來源，由呼叫端逐支編碼。
+func meSpreadAccess(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
+	if _, ok := meInputPath(e, env); ok {
+		return e, env
+	}
+	if depth >= maxSmtDepth {
+		smtTooDeep()
+	}
+	from, fromEnv := meResolveSource(e.Args[0], env, depth+1)
+	if from == nil {
+		smtNoExactForm()
+	}
+	call := func(op string, args ...*Expr) *Expr {
+		return &Expr{Kind: ExprCall, Op: op, Name: e.Name, Args: args, Ty: e.Ty}
+	}
+	args := slices.Clone(e.Args)
+	if e.Op == "at" && e.Args[1].Kind != ExprInt {
+		// 索引要在原本的環境裡算，綁到一個沒人用的名稱再帶過去
+		name := fromEnv.unusedName()
+		args[1] = &Expr{Kind: ExprVar, Name: name, Ty: e.Args[1].Ty}
+		fromEnv = fromEnv.withValue(name, e.Args[1], env)
+	}
+	accessOf := func(src *Expr) *Expr { return call(e.Op, append([]*Expr{src}, args[1:]...)...) }
+
+	if from.Kind == ExprCall && from.Op == "if" {
+		return call("if", from.Args[0], accessOf(from.Args[1]), accessOf(from.Args[2])), fromEnv
+	}
+	direct := accessOf(from)
+	if _, ok := meInputPath(direct, fromEnv); ok {
+		return direct, fromEnv
+	}
+	if e.Op == "get" {
+		if i := slices.Index(from.FieldNames, e.Name); from.Kind == ExprCall && from.Op == "record_lit" && i >= 0 {
+			return meResolveSource(from.Args[i], fromEnv, depth+1)
+		}
+		smtNoExactForm()
+	}
+
+	literal := func(i int64) *Expr { return &Expr{Kind: ExprInt, Int: i, Ty: &RType{Kind: TyInt, Min: i, Max: i}} }
+	elem := func(i int64) *Expr { return call("at", from, literal(i)) }
+	count := int64(0)
+	if from.Kind == ExprCall && from.Op == "vec_lit" {
+		count = int64(len(from.Args))
+		elem = func(i int64) *Expr { return from.Args[i] }
+	} else if ref, ok := meInputPath(from, fromEnv); ok && ref.ty != nil {
+		if ref.isArray() {
+			name := fromEnv.unusedName()
+			elemRef := ref.arrayElem(meSmtIntValue(e.Args[1], env, depth+1))
+			return &Expr{Kind: ExprVar, Name: name, Ty: e.Ty}, fromEnv.withInput(name, elemRef)
+		}
+		if ref.ty.Max <= maxVecUnroll {
+			count = ref.ty.Max
+		}
+	}
+	// 索引超出範圍的輸入另外由 meSmtIndexInRange 擋下，這裡選到哪一個元素都可以
+	var choose func(lo, hi int64) *Expr
+	choose = func(lo, hi int64) *Expr {
+		if hi-lo == 1 {
+			return elem(lo)
+		}
+		mid := (lo + hi) / 2
+		return call("if", call("<", args[1], literal(mid)), choose(lo, mid), choose(mid, hi))
+	}
+	if count == 0 {
+		smtNoExactForm()
+	}
+	return meResolveSource(choose(0, count), fromEnv, depth+1)
+}
+
+// meTrySpreadAccess 給只想知道資料來源的呼叫端用；找不到來源（例如空清單）時回傳 error，不放棄整條規則。
+func meTrySpreadAccess(e *Expr, env *meSmtEnv, depth int) (src *Expr, srcEnv *meSmtEnv, err error) {
+	defer catchSmtGiveUp(&err, "")
+	src, srcEnv = meSpreadAccess(e, env, depth)
+	return src, srcEnv, nil
+}
+
+// unusedName 回傳這份環境裡沒人用的名稱；@ 不能出現在規格的名稱裡，不會和輸入欄位相同。
+func (env *meSmtEnv) unusedName() string {
+	for i := 0; ; i++ {
+		name := fmt.Sprintf("@%d", i)
+		_, isExpr := env.expr[name]
+		_, isInput := env.input[name]
+		if !isExpr && !isInput {
+			return name
+		}
+	}
+}
+
+// meInputPath 找出 e 直接讀的是哪一份輸入資料。e 是算出來的、或索引要執行時才知道，就回傳 false。
+func meInputPath(e *Expr, env *meSmtEnv) (meInputRef, bool) {
+	return meInputPathAt(e, env, false)
+}
+
+// meInputList 回傳 v 直接讀的是哪一份輸入清單；v 已經解析過，不是 vec_lit 也不是 if。
+func meInputList(v *Expr, venv *meSmtEnv) meInputRef {
+	ref, ok := meInputPath(v, venv)
+	if !ok || ref.ty == nil || ref.ty.Kind != TyVec {
+		smtNoExactForm()
+	}
+	return ref
+}
+
+// meScaleKey 回傳查「比較時用幾位小數」的鍵。同一份清單的元素位數都一樣，索引是多少不影響。
+func meScaleKey(e *Expr, env *meSmtEnv) (string, bool) {
+	ref, ok := meInputPathAt(e, env, true)
+	return ref.key, ok
+}
+
+func meInputPathAt(e *Expr, env *meSmtEnv, anyIndex bool) (meInputRef, bool) {
 	if e == nil {
-		return "", false
+		return meInputRef{}, false
 	}
 	if e.Kind == ExprVar {
-		if rep, ok := env.lookupSym(e.Name); ok {
-			return rep, true
+		// let 或量詞綁定的名稱可以和輸入欄位同名，要先看綁定，不可以直接當成輸入欄位
+		if be, ok := env.lookupExpr(e.Name); ok {
+			return meInputPathAt(be.e, be.env, anyIndex)
 		}
-		return structuredUserKey(e.Name), true
+		return env.lookupInput(e), true
 	}
-	if e.Kind == ExprCall {
-		switch e.Op {
-		case "get":
-			if len(e.Args) == 1 {
-				parent, ok := mePathKey(e.Args[0], env)
-				if !ok {
-					return "", false
-				}
-				return structuredFieldKey(parent, e.Name), true
-			}
-		case "promote_quorum", "promote_verified":
-			if len(e.Args) >= 1 {
-				return mePathKey(e.Args[0], env)
-			}
+	if e.Kind != ExprCall {
+		return meInputRef{}, false
+	}
+	switch e.Op {
+	case "get":
+		ref, ok := meInputPathAt(e.Args[0], env, anyIndex)
+		return ref.field(e.Name), ok
+	case "at":
+		ref, ok := meInputPathAt(e.Args[0], env, anyIndex)
+		switch {
+		case !ok:
+			return meInputRef{}, false
+		case e.Args[1].Kind == ExprInt:
+			return ref.elem(e.Args[1].Int)
+		case anyIndex:
+			return ref.elem(0)
 		}
+	case "promote_quorum", "promote_verified":
+		return meInputPathAt(e.Args[0], env, anyIndex)
 	}
-	return "", false
+	return meInputRef{}, false
 }
 
 func meMaxScaleInExpr(e *Expr, env *meSmtEnv, depth int) int {
-	if e == nil || depth >= maxSmtDepth {
+	if e == nil {
 		return 0
+	}
+	if depth >= maxSmtDepth {
+		smtTooDeep()
 	}
 	best := 0
 	if e.Ty != nil && e.Ty.Kind == TyDecimal && e.Ty.Scale > best {
@@ -672,57 +884,28 @@ func meMaxScaleInExpr(e *Expr, env *meSmtEnv, depth int) int {
 			}
 			return best
 		}
-		if key, ok := mePathKey(e, env); ok {
+		if key, ok := meScaleKey(e, env); ok {
 			if s := env.declScaleOf(key, e.Ty); s > best {
 				best = s
 			}
 		}
 	case ExprCall:
 		switch e.Op {
-		case "get":
-			if key, ok := mePathKey(e, env); ok {
-				if s := env.declScaleOf(key, e.Ty); s > best {
-					best = s
-				}
+		case "let":
+			return max(best, meMaxScaleInExpr(e.Args[1], env.withBoundExpr(e.Name, e.Args[0]), depth+1))
+		case "if": // 條件裡的小數位數和結果無關
+			return max(best, meMaxScaleInExpr(e.Args[1], env, depth+1), meMaxScaleInExpr(e.Args[2], env, depth+1))
+		case "get", "at":
+			if key, ok := meScaleKey(e, env); ok {
+				return max(best, env.declScaleOf(key, e.Ty))
 			}
-		case "at":
-			if len(e.Args) >= 1 {
-				v, venv := meResolveVecExpr(e.Args[0], env, depth+1)
-				if v != nil {
-					if v.Kind == ExprCall && v.Op == "vec_lit" {
-						for _, arg := range v.Args {
-							if s := meMaxScaleInExpr(arg, venv, depth+1); s > best {
-								best = s
-							}
-						}
-					} else if baseKey, ok := mePathKey(v, venv); ok {
-						if s := venv.declScaleOf(structuredElemKey(baseKey, 0), e.Ty); s > best {
-							best = s
-						}
-					}
-				}
+			src, srcEnv, err := meTrySpreadAccess(e, env, depth+1)
+			if err != nil {
+				return max(best, env.maxScale())
 			}
+			return max(best, meMaxScaleInExpr(src, srcEnv, depth+1))
 		case "vec_sum", "vec_map_sum":
-			if len(e.Args) >= 1 {
-				v, venv := meResolveVecExpr(e.Args[0], env, depth+1)
-				if v != nil {
-					if v.Kind == ExprCall && v.Op == "vec_lit" {
-						for _, arg := range v.Args {
-							if s := meMaxScaleInExpr(arg, venv, depth+1); s > best {
-								best = s
-							}
-						}
-					} else if baseKey, ok := mePathKey(v, venv); ok {
-						ek := structuredElemKey(baseKey, 0)
-						if e.Op == "vec_map_sum" && e.Name != "" {
-							ek = structuredFieldKey(ek, e.Name)
-						}
-						if s := venv.declScaleOf(ek, e.Ty); s > best {
-							best = s
-						}
-					}
-				}
-			}
+			return max(best, meElemScale(e.Args[0], e.Name, e.Ty, env, depth+1))
 		default:
 			for _, a := range e.Args {
 				if s := meMaxScaleInExpr(a, env, depth+1); s > best {
@@ -734,8 +917,38 @@ func meMaxScaleInExpr(e *Expr, env *meSmtEnv, depth int) int {
 	return best
 }
 
+// meElemScale 回傳清單元素的小數位數；field 不是空白就看元素的那個欄位。
+func meElemScale(vecExpr *Expr, field string, ty *RType, env *meSmtEnv, depth int) int {
+	if depth >= maxSmtDepth {
+		smtTooDeep()
+	}
+	v, venv := meResolveVecExpr(vecExpr, env, depth)
+	if v != nil && v.Kind == ExprCall && v.Op == "if" {
+		return max(meElemScale(v.Args[1], field, ty, venv, depth+1), meElemScale(v.Args[2], field, ty, venv, depth+1))
+	}
+	if v != nil && v.Kind == ExprCall && v.Op == "vec_lit" {
+		best := 0
+		for _, elem := range v.Args {
+			best = max(best, meMaxScaleInExpr(meElemField(elem, field), venv, depth+1))
+		}
+		return best
+	}
+	key, ok := meScaleKey(v, venv)
+	if !ok {
+		return env.maxScale()
+	}
+	key = structuredElemKey(key, 0)
+	if field != "" {
+		key = structuredFieldKey(key, field)
+	}
+	return env.declScaleOf(key, ty)
+}
+
 func meScaleSmtIntExpr(smtVal string, delta int) string {
-	if delta <= 0 {
+	if delta < 0 {
+		return smtGiveUp("the comparison would drop decimal places")
+	}
+	if delta == 0 {
 		return smtVal
 	}
 	return fmt.Sprintf("(* %s %s)", smtVal, mePow10Big(delta).String())
@@ -743,11 +956,11 @@ func meScaleSmtIntExpr(smtVal string, delta int) string {
 
 func meSmtVecLen(e *Expr, env *meSmtEnv, depth int) string {
 	if depth >= maxSmtDepth {
-		return "0"
+		return smtTooDeep()
 	}
 	v, venv := meResolveVecExpr(e, env, depth)
 	if v == nil {
-		return "0"
+		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall {
 		switch v.Op {
@@ -755,20 +968,10 @@ func meSmtVecLen(e *Expr, env *meSmtEnv, depth int) string {
 			return smtInt(int64(len(v.Args)))
 		case "if":
 			return fmt.Sprintf("(ite %s %s %s)", meSmtExprD(v.Args[0], venv, depth+1), meSmtVecLen(v.Args[1], venv, depth+1), meSmtVecLen(v.Args[2], venv, depth+1))
-		case "get":
-			if key, ok := mePathKey(v, venv); ok {
-				return meSmtSym(structuredLenKey(key))
-			}
-			return meSmtFieldAccess(v.Args[0], []string{v.Name, "__len_tag__"}, &RType{Kind: TyInt}, -1, venv, depth+1)
-		case "at":
-			idxSmt := meSmtExprD(v.Args[1], venv, depth+1)
-			return meSmtAtFieldAccess(v.Args[0], idxSmt, []string{"__len_tag__"}, &RType{Kind: TyInt}, -1, venv, depth+1)
 		}
 	}
-	if key, ok := mePathKey(v, venv); ok {
-		return meSmtSym(structuredLenKey(key))
-	}
-	return "0"
+	ref := meInputList(v, venv)
+	return ref.leaf(structuredLenKey(ref.key))
 }
 
 func meApplyFieldsToKey(baseKey string, fields []string) string {
@@ -794,11 +997,11 @@ func meApplyFieldsToKey(baseKey string, fields []string) string {
 
 func meSmtAtFieldAccess(vecExpr *Expr, idxSmt string, fields []string, resTy *RType, targetScale int, env *meSmtEnv, depth int) string {
 	if depth >= maxSmtDepth {
-		return smtDefaultVal(resTy)
+		return smtTooDeep()
 	}
 	v, venv := meResolveVecExpr(vecExpr, env, depth)
 	if v == nil {
-		return smtDefaultVal(resTy)
+		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall && v.Op == "if" {
 		return fmt.Sprintf("(ite %s %s %s)",
@@ -824,42 +1027,39 @@ func meSmtAtFieldAccess(vecExpr *Expr, idxSmt string, fields []string, resTy *RT
 		}
 		return smtBuildAtIte(idxSmt, elems, resTy)
 	}
-	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
+	ref := meInputList(v, venv)
+	if ref.isArray() {
+		return meSmtInputField(ref.arrayElem(idxSmt), fields, resTy, targetScale, venv)
+	}
+	if ref.ty.Max > maxVecUnroll {
+		return smtNoExactForm()
+	}
+	if ref.ty.Max <= 0 {
 		return smtDefaultVal(resTy)
 	}
-	baseKey, ok := mePathKey(v, venv)
-	if !ok {
-		return smtDefaultVal(resTy)
-	}
-	if v.Ty.Max > maxVecUnroll && v.Ty.Elem != nil && !typeHasLargeVec(v.Ty.Elem) {
-		ek := meApplyFieldsToKey(structuredArrKey(baseKey), fields)
-		sym := fmt.Sprintf("(%s %s)", meSmtSym(ek), idxSmt)
-		if targetScale >= 0 {
-			ds := venv.declScaleOf(ek, resTy)
-			sym = meScaleSmtIntExpr(sym, targetScale-ds)
-		}
-		return sym
-	}
-	maxN := int(v.Ty.Max)
-	if int64(maxN) > maxVecUnroll {
-		maxN = int(maxVecUnroll)
-	}
-	elems := make([]string, maxN)
-	for i := 0; i < maxN; i++ {
-		ek := meApplyFieldsToKey(structuredElemKey(baseKey, int64(i)), fields)
-		sym := meSmtSym(ek)
-		if targetScale >= 0 {
-			ds := venv.declScaleOf(ek, resTy)
-			sym = meScaleSmtIntExpr(sym, targetScale-ds)
-		}
-		elems[i] = sym
+	elems := make([]string, ref.ty.Max)
+	for i := range elems {
+		el, _ := ref.elem(int64(i))
+		elems[i] = meSmtInputField(el, fields, resTy, targetScale, venv)
 	}
 	return smtBuildAtIte(idxSmt, elems, resTy)
 }
 
+// meSmtInputField 編碼一份輸入資料底下的欄位；targetScale 小於 0 表示不換算小數位數。
+func meSmtInputField(ref meInputRef, fields []string, resTy *RType, targetScale int, env *meSmtEnv) string {
+	key := meApplyFieldsToKey(ref.key, fields)
+	if targetScale < 0 {
+		return ref.leaf(key)
+	}
+	return meScaleSmtIntExpr(ref.leaf(key), targetScale-env.declScaleOf(key, resTy))
+}
+
 func meSmtFieldAccess(e *Expr, fields []string, resTy *RType, targetScale int, env *meSmtEnv, depth int) string {
-	if e == nil || depth >= maxSmtDepth {
-		return smtDefaultVal(resTy)
+	if e == nil {
+		return smtNoExactForm()
+	}
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	if len(fields) == 0 {
 		if targetScale >= 0 {
@@ -875,26 +1075,7 @@ func meSmtFieldAccess(e *Expr, fields []string, resTy *RType, targetScale int, e
 		if be, ok := env.lookupExpr(e.Name); ok {
 			return meSmtFieldAccess(be.e, fields, resTy, targetScale, be.env, depth+1)
 		}
-		if ar, ok := env.lookupArrElem(e.Name); ok {
-			fullKey := meApplyFieldsToKey(ar.baseKey, fields)
-			sym := fmt.Sprintf("(%s %s)", meSmtSym(fullKey), ar.idxSmt)
-			if targetScale >= 0 {
-				ds := env.declScaleOf(fullKey, resTy)
-				sym = meScaleSmtIntExpr(sym, targetScale-ds)
-			}
-			return sym
-		}
-		baseKey := structuredUserKey(e.Name)
-		if rep, ok := env.lookupSym(e.Name); ok {
-			baseKey = rep
-		}
-		fullKey := meApplyFieldsToKey(baseKey, fields)
-		sym := meSmtSym(fullKey)
-		if targetScale >= 0 {
-			ds := env.declScaleOf(fullKey, resTy)
-			sym = meScaleSmtIntExpr(sym, targetScale-ds)
-		}
-		return sym
+		return meSmtInputField(env.lookupInput(e), fields, resTy, targetScale, env)
 	case ExprCall:
 		switch e.Op {
 		case "get":
@@ -914,9 +1095,11 @@ func meSmtFieldAccess(e *Expr, fields []string, resTy *RType, targetScale int, e
 					return meSmtFieldAccess(e.Args[i], fields[1:], resTy, targetScale, env, depth+1)
 				}
 			}
-			return smtDefaultVal(resTy)
+			return smtNoExactForm()
+		case "let":
+			return meSmtFieldAccess(e.Args[1], fields, resTy, targetScale, env.withBoundExpr(e.Name, e.Args[0]), depth+1)
 		case "at":
-			idxSmt := meSmtExprD(e.Args[1], env, depth+1)
+			idxSmt := meSmtIntValue(e.Args[1], env, depth+1)
 			return meSmtAtFieldAccess(e.Args[0], idxSmt, fields, resTy, targetScale, env, depth+1)
 		case "if":
 			return fmt.Sprintf("(ite %s %s %s)",
@@ -928,44 +1111,41 @@ func meSmtFieldAccess(e *Expr, fields []string, resTy *RType, targetScale int, e
 			return meSmtFieldAccess(e.Args[0], fields, resTy, targetScale, env, depth+1)
 		}
 	}
-	return smtDefaultVal(resTy)
+	return smtNoExactForm()
 }
 
 func meSmtOpinionComp(e *Expr, comp string, env *meSmtEnv, depth int) string {
-	if e == nil || depth >= maxSmtDepth {
-		return "0"
+	if e == nil {
+		return smtNoExactForm()
+	}
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	tag := "__op_" + comp + "__"
 	if e.Kind == ExprVar {
 		if be, ok := env.lookupExpr(e.Name); ok {
 			return meSmtOpinionComp(be.e, comp, be.env, depth+1)
 		}
-		if ar, ok := env.lookupArrElem(e.Name); ok {
-			return fmt.Sprintf("(%s %s)", meSmtSym(structuredOpinionCompKey(ar.baseKey, comp)), ar.idxSmt)
-		}
-		baseKey := structuredUserKey(e.Name)
-		if rep, ok := env.lookupSym(e.Name); ok {
-			baseKey = rep
-		}
-		return meSmtSym(structuredOpinionCompKey(baseKey, comp))
+		ref := env.lookupInput(e)
+		return ref.leaf(structuredOpinionCompKey(ref.key, comp))
 	}
 	if e.Kind == ExprCall {
 		switch e.Op {
 		case "get":
 			return meSmtFieldAccess(e, []string{tag}, &RType{Kind: TyInt}, -1, env, depth+1)
 		case "at":
-			idxSmt := meSmtExprD(e.Args[1], env, depth+1)
+			idxSmt := meSmtIntValue(e.Args[1], env, depth+1)
 			return meSmtAtFieldAccess(e.Args[0], idxSmt, []string{tag}, &RType{Kind: TyInt}, -1, env, depth+1)
 		case "opinion":
 			switch comp {
 			case "b":
-				return meSmtExprD(e.Args[0], env, depth+1)
+				return meSmtIntValue(e.Args[0], env, depth+1)
 			case "d":
-				return meSmtExprD(e.Args[1], env, depth+1)
+				return meSmtIntValue(e.Args[1], env, depth+1)
 			case "u":
-				return meSmtExprD(e.Args[2], env, depth+1)
+				return meSmtIntValue(e.Args[2], env, depth+1)
 			case "a":
-				return meSmtExprD(e.Args[3], env, depth+1)
+				return meSmtIntValue(e.Args[3], env, depth+1)
 			}
 		case "decay":
 			f := e.Args[1].Int
@@ -989,20 +1169,22 @@ func meSmtOpinionComp(e *Expr, comp string, env *meSmtEnv, depth int) string {
 				meSmtOpinionComp(e.Args[1], comp, env, depth+1),
 				meSmtOpinionComp(e.Args[2], comp, env, depth+1),
 			)
+		case "let":
+			return meSmtOpinionComp(e.Args[1], comp, env.withBoundExpr(e.Name, e.Args[0]), depth+1)
 		case "promote_quorum", "promote_verified":
 			return meSmtOpinionComp(e.Args[0], comp, env, depth+1)
 		}
 	}
-	return "0"
+	return smtNoExactForm()
 }
 
 func meSmtVecSum(vecExpr *Expr, field string, targetScale int, env *meSmtEnv, depth int) string {
 	if depth >= maxSmtDepth {
-		return "0"
+		return smtTooDeep()
 	}
 	v, venv := meResolveVecExpr(vecExpr, env, depth)
 	if v == nil {
-		return "0"
+		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall && v.Op == "if" {
 		return fmt.Sprintf("(ite %s %s %s)",
@@ -1011,181 +1193,233 @@ func meSmtVecSum(vecExpr *Expr, field string, targetScale int, env *meSmtEnv, de
 			meSmtVecSum(v.Args[2], field, targetScale, venv, depth+1),
 		)
 	}
+	terms := meVecSumTerms(v, venv, field, targetScale, depth)
+	switch len(terms) {
+	case 0:
+		return "0"
+	case 1:
+		return terms[0]
+	default:
+		return "(+ " + strings.Join(terms, " ") + ")"
+	}
+}
+
+// meVecSumTerms 列出要相加的每一項，不存在的元素是 0；v 已經解析過，不是 let 也不是 if。
+func meVecSumTerms(v *Expr, venv *meSmtEnv, field string, targetScale int, depth int) []string {
 	if v.Kind == ExprCall && v.Op == "vec_lit" {
-		if len(v.Args) == 0 {
-			return "0"
-		}
 		terms := make([]string, len(v.Args))
 		for i, arg := range v.Args {
 			if field == "" {
 				terms[i] = meEmitNumericAtScale(arg, targetScale, venv, depth+1)
 			} else {
-				terms[i] = meSmtFieldAccess(arg, []string{field}, &RType{Kind: TyInt}, targetScale, venv, depth+1)
+				terms[i] = meSmtFieldAccess(arg, []string{field}, meFieldType(arg.Ty, field), targetScale, venv, depth+1)
 			}
 		}
-		if len(terms) == 1 {
-			return terms[0]
-		}
-		return "(+ " + strings.Join(terms, " ") + ")"
+		return terms
 	}
-	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
-		return "0"
+	ref := meInputList(v, venv)
+	if ref.ty.Max <= 0 {
+		return nil
 	}
-	maxN := int(v.Ty.Max)
-	if int64(maxN) > maxVecUnroll {
-		maxN = int(maxVecUnroll)
+	if ref.ty.Max > maxVecUnroll {
+		smtNoExactForm()
 	}
-	baseKey, ok := mePathKey(v, venv)
-	if !ok {
-		return "0"
+	lenSmt := ref.leaf(structuredLenKey(ref.key))
+	elemTy := ref.ty.Elem
+	var fields []string
+	if field != "" {
+		elemTy = meFieldType(elemTy, field)
+		fields = []string{field}
 	}
-	lenSmt := meSmtSym(structuredLenKey(baseKey))
-	var elemTy *RType
-	if v.Ty.Elem != nil {
-		if field == "" {
-			elemTy = v.Ty.Elem
-		} else {
-			for _, rf := range v.Ty.Elem.Fields {
-				if rf.Name == field {
-					ft := rf.Ty
-					elemTy = &ft
-					break
-				}
-			}
-		}
+	terms := make([]string, ref.ty.Max)
+	for i := range terms {
+		el, _ := ref.elem(int64(i))
+		terms[i] = fmt.Sprintf("(ite (< %d %s) %s 0)", i, lenSmt, meSmtInputField(el, fields, elemTy, targetScale, venv))
 	}
-	terms := make([]string, maxN)
-	for i := 0; i < maxN; i++ {
-		ek := structuredElemKey(baseKey, int64(i))
-		if field != "" {
-			ek = structuredFieldKey(ek, field)
-		}
-		sym := meSmtSym(ek)
-		ds := venv.declScaleOf(ek, elemTy)
-		sym = meScaleSmtIntExpr(sym, targetScale-ds)
-		terms[i] = fmt.Sprintf("(ite (< %d %s) %s 0)", i, lenSmt, sym)
-	}
-	if len(terms) == 1 {
-		return terms[0]
-	}
-	return "(+ " + strings.Join(terms, " ") + ")"
+	return terms
 }
 
-func meSmtVecQuant(isForall bool, varName string, vecExpr *Expr, vecEnv *meSmtEnv, bodyExpr *Expr, bodyEnv *meSmtEnv, depth int) string {
-	emptyVal := "false"
-	if isForall {
-		emptyVal = "true"
+// meQuantElem 是量詞要檢查的一個元素。present 是元素存在的條件，空白表示一定存在。
+type meQuantElem struct {
+	present string
+	env     *meSmtEnv
+}
+
+// meQuantElems 列出量詞依序檢查的元素；v 已經解析過，不是 let 也不是 if。
+// 元素太多時不展開，只回傳一個代表，anySym 是它的索引，由呼叫端加上 forall 或 exists。
+func meQuantElems(tag, varName string, v *Expr, venv, bodyEnv *meSmtEnv, depth int) (elems []meQuantElem, anySym string) {
+	if v.Kind == ExprCall && v.Op == "vec_lit" {
+		for _, arg := range v.Args {
+			elems = append(elems, meQuantElem{env: bodyEnv.withValue(varName, arg, venv)})
+		}
+		return elems, ""
 	}
+	ref := meInputList(v, venv)
+	if ref.ty.Max <= 0 {
+		return nil, ""
+	}
+	lenSmt := ref.leaf(structuredLenKey(ref.key))
+	if ref.isArray() {
+		anySym = meSmtSym(fmt.Sprintf("q:%s:%s:%s:%d", tag, ref.key, varName, depth))
+		sub := bodyEnv.withInput(varName, ref.arrayElem(anySym))
+		return []meQuantElem{{present: fmt.Sprintf("(and (>= %s 0) (< %s %s))", anySym, anySym, lenSmt), env: sub}}, anySym
+	}
+	if ref.ty.Max > maxVecUnroll {
+		smtNoExactForm()
+	}
+	for i := range ref.ty.Max {
+		el, _ := ref.elem(i)
+		elems = append(elems, meQuantElem{present: fmt.Sprintf("(< %d %s)", i, lenSmt), env: bodyEnv.withInput(varName, el)})
+	}
+	return elems, ""
+}
+
+// meSmtVecQuant 用 encode 編碼每一個元素的條件：meSmtExprD 只看值，meSmtAccepts 連算不算得出來一起看。
+func meSmtVecQuant(isForall bool, varName string, vecExpr *Expr, vecEnv *meSmtEnv, bodyExpr *Expr, bodyEnv *meSmtEnv, depth int, encode func(*Expr, *meSmtEnv, int) string) string {
 	if depth >= maxSmtDepth {
-		return emptyVal
+		return smtTooDeep()
 	}
 	v, venv := meResolveVecExpr(vecExpr, vecEnv, depth)
 	if v == nil {
-		return emptyVal
+		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall && v.Op == "if" {
 		return fmt.Sprintf("(ite %s %s %s)",
 			meSmtExprD(v.Args[0], venv, depth+1),
-			meSmtVecQuant(isForall, varName, v.Args[1], venv, bodyExpr, bodyEnv, depth+1),
-			meSmtVecQuant(isForall, varName, v.Args[2], venv, bodyExpr, bodyEnv, depth+1),
+			meSmtVecQuant(isForall, varName, v.Args[1], venv, bodyExpr, bodyEnv, depth+1, encode),
+			meSmtVecQuant(isForall, varName, v.Args[2], venv, bodyExpr, bodyEnv, depth+1, encode),
 		)
 	}
-	if v.Kind == ExprCall && v.Op == "vec_lit" {
-		if len(v.Args) == 0 {
-			return emptyVal
+	elems, anySym := meQuantElems("me_vec", varName, v, venv, bodyEnv, depth)
+	clauses := make([]string, len(elems))
+	for i, el := range elems {
+		clauses[i] = encode(bodyExpr, el.env, depth+1)
+		if el.present != "" && isForall {
+			clauses[i] = "(=> " + el.present + " " + clauses[i] + ")"
+		} else if el.present != "" {
+			clauses[i] = "(and " + el.present + " " + clauses[i] + ")"
 		}
-		clauses := make([]string, len(v.Args))
-		for i, arg := range v.Args {
-			sub := bodyEnv.clone()
-			delete(sub.sym, varName)
-			sub.expr[varName] = meBoundExpr{e: arg, env: venv}
-			clauses[i] = meSmtExprD(bodyExpr, sub, depth+1)
-		}
-		if len(clauses) == 1 {
-			return clauses[0]
-		}
-		if isForall {
-			return "(and " + strings.Join(clauses, " ") + ")"
-		}
+	}
+	switch {
+	case anySym != "" && isForall:
+		return fmt.Sprintf("(forall ((%s Int)) %s)", anySym, clauses[0])
+	case anySym != "":
+		return fmt.Sprintf("(exists ((%s Int)) %s)", anySym, clauses[0])
+	case len(clauses) == 1:
+		return clauses[0]
+	case isForall:
+		return meAndExpr(clauses)
+	case len(clauses) == 0:
+		return "false"
+	default:
 		return "(or " + strings.Join(clauses, " ") + ")"
 	}
-	if v.Ty == nil || v.Ty.Kind != TyVec || v.Ty.Max <= 0 {
-		return emptyVal
+}
+
+// meSmtScaleMul 用這份規格自己的小數位數捨入，再換算到比較用的位數。
+// 直接用比較用的位數捨入會得到別的結果：1.01 的三分之一取兩位是 0.33，取三位是 0.336。
+// 輸入的位數比規格寫的多時，規格自己的位數裝不下，同一個比較裡的數值（包括寫死的小數）都改用比較用的位數。
+func meSmtScaleMul(e *Expr, targetScale int, env *meSmtEnv, depth int) string {
+	value, denom, pad := meScaleMulParts(e, targetScale, env, depth)
+	return meScaleSmtIntExpr(smtScaleMul(value, e.Args[1].Int, denom, e.RoundMode), pad)
+}
+
+// meScaleMulParts 回傳 scale_mul 的被乘數、分母，以及捨入以後還要補幾位小數。
+func meScaleMulParts(e *Expr, targetScale int, env *meSmtEnv, depth int) (value string, denom int64, pad int) {
+	ownScale := meTypeScale(*e.Args[0].Ty)
+	argScale := max(ownScale, meMaxScaleInExpr(e.Args[0], env, depth+1))
+	if env.finerInputs {
+		argScale = max(argScale, targetScale)
+		ownScale = argScale
 	}
-	baseKey, ok := mePathKey(v, venv)
-	if !ok {
-		return emptyVal
-	}
-	lenSmt := meSmtSym(structuredLenKey(baseKey))
-	if v.Ty.Max > maxVecUnroll && v.Ty.Elem != nil && !typeHasLargeVec(v.Ty.Elem) {
-		qSym := meSmtSym(fmt.Sprintf("q:me_vec:%s:%s:%d", baseKey, varName, depth))
-		sub := bodyEnv.clone()
-		delete(sub.expr, varName)
-		delete(sub.sym, varName)
-		sub.arrElem[varName] = meArrElemRef{baseKey: structuredArrKey(baseKey), idxSmt: qSym}
-		p := meSmtExprD(bodyExpr, sub, depth+1)
-		if isForall {
-			return fmt.Sprintf("(forall ((%s Int)) (=> (and (>= %s 0) (< %s %s)) %s))", qSym, qSym, qSym, lenSmt, p)
+	denom = e.Args[2].Int
+	for range argScale - ownScale {
+		if denom > math.MaxInt64/10 {
+			smtGiveUp("the divisor is too large to compare across decimal places")
 		}
-		return fmt.Sprintf("(exists ((%s Int)) (and (>= %s 0) (< %s %s) %s))", qSym, qSym, qSym, lenSmt, p)
+		denom *= 10
 	}
-	maxN := int(v.Ty.Max)
-	if int64(maxN) > maxVecUnroll {
-		maxN = int(maxVecUnroll)
+	return meEmitNumericAtScale(e.Args[0], argScale, env, depth+1), denom, targetScale - ownScale
+}
+
+// meSmtCompare 編碼兩個數值的比較，op 是 =、<、<=、> 或 >=。兩邊先換算到同樣的小數位數。
+func meSmtCompare(op string, l, r *Expr, lenv, renv *meSmtEnv, depth int) string {
+	scale := max(meMaxScaleInExpr(l, lenv, depth+1), meMaxScaleInExpr(r, renv, depth+1))
+	isScaleMul := func(e *Expr) bool { return e != nil && e.Kind == ExprCall && e.Op == "scale_mul" }
+	if e, env := meStripBindings(l, lenv, depth); isScaleMul(e) {
+		return meSmtRoundedCompare(op, e, env, meEmitNumericAtScale(r, scale, renv, depth+1), scale, depth+1)
 	}
-	clauses := make([]string, maxN)
-	for i := 0; i < maxN; i++ {
-		sub := bodyEnv.clone()
-		delete(sub.expr, varName)
-		sub.sym[varName] = structuredElemKey(baseKey, int64(i))
-		p := meSmtExprD(bodyExpr, sub, depth+1)
-		if isForall {
-			clauses[i] = fmt.Sprintf("(=> (< %d %s) %s)", i, lenSmt, p)
-		} else {
-			clauses[i] = fmt.Sprintf("(and (< %d %s) %s)", i, lenSmt, p)
-		}
+	if e, env := meStripBindings(r, renv, depth); isScaleMul(e) {
+		mirrored := map[string]string{"=": "=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}[op]
+		return meSmtRoundedCompare(mirrored, e, env, meEmitNumericAtScale(l, scale, lenv, depth+1), scale, depth+1)
 	}
-	if len(clauses) == 1 {
-		return clauses[0]
+	return "(" + op + " " + meEmitNumericAtScale(l, scale, lenv, depth+1) + " " + meEmitNumericAtScale(r, scale, renv, depth+1) + ")"
+}
+
+// meSmtRoundedCompare 編碼 scale_mul 的結果和 other 的比較，other 已經換算到 scale 位小數。
+// 捨入寫成沒有除法的不等式，意思相同；除法太多時 Z3 會用完步數，比不出結果。
+func meSmtRoundedCompare(op string, e *Expr, env *meSmtEnv, other string, scale, depth int) string {
+	value, denom, pad := meScaleMulParts(e, scale, env, depth)
+	// 被除數是 x。捨入後的整數補上 pad 位小數再和 y 比，等於直接和 y / 10^pad 的整數部分比
+	hi, lo := "__y", "__y"
+	if pad != 0 {
+		unit := meScaleSmtIntExpr("1", pad)
+		hi, lo = "(div __y "+unit+")", "(- (div (- __y) "+unit+"))"
 	}
-	if isForall {
-		return "(and " + strings.Join(clauses, " ") + ")"
+	d := smtInt(denom)
+	var atMost, atLeast string
+	switch e.RoundMode {
+	case "round_ceil":
+		atMost = fmt.Sprintf("(<= __x (* %s %s))", d, hi)
+		atLeast = fmt.Sprintf("(> __x (* %s (- %s 1)))", d, lo)
+	case "round_half_even": // 剛好一半時取偶數
+		atMost = fmt.Sprintf("(<= (* 2 __x) (- (* %s (+ (* 2 %s) 1)) (mod %s 2)))", d, hi, hi)
+		atLeast = fmt.Sprintf("(>= (* 2 __x) (+ (* %s (- (* 2 %s) 1)) (mod %s 2)))", d, lo, lo)
+	default:
+		atMost = fmt.Sprintf("(< __x (* %s (+ %s 1)))", d, hi)
+		atLeast = fmt.Sprintf("(>= __x (* %s %s))", d, lo)
 	}
-	return "(or " + strings.Join(clauses, " ") + ")"
+	cond := map[string]string{
+		"<=": atMost,
+		">":  "(not " + atMost + ")",
+		">=": atLeast,
+		"<":  "(not " + atLeast + ")",
+		"=":  "(and " + atMost + " " + atLeast + ")",
+	}[op]
+	return fmt.Sprintf("(let ((__x (* %s %s)) (__y %s)) %s)", value, smtInt(e.Args[1].Int), other, cond)
+}
+
+// meSmtIntValue 編碼索引、意見分量這類整數運算式；結果不可以乘上比較小數時用的倍數。
+func meSmtIntValue(e *Expr, env *meSmtEnv, depth int) string {
+	return meEmitNumericAtScale(e, 0, env, depth)
 }
 
 func meEmitNumericAtScale(e *Expr, targetScale int, env *meSmtEnv, depth int) string {
-	if e == nil || depth >= maxSmtDepth {
-		return "0"
+	if e == nil {
+		return smtNoExactForm()
+	}
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	switch e.Kind {
 	case ExprInt:
 		return meSmtBigInt(meMulPow10(e.Int, targetScale))
 	case ExprDec:
-		if e.Ty != nil && e.Ty.Kind == TyDecimal {
+		if e.Ty != nil && e.Ty.Kind == TyDecimal && targetScale >= e.Ty.Scale {
 			return meSmtBigInt(meMulPow10(e.Ty.Min, targetScale-e.Ty.Scale))
 		}
-		return "0"
+		return smtNoExactForm()
 	case ExprVar:
 		if be, ok := env.lookupExpr(e.Name); ok {
 			return meEmitNumericAtScale(be.e, targetScale, be.env, depth+1)
 		}
-		if ar, ok := env.lookupArrElem(e.Name); ok {
-			ds := env.declScaleOf(ar.baseKey, e.Ty)
-			return meScaleSmtIntExpr(fmt.Sprintf("(%s %s)", meSmtSym(ar.baseKey), ar.idxSmt), targetScale-ds)
-		}
-		key := structuredUserKey(e.Name)
-		if rep, ok := env.lookupSym(e.Name); ok {
-			key = rep
-		}
-		ds := env.declScaleOf(key, e.Ty)
-		return meScaleSmtIntExpr(meSmtSym(key), targetScale-ds)
+		return meSmtInputField(env.lookupInput(e), nil, e.Ty, targetScale, env)
 	case ExprCall:
 		switch e.Op {
 		case "get":
 			return meSmtFieldAccess(e.Args[0], []string{e.Name}, e.Ty, targetScale, env, depth+1)
 		case "at":
-			idxSmt := meSmtExprD(e.Args[1], env, depth+1)
+			idxSmt := meSmtIntValue(e.Args[1], env, depth+1)
 			return meSmtAtFieldAccess(e.Args[0], idxSmt, nil, e.Ty, targetScale, env, depth+1)
 		case "let":
 			if len(e.Args) == 2 {
@@ -1200,16 +1434,12 @@ func meEmitNumericAtScale(e *Expr, targetScale int, env *meSmtEnv, depth int) st
 		case "-":
 			return "(- " + meEmitNumericAtScale(e.Args[0], targetScale, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], targetScale, env, depth+1) + ")"
 		case "mul_bounded":
-			isDec0 := e.Args[0].Ty != nil && (e.Args[0].Ty.Kind == TyDecimal || e.Args[0].Ty.Kind == TyDecLit)
-			isDec1 := e.Args[1].Ty != nil && (e.Args[1].Ty.Kind == TyDecimal || e.Args[1].Ty.Kind == TyDecLit)
-			if isDec0 && !isDec1 {
-				return "(* " + meEmitNumericAtScale(e.Args[0], targetScale, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], 0, env, depth+1) + ")"
+			// 有小數的那個因數乘上倍數，另一個維持整數；整數欄位在另一版改成小數時也算有小數
+			scale0, scale1 := targetScale, 0
+			if meMaxScaleInExpr(e.Args[1], env, depth+1) > 0 {
+				scale0, scale1 = 0, targetScale
 			}
-			if isDec1 && !isDec0 {
-				return "(* " + meEmitNumericAtScale(e.Args[0], 0, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], targetScale, env, depth+1) + ")"
-			}
-			prod := "(* " + meEmitNumericAtScale(e.Args[0], 0, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], 0, env, depth+1) + ")"
-			return meScaleSmtIntExpr(prod, targetScale)
+			return "(* " + meEmitNumericAtScale(e.Args[0], scale0, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], scale1, env, depth+1) + ")"
 		case "min":
 			a0 := meEmitNumericAtScale(e.Args[0], targetScale, env, depth+1)
 			a1 := meEmitNumericAtScale(e.Args[1], targetScale, env, depth+1)
@@ -1228,7 +1458,7 @@ func meEmitNumericAtScale(e *Expr, targetScale int, env *meSmtEnv, depth int) st
 				meEmitNumericAtScale(e.Args[2], targetScale, env, depth+1),
 			)
 		case "scale_mul":
-			return smtScaleMul(meEmitNumericAtScale(e.Args[0], targetScale, env, depth+1), e.Args[1].Int, e.Args[2].Int, e.RoundMode)
+			return meSmtScaleMul(e, targetScale, env, depth)
 		case "vec_sum":
 			return meSmtVecSum(e.Args[0], "", targetScale, env, depth+1)
 		case "vec_map_sum":
@@ -1246,13 +1476,13 @@ func meEmitNumericAtScale(e *Expr, targetScale int, env *meSmtEnv, depth int) st
 }
 
 func meSmtEq(l, r *Expr, lenv, renv *meSmtEnv, depth int) string {
-	if depth >= maxSmtDepth || l == nil || r == nil {
-		return "false"
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	l, lenv = meResolveVecExpr(l, lenv, depth)
 	r, renv = meResolveVecExpr(r, renv, depth)
 	if l == nil || r == nil {
-		return "false"
+		return smtNoExactForm()
 	}
 	ty := l.Ty
 	if ty == nil {
@@ -1277,8 +1507,7 @@ func meSmtEq(l, r *Expr, lenv, renv *meSmtEnv, depth int) string {
 	if ty != nil {
 		switch ty.Kind {
 		case TyInt, TyDecimal:
-			ts := max(meMaxScaleInExpr(l, lenv, depth+1), meMaxScaleInExpr(r, renv, depth+1))
-			return "(= " + meEmitNumericAtScale(l, ts, lenv, depth+1) + " " + meEmitNumericAtScale(r, ts, renv, depth+1) + ")"
+			return meSmtCompare("=", l, r, lenv, renv, depth)
 		case TyVec:
 			if l.Kind == ExprCall && l.Op == "vec_lit" && r.Kind == ExprCall && r.Op == "vec_lit" {
 				if len(l.Args) != len(r.Args) {
@@ -1293,35 +1522,28 @@ func meSmtEq(l, r *Expr, lenv, renv *meSmtEnv, depth int) string {
 				}
 				return meAndExpr(clauses)
 			}
+			if l.Ty == nil || r.Ty == nil {
+				return smtNoExactForm()
+			}
 			lenL := meSmtVecLen(l, lenv, depth+1)
 			lenR := meSmtVecLen(r, renv, depth+1)
-			elemTy := ty.Elem
-			if elemTy == nil && r.Ty != nil {
-				elemTy = r.Ty.Elem
+			isLiteral := func(v *Expr) bool { return v.Kind == ExprCall && v.Op == "vec_lit" }
+			isLarge := func(v *Expr, venv *meSmtEnv) bool {
+				return !isLiteral(v) && meInputList(v, venv).ty.Max > maxVecUnroll
 			}
-			isLarge := func(v *Expr) bool {
-				return v != nil && (v.Kind != ExprCall || v.Op != "vec_lit") && v.Ty != nil && v.Ty.Kind == TyVec && v.Ty.Max > maxVecUnroll
-			}
-			if isLarge(l) || isLarge(r) {
+			if isLarge(l, lenv) || isLarge(r, renv) {
 				qSym := meSmtSym(fmt.Sprintf("q:me_eq:%d", depth))
 				idxName := fmt.Sprintf("__me_eq_idx_%d", depth)
 				vecElemSym := func(v *Expr, venv *meSmtEnv) (*Expr, *meSmtEnv) {
-					if baseKey, ok := mePathKey(v, venv); ok && v.Ty != nil && v.Ty.Max > maxVecUnroll && elemTy != nil {
-						sub := venv.clone()
-						delete(sub.expr, "__elem")
-						delete(sub.sym, "__elem")
-						sub.arrElem["__elem"] = meArrElemRef{baseKey: structuredArrKey(baseKey), idxSmt: qSym}
-						return &Expr{Kind: ExprVar, Name: "__elem", Ty: elemTy}, sub
+					if ref, ok := meInputPath(v, venv); ok && ref.isArray() {
+						return &Expr{Kind: ExprVar, Name: "__elem", Ty: v.Ty.Elem}, venv.withInput("__elem", ref.arrayElem(qSym))
 					}
-					sub := venv.clone()
-					delete(sub.expr, idxName)
-					delete(sub.arrElem, idxName)
-					sub.sym[idxName] = qSym
+					sub := venv.withInput(idxName, meInputRef{key: qSym})
 					return &Expr{
 						Kind: ExprCall,
 						Op:   "at",
 						Args: []*Expr{v, {Kind: ExprVar, Name: idxName, Ty: &RType{Kind: TyInt, Min: 0, Max: 1024}}},
-						Ty:   elemTy,
+						Ty:   v.Ty.Elem,
 					}, sub
 				}
 				elExpr, elEnv := vecElemSym(l, lenv)
@@ -1330,39 +1552,23 @@ func meSmtEq(l, r *Expr, lenv, renv *meSmtEnv, depth int) string {
 				return fmt.Sprintf("(and (= %s %s) (forall ((%s Int)) (=> (and (>= %s 0) (< %s %s)) %s)))",
 					lenL, lenR, qSym, qSym, qSym, lenL, eqElem)
 			}
-			maxOf := func(v *Expr) int {
-				if v.Kind == ExprCall && v.Op == "vec_lit" {
-					return len(v.Args)
+			maxOf := func(v *Expr, venv *meSmtEnv) int64 {
+				if isLiteral(v) {
+					return int64(len(v.Args))
 				}
-				if v.Ty != nil && v.Ty.Max > 0 {
-					m := int(v.Ty.Max)
-					if int64(m) > maxVecUnroll {
-						m = int(maxVecUnroll)
-					}
-					return m
-				}
-				return 0
+				return meInputList(v, venv).ty.Max
 			}
-			maxN := min(maxOf(l), maxOf(r))
-			vecElemAt := func(v *Expr, venv *meSmtEnv, idx int) (*Expr, *meSmtEnv) {
-				if v.Kind == ExprCall && v.Op == "vec_lit" && idx < len(v.Args) {
+			maxN := min(maxOf(l, lenv), maxOf(r, renv))
+			vecElemAt := func(v *Expr, venv *meSmtEnv, idx int64) (*Expr, *meSmtEnv) {
+				if isLiteral(v) {
 					return v.Args[idx], venv
 				}
-				if baseKey, ok := mePathKey(v, venv); ok {
-					sub := venv.clone()
-					sub.sym["__elem"] = structuredElemKey(baseKey, int64(idx))
-					return &Expr{Kind: ExprVar, Name: "__elem", Ty: elemTy}, sub
-				}
-				return &Expr{
-					Kind: ExprCall,
-					Op:   "at",
-					Args: []*Expr{v, {Kind: ExprInt, Int: int64(idx), Ty: &RType{Kind: TyInt, Min: int64(idx), Max: int64(idx)}}},
-					Ty:   elemTy,
-				}, venv
+				elem, _ := meInputList(v, venv).elem(idx)
+				return &Expr{Kind: ExprVar, Name: "__elem", Ty: v.Ty.Elem}, venv.withInput("__elem", elem)
 			}
 			clauses := make([]string, 0, maxN+1)
 			clauses = append(clauses, "(= "+lenL+" "+lenR+")")
-			for i := 0; i < maxN; i++ {
+			for i := range maxN {
 				elExpr, elEnv := vecElemAt(l, lenv, i)
 				erExpr, erEnv := vecElemAt(r, renv, i)
 				eqI := meSmtEq(elExpr, erExpr, elEnv, erEnv, depth+1)
@@ -1406,13 +1612,26 @@ func meSmtEq(l, r *Expr, lenv, renv *meSmtEnv, depth int) string {
 	return "(= " + meSmtExprD(l, lenv, depth+1) + " " + meSmtExprD(r, renv, depth+1) + ")"
 }
 
-func meSmtExpr(e *Expr, commonScales map[string]int) string {
-	return meSmtExprD(e, newMeSmtEnv(commonScales), 0)
+// meSmtClause 編碼「直譯器會收下這條條件」；做不到時回傳原因，呼叫端不可以略過這條條件繼續比對。
+func meSmtClause(e *Expr, env *meSmtEnv) (string, error) {
+	if !canSmt(e) {
+		return "", errors.New("it uses an operator or a vector that Z3 cannot take")
+	}
+	return tryEncodeSmt(func() string { return meSmtAccepts(e, env, 0) })
+}
+
+// meCanCompare 判斷比對新舊版時能不能精確編碼這條條件；不能的話，這份記憶之後就沒辦法改版。
+func meCanCompare(e *Expr) bool {
+	_, err := meSmtClause(e, newMeSmtEnv(nil))
+	return err == nil
 }
 
 func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
-	if e == nil || depth >= maxSmtDepth {
-		return smtDefaultVal(nil)
+	if e == nil {
+		return smtNoExactForm()
+	}
+	if depth >= maxSmtDepth {
+		return smtTooDeep()
 	}
 	switch e.Kind {
 	case ExprInt:
@@ -1421,7 +1640,7 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 		if e.Ty != nil && e.Ty.Kind == TyDecimal {
 			return smtInt(e.Ty.Min)
 		}
-		return "0"
+		return smtNoExactForm()
 	case ExprStr:
 		return smtStr(e.Str)
 	case ExprBool:
@@ -1433,14 +1652,8 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 		if be, ok := env.lookupExpr(e.Name); ok {
 			return meSmtExprD(be.e, be.env, depth+1)
 		}
-		if ar, ok := env.lookupArrElem(e.Name); ok {
-			return fmt.Sprintf("(%s %s)", meSmtSym(ar.baseKey), ar.idxSmt)
-		}
-		key := structuredUserKey(e.Name)
-		if rep, ok := env.lookupSym(e.Name); ok {
-			key = rep
-		}
-		return meSmtSym(key)
+		ref := env.lookupInput(e)
+		return ref.leaf(ref.key)
 	case ExprCall:
 		switch e.Op {
 		case "date":
@@ -1450,26 +1663,20 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 		case "get":
 			return meSmtFieldAccess(e.Args[0], []string{e.Name}, e.Ty, -1, env, depth+1)
 		case "at":
-			idxSmt := meSmtExprD(e.Args[1], env, depth+1)
+			idxSmt := meSmtIntValue(e.Args[1], env, depth+1)
 			return meSmtAtFieldAccess(e.Args[0], idxSmt, nil, e.Ty, -1, env, depth+1)
-		case "vec_sum":
-			return meSmtVecSum(e.Args[0], "", meMaxScaleInExpr(e, env, depth+1), env, depth+1)
-		case "vec_map_sum":
-			return meSmtVecSum(e.Args[0], e.Name, meMaxScaleInExpr(e, env, depth+1), env, depth+1)
+		case "vec_sum", "vec_map_sum", "scale_mul", "+", "-", "mul_bounded", "min", "max", "abs":
+			// 小數的比較都經過 meEmitNumericAtScale，會走到這裡的只有整數
+			return meSmtIntValue(e, env, depth+1)
 		case "forall_vec":
-			return meSmtVecQuant(true, e.Name, e.Args[0], env, e.Args[1], env, depth+1)
+			return meSmtVecQuant(true, e.Name, e.Args[0], env, e.Args[1], env, depth+1, meSmtExprD)
 		case "exists_vec":
-			return meSmtVecQuant(false, e.Name, e.Args[0], env, e.Args[1], env, depth+1)
-		case "vec_lit":
-			return smtInt(int64(len(e.Args)))
+			return meSmtVecQuant(false, e.Name, e.Args[0], env, e.Args[1], env, depth+1, meSmtExprD)
 		case "len":
 			if e.Args[0].Ty != nil && e.Args[0].Ty.Kind == TyVec {
 				return meSmtVecLen(e.Args[0], env, depth+1)
 			}
 			return "(str.len " + meSmtExprD(e.Args[0], env, depth+1) + ")"
-		case "scale_mul":
-			ts := meMaxScaleInExpr(e, env, depth+1)
-			return smtScaleMul(meEmitNumericAtScale(e.Args[0], ts, env, depth+1), e.Args[1].Int, e.Args[2].Int, e.RoundMode)
 		case "belief":
 			return meSmtOpinionComp(e.Args[0], "b", env, depth+1)
 		case "disbelief":
@@ -1479,7 +1686,7 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 		case "expected_prob":
 			b := meSmtOpinionComp(e.Args[0], "b", env, depth+1)
 			u := meSmtOpinionComp(e.Args[0], "u", env, depth+1)
-			aConst := e.Args[0].Args[3].Int
+			aConst := smtBaseRate(e.Args[0])
 			return fmt.Sprintf("(+ %s %s)", b, smtScaleMul(u, aConst, OpinionScale, "round_floor"))
 		case "promote_quorum", "promote_verified":
 			return meSmtExprD(e.Args[0], env, depth+1)
@@ -1499,39 +1706,11 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 		case "<", "<=", ">", ">=":
 			if (e.Args[0].Ty != nil && meIsNumericKind(e.Args[0].Ty.Kind)) || (e.Args[1].Ty != nil && meIsNumericKind(e.Args[1].Ty.Kind)) ||
 				e.Args[0].Kind == ExprInt || e.Args[0].Kind == ExprDec || e.Args[1].Kind == ExprInt || e.Args[1].Kind == ExprDec {
-				ts := max(meMaxScaleInExpr(e.Args[0], env, depth+1), meMaxScaleInExpr(e.Args[1], env, depth+1))
-				return "(" + e.Op + " " + meEmitNumericAtScale(e.Args[0], ts, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], ts, env, depth+1) + ")"
+				return meSmtCompare(e.Op, e.Args[0], e.Args[1], env, env, depth)
 			}
 			return "(" + e.Op + " " + meSmtExprD(e.Args[0], env, depth+1) + " " + meSmtExprD(e.Args[1], env, depth+1) + ")"
-		case "+":
-			ts := 0
-			for _, arg := range e.Args {
-				if s := meMaxScaleInExpr(arg, env, depth+1); s > ts {
-					ts = s
-				}
-			}
-			parts := make([]string, len(e.Args))
-			for i, arg := range e.Args {
-				parts[i] = meEmitNumericAtScale(arg, ts, env, depth+1)
-			}
-			return "(+ " + strings.Join(parts, " ") + ")"
-		case "-":
-			ts := max(meMaxScaleInExpr(e.Args[0], env, depth+1), meMaxScaleInExpr(e.Args[1], env, depth+1))
-			return "(- " + meEmitNumericAtScale(e.Args[0], ts, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], ts, env, depth+1) + ")"
-		case "mul_bounded":
-			ts := meMaxScaleInExpr(e, env, depth+1)
-			return meEmitNumericAtScale(e, ts, env, depth+1)
 		case "date_diff":
 			return "(- " + meSmtExprD(e.Args[0], env, depth+1) + " " + meSmtExprD(e.Args[1], env, depth+1) + ")"
-		case "min":
-			ts := max(meMaxScaleInExpr(e.Args[0], env, depth+1), meMaxScaleInExpr(e.Args[1], env, depth+1))
-			return "(let ((__a " + meEmitNumericAtScale(e.Args[0], ts, env, depth+1) + ") (__b " + meEmitNumericAtScale(e.Args[1], ts, env, depth+1) + ")) (ite (<= __a __b) __a __b))"
-		case "max":
-			ts := max(meMaxScaleInExpr(e.Args[0], env, depth+1), meMaxScaleInExpr(e.Args[1], env, depth+1))
-			return "(let ((__a " + meEmitNumericAtScale(e.Args[0], ts, env, depth+1) + ") (__b " + meEmitNumericAtScale(e.Args[1], ts, env, depth+1) + ")) (ite (>= __a __b) __a __b))"
-		case "abs":
-			ts := meMaxScaleInExpr(e.Args[0], env, depth+1)
-			return "(let ((__a " + meEmitNumericAtScale(e.Args[0], ts, env, depth+1) + ")) (ite (< __a 0) (- __a) __a))"
 		case "and":
 			a := make([]string, len(e.Args))
 			for i, arg := range e.Args {
@@ -1552,7 +1731,7 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 			return "(ite " + meSmtExprD(e.Args[0], env, depth+1) + " " + meSmtExprD(e.Args[1], env, depth+1) + " " + meSmtExprD(e.Args[2], env, depth+1) + ")"
 		}
 	}
-	return "true"
+	return smtNoExactForm()
 }
 
 func meReconstructFieldVal(key string, ty RType, flat map[string]any) any {
@@ -1711,13 +1890,14 @@ func meCheckUnitSat(u meUnitSpec) (bool, []string, error) {
 	bySym := map[string]string{}
 	var syms []string
 	for idx, c := range u.clauses {
-		if !canSmt(c.Expr) {
-			return false, nil, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: clause %q in %s cannot be formally encoded for Z3", c.Code, u.name)
+		exprSmt, err := meSmtClause(c.Expr, newMeSmtEnv(nil))
+		if err != nil {
+			return false, nil, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: clause %q in %s cannot be formally encoded for Z3: %w", c.Code, u.name, err)
 		}
 		sym := fmt.Sprintf("__p%d", idx)
 		bySym[sym] = c.Code
 		syms = append(syms, sym)
-		lines = append(lines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" "+meSmtExpr(c.Expr, nil)+"))")
+		lines = append(lines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" "+exprSmt+"))")
 	}
 	assume := "()"
 	if len(syms) > 0 {
@@ -1763,7 +1943,8 @@ func EvolveMemory(oldSrc, newSrc, unitName string, humanAuthorized bool) (Memory
 }
 
 // EvolveMemoryWithBaseDir 與 EvolveMemory 相同，並支援對含 (import ...) 之新舊規格傳入各自的 baseDir。
-func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName string, humanAuthorized bool) (MemoryEvolutionReport, error) {
+func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName string, humanAuthorized bool) (report MemoryEvolutionReport, err error) {
+	defer catchSmtGiveUp(&err, "E_MEMORY_SMT_UNSUPPORTED: ")
 	oldAst, err := meParseAndCheckWithBaseDir(oldSrc, oldBaseDir)
 	if err != nil {
 		return MemoryEvolutionReport{}, fmt.Errorf("old source error: %w", err)
@@ -1823,7 +2004,7 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 
 	// (b) SAT(new ∧ ¬old) 與 (c) SAT(old ∧ ¬new)（使用無碰撞結構化符號與共同精度縮放）
 	declMap := map[string]string{}
-	var oldDom, newDom []string
+	var oldDom, oldReadable, newDom []string
 	var newLeaves []meLeafVar
 	newInputSet := make(map[string]bool, len(newUnit.resolved))
 	for _, f := range newUnit.resolved {
@@ -1835,7 +2016,11 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 		if !newInputSet[f.Name] && len(oldUnit.clauses) > 0 && !meClausesUseVar(oldUnit.clauses, f.Name) {
 			continue
 		}
-		if err := meCollectDeclsAndDomain(structuredUserKey(f.Name), f.Ty, commonScales, false, declMap, &oldDom, nil); err != nil {
+		err := meCollectDeclsAndDomain(structuredUserKey(f.Name), f.Ty, commonScales, false, declMap, &oldDom, nil)
+		if err == nil {
+			err = meCollectDeclsAndDomain(structuredUserKey(f.Name), f.Ty, commonScales, true, declMap, &oldReadable, nil)
+		}
+		if err != nil {
 			return MemoryEvolutionReport{
 				Ok:        false,
 				Unit:      newUnit.name,
@@ -1857,22 +2042,16 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 		}
 	}
 
-	var oldParts []string
-	oldParts = append(oldParts, oldDom...)
-	for _, c := range oldUnit.clauses {
-		if !canSmt(c.Expr) {
-			return MemoryEvolutionReport{}, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: old clause %q in %s cannot be formally encoded for Z3", c.Code, oldUnit.name)
-		}
-		oldParts = append(oldParts, meSmtExpr(c.Expr, commonScales))
+	oldRules, err := meOldRules(oldUnit, commonScales, oldDom, oldReadable)
+	if err != nil {
+		return MemoryEvolutionReport{}, err
 	}
-	var newParts []string
-	newParts = append(newParts, newDom...)
-	for _, c := range newUnit.clauses {
-		if !canSmt(c.Expr) {
-			return MemoryEvolutionReport{}, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: new clause %q in %s cannot be formally encoded for Z3", c.Code, newUnit.name)
-		}
-		newParts = append(newParts, meSmtExpr(c.Expr, commonScales))
+	newRules, err := meSmtRules("new", newUnit, newMeSmtEnv(commonScales))
+	if err != nil {
+		return MemoryEvolutionReport{}, err
 	}
+	oldParts := append(oldDom, oldRules...)
+	newParts := append(newDom, newRules...)
 
 	declNames := make([]string, 0, len(declMap))
 	for k := range declMap {
@@ -1984,7 +2163,46 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 	return MemoryEvolutionReport{}, fmt.Errorf("z3 evolution check inconclusive: relax=%q tight=%q", relaxAns, tightAns)
 }
 
+func meSmtRules(version string, u meUnitSpec, env *meSmtEnv) ([]string, error) {
+	rules := make([]string, len(u.clauses))
+	for i, c := range u.clauses {
+		exprSmt, err := meSmtClause(c.Expr, env)
+		if err != nil {
+			return nil, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: %s clause %q in %s cannot be formally encoded for Z3: %w", version, c.Code, u.name, err)
+		}
+		rules[i] = exprSmt
+	}
+	return rules, nil
+}
+
+// meOldRules 編碼舊版的條件。舊版讀得懂的輸入，結果和直譯器相同；小數位數比舊版多的輸入，
+// 看同一段文字用兩版中較多的位數算出什麼，這樣只加位數不算放寬，同時提高上限就算。
+// readable 是輸入在舊版範圍內、小數位數也沒有超過舊版的條件，domain 只有範圍。
+func meOldRules(u meUnitSpec, commonScales map[string]int, domain, readable []string) ([]string, error) {
+	rules, err := meSmtRules("old", u, newMeSmtEnv(commonScales))
+	if err != nil {
+		return nil, err
+	}
+	env := newMeSmtEnv(commonScales)
+	env.finerInputs = true
+	finer, err := meSmtRules("old", u, env)
+	if err != nil {
+		finer = []string{"false"} // 用新的位數算不出來就當成舊版不收，不會漏掉放寬
+	}
+	if slices.Equal(rules, finer) {
+		return rules, nil
+	}
+	known := make(map[string]bool, len(domain))
+	for _, cond := range domain {
+		known[cond] = true
+	}
+	readable = slices.DeleteFunc(readable, func(cond string) bool { return known[cond] })
+	return []string{fmt.Sprintf("(ite %s %s %s)", meAndExpr(readable), meAndExpr(rules), meAndExpr(finer))}, nil
+}
+
 // meZ3OptimizeLeaf 使用確定性二分搜尋在 Z3 互動模式下求單一有界整數葉變數的精確最大或最小值。
+// 範圍可以比 int64 的一半還寬，所以距離用 uint64 計算，否則會溢位而一直找不完。
+// Z3 有一次答不出來就回傳 false：那不等於無解，當成無解往下找會得到錯的邊界，而且每一次都要用完步數上限。
 func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximize bool) (int64, bool) {
 	if lo > hi {
 		return 0, false
@@ -1995,39 +2213,48 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 	}
 	found := false
 
-	// 輔助查詢函數
-	probe := func(cond string) (int64, bool) {
+	// 輔助查詢函數；known 是 false 表示 Z3 答不出來
+	probe := func(cond string) (val int64, sat, known bool) {
 		script := strings.Join(baseLines, "\n") + "\n(assert " + cond + ")\n(echo \"__Q__\")\n(check-sat)\n(echo \"__V__\")\n(get-value (" + leafName + "))\n"
 		out, _, err := defaultZ3Pool.Query(script)
 		if err != nil {
-			return 0, false
+			return 0, false, false
 		}
 		sec := splitSections(out)
-		if firstWord(sec["__Q__"]) != "sat" {
-			return 0, false
+		if ans := firstWord(sec["__Q__"]); ans != "sat" {
+			return 0, false, ans == "unsat"
 		}
 		vBlock := sec["__V__"]
 		idx := strings.IndexByte(vBlock, '(')
 		if idx < 0 {
-			return 0, false
+			return 0, false, false
 		}
 		sx, ok := parseSmtSx(vBlock[idx:])
 		if !ok || !sx.isLst || len(sx.items) == 0 {
-			return 0, false
+			return 0, false, false
 		}
 		pair := sx.items[0]
 		if !pair.isLst || len(pair.items) != 2 {
-			return 0, false
+			return 0, false, false
 		}
 		raw := smtValToGo(pair.items[1], RType{Kind: TyInt})
 		if n, ok := raw.(int64); ok {
-			return n, true
+			return n, true, true
 		}
-		return 0, false
+		return 0, false, false
+	}
+
+	// 大部分欄位沒有被規則縮小，先試型別的邊界，通常一次就有答案
+	atEdge := fmt.Sprintf("(= %s %s)", leafName, smtInt(lo))
+	if maximize {
+		atEdge = fmt.Sprintf("(= %s %s)", leafName, smtInt(hi))
+	}
+	if val, sat, known := probe(atEdge); sat || !known {
+		return val, sat
 	}
 
 	// 先抓任意可行解縮小搜尋區間
-	initVal, okInit := probe("true")
+	initVal, okInit, _ := probe("true")
 	if !okInit {
 		return 0, false
 	}
@@ -2038,8 +2265,11 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 			lo = initVal
 		}
 		for lo < hi {
-			mid := lo + (hi-lo+1)/2
-			val, sat := probe(fmt.Sprintf("(>= %s %s)", leafName, smtInt(mid)))
+			mid := hi - int64(uint64(hi-lo)/2)
+			val, sat, known := probe(fmt.Sprintf("(>= %s %s)", leafName, smtInt(mid)))
+			if !known {
+				return 0, false
+			}
 			if sat {
 				if val < mid {
 					val = mid
@@ -2055,8 +2285,11 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 			hi = initVal
 		}
 		for lo < hi {
-			mid := lo + (hi-lo)/2
-			val, sat := probe(fmt.Sprintf("(<= %s %s)", leafName, smtInt(mid)))
+			mid := lo + int64(uint64(hi-lo)/2)
+			val, sat, known := probe(fmt.Sprintf("(<= %s %s)", leafName, smtInt(mid)))
+			if !known {
+				return 0, false
+			}
 			if sat {
 				if val > mid {
 					val = mid
@@ -2092,11 +2325,42 @@ func meBuildUnitBaseLines(u meUnitSpec) ([]string, []meLeafVar) {
 		lines = append(lines, "(assert "+cond+")")
 	}
 	for _, c := range u.clauses {
-		if canSmt(c.Expr) {
-			lines = append(lines, "(assert "+meSmtExpr(c.Expr, nil)+")")
+		if exprSmt, err := meSmtClause(c.Expr, newMeSmtEnv(nil)); err == nil {
+			lines = append(lines, "(assert "+exprSmt+")")
 		}
 	}
 	return lines, leaves
+}
+
+// meLeafRange 回傳數值或日期欄位在 [lo, hi] 裡能填的最小與最大值。
+func meLeafRange(lines []string, lf meLeafVar, lo, hi int64) (least, most int64, ok bool) {
+	if least, ok = meZ3OptimizeLeaf(lines, lf.smtSym, lo, hi, false); ok {
+		most, ok = meZ3OptimizeLeaf(lines, lf.smtSym, lo, hi, true)
+	}
+	return least, most, ok
+}
+
+// meLeafChoices 列出選項或是非欄位每一個值的條件。
+func meLeafChoices(lf meLeafVar) []string {
+	if lf.ty.Kind == TyBool {
+		return []string{lf.smtSym, "(not " + lf.smtSym + ")"}
+	}
+	conds := make([]string, len(lf.ty.Values))
+	for i, v := range lf.ty.Values {
+		conds[i] = fmt.Sprintf("(= %s %s)", lf.smtSym, smtStr(v))
+	}
+	return conds
+}
+
+// meShortestLists 把每一個清單固定成型別允許的最短長度。
+func meShortestLists(leaves []meLeafVar) []string {
+	var lines []string
+	for _, lf := range leaves {
+		if strings.HasPrefix(lf.key, structuredLenKey("")) && !lf.isArray {
+			lines = append(lines, fmt.Sprintf("(assert (= %s %s))", lf.smtSym, smtInt(lf.ty.Min)))
+		}
+	}
+	return lines
 }
 
 type meNumBound struct {
@@ -2148,6 +2412,33 @@ func meConvertSampleEnvScale(val any, oldTy, newTy RType) any {
 	return val
 }
 
+// 估算存活率時日期通常只看 2000 到 2099 年：用一萬年當分母，任何正常的期限都會被說成收緊過度。
+// 只影響存活率，放寬或收緊的判定不使用這兩個值。
+var meRatioDayMin, meRatioDayMax = IsoToDay("2000-01-01"), IsoToDay("2099-12-31")
+
+// meDateWindow 決定估算時看哪一段日期。規則沒有限制的那一端只算到 2000 或 2099 年；
+// 規則寫到更早或更晚的日期時，範圍往外延伸，並多留一百年，收緊一天才不會看起來像全部消失。
+func meDateWindow(ranges ...[2]int64) (lo, hi int64) {
+	const century = 36525
+	lo, hi = meRatioDayMin, meRatioDayMax
+	include := func(day, unlimited int64) {
+		if day == unlimited {
+			return
+		}
+		if day < meRatioDayMin {
+			lo = min(lo, max(dayMin, day-century))
+		}
+		if day > meRatioDayMax {
+			hi = max(hi, min(dayMax, day+century))
+		}
+	}
+	for _, r := range ranges {
+		include(r[0], dayMin)
+		include(r[1], dayMax)
+	}
+	return lo, hi
+}
+
 // meEstimateDomainSurvivalRatio 透過「Z3 緊界二分探測 + 確定性有界抽樣」估算新版本相對於舊版本的合法輸入空間存活率。
 func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 	oldLines, oldLeaves := meBuildUnitBaseLines(oldUnit)
@@ -2160,14 +2451,43 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 
 	var probed []meNumBound
 	boxRatio := 1.0
-	probedCount := 0
+
+	// 表格可能有幾百格，每一格都要問 Z3 好幾次，所以數值格最多看 8 格，選項和是非格最多看 32 格。
+	// 有清單時先用較少的步數問整張表格，答不出來就把清單固定成最短再問，後面的格子也這樣問：
+	// 清單越長條件越多，最短時能填的範圍通常就是答案。這樣還答不出來的格子不算進存活率，有 3 格就不再問。
+	const maxNumbers, maxChoices, maxMisses = 8, 32, 3
+	oldAsk, newAsk := oldLines, newLines
+	oldShort, newShort := meShortestLists(oldLeaves), meShortestLists(newLeaves)
+	wholeTable := len(oldShort)+len(newShort) > 0
+	if wholeTable {
+		limit := []string{fmt.Sprintf("(set-option :rlimit %d)", DefaultZ3Rlimit/5)}
+		oldAsk, newAsk = append(limit, oldLines...), append(limit, newLines...)
+	}
+	probedCount, choiceCount, misses := 0, 0, 0
+	measure := func(ask func() bool) bool {
+		if misses >= maxMisses {
+			return false
+		}
+		if ask() {
+			return true
+		}
+		if wholeTable {
+			wholeTable = false
+			oldAsk, newAsk = append(oldLines, oldShort...), append(newLines, newShort...)
+			if ask() {
+				return true
+			}
+		}
+		misses++
+		return false
+	}
 
 	// 1. 針對數值／日期葉變數以 Z3 二分搜尋求精確緊界 [min, max]
 	for _, olf := range oldLeaves {
 		if olf.isArray {
 			continue
 		}
-		if probedCount >= 8 {
+		if probedCount >= maxNumbers {
 			break
 		}
 		nlf, exists := newLeafMap[olf.key]
@@ -2182,23 +2502,31 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 				oLo, oHi = dayMin, dayMax
 				nLo, nHi = dayMin, dayMax
 			}
-			oldMin, ok1 := meZ3OptimizeLeaf(oldLines, olf.smtSym, oLo, oHi, false)
-			oldMax, ok2 := meZ3OptimizeLeaf(oldLines, olf.smtSym, oLo, oHi, true)
-			newMin, ok3 := meZ3OptimizeLeaf(newLines, nlf.smtSym, nLo, nHi, false)
-			newMax, ok4 := meZ3OptimizeLeaf(newLines, nlf.smtSym, nLo, nHi, true)
-			if ok1 && ok2 && ok3 && ok4 && oldMax >= oldMin && newMax >= newMin {
+			var oldMin, oldMax, newMin, newMax int64
+			ok := measure(func() (ok bool) {
+				if oldMin, oldMax, ok = meLeafRange(oldAsk, olf, oLo, oHi); ok {
+					newMin, newMax, ok = meLeafRange(newAsk, nlf, nLo, nHi)
+				}
+				return ok
+			})
+			if olf.ty.Kind == TyDate {
+				lo, hi := meDateWindow([2]int64{oldMin, oldMax}, [2]int64{newMin, newMax})
+				oldMin, oldMax = max(oldMin, lo), min(oldMax, hi)
+				newMin, newMax = max(newMin, lo), min(newMax, hi)
+			}
+			if ok && oldMax >= oldMin && newMax >= newMin {
 				probed = append(probed, meNumBound{
 					name: olf.key, oldMin: oldMin, oldMax: oldMax, newMin: newMin, newMax: newMax,
 				})
-				oldSpan := float64(oldMax-oldMin) + 1.0
-				newSpan := float64(newMax-newMin) + 1.0
+				oldSpan := float64(uint64(oldMax-oldMin)) + 1.0
+				newSpan := float64(uint64(newMax-newMin)) + 1.0
 				// 若數值精度改變（如 decimal 2 -> 4 或 int -> decimal），換算至真實尺度比較區間長度
 				if meIsNumericKind(olf.ty.Kind) && meIsNumericKind(nlf.ty.Kind) {
 					s1 := meTypeScale(olf.ty)
 					s2 := meTypeScale(nlf.ty)
 					if s1 != s2 {
-						oldSpan = float64(oldMax-oldMin)/float64(pow10(s1)) + 1.0/float64(pow10(max(s1, s2)))
-						newSpan = float64(newMax-newMin)/float64(pow10(s2)) + 1.0/float64(pow10(max(s1, s2)))
+						oldSpan = float64(uint64(oldMax-oldMin))/float64(pow10(s1)) + 1.0/float64(pow10(max(s1, s2)))
+						newSpan = float64(uint64(newMax-newMin))/float64(pow10(s2)) + 1.0/float64(pow10(max(s1, s2)))
 					}
 				}
 				if oldSpan > 0 {
@@ -2210,27 +2538,19 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 				}
 				probedCount++
 			}
-		case TyEnum:
-			if len(olf.ty.Values) > 0 {
-				oldFeas := meCountFeasibleEnumValues(oldLines, olf.smtSym, olf.ty.Values)
-				newFeas := meCountFeasibleEnumValues(newLines, nlf.smtSym, nlf.ty.Values)
-				if oldFeas > 0 {
-					r := float64(newFeas) / float64(oldFeas)
-					if r > 1.0 {
-						r = 1.0
-					}
-					boxRatio *= r
-				}
+		case TyEnum, TyBool:
+			if choiceCount >= maxChoices {
+				continue
 			}
-		case TyBool:
-			oldFeas := meCountFeasibleBoolValues(oldLines, olf.smtSym)
-			newFeas := meCountFeasibleBoolValues(newLines, nlf.smtSym)
-			if oldFeas > 0 {
-				r := float64(newFeas) / float64(oldFeas)
-				if r > 1.0 {
-					r = 1.0
+			var oldFeas, newFeas int
+			if measure(func() (ok bool) {
+				if oldFeas, ok = meCountFeasible(oldAsk, meLeafChoices(olf)); ok {
+					newFeas, ok = meCountFeasible(newAsk, meLeafChoices(nlf))
 				}
-				boxRatio *= r
+				return ok
+			}) {
+				boxRatio *= min(1, float64(newFeas)/float64(oldFeas))
+				choiceCount++
 			}
 		}
 	}
@@ -2241,10 +2561,10 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 		oldLeafSet[olf.key] = true
 	}
 	for _, nlf := range newLeaves {
-		if oldLeafSet[nlf.key] {
+		if oldLeafSet[nlf.key] || nlf.isArray {
 			continue
 		}
-		if probedCount >= 8 {
+		if probedCount >= maxNumbers {
 			break
 		}
 		switch nlf.ty.Kind {
@@ -2253,15 +2573,22 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 			if nlf.ty.Kind == TyDate {
 				nLo, nHi = dayMin, dayMax
 			}
-			newMin, ok3 := meZ3OptimizeLeaf(newLines, nlf.smtSym, nLo, nHi, false)
-			newMax, ok4 := meZ3OptimizeLeaf(newLines, nlf.smtSym, nLo, nHi, true)
-			if ok3 && ok4 && nHi >= nLo && newMax >= newMin {
+			var newMin, newMax int64
+			ok := measure(func() (ok bool) {
+				newMin, newMax, ok = meLeafRange(newAsk, nlf, nLo, nHi)
+				return ok
+			})
+			if nlf.ty.Kind == TyDate {
+				nLo, nHi = meDateWindow([2]int64{newMin, newMax})
+				newMin, newMax = max(newMin, nLo), min(newMax, nHi)
+			}
+			if ok && nHi >= nLo && newMax >= newMin {
 				// 對新欄位在抽樣盒使用完整宣告區間 [nLo, nHi]，以真實反映新約束篩除比例
 				probed = append(probed, meNumBound{
 					name: nlf.key, oldMin: nLo, oldMax: nHi, newMin: newMin, newMax: newMax,
 				})
-				fullSpan := float64(nHi-nLo) + 1.0
-				newSpan := float64(newMax-newMin) + 1.0
+				fullSpan := float64(uint64(nHi-nLo)) + 1.0
+				newSpan := float64(uint64(newMax-newMin)) + 1.0
 				if fullSpan > 0 {
 					r := newSpan / fullSpan
 					if r > 1.0 {
@@ -2271,22 +2598,18 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 				}
 				probedCount++
 			}
-		case TyEnum:
-			if len(nlf.ty.Values) > 0 {
-				newFeas := meCountFeasibleEnumValues(newLines, nlf.smtSym, nlf.ty.Values)
-				r := float64(newFeas) / float64(len(nlf.ty.Values))
-				if r > 1.0 {
-					r = 1.0
-				}
-				boxRatio *= r
+		case TyEnum, TyBool:
+			if choiceCount >= maxChoices {
+				continue
 			}
-		case TyBool:
-			newFeas := meCountFeasibleBoolValues(newLines, nlf.smtSym)
-			r := float64(newFeas) / 2.0
-			if r > 1.0 {
-				r = 1.0
+			choices, newFeas := meLeafChoices(nlf), 0
+			if measure(func() (ok bool) {
+				newFeas, ok = meCountFeasible(newAsk, choices)
+				return ok
+			}) {
+				boxRatio *= float64(newFeas) / float64(len(choices))
+				choiceCount++
 			}
-			boxRatio *= r
 		}
 	}
 
@@ -2331,14 +2654,10 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 			var v any
 			if singleNumeric {
 				pb := probed[0]
-				span := pb.oldMax - pb.oldMin
-				var iv int64
-				if span <= 0 {
-					iv = pb.oldMin
-				} else {
-					iv = pb.oldMin + (span*int64(i))/int64(sampleCount-1)
-				}
-				v = meScalarFromInt(f.Ty, iv)
+				// 第 i 個格點，乘積用 128 位元算
+				hi, lo := bits.Mul64(uint64(pb.oldMax-pb.oldMin), uint64(i))
+				step, _ := bits.Div64(hi, lo, sampleCount-1)
+				v = meScalarFromInt(f.Ty, pb.oldMin+int64(step))
 			} else {
 				v = meSampleFieldVal(structuredUserKey(f.Name), f.Ty, boundByName, nextRand)
 			}
@@ -2378,50 +2697,29 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 	return math.Round(ratio*10000) / 10000
 }
 
-func meCountFeasibleEnumValues(baseLines []string, sym string, values []string) int {
+// meCountFeasible 數一數有幾個條件還能成立。Z3 有一個答不出來就回傳 false；兩版規則都有解，
+// 所以一個都不成立時也回傳 false，那表示清單固定成最短後已經無解，不能拿來估算。
+func meCountFeasible(baseLines, conds []string) (int, bool) {
 	lines := slices.Clone(baseLines)
-	for i, v := range values {
-		lines = append(lines,
-			fmt.Sprintf(`(echo "__E_%d__")`, i),
-			"(push 1)",
-			fmt.Sprintf("(assert (= %s %s))", sym, smtStr(v)),
-			"(check-sat)",
-			"(pop 1)",
-		)
+	for i, cond := range conds {
+		lines = append(lines, fmt.Sprintf(`(echo "__E_%d__")`, i), "(push 1)", "(assert "+cond+")", "(check-sat)", "(pop 1)")
 	}
 	out, _, err := defaultZ3Pool.Query(strings.Join(lines, "\n"))
 	if err != nil {
-		return len(values)
+		return 0, false
 	}
 	sec := splitSections(out)
 	cnt := 0
-	for i := range values {
-		if firstWord(sec[fmt.Sprintf("__E_%d__", i)]) == "sat" {
+	for i := range conds {
+		switch firstWord(sec[fmt.Sprintf("__E_%d__", i)]) {
+		case "sat":
 			cnt++
+		case "unsat":
+		default:
+			return 0, false
 		}
 	}
-	return cnt
-}
-
-func meCountFeasibleBoolValues(baseLines []string, sym string) int {
-	lines := slices.Clone(baseLines)
-	lines = append(lines,
-		`(echo "__B_0__")`, "(push 1)", "(assert "+sym+")", "(check-sat)", "(pop 1)",
-		`(echo "__B_1__")`, "(push 1)", "(assert (not "+sym+"))", "(check-sat)", "(pop 1)",
-	)
-	out, _, err := defaultZ3Pool.Query(strings.Join(lines, "\n"))
-	if err != nil {
-		return 2
-	}
-	sec := splitSections(out)
-	cnt := 0
-	if firstWord(sec["__B_0__"]) == "sat" {
-		cnt++
-	}
-	if firstWord(sec["__B_1__"]) == "sat" {
-		cnt++
-	}
-	return cnt
+	return cnt, cnt > 0
 }
 
 func meScalarFromInt(ty RType, v int64) any {
@@ -2450,7 +2748,7 @@ func meSampleFieldVal(prefix string, ty RType, bounds map[string]meNumBound, nex
 		}
 		return pickRange(lo, hi)
 	case TyDate:
-		lo, hi := dayMin, dayMax
+		lo, hi := meRatioDayMin, meRatioDayMax
 		if b, ok := bounds[prefix]; ok {
 			lo, hi = b.oldMin, b.oldMax
 		}
@@ -3207,7 +3505,8 @@ func MergeMemoriesSemilattice(branchASrc, branchBSrc, unitName string) (Semilatt
 }
 
 // MergeMemoriesSemilatticeWithBaseDir 與 MergeMemoriesSemilattice 相同，並支援對含 (import ...) 之分支傳入 baseDir。
-func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc, branchBBaseDir, unitName string) (SemilatticeMergeReport, error) {
+func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc, branchBBaseDir, unitName string) (report SemilatticeMergeReport, err error) {
+	defer catchSmtGiveUp(&err, "E_MEMORY_SMT_UNSUPPORTED: ")
 	astA, err := meParseAndCheckWithBaseDir(branchASrc, branchABaseDir)
 	if err != nil {
 		return SemilatticeMergeReport{}, fmt.Errorf("branch A error: %w", err)
@@ -3295,14 +3594,15 @@ func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc,
 	bySym := map[string]string{}
 	var allSyms []string
 	for i, c := range combined {
-		if !canSmt(c.Expr) {
-			return SemilatticeMergeReport{}, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: clause %q in %s cannot be formally encoded for Z3 merge", c.Code, targetName)
+		exprSmt, err := meSmtClause(c.Expr, newMeSmtEnv(nil))
+		if err != nil {
+			return SemilatticeMergeReport{}, fmt.Errorf("E_MEMORY_SMT_UNSUPPORTED: clause %q in %s cannot be formally encoded for Z3 merge: %w", c.Code, targetName, err)
 		}
 		sym := fmt.Sprintf("__m%d", i)
 		smtClauses = append(smtClauses, clauseSym{idx: i, sym: sym})
 		bySym[sym] = c.Code
 		allSyms = append(allSyms, sym)
-		baseLines = append(baseLines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" "+meSmtExpr(c.Expr, nil)+"))")
+		baseLines = append(baseLines, "(declare-const "+sym+" Bool)", "(assert (= "+sym+" "+exprSmt+"))")
 	}
 
 	checkLines := slices.Clone(baseLines)

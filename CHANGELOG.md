@@ -1,6 +1,38 @@
 # Changelog
 
 ## Unreleased
+- **Old/New Rule Comparison and Proofs Match the Interpreter (`go/internal/alang/memory_engine.go`, `verifier_rule.go`, `smt_encode.go`)**:
+  - Some looser rules could be reported as unchanged. `alang memory evolve`, `alang cas commit` and `check --z3` now read a rule the way `alang run` does, for dates outside 2000–2099, text outside ASCII, names used again in a `let`, `forall_vec` or `exists_vec`, lists inside lists, and `scale_mul` when the two versions have different numbers of decimals. Compare rules again if you accepted a change to one of these with 2.4.2 or earlier.
+  - Count an input as refused when a calculation in the rule fails, such as an integer overflow, an index out of range or an invalid `opinion`. The interpreter refuses it too.
+  - Check a `promote_*` gate in `ensures` with the output it names, not with an input of the same name. A gate that depends on the loop variable of `forall_vec` or `exists_vec` was accepted as proven and is now refused with `E_UNPROVEN_PROMOTION_GATE`; index and overflow checks of that kind are left to the runtime check with a warning.
+  - Keep two `consensus` results apart when they depend on a `let` or on the loop variable of a long vector. `check --z3` treated them as one value and could prove them equal.
+  - Leave `expected_prob` to the runtime check when the base rate of the opinion is not a constant. `check --z3` could use a wrong base rate or crash.
+  - Compare versions with very wide integer ranges, more than half of int64, without running forever.
+  - Finish the comparison of more large tables, such as a limit on a rounded amount in 32 rows of 8 values, which stopped with `z3 evolution check inconclusive`. The solver limit is still 500,000 steps. Harder tables can still stop that way, and the change is then refused.
+  - Estimate `domain_survival_ratio` for tables in seconds. The estimate could take far longer than the comparison itself, for example 40 seconds for 4 rows of 8 values. A value that Z3 cannot decide no longer counts as refused, which could make the ratio wrong.
+  - Leave list items outside their declared range out of `domain_survival_ratio`.
+  - Compare versions with different numbers of decimals when a rule reads the number from a list item, a long list or a record chosen with `if`, or multiplies it with `mul_bounded`. A tighter or unchanged rule could be reported as looser. A wider range with fewer decimals could be reported as tighter when it was in a list of more than 32 items that each hold another such list.
+  - For an input with more decimals than the old version allows, read the old rule with the larger number of decimals of the two versions. The extra decimals alone are no change, and a higher limit is looser. A rule that rounds with `scale_mul` can still become tighter or looser, because it now rounds to more decimals.
+  - Stop with an error when an expression cannot be translated for Z3, instead of comparing something else. `memory` reports `E_MEMORY_SMT_UNSUPPORTED` with the reason, for example nesting deeper than 256 levels or characters above U+2FFFF; `rule` and `transform` leave the condition to the runtime check and no longer list it as proven.
+  - List `all_requires_satisfiable` and `no_dead_requires` only when Z3 checked every `require`, and `output_within_bounds:<field>` only when it checked every branch that sets the field.
+  - Use the same date range everywhere: 0001-01-01 to 9999-12-31. Date limits outside 2000–2099 no longer cause `W_TAUTOLOGY` or `W_OVERCONSTRAINED_COLLAPSE`, and `a2a solve` without a limit on a date can now answer with a date before 2000 or after 2099. Examples in generated `SKILL.md` files may show different dates.
+  - A spec that only held for dates in 2000–2099 now fails `check --z3` and `build`, for example with `E_OUTPUT_OUT_OF_RANGE` when `date_diff` goes to an output of `(int -36524 36524)`. Such inputs were already accepted and failed when the rule ran. Limit the dates with a `require`, or widen the output.
+- **TypeScript Engine (`src/verifier_rule.ts`, `src/checker.ts`)**:
+  - Apply the same date range and text encoding.
+- **`trim`, `upper` & `lower` Match the Built-in VM (`go/internal/alang/case_table.go`, `emitter_ts.go`, `emitter_py.go`, `emitter_rust.go`, `src/case_table.ts`)**:
+  - Generated TypeScript, skill guard, and Python code now trims exactly the Unicode `White_Space` characters, and TypeScript, skill guard, Python, and Rust code maps case one character to one character like the VM (`ß` stays `ß`, `İ` becomes `i`, a final `Σ` becomes `σ`). Previously each language used its own rules and its own Unicode version. The case table (about 1.5 KB per direction) is emitted only when a spec uses `upper` or `lower`.
+- **WASM Wrapper Decimals (`go/internal/alang/wasm_emitter.go`)**:
+  - `.wasm.mjs` rejects decimals with more places than declared instead of rounding them, so `5.004` no longer passes a limit of `5.00`. Floating-point noise such as `0.1 + 0.2` is still accepted. Decimal strings follow the VM: `"5.000"` is accepted at scale 2, while surrounding spaces and values beyond 64 bits are rejected.
+- **WASM Wrapper Dates (`go/internal/alang/wasm_emitter.go`)**:
+  - `.wasm.mjs` counts days from 2000-01-01 like the `.wasm` module itself. It counted from 1970-01-01, so a rule that compares an input date with a fixed date could give the wrong answer, and dates after 2069 were refused. Rebuild WASM output made with 2.4.2 or earlier, and check decisions that were made with it.
+  - Day integers keep the module's meaning, now stated in the generated `.d.ts`. Dates with surrounding spaces are rejected.
+  - The `.wasm` module and its wrapper now accept dates from 0001-01-01 to 9999-12-31 like the VM. The module used to reject everything outside 2000 to 2099.
+- **WASM Rejects Evidence Counted Twice (`go/internal/alang/wasm_emitter.go`)**:
+  - `consensus` of two opinions that share a source now fails in WebAssembly like in the VM. `.wasm.mjs` passes each input's `ancestry` to the module through a new export, `alang_set_ancestry(slot, mask)`, which only modules that use `consensus` have. Existing exports keep their names and parameters.
+  - Programs that call the `.wasm` exports directly get the same results as before until they call `alang_set_ancestry` ahead of each call. Outputs still do not carry `ancestry`.
+- **Every Backend Is Compiled, Run & Compared (`go/internal/alang/backend_parity_test.go`)**:
+  - Add a test that generates the same random inputs for every rule, memory, and transform in the repository plus a corpus covering all types and operators, runs them through ALIR/ALBC, TypeScript, the skill guard, WebAssembly, Python, Go, and Rust, and compares each result with the built-in VM. In CI a missing toolchain fails the test instead of skipping it.
+  - Run the inputs on which backends used to differ, and every Unicode character through `trim`, `upper`, and `lower`, in `TestBackendsMatchVMOnEdgeInputs`.
 - **ALIR Is Read Exactly or Rejected (`go/internal/alang/alir.go`)**:
   - Reject every `.alir` line the parser cannot read in full with `E_SYNTAX` and its line number. Skipped or repeated node numbers, forward or missing references, misspelled keywords (`REQUIRE`), extra or missing operands (`add @0 @1 @2`), malformed `int` / `bool` literals, unknown rounding modes and gate principals, and missing `ENDUNIT` / `ENDFLOW` / `ENDPROTO` were previously ignored or replaced by a default, so a rule could change or disappear and still pass `--z3 --strict`.
   - Files written by `alang` are unaffected. Hand-written files that relied on the old behaviour now fail to compile.

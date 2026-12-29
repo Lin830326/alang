@@ -242,11 +242,11 @@ func pyExprCtx(e *Expr, bound map[string]string, seq *int) string {
 		case "len":
 			return "len(" + a[0] + ")"
 		case "trim":
-			return "(" + a[0] + ".strip())"
+			return "(" + a[0] + ".strip(_WHITE_SPACE))"
 		case "upper":
-			return "(" + a[0] + ".upper())"
+			return "(" + a[0] + ".translate(_UPPER))"
 		case "lower":
-			return "(" + a[0] + ".lower())"
+			return "(" + a[0] + ".translate(_LOWER))"
 		case "if":
 			return "(" + a[1] + " if " + a[0] + " else " + a[2] + ")"
 		case "and":
@@ -582,6 +582,7 @@ func EmitPython(ast ProgramAst, sourceName string) string {
 		"def _date_diff(a: str, b: str) -> int:",
 		"    return (datetime.date.fromisoformat(a) - datetime.date.fromisoformat(b)).days",
 	)
+	out = append(out, pyTextHelpers(ast)...)
 	if needDec || needChkI64 {
 		out = append(out,
 			"",

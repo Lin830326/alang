@@ -407,6 +407,40 @@ print(json.dumps({
   assert.deepEqual(pyOut.bad_rule, { ok: false, error: 'rule_failed:quote_math', rule_errors: ['price_below_cost'] });
 });
 
+test('trim / upper / lower：TS 與 Python 都照內建 VM 的規則，不用各語言自己的規則', async () => {
+  const src = `(transform text (inputs (s (str 0 8))) (outputs (t (str 0 8)) (u (str 0 8)) (l (str 0 8)))
+    (emit t (trim s)) (emit u (upper s)) (emit l (lower s)))`;
+  const outcomes: [string, string, string, string][] = [
+    ['\ufeffa', '\ufeffa', '\ufeffA', '\ufeffa'],
+    ['\u0085a\u3000', 'a', '\u0085A\u3000', '\u0085a\u3000'],
+    ['\x1ca', '\x1ca', '\x1cA', '\x1ca'],
+    ['ßŉᾳ', 'ßŉᾳ', 'ßŉᾼ', 'ßŉᾳ'],
+    ['İΑΣ', 'İΑΣ', 'İΑΣ', 'iασ'],
+    ['\u{10d50}\u{10d70}', '\u{10d50}\u{10d70}', '\u{10d50}\u{10d50}', '\u{10d70}\u{10d70}'], // Unicode 16 才有大小寫
+  ];
+  const expected = outcomes.map(([, t, u, l]) => ({ ok: true, value: { t, u, l } }));
+  const inputs = outcomes.map(([s]) => ({ s }));
+
+  const dir = root + 'dist/text_functions';
+  mkdirSync(dir, { recursive: true });
+  for (const target of ['ts', 'py'] as const) {
+    const res = compile(src, { emit: true, target, sourceName: 'text.alang' });
+    assert.equal(res.ok, true, JSON.stringify(res.diagnostics));
+    writeFileSync(dir + '/text_fn.' + target, res.code as string, 'utf8');
+  }
+  const mod = await import(pathToFileURL(dir + '/text_fn.ts').href);
+  assert.deepEqual(inputs.map((c) => mod.transform_text(c)), expected);
+
+  const py = spawnSync('python', [
+    '-c',
+    'import json, sys; sys.path.insert(0, sys.argv[1]); import text_fn; print(json.dumps([text_fn.transform_text(c) for c in json.loads(sys.argv[2])]))',
+    dir,
+    JSON.stringify(inputs).replace(/[^ -~]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0')),
+  ], { encoding: 'utf8' });
+  assert.equal(py.status, 0, py.stderr);
+  assert.deepEqual(JSON.parse(py.stdout), expected);
+});
+
 test('批次 CLI 與 --strict 模式：check / build 資料夾支援 TS 與 Python', () => {
   const run = (...args: string[]) => spawnSync(process.execPath, ['src/cli.ts', ...args], { cwd: root, encoding: 'utf8' });
 
@@ -858,4 +892,27 @@ test('v2.2.0 強化：CLI partial-eval 預設淨空 known 與 build --emit-http-
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('日期與文字：Z3 證明時看的範圍和執行時接受的一致', () => {
+  const cases: [string, string, unknown][] = [
+    // 只看 2000 到 2099 年的話，這幾條會被說成恆真，也找不到反例
+    ['(v date)', '(>= v (date "1950-01-01"))', '1949-12-31'],
+    ['(v date)', '(<= v (date "2150-01-01"))', '2150-01-02'],
+    ['(v date)', '(>= v (date "0050-06-01"))', '0050-05-31'],
+    ['(v (str 1 6))', '(!= v "黑名單客戶甲")', '黑名單客戶甲'],
+    // 對照：原本就看得出來的
+    ['(v date)', '(>= v (date "2010-01-01"))', '2009-12-31'],
+    ['(v (str 1 6))', '(!= v "BADGUY")', 'BADGUY'],
+  ];
+  for (const [input, cond, refused] of cases) {
+    const r = compile(`(rule r (inputs ${input}) (require ${cond} "E"))`, { z3: true });
+    assert.deepEqual(r.diagnostics.map((d) => d.code), [], cond);
+    assert.deepEqual(r.proofs?.[0]?.require_counterexamples.E, { v: refused }, cond);
+  }
+  const never = compile('(rule r (inputs (v date)) (require (< v (date "0001-01-01")) "E"))', { z3: true });
+  assert.equal(never.ok, false);
+  // 這六個字元不是跳脫後的 "a"
+  const both = compile('(rule r (inputs (v (str 1 6))) (require (= v "\\\\u{61}") "E1") (require (= v "a") "E2"))', { z3: true });
+  assert.ok(codes(both).has('E_RULE_CONTRADICTION'), JSON.stringify(both.diagnostics));
 });

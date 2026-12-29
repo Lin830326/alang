@@ -769,11 +769,11 @@ func tsJsCtx(e *Expr, typed bool, bound map[string]string, seq *int) string {
 			}
 			return "codePoints(" + a[0] + ")"
 		case "trim":
-			return "(" + a[0] + ".trim())"
+			return "alangTrim(" + a[0] + ")"
 		case "upper":
-			return "(" + a[0] + ".toUpperCase())"
+			return "alangMapCase(" + a[0] + ", _UPPER)"
 		case "lower":
-			return "(" + a[0] + ".toLowerCase())"
+			return "alangMapCase(" + a[0] + ", _LOWER)"
 		case "if":
 			return "(" + a[0] + " ? " + a[1] + " : " + a[2] + ")"
 		case "and":
@@ -1327,6 +1327,8 @@ func emitTSOrJS(ast ProgramAst, sourceName string, typed bool) string {
 			)
 		}
 	}
+
+	out = append(out, tsTextHelpers(ast, typed)...)
 
 	if astAnyEmittedExpr(ast, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"+": true, "vec_sum": true, "vec_map_sum": true}) }) {
 		if typed {

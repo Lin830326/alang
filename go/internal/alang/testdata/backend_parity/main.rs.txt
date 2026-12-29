@@ -1,0 +1,91 @@
+// 逐一執行產生的 Rust，把結果寫成 JSON。//MODS//、//WIRE//、//UNITS// 由測試填入。
+#![allow(dead_code)]
+//MODS//
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+#[derive(Debug)]
+enum J { Null, Bool(bool), Num(String), Str(String), Arr(Vec<J>), Obj(BTreeMap<String, J>) }
+
+struct Parser<'a> { s: &'a [u8], i: usize }
+impl Parser<'_> {
+    fn ws(&mut self) { while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() { self.i += 1; } }
+    fn eat(&mut self, c: u8) -> bool { self.ws(); if self.s.get(self.i) == Some(&c) { self.i += 1; true } else { false } }
+    fn word(&mut self, w: &str) { assert!(self.s[self.i..].starts_with(w.as_bytes())); self.i += w.len(); }
+    fn string(&mut self) -> String {
+        assert!(self.eat(b'"'));
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let c = self.s[self.i];
+            self.i += 1;
+            match c {
+                b'"' => return String::from_utf8(out).unwrap(),
+                b'\\' => {
+                    let e = self.s[self.i];
+                    self.i += 1;
+                    let ch = match e {
+                        b'n' => '\n', b't' => '\t', b'r' => '\r', b'b' => '\u{8}', b'f' => '\u{c}',
+                        b'u' => { let a = self.hex(); let cp = if (0xd800..0xdc00).contains(&a) { self.word("\\u"); 0x10000 + ((a - 0xd800) << 10) + (self.hex() - 0xdc00) } else { a }; char::from_u32(cp).unwrap() }
+                        other => other as char,
+                    };
+                    out.extend_from_slice(ch.to_string().as_bytes());
+                }
+                _ => out.push(c),
+            }
+        }
+    }
+    fn hex(&mut self) -> u32 { let v = u32::from_str_radix(std::str::from_utf8(&self.s[self.i..self.i + 4]).unwrap(), 16).unwrap(); self.i += 4; v }
+    fn value(&mut self) -> J {
+        self.ws();
+        match self.s[self.i] {
+            b'n' => { self.word("null"); J::Null }
+            b't' => { self.word("true"); J::Bool(true) }
+            b'f' => { self.word("false"); J::Bool(false) }
+            b'"' => J::Str(self.string()),
+            b'[' => { self.i += 1; let mut v = Vec::new(); while !self.eat(b']') { v.push(self.value()); self.eat(b','); } J::Arr(v) }
+            b'{' => { self.i += 1; let mut m = BTreeMap::new(); while !self.eat(b'}') { let k = { self.ws(); self.string() }; assert!(self.eat(b':')); let v = self.value(); m.insert(k, v); self.eat(b','); } J::Obj(m) }
+            _ => { let b = self.i; while self.i < self.s.len() && b"+-.eE0123456789".contains(&self.s[self.i]) { self.i += 1; } J::Num(String::from_utf8(self.s[b..self.i].to_vec()).unwrap()) }
+        }
+    }
+}
+impl J {
+    fn get(&self, k: &str) -> &J { match self { J::Obj(m) => m.get(k).unwrap_or(&J::Null), other => panic!("{k}: {other:?}") } }
+    fn arr(&self) -> &[J] { match self { J::Arr(v) => v, other => panic!("{other:?}") } }
+}
+
+trait Wire: Sized { fn read(j: &J) -> Self; fn show(&self) -> String; }
+impl Wire for i64 { fn read(j: &J) -> Self { match j { J::Num(n) => n.parse().unwrap(), o => panic!("{o:?}") } } fn show(&self) -> String { self.to_string() } }
+impl Wire for u64 { fn read(j: &J) -> Self { match j { J::Num(n) => n.parse().unwrap(), J::Null => 0, o => panic!("{o:?}") } } fn show(&self) -> String { self.to_string() } }
+impl Wire for f64 { fn read(j: &J) -> Self { match j { J::Num(n) => n.parse().unwrap(), o => panic!("{o:?}") } } fn show(&self) -> String { format!("{self:?}") } }
+impl Wire for bool { fn read(j: &J) -> Self { match j { J::Bool(b) => *b, o => panic!("{o:?}") } } fn show(&self) -> String { self.to_string() } }
+impl Wire for String {
+    fn read(j: &J) -> Self { match j { J::Str(s) => s.clone(), o => panic!("{o:?}") } }
+    fn show(&self) -> String {
+        let mut o = String::from("\"");
+        for c in self.chars() { match c { '"' => o.push_str("\\\""), '\\' => o.push_str("\\\\"), c if (c as u32) < 0x20 => { let _ = write!(o, "\\u{:04x}", c as u32); } c => o.push(c) } }
+        o.push('"');
+        o
+    }
+}
+impl<T: Wire> Wire for Vec<T> { fn read(j: &J) -> Self { j.arr().iter().map(T::read).collect() } fn show(&self) -> String { format!("[{}]", self.iter().map(T::show).collect::<Vec<_>>().join(",")) } }
+impl<T: Wire> Wire for Option<T> { fn read(j: &J) -> Self { match j { J::Null => None, o => Some(T::read(o)) } } fn show(&self) -> String { self.as_ref().map_or("null".into(), T::show) } }
+macro_rules! wire {
+    ($t:ty { $($k:literal : $f:ident),* }) => {
+        impl Wire for $t {
+            fn read(j: &J) -> Self { Self { $($f: Wire::read(j.get($k))),* } }
+            fn show(&self) -> String { let p: Vec<String> = vec![$(format!("\"{}\":{}", $k, self.$f.show())),*]; format!("{{{}}}", p.join(",")) }
+        }
+    };
+}
+//WIRE//
+
+fn main() {
+    let units: Vec<fn(&J) -> String> = vec![
+//UNITS//
+    ];
+    let text = std::fs::read_to_string("cases.json").unwrap();
+    let cases = Parser { s: text.as_bytes(), i: 0 }.value();
+    let out: Vec<String> = cases.arr().iter().zip(&units)
+        .map(|(u, f)| format!("[{}]", u.get("cases").arr().iter().map(f).collect::<Vec<_>>().join(","))).collect();
+    std::fs::write("out.json", format!("[{}]", out.join(","))).unwrap();
+}
