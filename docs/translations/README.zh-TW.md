@@ -343,7 +343,7 @@ alang/
 - **介面穩定度**：核心規則單元（`rule`、`transform`、`flow`）與多目標轉譯器（`ts`、`py`、`go`、`rust`、`wasm`）為最穩定的介面；較新的模組（`world`／`lens`、`.albc` 位元組碼格式與 `a2a` 擴充）仍在演進中，minor 版本間可能會微調。
 - **WASM 支援子集**：純數值 WebAssembly（`--target wasm`）匯出標量與數值單元（`int`、`decimal`、`bool`、`date`、`opinion`、純數值 `record`）；含 `str`、`enum` 或 `vec` 的單元在編譯 `.wasm` 時會安全略過，並維持在 TS、Python 3.12、Go、Rust 與原生 VM 的完整支援。
 - **Z3 保守略過條款**：字串轉換（`trim`、`upper`、`lower`）、非線性 `consensus` 與 `record_lit` 條款在 Z3 SMT 層保守略過該條款，但仍保留完整靜態檢查、執行期跨語言等價與其餘條款的數學證明。
-- **Farkas 對偶適用範圍**：Farkas 對偶證明適用於直線線性算術約束（`QF_LRA`/`QF_LIA` 鬆弛）；含分支或向量量詞的單元在 Proof Certificate 內仍附帶 Ed25519 簽章之 ALIR 摘要與 VM 正反例回放。
+- **Farkas 對偶適用範圍**：Farkas 對偶證明適用於直線線性算術約束（`QF_LRA`/`QF_LIA` 鬆弛）；含分支或向量量詞的單元在 Proof Certificate 內仍附帶 Ed25519 簽章之 ALIR 摘要與 VM 正反例回放。憑證只列出不靠 Z3 也能重新證明的性質；其他性質由 `alang cert issue` 列在 `not_certified`，單元只要有這種性質，`alang cert verify --strict-complete` 就會拒絕。
 
 ---
 

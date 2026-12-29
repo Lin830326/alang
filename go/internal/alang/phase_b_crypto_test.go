@@ -79,11 +79,11 @@ func TestPhaseB_R1_CollisionFreeFarkasAndMemoryEvolution(t *testing.T) {
 	if !resBroken.Ok {
 		t.Fatalf("compile brokenTransformSpec (Z3=false) failed: %+v", resBroken.Diagnostics)
 	}
-	proven, unproven := inspectUnitFarkasObligations(resBroken.Ast, "hijack_quote")
-	if len(unproven) == 0 {
-		t.Fatalf("expected broken hijack_quote ensures obligation to remain unproven (q__price must not hijack q.price), got proven=%+v", proven)
+	hijack := reproveUnit(resBroken.Ast, "hijack_quote")
+	if len(hijack.unproven()) == 0 {
+		t.Fatalf("expected broken hijack_quote ensures obligation to remain unproven (q__price must not hijack q.price), got proven=%+v", hijack.farkas)
 	}
-	for _, fp := range proven {
+	for _, fp := range hijack.farkas {
 		if strings.HasPrefix(fp.Theorem, "ensures:") {
 			t.Fatalf("hijack_quote falsely proved broken ensures theorem %s via key collision!", fp.Theorem)
 		}

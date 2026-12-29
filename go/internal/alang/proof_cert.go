@@ -105,6 +105,43 @@ func worldStructDigestHex(w WorldDecl) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// protocolClaims 與 worldClaims 列出結構憑證宣稱的性質，簽發與驗證都由規格重新算出。
+func protocolClaims(pr ProtocolDecl) ([]string, error) {
+	structHex, err := protocolStructDigestHex(pr)
+	if err != nil {
+		return nil, err
+	}
+	return []string{
+		"protocol_roles:" + strings.Join(pr.Roles, ","),
+		"protocol_nodes:" + strconv.Itoa(len(pr.Nodes)),
+		"protocol_struct_sha256:" + structHex,
+	}, nil
+}
+
+func worldClaims(w WorldDecl) ([]string, error) {
+	structHex, err := worldStructDigestHex(w)
+	if err != nil {
+		return nil, err
+	}
+	return []string{
+		"world_epoch:" + strconv.FormatInt(w.Epoch, 10),
+		"world_entities:" + strconv.Itoa(len(w.Entities)),
+		"world_forbids:" + strconv.Itoa(len(w.Forbids)),
+		"world_struct_sha256:" + structHex,
+	}, nil
+}
+
+// checkStructuralClaims 確認 protocol / world 憑證宣稱的性質與規格算出來的完全相同，沒有夾帶其他宣稱或證明。
+func checkStructuralClaims(cert ProofCertificate, want []string) error {
+	if !slices.Equal(cert.ProvenProperties, want) {
+		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: %s %q claims %q, but the specification gives %q", cert.Kind, cert.Unit, cert.ProvenProperties, want)
+	}
+	if len(cert.FarkasProofs) > 0 {
+		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: %s %q cannot carry farkas_proofs", cert.Kind, cert.Unit)
+	}
+	return nil
+}
+
 // IssueProofCertificates 依據已編譯之 AST 與 Z3 產出的 RuleProof 簽發可攜式證明憑證（與 proofs 數量 1:1 對應）。
 // 若 privHex 非空，將以 Ed25519 私鑰對每份憑證的規範雜湊進行簽章。
 func IssueProofCertificates(ast ProgramAst, proofs []RuleProof, privHex string) ([]ProofCertificate, error) {
@@ -178,21 +215,17 @@ func issueProofCertificatesInternal(ast ProgramAst, proofs []RuleProof, privHex 
 
 	if includeStructural {
 		for _, pr := range ast.Protocols {
-			structHex, err := protocolStructDigestHex(pr)
+			props, err := protocolClaims(pr)
 			if err != nil {
 				return nil, err
 			}
 			cert, err := signAndFinalize(ProofCertificate{
-				Version:    proofCertVersion,
-				ModuleHash: moduleHash,
-				Unit:       pr.Name,
-				Kind:       "protocol",
-				Rlimit:     0,
-				ProvenProperties: []string{
-					"protocol_roles:" + strings.Join(pr.Roles, ","),
-					"protocol_nodes:" + strconv.Itoa(len(pr.Nodes)),
-					"protocol_struct_sha256:" + structHex,
-				},
+				Version:          proofCertVersion,
+				ModuleHash:       moduleHash,
+				Unit:             pr.Name,
+				Kind:             "protocol",
+				Rlimit:           0,
+				ProvenProperties: props,
 			})
 			if err != nil {
 				return nil, err
@@ -201,22 +234,17 @@ func issueProofCertificatesInternal(ast ProgramAst, proofs []RuleProof, privHex 
 		}
 
 		for _, w := range ast.Worlds {
-			structHex, err := worldStructDigestHex(w)
+			props, err := worldClaims(w)
 			if err != nil {
 				return nil, err
 			}
 			cert, err := signAndFinalize(ProofCertificate{
-				Version:    proofCertVersion,
-				ModuleHash: moduleHash,
-				Unit:       w.Name,
-				Kind:       "world",
-				Rlimit:     0,
-				ProvenProperties: []string{
-					"world_epoch:" + strconv.FormatInt(w.Epoch, 10),
-					"world_entities:" + strconv.Itoa(len(w.Entities)),
-					"world_forbids:" + strconv.Itoa(len(w.Forbids)),
-					"world_struct_sha256:" + structHex,
-				},
+				Version:          proofCertVersion,
+				ModuleHash:       moduleHash,
+				Unit:             w.Name,
+				Kind:             "world",
+				Rlimit:           0,
+				ProvenProperties: props,
 			})
 			if err != nil {
 				return nil, err
@@ -310,15 +338,11 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 	if cert.Kind == "protocol" {
 		for _, pr := range ast.Protocols {
 			if pr.Name == cert.Unit {
-				structHex, err := protocolStructDigestHex(pr)
+				want, err := protocolClaims(pr)
 				if err != nil {
 					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: protocol digest failed: %w", err)
 				}
-				wantProp := "protocol_struct_sha256:" + structHex
-				if !slices.Contains(cert.ProvenProperties, wantProp) {
-					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: protocol %q structural hash mismatch", cert.Unit)
-				}
-				return nil
+				return checkStructuralClaims(cert, want)
 			}
 		}
 		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: protocol %q not found in AST", cert.Unit)
@@ -326,69 +350,21 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 	if cert.Kind == "world" {
 		for _, w := range ast.Worlds {
 			if w.Name == cert.Unit {
-				structHex, err := worldStructDigestHex(w)
+				want, err := worldClaims(w)
 				if err != nil {
 					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: world digest failed: %w", err)
 				}
-				wantProp := "world_struct_sha256:" + structHex
-				if !slices.Contains(cert.ProvenProperties, wantProp) {
-					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: world %q structural hash mismatch", cert.Unit)
-				}
-				return nil
+				return checkStructuralClaims(cert, want)
 			}
 		}
 		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: world %q not found in AST", cert.Unit)
 	}
 
-	var unitRequires []RequireClause
-	var foundUnit bool
-	switch cert.Kind {
-	case "rule":
-		for _, r := range ast.Rules {
-			if r.Name == cert.Unit {
-				foundUnit = true
-				unitRequires = r.Requires
-				break
-			}
-		}
-	case "memory":
-		for _, m := range ast.Memories {
-			if m.Name == cert.Unit {
-				foundUnit = true
-				unitRequires = m.Invariants
-				break
-			}
-		}
-	case "transform":
-		for _, tr := range ast.Transforms {
-			if tr.Name == cert.Unit {
-				foundUnit = true
-				unitRequires = tr.Requires
-				break
-			}
-		}
-	default:
-		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: unknown certificate kind %q", cert.Kind)
+	unitRequires, err := certUnitRequires(ast, cert.Kind, cert.Unit)
+	if err != nil {
+		return err
 	}
-	if !foundUnit {
-		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: %s %q not found in AST", cert.Kind, cert.Unit)
-	}
-
-	evalUnit := func(inp map[string]any) (bool, []string) {
-		switch cert.Kind {
-		case "rule":
-			r := EvalRuleVM(ast, cert.Unit, inp)
-			return r.Ok, r.Errors
-		case "memory":
-			r := EvalMemoryVM(ast, cert.Unit, inp)
-			return r.Ok, r.Errors
-		case "transform":
-			r := EvalTransformVM(ast, cert.Unit, inp)
-			return r.Ok, r.Errors
-		default:
-			return false, []string{"unknown_kind:" + cert.Kind}
-		}
-	}
+	evalUnit := func(inp map[string]any) (bool, []string) { return evalFlowRequiredUnitVM(ast, cert.Unit, inp) }
 
 	// 回放正例見證（Witness）
 	if ok, errs := evalUnit(cert.Witness); !ok {
@@ -410,28 +386,19 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 		}
 	}
 
-	// R8 / CRYPTO-5：同步檢核已證明與「線性可表示但無法證明（數學違規）」之 Farkas 義務：
-	// 在 RequireStrictComplete=true 下，絕不可因 len(expectedFarkas)==0 而放行數學破損的 transform；
-	// 且凡憑證宣稱線性後置條件／界限卻無法產生 Farkas 證明者，一律嚴格拒絕。
-	expectedFarkas, unprovenLinear := inspectUnitFarkasObligations(ast, cert.Unit)
-	if opts.RequireStrictComplete {
-		if len(unprovenLinear) > 0 {
-			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: strict verification rejected %s %q — linear obligation(s) [%s] failed Farkas proof extraction", cert.Kind, cert.Unit, strings.Join(unprovenLinear, ", "))
-		}
-		if cert.Kind == "transform" && hasLinearProofClaim(cert.ProvenProperties) && len(cert.FarkasProofs) == 0 {
-			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: transform %q claims linear postconditions/bounds under strict mode with empty farkas_proofs", cert.Unit)
+	// R8 / CRYPTO-5：憑證宣稱什麼都不能直接相信，只承認這裡重新證明得出來的性質。
+	// 無法化為線性式的義務也算沒有證明，不可因為檢查程式看不懂就放行；RequireStrictComplete=true 時，單元的每一項義務都必須證得出來。
+	claims := reproveUnit(ast, cert.Unit)
+	claims.addReplayed(ast, cert.Kind, cert.Unit, unitRequires, cert.Counterexamples)
+	if unproven := claims.unproven(); opts.RequireStrictComplete && len(unproven) > 0 {
+		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: strict verification rejected %s %q: obligation(s) [%s] cannot be proven again without Z3", cert.Kind, cert.Unit, strings.Join(unproven, ", "))
+	}
+	for _, prop := range cert.ProvenProperties {
+		if !claims.proven[prop] {
+			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: claimed property %q of %s %q cannot be proven again without Z3", prop, cert.Kind, cert.Unit)
 		}
 	}
-	if len(unprovenLinear) > 0 && hasLinearProofClaim(cert.ProvenProperties) {
-		for _, prop := range cert.ProvenProperties {
-			for _, u := range unprovenLinear {
-				if claimCovers(prop, u) {
-					return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: E_INVALID_FARKAS_PROOF: claimed linear property %q for %s %q is mathematically unprovable via Farkas (%s)", prop, cert.Kind, cert.Unit, u)
-				}
-			}
-		}
-	}
-	if len(expectedFarkas) > 0 && (opts.RequireStrictComplete || len(cert.FarkasProofs) > 0 || hasLinearProofClaim(cert.ProvenProperties)) {
+	if expectedFarkas := claims.farkas; len(expectedFarkas) > 0 && (opts.RequireStrictComplete || len(cert.FarkasProofs) > 0 || hasLinearProofClaim(cert.ProvenProperties)) {
 		haveTheorem := make(map[string]bool, len(cert.FarkasProofs))
 		for _, fp := range cert.FarkasProofs {
 			haveTheorem[fp.Theorem] = true
@@ -463,12 +430,56 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 	return nil
 }
 
-// claimCovers 判斷憑證宣稱的性質 prop 是否涵蓋義務 obligation。
-func claimCovers(prop, obligation string) bool {
-	return prop == obligation ||
-		strings.HasPrefix(obligation, prop+":") ||
-		((prop == "ensures_satisfied" || prop == "postcondition_proven" || strings.HasPrefix(prop, "postcondition_proven:")) && strings.HasPrefix(obligation, "ensures:")) ||
-		(prop == "output_within_bounds" && strings.HasPrefix(obligation, "output_within_bounds:"))
+// certUnitRequires 回傳憑證所指單元的前置條件（memory 則是不變量）。
+func certUnitRequires(ast ProgramAst, kind, unit string) ([]RequireClause, error) {
+	switch kind {
+	case "rule":
+		for _, r := range ast.Rules {
+			if r.Name == unit {
+				return r.Requires, nil
+			}
+		}
+	case "memory":
+		for _, m := range ast.Memories {
+			if m.Name == unit {
+				return m.Invariants, nil
+			}
+		}
+	case "transform":
+		for _, tr := range ast.Transforms {
+			if tr.Name == unit {
+				return tr.Requires, nil
+			}
+		}
+	default:
+		return nil, fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: unknown certificate kind %q", kind)
+	}
+	return nil, fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: %s %q not found in AST", kind, unit)
+}
+
+// addReplayed 加上靠見證與反例確認的兩項性質；見證必須另外回放。
+// 每一條 require 都要有一筆只有它不成立的反例，才算沒有多餘的 require。
+func (c *unitClaims) addReplayed(ast ProgramAst, kind, unit string, requires []RequireClause, counterexamples map[string]map[string]any) {
+	c.add("all_requires_satisfiable", true)
+	isCode := map[string]bool{}
+	for _, req := range requires {
+		isCode[req.Code] = true
+		if _, ok := smtClause(req.Expr, newNamespacedSmtCtx(newSmtConsensusTable()), kind != "memory"); !ok {
+			return // Z3 看不懂的 require 留到執行期檢查，沒有反例，也不能宣稱
+		}
+	}
+	alone := true
+	for _, req := range requires {
+		_, errs := evalFlowRequiredUnitVM(ast, unit, counterexamples[req.Code])
+		// index_in_bounds 只依靠排在前面的 require 證明；所以後面那條的索引超出範圍，代表它需要這一條，不算它也不成立
+		errs = slices.DeleteFunc(errs, func(e string) bool {
+			return c.proven["index_in_bounds"] && !isCode[e] && strings.HasPrefix(e, "E_INDEX_OUT_OF_BOUNDS:")
+		})
+		alone = alone && slices.Equal(errs, []string{req.Code})
+	}
+	if len(requires) > 0 {
+		c.add("no_dead_requires", alone)
+	}
 }
 
 // NotCertifiedClaim 是 Z3 已證明、但憑證無法讓別人不靠 Z3 重驗的性質；它不會寫進憑證。
@@ -485,13 +496,15 @@ func IssueCheckedProofCertificates(ast ProgramAst, proofs []RuleProof, privHex s
 	var notCertified []NotCertifiedClaim
 	checkable := slices.Clone(proofs)
 	for i, p := range checkable {
-		if !hasLinearProofClaim(p.ProvenProperties) {
-			continue
+		requires, err := certUnitRequires(ast, p.Kind, p.Unit)
+		if err != nil {
+			return nil, nil, err
 		}
-		_, unproven := inspectUnitFarkasObligations(ast, p.Unit)
+		claims := reproveUnit(ast, p.Unit)
+		claims.addReplayed(ast, p.Kind, p.Unit, requires, p.RequireCounterexamples)
 		kept := make([]string, 0, len(p.ProvenProperties))
 		for _, prop := range p.ProvenProperties {
-			if !slices.ContainsFunc(unproven, func(u string) bool { return claimCovers(prop, u) }) {
+			if claims.proven[prop] {
 				kept = append(kept, prop)
 				continue
 			}

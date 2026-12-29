@@ -1076,7 +1076,7 @@ func mcpToolDefs() []mcpToolDef {
 					"cert_json":         map[string]any{"description": "One ProofCertificate or an array of certificates for verify, supplied as JSON, a JSON string, or a file path within allowed roots."},
 					"require_signature": map[string]any{"type": "boolean", "description": "For verify, require every certificate to carry a valid Ed25519 signature. Defaults to false."},
 					"trusted_pub_keys":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For verify, list of trusted 64-hex Ed25519 public keys authorized to sign certificates."},
-					"strict_complete":   map[string]any{"type": "boolean", "description": "For verify, require complete counterexamples and Farkas proof obligations. Defaults to true when require_signature or trusted_pub_keys is set."},
+					"strict_complete":   map[string]any{"type": "boolean", "description": "For verify, require complete counterexamples and refuse a unit when any of its obligations cannot be proven again without Z3, claimed or not. Defaults to true when require_signature or trusted_pub_keys is set."},
 				},
 				"required": []string{"op"},
 			},
