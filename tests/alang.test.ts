@@ -407,6 +407,40 @@ print(json.dumps({
   assert.deepEqual(pyOut.bad_rule, { ok: false, error: 'rule_failed:quote_math', rule_errors: ['price_below_cost'] });
 });
 
+test('trim / upper / lower：TS 與 Python 都照內建 VM 的規則，不用各語言自己的規則', async () => {
+  const src = `(transform text (inputs (s (str 0 8))) (outputs (t (str 0 8)) (u (str 0 8)) (l (str 0 8)))
+    (emit t (trim s)) (emit u (upper s)) (emit l (lower s)))`;
+  const outcomes: [string, string, string, string][] = [
+    ['\ufeffa', '\ufeffa', '\ufeffA', '\ufeffa'],
+    ['\u0085a\u3000', 'a', '\u0085A\u3000', '\u0085a\u3000'],
+    ['\x1ca', '\x1ca', '\x1cA', '\x1ca'],
+    ['ßŉᾳ', 'ßŉᾳ', 'ßŉᾼ', 'ßŉᾳ'],
+    ['İΑΣ', 'İΑΣ', 'İΑΣ', 'iασ'],
+    ['\u{10d50}\u{10d70}', '\u{10d50}\u{10d70}', '\u{10d50}\u{10d50}', '\u{10d70}\u{10d70}'], // Unicode 16 才有大小寫
+  ];
+  const expected = outcomes.map(([, t, u, l]) => ({ ok: true, value: { t, u, l } }));
+  const inputs = outcomes.map(([s]) => ({ s }));
+
+  const dir = root + 'dist/text_functions';
+  mkdirSync(dir, { recursive: true });
+  for (const target of ['ts', 'py'] as const) {
+    const res = compile(src, { emit: true, target, sourceName: 'text.alang' });
+    assert.equal(res.ok, true, JSON.stringify(res.diagnostics));
+    writeFileSync(dir + '/text_fn.' + target, res.code as string, 'utf8');
+  }
+  const mod = await import(pathToFileURL(dir + '/text_fn.ts').href);
+  assert.deepEqual(inputs.map((c) => mod.transform_text(c)), expected);
+
+  const py = spawnSync('python', [
+    '-c',
+    'import json, sys; sys.path.insert(0, sys.argv[1]); import text_fn; print(json.dumps([text_fn.transform_text(c) for c in json.loads(sys.argv[2])]))',
+    dir,
+    JSON.stringify(inputs).replace(/[^ -~]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0')),
+  ], { encoding: 'utf8' });
+  assert.equal(py.status, 0, py.stderr);
+  assert.deepEqual(JSON.parse(py.stdout), expected);
+});
+
 test('批次 CLI 與 --strict 模式：check / build 資料夾支援 TS 與 Python', () => {
   const run = (...args: string[]) => spawnSync(process.execPath, ['src/cli.ts', ...args], { cwd: root, encoding: 'utf8' });
 

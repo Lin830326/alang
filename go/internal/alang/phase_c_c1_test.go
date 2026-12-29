@@ -321,12 +321,9 @@ assert.equal(b.check_big_ok({ a: 100000000, b: 100000000, c: 100000000 }).ok, tr
 
 	// 4. Python
 	t.Run("python3", func(t *testing.T) {
-		pyBin, err := exec.LookPath("python3")
-		if err != nil {
-			pyBin, err = exec.LookPath("python")
-			if err != nil {
-				t.Skip("python not installed")
-			}
+		pyBin := findTool("python3", "python")
+		if pyBin == "" {
+			t.Skip("python not installed")
 		}
 		tmp := t.TempDir()
 		pyCode := EmitPython(res.Ast, "c1_parity.alang")

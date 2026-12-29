@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -51,7 +52,9 @@ const (
 	wasmOpLocalSet byte = 0x21
 	wasmOpLocalTee byte = 0x22
 	wasmOpI32Load  byte = 0x28
+	wasmOpI64Load  byte = 0x29
 	wasmOpI32Store byte = 0x36
+	wasmOpI64Store byte = 0x37
 
 	// Constant opcodes
 	wasmOpI32Const byte = 0x41
@@ -232,6 +235,8 @@ type wasmModule struct {
 	exports     []wasmExport
 	namer       *wasmExportNamer
 	scaleMulIdx int // -1 表示尚未註冊內部 $scale_mul 輔助函式
+
+	ancestrySlots int // 各單元 wasmAncestrySlots 的最大值；大於 0 時匯出 wasmSetAncestry
 }
 
 func newWasmModule() *wasmModule {
@@ -417,6 +422,12 @@ func (fb *wasmFuncBuilder) i32Store0(val int32) {
 	fb.i32Const(0)
 	fb.i32Const(val)
 	fb.code = append(fb.code, wasmOpI32Store, 0x02, 0x00)
+}
+
+// i64Mem 接在位址（與要寫入的值）之後，讀寫第 slot 個 opinion 輸入的證據來源。位址 0 是 $scale_mul 的溢位旗標，所以從 8 開始。
+func (fb *wasmFuncBuilder) i64Mem(op byte, slot int) {
+	fb.code = append(fb.code, op, 0x03)
+	fb.code = append(fb.code, encodeU32(uint32(8+8*slot))...)
 }
 
 // finish 將區域變數宣告（RLE 壓縮）與指令流合併，補上函式結尾 0x0B。
@@ -1169,8 +1180,74 @@ type wasmBinding struct {
 	recFields map[string]*wasmBinding // record 欄位對應子繫結
 }
 
-// initInputAncestryRecursive 為輸入 opinion 繫結配置內部 V8 預設 ancestry bitmask（1 << slotIdx），不改變公開 WASM ABI 參數數量。
-func initInputAncestryRecursive(fb *wasmFuncBuilder, b *wasmBinding, slotIdx *int) {
+// wasmSetAncestry 是傳入證據來源的匯出函式：(slot i64, mask i64)，slot 是單元的第幾個 opinion 輸入。
+// 現有匯出的參數裡沒有證據來源，改參數會讓直接呼叫 .wasm 的程式失效，所以另外傳。
+// 設定只對下一次呼叫有效；沒有設定或設為 0 時，每個輸入各算一個來源。
+const wasmSetAncestry = "alang_set_ancestry"
+
+// wasmAncestrySlots 回傳單元需要從外部取得來源的 opinion 輸入個數；沒有用到 consensus 的單元不需要。
+func wasmAncestrySlots(fields []ResolvedField, exprs ...*Expr) int {
+	if !slices.ContainsFunc(exprs, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"consensus": true}) }) {
+		return 0
+	}
+	n := 0
+	var count func(ty RType)
+	count = func(ty RType) {
+		if ty.Kind == TyOpinion {
+			n++
+		}
+		for _, f := range ty.Fields {
+			count(f.Ty)
+		}
+	}
+	for _, f := range fields {
+		count(f.Ty)
+	}
+	return n
+}
+
+func wasmCheckAncestrySlots(fields []ResolvedField, clauses []RequireClause) int {
+	exprs := make([]*Expr, len(clauses))
+	for i, c := range clauses {
+		exprs[i] = c.Expr
+	}
+	return wasmAncestrySlots(fields, exprs...)
+}
+
+func wasmTransformAncestrySlots(tr TransformDecl) int {
+	var exprs []*Expr
+	for _, c := range slices.Concat(tr.Requires, tr.Ensures) {
+		exprs = append(exprs, c.Expr)
+	}
+	for _, em := range tr.Emits {
+		exprs = append(exprs, em.Expr)
+	}
+	return wasmAncestrySlots(tr.ResolvedInputs, exprs...)
+}
+
+// addSetAncestry 加在所有單元之後，現有匯出的順序不變。
+func (m *wasmModule) addSetAncestry() {
+	if m.ancestrySlots == 0 {
+		return
+	}
+	fb := newWasmFuncBuilder(2)
+	fb.localGet(0)
+	fb.i64Const(int64(m.ancestrySlots))
+	fb.op(wasmOpI64GeU)
+	fb.ifVoid()
+	fb.op(wasmOpUnreachable)
+	fb.endOp()
+	fb.localGet(0)
+	fb.i64Const(8)
+	fb.op(wasmOpI64Mul)
+	fb.op(wasmOpI32WrapI64)
+	fb.localGet(1)
+	fb.i64Mem(wasmOpI64Store, 0)
+	m.addExport(wasmSetAncestry, m.addFunc(makeI64Params(2), nil, fb.finish()))
+}
+
+// initInputAncestryRecursive 為輸入 opinion 繫結配置證據來源：優先用外部設定的值（讀完即清除），沒有時用 1 << slotIdx。
+func initInputAncestryRecursive(fb *wasmFuncBuilder, b *wasmBinding, slotIdx *int, external bool) {
 	if b == nil {
 		return
 	}
@@ -1179,14 +1256,28 @@ func initInputAncestryRecursive(fb *wasmFuncBuilder, b *wasmBinding, slotIdx *in
 		loc := fb.allocLocal(wasmValI64)
 		b.ancLocal = loc
 		b.hasAnc = true
-		mask := int64(uint64(1) << uint((*slotIdx)%64))
+		slot := *slotIdx
 		*slotIdx++
-		fb.i64Const(mask)
+		if external {
+			fb.i32Const(0)
+			fb.i64Mem(wasmOpI64Load, slot)
+			fb.localSet(loc)
+			fb.i32Const(0)
+			fb.i64Const(0)
+			fb.i64Mem(wasmOpI64Store, slot)
+			fb.localGet(loc)
+			fb.op(wasmOpI64Eqz)
+			fb.ifVoid()
+		}
+		fb.i64Const(int64(uint64(1) << uint(slot%64)))
 		fb.localSet(loc)
+		if external {
+			fb.endOp()
+		}
 	case TyRecord:
 		for _, f := range b.ty.Fields {
 			if sub, ok := b.recFields[f.Name]; ok {
-				initInputAncestryRecursive(fb, sub, slotIdx)
+				initInputAncestryRecursive(fb, sub, slotIdx, external)
 			}
 		}
 	}
@@ -1311,7 +1402,7 @@ func emitDomainCheck(fb *wasmFuncBuilder, b *wasmBinding, ty RType) {
 		emitFailIfFalse(fb)
 
 	case TyDate:
-		// dayMin <= v && v <= dayMax
+		// dayMin <= v && v <= dayMax，和 VM 的 isIsoDateVM 相同
 		fb.localGet(b.localIdx)
 		fb.i64Const(dayMin)
 		fb.op(wasmOpI64GeS)
@@ -2731,16 +2822,23 @@ func makeI64Params(n uint32) []byte {
 	return params
 }
 
+func emitInputs(mod *wasmModule, fb *wasmFuncBuilder, vars map[string]*wasmBinding, fields []ResolvedField, ancestrySlots int) {
+	mod.ancestrySlots = max(mod.ancestrySlots, ancestrySlots)
+	opSlot := 0
+	for _, f := range fields {
+		initInputAncestryRecursive(fb, vars[f.Name], &opSlot, ancestrySlots > 0)
+	}
+	for _, f := range fields {
+		emitDomainCheck(fb, vars[f.Name], f.Ty)
+	}
+}
+
 func compileCheckUnit(mod *wasmModule, exportName string, fields []ResolvedField, clauses []RequireClause) error {
 	vars, numParams := buildInputBindings(fields)
 	fb := newWasmFuncBuilder(numParams)
 
-	// 1. 檢核全部輸入的值域、布林 0|1、日期範圍與主觀意見單純形公理
-	opSlot := 0
-	for _, f := range fields {
-		emitDomainCheck(fb, vars[f.Name], f.Ty)
-		initInputAncestryRecursive(fb, vars[f.Name], &opSlot)
-	}
+	// 1. 先取走證據來源（即使輸入不合格也要清除），再檢核全部輸入的值域、布林 0|1、日期範圍與主觀意見單純形公理
+	emitInputs(mod, fb, vars, fields, wasmCheckAncestrySlots(fields, clauses))
 
 	// 2. 初始化認知晉升守衛旗標 $promo_ok = 1
 	promoOk := fb.allocLocal(wasmValI32)
@@ -2783,11 +2881,7 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 	// 1. 匯出 transform_<name>__ok(...i64) -> i32
 	{
 		fb := newWasmFuncBuilder(numParams)
-		opSlot := 0
-		for _, f := range tr.ResolvedInputs {
-			emitDomainCheck(fb, vars[f.Name], f.Ty)
-			initInputAncestryRecursive(fb, vars[f.Name], &opSlot)
-		}
+		emitInputs(mod, fb, vars, tr.ResolvedInputs, wasmTransformAncestrySlots(tr))
 
 		promoOk := fb.allocLocal(wasmValI32)
 		fb.i32Const(1)
@@ -2927,23 +3021,30 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 func InspectWasmExports(ast ProgramAst) []string {
 	namer := newWasmExportNamer()
 	var names []string
+	ancestrySlots := 0
 	for _, r := range ast.Rules {
 		if wasmRuleExportable(r) {
 			names = append(names, namer.claim("check_"+sanitizeCodeIdent(r.Name)))
+			ancestrySlots += wasmCheckAncestrySlots(r.Resolved, r.Requires)
 		}
 	}
 	for _, m := range ast.Memories {
 		if wasmMemoryExportable(m) {
 			names = append(names, namer.claim("check_"+sanitizeCodeIdent(m.Name)))
+			ancestrySlots += wasmCheckAncestrySlots(m.Resolved, m.Invariants)
 		}
 	}
 	for _, t := range ast.Transforms {
 		if wasmTransformExportable(t) {
+			ancestrySlots += wasmTransformAncestrySlots(t)
 			names = append(names, namer.claim("transform_"+sanitizeCodeIdent(t.Name)+"__ok"))
 			for _, lf := range collectTransformOutputLeaves(t.ResolvedOutputs) {
 				names = append(names, namer.claim("transform_"+sanitizeCodeIdent(t.Name)+"__"+lf.exportSuffix))
 			}
 		}
+	}
+	if ancestrySlots > 0 {
+		names = append(names, wasmSetAncestry)
 	}
 	return names
 }
@@ -2999,6 +3100,7 @@ func EmitWasmBinary(ast ProgramAst) ([]byte, error) {
 		}
 	}
 
+	mod.addSetAncestry()
 	return mod.bytes(), nil
 }
 
@@ -3041,6 +3143,8 @@ type WasmAbiUnit struct {
 	FlatParams   []WasmAbiParam      `json:"flat_params"`
 	Outputs      []WasmAbiField      `json:"outputs,omitempty"`
 	OutputLeaves []WasmAbiOutputLeaf `json:"output_leaves,omitempty"`
+	// AncestrySlots 是呼叫前可以用 alang_set_ancestry 設定來源的 opinion 輸入個數
+	AncestrySlots int `json:"ancestry_slots,omitempty"`
 }
 
 // WasmAbiManifest 為 .abi.json 完整結構，將純數值 WASM ABI 與 A-Lang 高階型別雙向綁定。
@@ -3127,7 +3231,7 @@ func BuildWasmAbiManifest(ast ProgramAst, wasmBytes []byte, sourceName, wasmFile
 	var exports []string
 	var units []WasmAbiUnit
 
-	addCheckUnit := func(kind, name string, resolved []ResolvedField) {
+	addCheckUnit := func(kind, name string, resolved []ResolvedField, clauses []RequireClause) {
 		safe := sanitizeCodeIdent(name)
 		exOk := namer.claim("check_" + safe)
 		exports = append(exports, exOk)
@@ -3147,17 +3251,19 @@ func BuildWasmAbiManifest(ast ProgramAst, wasmBytes []byte, sourceName, wasmFile
 			ExportOk:   exOk,
 			Inputs:     inFields,
 			FlatParams: flat,
+
+			AncestrySlots: wasmCheckAncestrySlots(resolved, clauses),
 		})
 	}
 
 	for _, r := range ast.Rules {
 		if wasmRuleExportable(r) {
-			addCheckUnit("rule", r.Name, r.Resolved)
+			addCheckUnit("rule", r.Name, r.Resolved, r.Requires)
 		}
 	}
 	for _, m := range ast.Memories {
 		if wasmMemoryExportable(m) {
-			addCheckUnit("memory", m.Name, m.Resolved)
+			addCheckUnit("memory", m.Name, m.Resolved, m.Invariants)
 		}
 	}
 	for _, t := range ast.Transforms {
@@ -3211,9 +3317,14 @@ func BuildWasmAbiManifest(ast ProgramAst, wasmBytes []byte, sourceName, wasmFile
 			FlatParams:   flat,
 			Outputs:      outFields,
 			OutputLeaves: outLeaves,
+
+			AncestrySlots: wasmTransformAncestrySlots(t),
 		})
 	}
 
+	if slices.ContainsFunc(units, func(u WasmAbiUnit) bool { return u.AncestrySlots > 0 }) {
+		exports = append(exports, wasmSetAncestry)
+	}
 	if exports == nil {
 		exports = []string{}
 	}
@@ -3303,14 +3414,19 @@ func EmitWasmDTS(manifest WasmAbiManifest) string {
 	out := []string{
 		"// 由 alang 自動產生（WASM ABI 型別宣告），請勿手動修改。",
 		"// 來源：" + sanitizeCommentText(manifest.SourceName),
+		"// 日期欄位可傳 YYYY-MM-DD 或整數。整數是從 2000-01-01 起算的天數（當天為 0），和 .wasm 匯出函式的參數相同。",
+		"// 可用的範圍是 0001-01-01 到 9999-12-31。",
 		"",
 		"export interface WasmOpinionInput {",
 		"  b: number | bigint;",
 		"  d: number | bigint;",
 		"  u: number | bigint;",
 		"  a: number | bigint;",
+		"  /** 證據來源，每個位元代表一個來源。沒有給或給 0 時，每個輸入各算一個來源。 */",
+		"  ancestry?: number | bigint;",
 		"}",
 		"",
+		"/** 不含證據來源。要拿合併後的結果再去合併時，請自行帶上 ancestry。 */",
 		"export interface WasmOpinionOutput {",
 		"  b: number;",
 		"  d: number;",
@@ -3331,6 +3447,11 @@ func EmitWasmDTS(manifest WasmAbiManifest) string {
 		for _, lf := range u.OutputLeaves {
 			out = append(out, fmt.Sprintf("  %s(%s): bigint;", lf.Export, strings.Join(params, ", ")))
 		}
+	}
+	if slices.Contains(manifest.Exports, wasmSetAncestry) {
+		out = append(out,
+			"  /** 設定下一次呼叫時，單元的第 slot 個 opinion 輸入（從 0 起算）的證據來源。用過一次就會清除。 */",
+			"  "+wasmSetAncestry+"(slot: bigint, mask: bigint): void;")
 	}
 	out = append(out, "}", "")
 
@@ -3404,24 +3525,27 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"",
 		"function toScaledBigInt(v, scale, label) {",
 		"  if (typeof v === 'bigint') return v;",
-		"  const mult = 10 ** scale;",
+		"  let val;",
 		"  if (typeof v === 'number') {",
 		"    if (!Number.isFinite(v)) throw new TypeError(`WASM decimal ${label} is not finite`);",
-		"    return BigInt(Math.round(v * mult));",
+		"    const raw = v * 10 ** scale;",
+		"    const rounded = Math.sign(raw) * Math.round(Math.abs(raw));",
+		"    // 只容許 0.1+0.2 這種浮點誤差，位數真的超過就拒絕，不可以四捨五入後放行",
+		"    if (!Number.isFinite(raw) || Math.abs(raw - rounded) > Math.max(1e-9, Math.abs(raw) * 1e-12)) {",
+		"      throw new RangeError(`WASM decimal ${label} precision exceeds scale ${scale}`);",
+		"    }",
+		"    val = BigInt(rounded);",
+		"  } else if (typeof v === 'string') {",
+		"    const m = /^(-?\\d+)(?:\\.(\\d+))?$/.exec(v);",
+		"    if (!m) throw new TypeError(`WASM decimal ${label} invalid string: ${v}`);",
+		"    const frac = (m[2] ?? '').replace(/0+$/, '');",
+		"    if (frac.length > scale) throw new RangeError(`WASM decimal ${label} precision exceeds scale ${scale}`);",
+		"    val = BigInt(m[1] + frac.padEnd(scale, '0'));",
+		"  } else {",
+		"    throw new TypeError(`WASM decimal ${label} expected number|string|bigint`);",
 		"  }",
-		"  if (typeof v === 'string') {",
-		"    const s = v.trim();",
-		"    const m = /^(-?)(\\d+)(?:\\.(\\d+))?$/.exec(s);",
-		"    if (!m) throw new TypeError(`WASM decimal ${label} invalid string: ${s}`);",
-		"    const neg = m[1] === '-';",
-		"    const whole = m[2];",
-		"    const fracRaw = m[3] ?? '';",
-		"    if (fracRaw.length > scale) throw new RangeError(`WASM decimal ${label} precision exceeds scale ${scale}`);",
-		"    const padded = whole + fracRaw.padEnd(scale, '0');",
-		"    const val = BigInt(padded);",
-		"    return neg ? -val : val;",
-		"  }",
-		"  throw new TypeError(`WASM decimal ${label} expected number|string|bigint`);",
+		"  if (BigInt.asIntN(64, val) !== val) throw new RangeError(`WASM decimal ${label} out of range`);",
+		"  return val;",
 		"}",
 		"",
 		"function toBoolI64(v, label) {",
@@ -3453,7 +3577,14 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"  return d.toISOString().slice(0, 10);",
 		"}",
 		"",
-		"function flattenValue(v, field, outArgs, prefix) {",
+		"function toAncestryI64(v, label) {",
+		"  if (v === undefined || v === null) return 0n;",
+		"  const n = typeof v === 'number' && Number.isInteger(v) ? BigInt(v) : v;",
+		"  if (typeof n !== 'bigint' || BigInt.asUintN(64, n) !== n) throw new TypeError(`WASM opinion ${label} expected 64-bit unsigned integer`);",
+		"  return n;",
+		"}",
+		"",
+		"function flattenValue(v, field, outArgs, ancestry, prefix) {",
 		"  const label = prefix ? `${prefix}.${field.name}` : field.name;",
 		"  switch (field.kind) {",
 		"    case 'int':",
@@ -3471,11 +3602,12 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"    case 'opinion':",
 		"      if (!v || typeof v !== 'object') throw new TypeError(`WASM opinion ${label} expected object`);",
 		"      outArgs.push(toI64Int(v.b, `${label}.b`), toI64Int(v.d, `${label}.d`), toI64Int(v.u, `${label}.u`), toI64Int(v.a, `${label}.a`));",
+		"      ancestry.push(toAncestryI64(v.ancestry, `${label}.ancestry`));",
 		"      return;",
 		"    case 'record':",
 		"      if (!v || typeof v !== 'object') throw new TypeError(`WASM record ${label} expected object`);",
 		"      for (const sub of field.fields || []) {",
-		"        flattenValue(v[sub.name], sub, outArgs, label);",
+		"        flattenValue(v[sub.name], sub, outArgs, ancestry, label);",
 		"      }",
 		"      return;",
 		"    default:",
@@ -3483,12 +3615,15 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"  }",
 		"}",
 		"",
-		"function flattenUnitInput(unit, input) {",
+		"function flattenUnitInput(exports, unit, input) {",
 		"  if (!input || typeof input !== 'object') throw new TypeError(`WASM unit ${unit.name} requires input object`);",
 		"  const args = [];",
+		"  const ancestry = [];",
 		"  for (const field of unit.inputs || []) {",
-		"    flattenValue(input[field.name], field, args, '');",
+		"    flattenValue(input[field.name], field, args, ancestry, '');",
 		"  }",
+		"  // 證據來源不在參數裡，要在呼叫 export_ok 之前另外設定，只對那一次呼叫有效",
+		"  if (unit.ancestry_slots) ancestry.forEach((mask, slot) => exports." + wasmSetAncestry + "(BigInt(slot), mask));",
 		"  return args;",
 		"}",
 		"",
@@ -3524,7 +3659,7 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"    if (unit.kind === 'transform') {",
 		"      const fnName = `transform_${safe}`;",
 		"      wrapper[fnName] = (input) => {",
-		"        const args = flattenUnitInput(unit, input);",
+		"        const args = flattenUnitInput(exports, unit, input);",
 		"        const ok = exports[unit.export_ok](...args) === 1;",
 		"        if (!ok) return { ok: false };",
 		"        const value = {};",
@@ -3537,7 +3672,7 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"    } else {",
 		"      const fnName = `check_${safe}`;",
 		"      wrapper[fnName] = (input) => {",
-		"        const args = flattenUnitInput(unit, input);",
+		"        const args = flattenUnitInput(exports, unit, input);",
 		"        return exports[unit.export_ok](...args) === 1;",
 		"      };",
 		"    }",
