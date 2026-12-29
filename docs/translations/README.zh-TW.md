@@ -207,7 +207,7 @@ bash scripts/install.sh
 
 安裝腳本會自動編譯零外部依賴的 `alang` 單一執行檔，同步 `alang` 與 `alang-memory` 兩份全域技能至 Antigravity / Claude Code / Codex，並自動寫入 **13 支工具的標準 stdio MCP Server**（`alang mcp`）。*（如需啟用 `--z3` 數學證明，請另安裝 Z3：`brew install z3`、`apt install z3` 或 `winget install Microsoft.Z3`。）*
 
-### 2. v2.5.0 核心工作流
+### 2. v2.6.0 核心工作流
 
 ```bash
 # 毫秒級喚醒結晶記憶並驗證 RFC-6962 Merkle 完整性
@@ -306,7 +306,7 @@ alang eval --stdio --allow-root rules
 
 ## 核心形式化保證一覽
 
-| 能力支柱 | A-Lang Ω v2.5.0 如何落實保證 |
+| 能力支柱 | A-Lang Ω v2.6.0 如何落實保證 |
 | --- | --- |
 | **模組化 DAG、命名空間與大型向量** | 無環 `(import "path" [(sha256 "...")] (as alias))`、`(let ...)` 區域綁定、多元 `+`、`(mul_bounded ...)`、Z3 有限展開（`<=32`）＋ **Array Theory（`>32` 至 `1024`）** `forall_vec` / `exists_vec` / `at` 越界證明。 |
 | **128-bit 定點、Rust 與 WASM 伴隨檔** | 位元一致 `scale_mul`、Z3 後置條件證明 `(ensures ...)`、零依賴 WASM MVP 自動附帶 **`.abi.json` / `.d.ts` / `.wasm.mjs`**、零外部 crate Rust 2021（**`--rust-serde` / `.into_result()`**）與 **Go 強型別 Flow `RuleInput`**。 |
@@ -325,7 +325,7 @@ alang/
 ├── go/                        純 Go 1.27 編譯器、平面暫存器 VM、Z3 求解器池、WASM/Stub/Farkas/CAS/Bus/LSP 與 13 支 MCP 工具
 │   ├── cmd/alang/             CLI（check, build, ir, run, eval, inspect, diff, memory, a2a, bus, grammar, complete, cert, cas, serve, lsp, explain, mcp）
 │   └── internal/alang/        Parser、DAG imports、Checker、Z3 驗證器、轉譯器（TS/Py/Go/Rust/WASM/Skill/HTTP+MCP Stub）、Farkas、CAS 與 Bus
-├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.5.0 自動委派純 Go 核心引擎
+├── src/                       Node >= 24 純 TS 編譯器（0 依賴）＋ v2.6.0 自動委派純 Go 核心引擎
 ├── site/                      Quickstart 與手冊靜態網站（0 依賴、雙語切換、llms.txt 與 .md 純文字鏡像）
 ├── specs/                     本倉 Dogfooding 結晶記憶規格（alang_cognitive_architecture.alang）
 ├── .alang-cas/                實機 RFC-6962 Merkle 結晶記憶帳本（alang_core_memory Epoch 3）
@@ -334,8 +334,8 @@ alang/
 ├── docs/                      COGNITIVE_MEMORY.md、A2A_LIVE_TRIAL.md、INTEGRATION.md、benchmarks/、assets/、translations/
 ├── examples/                  omega_v2_fleet.alang、omega_supply_chain.alang、a2a_live_arena.alang、quote_dual_approval.alang
 ├── tests/                     Node 單元測試、Z3 與 TS/Python 跨語言等價測試
-├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.5.0 語法與工具手冊
-└── CHANGELOG.md               v0.1.0 至 v2.5.0 完整更新紀錄
+├── AI_GUIDE.md                給 AI Agent 讀的一頁式 A-Lang Ω v2.6.0 語法與工具手冊
+└── CHANGELOG.md               v0.1.0 至 v2.6.0 完整更新紀錄
 ```
 
 ---
@@ -344,7 +344,7 @@ alang/
 
 ## 專案狀態、信任邊界與誠實限制
 
-- **安全審計狀態**：A-Lang Ω（`v2.5.x`）仍在持續積極演進中，**目前尚未經過獨立第三方安全或形式化方法審計**。建議將其定位為開發／CI 護欄與縱深防禦（defense-in-depth）的一層；在未經獨立驗證前，請勿將其作為高風險金融、醫療或受法規監管生產系統的唯一安全邊界。
+- **安全審計狀態**：A-Lang Ω（`v2.6.x`）仍在持續積極演進中，**目前尚未經過獨立第三方安全或形式化方法審計**。建議將其定位為開發／CI 護欄與縱深防禦（defense-in-depth）的一層；在未經獨立驗證前，請勿將其作為高風險金融、醫療或受法規監管生產系統的唯一安全邊界。
 - **可信運算基礎（TCB）**：A-Lang 證明的是 `.alang` 規格內部的邏輯一致性與不變量；端到端安全性仍取決於 A-Lang 編譯器與轉譯器的正確性、底層 Z3 求解器（除非另外透過 `alang cert` 的純 Go Farkas 驗證器獨立核驗），以及宿主應用程式確有呼叫生成的防護函式而未在應用層繞過。
 - **介面穩定度**：核心規則單元（`rule`、`transform`、`flow`）與多目標轉譯器（`ts`、`py`、`go`、`rust`、`wasm`）為最穩定的介面；較新的模組（`world`／`lens`、`.albc` 位元組碼格式與 `a2a` 擴充）仍在演進中，minor 版本間可能會微調。
 - **WASM 支援子集**：純數值 WebAssembly（`--target wasm`）匯出標量與數值單元（`int`、`decimal`、`bool`、`date`、`opinion`、純數值 `record`）；含 `str`、`enum` 或 `vec` 的單元在編譯 `.wasm` 時會安全略過，並維持在 TS、Python 3.12、Go、Rust 與原生 VM 的完整支援。

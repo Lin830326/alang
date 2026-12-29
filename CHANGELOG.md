@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.0 (See Which Rule Became Looser)
 - **See Which Rule Became Looser (`go/internal/alang/diff.go`)**:
   - Add `alang diff <old> <new>`. It compares every `rule` and `memory` of two specifications and lists each condition and field that became looser, with an input that the new version accepts and the old one refuses. The built-in VM confirms every such input. It also lists what became stricter and which units were added or removed. It needs Z3.
   - What it cannot decide is listed as `unknown` and never counts as unchanged. A changed `transform`, `flow`, `protocol` or `world` is listed that way too, because only rules are compared.

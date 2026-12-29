@@ -1,4 +1,4 @@
-# AGENTS.md — Contributor & Coding Agent Guide for A-Lang Ω (`alang v2.5.0`)
+# AGENTS.md — Contributor & Coding Agent Guide for A-Lang Ω (`alang v2.6.0`)
 
 This repository contains **A-Lang Ω (`alang`)**: a formal policy language, Z3 SMT verification engine, RFC-6962 crystallized memory ledger (`.alang-cas`), proof certificate engine (`alang cert`), serverless multi-agent bus (`alang bus`), and zero-dependency multi-target compiler (`WASM`, `TS`, `Python 3.12`, `Go`, `Rust 2021`, `Skill`).
 
