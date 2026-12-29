@@ -1789,5 +1789,6 @@ func goStrSliceMap(m map[string][]string) string {
 	for k, v := range m {
 		parts = append(parts, jsonQ(k)+": "+goStrSlice(v))
 	}
+	sort.Strings(parts) // 走訪 map 的順序每次不同
 	return "map[string][]string{" + strings.Join(parts, ", ") + "}"
 }

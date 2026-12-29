@@ -16,6 +16,8 @@
 - **Texts Survive Compiling (`go/internal/alang/alir.go`)**:
   - Compiled files with `<`, `>`, `&` or a control character in a text could not be used. A rule with the note `amount > 100 needs approval` passed `alang check`, but `alang run` refused its `.albc` file with a syntax error, and `alang a2a solve` refused a packet made from it as `E_RESIDUAL_MISMATCH`. When such a file also had imports, the memory store took the first commit and refused the next one as `E_CAS_SOURCE_TAMPERED`. The texts are now written back as they were. The hashes of `.alir` and `.albc` files stay the same. A store that already took such a commit still refuses the next one and has to be created again.
   - Notes and authors on the conditions of a `transform` are no longer lost when a compiled file is read back.
+- **Generated Go Code Keeps Its Order (`go/internal/alang/emitter_go.go`)**:
+  - When more than one effect of a `flow` needed a gate or a rule, the Go code listed them in a different order on each build. They are now sorted by name, as in the other languages. The code behaves the same.
 
 ## 2.4.3 (Proofs, Rule Comparison & WebAssembly Match the Interpreter)
 - **Old/New Rule Comparison and Proofs Match the Interpreter (`go/internal/alang/memory_engine.go`, `verifier_rule.go`, `smt_encode.go`)**:
