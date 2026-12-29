@@ -8,6 +8,7 @@
 - [A2A v1.0 Verifiable Contract Extension Spec (v1)](https://lin830326.github.io/alang/extensions/verifiable-contract/v1): Standards-compliant community A2A v1.0 extension specification binding A-Lang Ω `partial-eval` residuals and pure-Go `math/big.Rat` Farkas proof certificates onto A2A JSON-RPC negotiations.
 
 ## Canonical Repository References
+- [AGENTS.md](https://raw.githubusercontent.com/Lin830326/alang/main/AGENTS.md): Repository architecture map, Windows/Linux build & test commands, and CI attribution rules for coding agents.
 - [AI_GUIDE.md](https://raw.githubusercontent.com/Lin830326/alang/main/AI_GUIDE.md): Complete one-page v2.4.3 syntax, operator table, error code table, and CLI/MCP reference for AI coding agents.
 - [docs/COGNITIVE_MEMORY.md](https://raw.githubusercontent.com/Lin830326/alang/main/docs/COGNITIVE_MEMORY.md): Four-Brain Cognitive Memory anchor (Neocortex `.md`, Hippocampus graph, PFC+ACC Z3/flow, Cerebellum `.alang-cas`/VM).
 - [specs/alang_cognitive_architecture.alang](https://raw.githubusercontent.com/Lin830326/alang/main/specs/alang_cognitive_architecture.alang): Dogfooded Epoch 3 memory ledger specification and serverless swarm handoff protocol.
@@ -25,7 +26,7 @@
 Note: When invoking `alang_cas` or `alang_bus` through a globally registered MCP server, pass the absolute workspace path as `store_dir` (e.g. `/path/to/repo/.alang-cas`).
 
 ## Companion Open-Source Ecosystem
-- [State-Loop](https://github.com/Lin830326/state-loop): Flagship zero-dep Node.js >= 24 `State over Action` + `Dual-Loop` execution & governance kernel (`npx state-loop`, `v0.10.0` on npm, `0.0% ASR`, `0-token` crystallization, `1s` SQLite undo) with optional A-Lang Ω Z3 policy gates.
+- [State-Loop](https://github.com/Lin830326/state-loop): Flagship zero-dep Node.js >= 24 `State over Action` + `Dual-Loop` execution & governance kernel (`npx state-loop`, `v0.10.2` on npm, `0.0% ASR`, `0-token` crystallization, `1s` SQLite undo) with optional A-Lang Ω Z3 policy gates.
 - [A2A Verifiable Contract](https://github.com/Lin830326/a2a-alang-contract): Community A2A v1.0 extension reference implementation on `a2aproject/a2a-go/v2` with zero-Z3-trust Farkas verification.
 - [Phycord](https://github.com/Lin830326/phycord): Single-binary Go guardrail & 15-tool MCP server with stage-sliced memory and Ed25519 approval gates.
 - [AGY Doctor](https://github.com/Lin830326/agy-doctor): Single-binary Go diagnostic toolkit & embedded SEP-1865 MCP App governed by Z3 `doctor_gate`.
