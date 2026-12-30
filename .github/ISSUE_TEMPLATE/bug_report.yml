@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a bug in the A-Lang compiler, Z3 verifier, code emitters, CAS ledger, or MCP server
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! A minimal `.alang` snippet helps us reproduce and fix it quickly.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Parser / Type Checker
+        - Z3 Verifier (rule / flow / diff / farkas)
+        - Code Emitters (Go / TS / Python / Rust / WASM)
+        - ALIR / ALBC VM
+        - CAS Ledger / Memory / World Lens
+        - MCP Server / LSP / CLI
+        - Docs / Packaging
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, `alang version`, `z3 --version`, and Go version (if built from source)
+      placeholder: "e.g. Linux x64, alang 2.6.0, Z3 4.13.4, Go 1.27"
+    validations:
+      required: true
+
+  - type: textarea
+    id: spec
+    attributes:
+      label: Minimal `.alang` reproduction
+      description: Smallest `.alang` spec and command that triggers the issue
+      render: lisp
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. actual behavior
+      description: What did you expect `alang` to report or emit, and what happened instead?
+    validations:
+      required: true

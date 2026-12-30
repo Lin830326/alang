@@ -1,0 +1,25 @@
+name: Feature request
+description: Propose a language construct, emitter target, verification rule, or CLI/MCP improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What verification, policy, or code-generation problem are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed syntax or behavior
+      description: Show an example `.alang` snippet, CLI flag, or expected output
+    validations:
+      required: true
+
+  - type: textarea
+    id: decidability
+    attributes:
+      label: Decidability / Z3 impact (optional)
+      description: Any thoughts on keeping Z3 verification decidable and fast?

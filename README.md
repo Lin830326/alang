@@ -209,6 +209,8 @@ The installer builds the zero-dependency Go binary, syncs both `alang` and `alan
 
 [View A-Lang on Glama](https://glama.ai/mcp/servers/Lin830326/alang)
 
+Btw, if A-Lang Ω looks useful, mind dropping a star? [![Star on GitHub](https://img.shields.io/github/stars/Lin830326/alang?style=social)](https://github.com/Lin830326/alang)
+
 ### 2. Core v2.6.0 workflow
 
 ```bash
