@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// ---------- W3C WebAssembly MVP (v1) 二進位常數與 LEB128 編碼器 ----------
+// ---------- W3C WebAssembly MVP (v1) Binary Constants & LEB128 Encoders ----------
 
 var wasmMagicVersion = []byte{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00}
 
@@ -106,7 +106,7 @@ const (
 	wasmOpI64ExtendI32U byte = 0xAD
 )
 
-// encodeU32 以無號 LEB128 編碼 uint32。
+// encodeU32 encodes uint32 using unsigned LEB128.
 func encodeU32(v uint32) []byte {
 	var out []byte
 	for {
@@ -123,7 +123,7 @@ func encodeU32(v uint32) []byte {
 	return out
 }
 
-// encodeS32 以有號 LEB128 編碼 int32。
+// encodeS32 encodes int32 using signed LEB128.
 func encodeS32(v int32) []byte {
 	var out []byte
 	for {
@@ -141,7 +141,7 @@ func encodeS32(v int32) []byte {
 	return out
 }
 
-// encodeS64 以有號 LEB128 編碼 int64。
+// encodeS64 encodes int64 using signed LEB128.
 func encodeS64(v int64) []byte {
 	var out []byte
 	for {
@@ -172,7 +172,7 @@ func wasmAppendName(dst []byte, name string) []byte {
 	return dst
 }
 
-// ---------- WASM 模組與函式建構器 ----------
+// ---------- WASM Module & Function Builders ----------
 
 type wasmSig struct {
 	params  []byte
@@ -203,7 +203,7 @@ type wasmExport struct {
 
 type wasmFuncDef struct {
 	typeIdx uint32
-	body    []byte // 已含 locals 宣告與結尾 0x0B，不含前置 bodySize
+	body    []byte // includes locals declaration and trailing 0x0B, excludes leading bodySize
 }
 
 type wasmExportNamer struct {
@@ -214,7 +214,7 @@ func newWasmExportNamer() *wasmExportNamer {
 	return &wasmExportNamer{used: map[string]bool{}}
 }
 
-// claim 分配不重複且決定性的 WASM 匯出名稱，防止輸出欄位名為 ok 或 __ 展平撞名產生非法 .wasm 二進位檔。
+// claim allocates a unique, deterministic WASM export name to avoid collisions with output field "ok" or "__"-flattened names.
 func (n *wasmExportNamer) claim(preferred string) string {
 	if !n.used[preferred] {
 		n.used[preferred] = true
@@ -234,9 +234,9 @@ type wasmModule struct {
 	funcs       []wasmFuncDef
 	exports     []wasmExport
 	namer       *wasmExportNamer
-	scaleMulIdx int // -1 表示尚未註冊內部 $scale_mul 輔助函式
+	scaleMulIdx int // -1 means internal $scale_mul helper is not yet registered
 
-	ancestrySlots int // 各單元 wasmAncestrySlots 的最大值；大於 0 時匯出 wasmSetAncestry
+	ancestrySlots int // max wasmAncestrySlots across all units; exports wasmSetAncestry when > 0
 }
 
 func newWasmModule() *wasmModule {
@@ -271,7 +271,7 @@ func (m *wasmModule) addExport(name string, funcIdx uint32) string {
 	return unique
 }
 
-// ensureScaleMul 懶加載註冊內部 128-bit 精確歐幾里得除法輔助函式：
+// ensureScaleMul lazily registers the internal 128-bit exact Euclidean division helper:
 // $scale_mul(val: i64, num: i64, denom: i64, mode: i32) -> i64
 // mode: 0 = round_floor, 1 = round_ceil, 2 = round_half_even
 func (m *wasmModule) ensureScaleMul() uint32 {
@@ -286,7 +286,7 @@ func (m *wasmModule) ensureScaleMul() uint32 {
 	return idx
 }
 
-// bytes 輸出完整合法的 W3C WebAssembly MVP 二進位模組。
+// bytes emits a complete, valid W3C WebAssembly MVP binary module.
 func (m *wasmModule) bytes() []byte {
 	var out []byte
 	out = append(out, wasmMagicVersion...)
@@ -350,7 +350,7 @@ func (m *wasmModule) bytes() []byte {
 	return out
 }
 
-// wasmFuncBuilder 協助逐步組裝單一 WASM 函式的區域變數與指令流。
+// wasmFuncBuilder incrementally assembles locals and instruction bytecode for a single WASM function.
 type wasmFuncBuilder struct {
 	numParams   uint32
 	extraLocals []byte
@@ -424,13 +424,13 @@ func (fb *wasmFuncBuilder) i32Store0(val int32) {
 	fb.code = append(fb.code, wasmOpI32Store, 0x02, 0x00)
 }
 
-// i64Mem 接在位址（與要寫入的值）之後，讀寫第 slot 個 opinion 輸入的證據來源。位址 0 是 $scale_mul 的溢位旗標，所以從 8 開始。
+// i64Mem follows the address (and value to store) to read/write evidence ancestry for the slot-th opinion input. Address 0 holds the $scale_mul overflow flag, so slots start at 8.
 func (fb *wasmFuncBuilder) i64Mem(op byte, slot int) {
 	fb.code = append(fb.code, op, 0x03)
 	fb.code = append(fb.code, encodeU32(uint32(8+8*slot))...)
 }
 
-// finish 將區域變數宣告（RLE 壓縮）與指令流合併，補上函式結尾 0x0B。
+// finish combines RLE-compressed local declarations with the instruction stream and appends the trailing 0x0B end opcode.
 func (fb *wasmFuncBuilder) finish() []byte {
 	type localGroup struct {
 		count uint32
@@ -455,13 +455,13 @@ func (fb *wasmFuncBuilder) finish() []byte {
 	return body
 }
 
-// ---------- 內部 128-bit 精確歐幾里得 $scale_mul 輔助函式 ----------
+// ---------- Internal 128-bit Exact Euclidean $scale_mul Helper ----------
 
-// buildScaleMulBody 建構與 ScaleMulExact 100% 位元一致的 WASM 函式本體：
-//   - denom <= 0 時安全回傳 0
-//   - |val| < 3e9 且 |num| < 3e9 走 i64 快速路徑並修正負餘數為歐幾里得餘數 (0 <= r < denom)
-//   - 大數走 64x64->128-bit 拆半乘法與 64 步無溢位二進位恢復長除法，完整支援 MinInt64/MaxInt64
-//   - 支援 round_floor(0)、round_ceil(1)、round_half_even(2)（銀行家捨入平手向偶數進位）
+// buildScaleMulBody constructs a WASM function body bit-identical to ScaleMulExact:
+//   - safely returns 0 when denom <= 0
+//   - takes an i64 fast path when |val| < 3e9 and |num| < 3e9, adjusting negative remainders to Euclidean remainder (0 <= r < denom)
+//   - falls back to 64x64->128-bit split multiplication and 64-step overflow-free binary restoring division, supporting full MinInt64/MaxInt64
+//   - supports round_floor(0), round_ceil(1), and round_half_even(2) (banker's rounding ties to even)
 func buildScaleMulBody() []byte {
 	const (
 		pVal   uint32 = 0 // i64
@@ -494,10 +494,10 @@ func buildScaleMulBody() []byte {
 	lCnt := fb.allocLocal(wasmValI32)
 	lRoundUp := fb.allocLocal(wasmValI32)
 
-	// 清除線性記憶體 [0] 溢位旗標
+	// Clear linear memory [0] overflow flag
 	fb.i32Store0(0)
 
-	// 防禦分母 <= 0
+	// Guard against denom <= 0
 	fb.localGet(pDenom)
 	fb.i64Const(0)
 	fb.op(wasmOpI64LeS)
@@ -507,7 +507,7 @@ func buildScaleMulBody() []byte {
 	fb.ret()
 	fb.endOp()
 
-	// 快速路徑條件：-3e9 < val < 3e9 && -3e9 < num < 3e9 => |val*num| < 9e18 < MaxInt64
+	// Fast path condition: -3e9 < val < 3e9 && -3e9 < num < 3e9 => |val*num| < 9e18 < MaxInt64
 	const fastLimit int64 = 3_000_000_000
 	fb.localGet(pVal)
 	fb.i64Const(-fastLimit)
@@ -527,7 +527,7 @@ func buildScaleMulBody() []byte {
 
 	fb.ifVoid()
 	{
-		// 快速路徑：q = trunc(p / d), r = trunc(p % d); 若 r < 0 則 r += d, q -= 1
+		// Fast path: q = trunc(p / d), r = trunc(p % d); if r < 0 then r += d, q -= 1
 		fb.localGet(pVal)
 		fb.localGet(pNum)
 		fb.op(wasmOpI64Mul)
@@ -557,7 +557,7 @@ func buildScaleMulBody() []byte {
 	}
 	fb.elseOp()
 	{
-		// 128-bit 精確後備路徑
+		// 128-bit exact fallback path
 		// neg = (val < 0) ^ (num < 0)
 		fb.localGet(pVal)
 		fb.i64Const(0)
@@ -568,7 +568,7 @@ func buildScaleMulBody() []byte {
 		fb.op(wasmOpI32Xor)
 		fb.localSet(lNeg)
 
-		// uval = val < 0 ? (0 - val) : val（二補數下對 MinInt64 亦精確得 2^63）
+		// uval = val < 0 ? (0 - val) : val (in two's complement, accurately yields 2^63 for MinInt64)
 		fb.localGet(pVal)
 		fb.i64Const(0)
 		fb.op(wasmOpI64LtS)
@@ -594,7 +594,7 @@ func buildScaleMulBody() []byte {
 		fb.endOp()
 		fb.localSet(lUnum)
 
-		// 32-bit 拆半
+		// 32-bit split
 		const mask32 int64 = 0xFFFFFFFF
 		fb.localGet(lUval)
 		fb.i64Const(mask32)
@@ -614,7 +614,7 @@ func buildScaleMulBody() []byte {
 		fb.op(wasmOpI64ShrU)
 		fb.localSet(lB1)
 
-		// 四組 32x32->64 部分積
+		// Four 32x32->64 partial products
 		fb.localGet(lA0)
 		fb.localGet(lB0)
 		fb.op(wasmOpI64Mul)
@@ -675,8 +675,8 @@ func buildScaleMulBody() []byte {
 		fb.op(wasmOpI64Add)
 		fb.localSet(lHi)
 
-		// 128-bit 無號長除法：(hi*2^64 + lo) / denom
-		// 若 hi >=_u denom 則商 >= 2^64，必然超出 signed i64 範圍 -> 標記溢位並回傳 0
+		// 128-bit unsigned long division: (hi*2^64 + lo) / denom
+		// If hi >=_u denom then quotient >= 2^64, guaranteed outside signed i64 -> set overflow flag and return 0
 		fb.localGet(lHi)
 		fb.localGet(pDenom)
 		fb.op(wasmOpI64GeU)
@@ -688,7 +688,7 @@ func buildScaleMulBody() []byte {
 		}
 		fb.endOp()
 
-		// 此時 0 <= hi < denom <= 2^63-1，因此每步 (rem << 1) | bit <= 2*denom - 1 < 2^64 絕不溢位！
+		// Here 0 <= hi < denom <= 2^63-1, so at every step (rem << 1) | bit <= 2*denom - 1 < 2^64 never overflows
 		fb.localGet(lHi)
 		fb.localSet(lRem)
 
@@ -748,16 +748,16 @@ func buildScaleMulBody() []byte {
 		}
 		fb.endOp()
 
-		// 128-bit 慢路徑直接完成歐幾里得捨入與精確 signed i64 溢位檢核後回傳
+		// 128-bit slow path performs Euclidean rounding and exact signed i64 overflow checking directly before returning
 		fb.localGet(lNeg)
 		fb.ifVoid()
 		{
-			// 負乘積：|p| = uq * denom + rem
+			// Negative product: |p| = uq * denom + rem
 			fb.localGet(lRem)
 			fb.op(wasmOpI64Eqz)
 			fb.ifVoid()
 			{
-				// 整除：真值 = -uq，合法範圍 uq <=_u 2^63 (MinInt64)
+				// Exact division: true value = -uq, valid range uq <=_u 2^63 (MinInt64)
 				fb.localGet(lUq)
 				fb.i64Const(math.MinInt64)
 				fb.op(wasmOpI64GtU)
@@ -775,7 +775,7 @@ func buildScaleMulBody() []byte {
 			}
 			fb.endOp()
 
-			// 負乘積非整除：歐幾里得餘數 r = denom - rem (0 < r < denom)，q_floor = -(uq + 1)
+			// Negative product with remainder: Euclidean remainder r = denom - rem (0 < r < denom), q_floor = -(uq + 1)
 			fb.localGet(pDenom)
 			fb.localGet(lRem)
 			fb.op(wasmOpI64Sub)
@@ -784,7 +784,7 @@ func buildScaleMulBody() []byte {
 			fb.i32Const(0)
 			fb.localSet(lRoundUp)
 
-			// mode == 1 (round_ceil): r > 0 必進位
+			// mode == 1 (round_ceil): r > 0 always rounds up
 			fb.localGet(pMode)
 			fb.i32Const(1)
 			fb.op(wasmOpI32Eq)
@@ -795,7 +795,7 @@ func buildScaleMulBody() []byte {
 			}
 			fb.endOp()
 
-			// mode == 2 (round_half_even): 2*r > denom 或 (2*r == denom 且 q_floor 為奇數 <=> (uq & 1) == 0)
+			// mode == 2 (round_half_even): 2*r > denom or (2*r == denom && q_floor is odd <=> (uq & 1) == 0)
 			fb.localGet(pMode)
 			fb.i32Const(2)
 			fb.op(wasmOpI32Eq)
@@ -838,7 +838,7 @@ func buildScaleMulBody() []byte {
 			fb.localGet(lRoundUp)
 			fb.ifVoid()
 			{
-				// 進位後真值 = -uq，合法範圍 uq <=_u 2^63
+				// Rounded up value = -uq, valid range uq <=_u 2^63
 				fb.localGet(lUq)
 				fb.i64Const(math.MinInt64)
 				fb.op(wasmOpI64GtU)
@@ -856,7 +856,7 @@ func buildScaleMulBody() []byte {
 			}
 			fb.elseOp()
 			{
-				// 不進位真值 = -(uq + 1)，合法範圍 uq <_u 2^63 (即 uq <=_u MaxInt64)
+				// Unrounded value = -(uq + 1), valid range uq <_u 2^63 (i.e., uq <=_u MaxInt64)
 				fb.localGet(lUq)
 				fb.i64Const(math.MaxInt64)
 				fb.op(wasmOpI64GtU)
@@ -878,7 +878,7 @@ func buildScaleMulBody() []byte {
 		}
 		fb.elseOp()
 		{
-			// 非負乘積：r = rem，q_floor = uq
+			// Non-negative product: r = rem, q_floor = uq
 			fb.localGet(lRem)
 			fb.localSet(lR)
 
@@ -945,7 +945,7 @@ func buildScaleMulBody() []byte {
 			fb.localGet(lRoundUp)
 			fb.ifVoid()
 			{
-				// 進位後真值 = uq + 1，合法範圍 uq <_u MaxInt64
+				// Rounded up value = uq + 1, valid range uq <_u MaxInt64
 				fb.localGet(lUq)
 				fb.i64Const(math.MaxInt64)
 				fb.op(wasmOpI64GeU)
@@ -963,7 +963,7 @@ func buildScaleMulBody() []byte {
 			}
 			fb.elseOp()
 			{
-				// 不進位真值 = uq，合法範圍 uq <=_u MaxInt64
+				// Unrounded value = uq, valid range uq <=_u MaxInt64
 				fb.localGet(lUq)
 				fb.i64Const(math.MaxInt64)
 				fb.op(wasmOpI64GtU)
@@ -1005,7 +1005,7 @@ func buildScaleMulBody() []byte {
 	}
 	fb.endOp()
 
-	// mode == 2 (round_half_even)：以無號比較 twoR = r << 1 與 denom 避免 denom > MaxInt64/2 溢位
+	// mode == 2 (round_half_even): compare twoR = r << 1 against denom unsigned to avoid overflow when denom > MaxInt64/2
 	fb.localGet(pMode)
 	fb.i32Const(2)
 	fb.op(wasmOpI32Eq)
@@ -1038,7 +1038,7 @@ func buildScaleMulBody() []byte {
 		}
 		fb.endOp()
 
-		// 平手 (2*r == denom)：若 q 為奇數則進位至偶數
+		// Tie (2*r == denom): round up to even if q is odd
 		fb.localGet(lQ)
 		fb.i64Const(1)
 		fb.op(wasmOpI64And)
@@ -1062,7 +1062,7 @@ func buildScaleMulBody() []byte {
 	return fb.finish()
 }
 
-// ---------- 型別可匯出性判定與純數值 ABI 展平 ----------
+// ---------- Type Exportability Check & Numeric ABI Flattening ----------
 
 func wasmTypeExportable(ty RType) bool {
 	switch ty.Kind {
@@ -1093,7 +1093,7 @@ func wasmExprSupported(e *Expr) bool {
 		}
 		return true
 	case ExprStr:
-		// 字串字面量僅在 (date "YYYY-MM-DD") 內合法，獨立出現不可轉譯為純數值 WASM
+		// String literals are only valid inside (date "YYYY-MM-DD"); standalone strings cannot be compiled to numeric WASM
 		return false
 	case ExprCall:
 		switch e.Op {
@@ -1170,22 +1170,23 @@ func wasmTransformExportable(t TransformDecl) bool {
 	return true
 }
 
-// wasmBinding 記錄展平後的變數／欄位在 WASM 函式中所對應的 i64 參數或區域變數索引。
+// wasmBinding records the i64 parameter or local indices assigned to a flattened variable/field in a WASM function.
 type wasmBinding struct {
 	ty        RType
-	localIdx  uint32                  // 標量 (int / decimal / bool / date) 使用
-	opLocals  [4]uint32               // opinion 使用：[0]=b, [1]=d, [2]=u, [3]=a
-	ancLocal  uint32                  // opinion 內部 V8 ancestry bitmask 區域變數（零 ABI 變動）
-	hasAnc    bool                    // 是否已配置 ancLocal
-	recFields map[string]*wasmBinding // record 欄位對應子繫結
+	localIdx  uint32                  // used for scalars (int / decimal / bool / date)
+	opLocals  [4]uint32               // used for opinion: [0]=b, [1]=d, [2]=u, [3]=a
+	ancLocal  uint32                  // internal V8 opinion ancestry bitmask local (zero ABI change)
+	hasAnc    bool                    // whether ancLocal is allocated
+	recFields map[string]*wasmBinding // sub-bindings for record fields
 }
 
-// wasmSetAncestry 是傳入證據來源的匯出函式：(slot i64, mask i64)，slot 是單元的第幾個 opinion 輸入。
-// 現有匯出的參數裡沒有證據來源，改參數會讓直接呼叫 .wasm 的程式失效，所以另外傳。
-// 設定只對下一次呼叫有效；沒有設定或設為 0 時，每個輸入各算一個來源。
+// wasmSetAncestry is the exported function for passing evidence ancestry: (slot i64, mask i64),
+// where slot is the 0-based index of the unit's opinion input.
+// Existing export signatures do not include ancestry, so it is passed out-of-band to keep direct .wasm callers compatible.
+// The value applies only to the next call; if unset or 0, each input defaults to its own unique bit.
 const wasmSetAncestry = "alang_set_ancestry"
 
-// wasmAncestrySlots 回傳單元需要從外部取得來源的 opinion 輸入個數；沒有用到 consensus 的單元不需要。
+// wasmAncestrySlots returns the number of opinion inputs requiring external ancestry for a unit; units without consensus need 0.
 func wasmAncestrySlots(fields []ResolvedField, exprs ...*Expr) int {
 	if !slices.ContainsFunc(exprs, func(e *Expr) bool { return usesExprOp(e, map[string]bool{"consensus": true}) }) {
 		return 0
@@ -1225,7 +1226,7 @@ func wasmTransformAncestrySlots(tr TransformDecl) int {
 	return wasmAncestrySlots(tr.ResolvedInputs, exprs...)
 }
 
-// addSetAncestry 加在所有單元之後，現有匯出的順序不變。
+// addSetAncestry appends wasmSetAncestry after all units so existing export order stays unchanged.
 func (m *wasmModule) addSetAncestry() {
 	if m.ancestrySlots == 0 {
 		return
@@ -1246,7 +1247,7 @@ func (m *wasmModule) addSetAncestry() {
 	m.addExport(wasmSetAncestry, m.addFunc(makeI64Params(2), nil, fb.finish()))
 }
 
-// initInputAncestryRecursive 為輸入 opinion 繫結配置證據來源：優先用外部設定的值（讀完即清除），沒有時用 1 << slotIdx。
+// initInputAncestryRecursive initializes evidence ancestry for input opinion bindings: uses externally set value (clearing it on read) or falls back to 1 << slotIdx.
 func initInputAncestryRecursive(fb *wasmFuncBuilder, b *wasmBinding, slotIdx *int, external bool) {
 	if b == nil {
 		return
@@ -1283,7 +1284,7 @@ func initInputAncestryRecursive(fb *wasmFuncBuilder, b *wasmBinding, slotIdx *in
 	}
 }
 
-// bindParamRecursive 依欄位宣告順序分配連續的 i64 參數索引。
+// bindParamRecursive assigns consecutive i64 parameter indices in field declaration order.
 func bindParamRecursive(ty RType, nextIdx *uint32) *wasmBinding {
 	b := &wasmBinding{ty: ty}
 	switch ty.Kind {
@@ -1304,7 +1305,7 @@ func bindParamRecursive(ty RType, nextIdx *uint32) *wasmBinding {
 	return b
 }
 
-// bindLocalRecursive 在函式本體內分配對應的 i64 區域變數（供 transform 輸出暫存與 ensures 查閱）。
+// bindLocalRecursive allocates matching i64 locals in the function body (for transform outputs and ensures checks).
 func bindLocalRecursive(ty RType, fb *wasmFuncBuilder) *wasmBinding {
 	b := &wasmBinding{ty: ty}
 	switch ty.Kind {
@@ -1325,12 +1326,12 @@ func bindLocalRecursive(ty RType, fb *wasmFuncBuilder) *wasmBinding {
 	return b
 }
 
-// wasmOutputLeaf 描述 transform 輸出的單一 i64 葉節點（標量為 field，opinion/record 自動展平）。
+// wasmOutputLeaf describes a single i64 leaf exported by a transform (scalar field, or flattened opinion/record leaf).
 type wasmOutputLeaf struct {
 	exportSuffix string
 	topField     string
-	fieldPath    []string // record 巢狀存取路徑（不含頂層欄位名）
-	opinionComp  string   // "" 或 "b" | "d" | "u" | "a"
+	fieldPath    []string // nested record access path (excluding top-level field name)
+	opinionComp  string   // "" or "b" | "d" | "u" | "a"
 	leafTy       RType
 }
 
@@ -1369,9 +1370,9 @@ func collectTransformOutputLeaves(outputs []ResolvedField) []wasmOutputLeaf {
 	return leaves
 }
 
-// ---------- 輸入／輸出值域與單純形驗證 ----------
+// ---------- Input/Output Domain & Simplex Validation ----------
 
-// emitFailIfFalse 假設堆疊頂端為 i32 條件，若為 0 立即回傳 i32(0)。
+// emitFailIfFalse assumes an i32 condition is on top of the stack and immediately returns i32(0) if it is 0.
 func emitFailIfFalse(fb *wasmFuncBuilder) {
 	fb.op(wasmOpI32Eqz)
 	fb.ifVoid()
@@ -1380,7 +1381,7 @@ func emitFailIfFalse(fb *wasmFuncBuilder) {
 	fb.endOp()
 }
 
-// emitDomainCheck 針對繫結值產生完整值域／布林 0|1／日期範圍／意見單純形檢核；任一失敗即回傳 0。
+// emitDomainCheck emits complete bounds / bool 0|1 / date range / opinion simplex checks for a binding, returning 0 on any failure.
 func emitDomainCheck(fb *wasmFuncBuilder, b *wasmBinding, ty RType) {
 	switch ty.Kind {
 	case TyInt, TyDecimal:
@@ -1395,14 +1396,14 @@ func emitDomainCheck(fb *wasmFuncBuilder, b *wasmBinding, ty RType) {
 		emitFailIfFalse(fb)
 
 	case TyBool:
-		// v == 0 || v == 1（無號 <= 1 同步排除負數與 >= 2）
+		// v == 0 || v == 1 (unsigned <= 1 simultaneously rejects negative values and >= 2)
 		fb.localGet(b.localIdx)
 		fb.i64Const(1)
 		fb.op(wasmOpI64LeU)
 		emitFailIfFalse(fb)
 
 	case TyDate:
-		// dayMin <= v && v <= dayMax，和 VM 的 isIsoDateVM 相同
+		// dayMin <= v && v <= dayMax, matching the VM's isIsoDateVM
 		fb.localGet(b.localIdx)
 		fb.i64Const(dayMin)
 		fb.op(wasmOpI64GeS)
@@ -1413,7 +1414,7 @@ func emitDomainCheck(fb *wasmFuncBuilder, b *wasmBinding, ty RType) {
 		emitFailIfFalse(fb)
 
 	case TyOpinion:
-		// 0 <= b,d,u,a <= 1_000_000（以無號 <= 1_000_000 檢查）且 b + d + u == 1_000_000
+		// 0 <= b,d,u,a <= 1_000_000 (checked via unsigned <= 1_000_000) and b + d + u == 1_000_000
 		for i := 0; i < 4; i++ {
 			fb.localGet(b.opLocals[i])
 			fb.i64Const(OpinionScale)
@@ -1441,14 +1442,14 @@ func emitDomainCheck(fb *wasmFuncBuilder, b *wasmBinding, ty RType) {
 	}
 }
 
-// ---------- 運算式 WASM 指令碼產生器 ----------
+// ---------- Expression WASM Bytecode Emitter ----------
 
 type wasmCodegen struct {
 	mod          *wasmModule
 	fb           *wasmFuncBuilder
 	vars         map[string]*wasmBinding
 	trackPromoOk bool
-	promoOkLocal uint32 // trackPromoOk 為 true 時使用（i32，初始為 1）
+	promoOkLocal uint32 // used when trackPromoOk is true (i32, initialized to 1)
 }
 
 func (cg *wasmCodegen) clearPromoOkIfFalse() {
@@ -1514,7 +1515,7 @@ func decimalLiteralScaled(e *Expr) int64 {
 	return v
 }
 
-// withLetBinding 計算區域綁定 (let ((name valExpr)) body) 並於作用域內綁定區域變數，執行完畢後還原外層同名變數。
+// withLetBinding evaluates a local binding (let ((name valExpr)) body), binds it in scope, and restores any shadowed outer binding afterward.
 func (cg *wasmCodegen) withLetBinding(name string, valExpr *Expr, emitBody func() error) error {
 	var ty RType
 	if valExpr != nil && valExpr.Ty != nil {
@@ -1539,7 +1540,7 @@ func (cg *wasmCodegen) withLetBinding(name string, valExpr *Expr, emitBody func(
 	return err
 }
 
-// resolveBinding 嘗試將純靜態路徑（變數或巢狀 get）直接對應到已繫結的 wasmBinding。
+// resolveBinding attempts to map a static path (variable or nested get) directly to an existing wasmBinding.
 func (cg *wasmCodegen) resolveBinding(e *Expr) (*wasmBinding, bool) {
 	if e == nil {
 		return nil, false
@@ -1559,7 +1560,7 @@ func (cg *wasmCodegen) resolveBinding(e *Expr) (*wasmBinding, bool) {
 	return nil, false
 }
 
-// emitPromoGate 在 trackPromoOk 啟用時檢核 promote_quorum / promote_verified 的晉升條件。
+// emitPromoGate checks promote_quorum / promote_verified conditions when trackPromoOk is enabled.
 func (cg *wasmCodegen) emitPromoGate(e *Expr) error {
 	if !cg.trackPromoOk {
 		return nil
@@ -1600,7 +1601,7 @@ func (cg *wasmCodegen) emitPromoGate(e *Expr) error {
 	return nil
 }
 
-// emitRecordField 從任意 record 運算式中依路徑取出目標欄位並產生對應值（bool 為 i32，其餘標量為 i64）。
+// emitRecordField extracts the target field along a path from any record expression and emits its value (i32 for bool, i64 for other scalars).
 func (cg *wasmCodegen) emitRecordField(recExpr *Expr, path []string, expectBool bool) error {
 	if len(path) == 0 {
 		if expectBool {
@@ -1671,7 +1672,7 @@ func (cg *wasmCodegen) emitRecordField(recExpr *Expr, path []string, expectBool 
 	return fmt.Errorf("cannot extract record field %v from expr kind %s", path, recExpr.Kind)
 }
 
-// emitRecordOpinionToLocals 從 record 運算式中依路徑取出 opinion 欄位並寫入 (lb, ld, lu, la) 及選配 ancestry 區域變數。
+// emitRecordOpinionToLocals extracts an opinion field along a path from a record expression into (lb, ld, lu, la) and an optional ancestry local.
 func (cg *wasmCodegen) emitRecordOpinionToLocals(recExpr *Expr, path []string, lb, ld, lu, la uint32) error {
 	return cg.emitRecordOpinionToLocalsAnc(recExpr, path, lb, ld, lu, la, nil)
 }
@@ -1750,7 +1751,7 @@ func (cg *wasmCodegen) emitRecordOpinionToLocalsAnc(recExpr *Expr, path []string
 	return fmt.Errorf("cannot extract opinion field %v", path)
 }
 
-// emitOpinionToLocals 將 opinion 運算式的四個分量 (b, d, u, a) 寫入指定 i64 區域變數。
+// emitOpinionToLocals writes the four components (b, d, u, a) of an opinion expression into the target i64 locals.
 func (cg *wasmCodegen) emitOpinionToLocals(e *Expr, lb, ld, lu, la uint32) error {
 	return cg.emitOpinionToLocalsAnc(e, lb, ld, lu, la, nil)
 }
@@ -1806,7 +1807,7 @@ func (cg *wasmCodegen) emitOpinionToLocalsAnc(e *Expr, lb, ld, lu, la uint32, la
 			cg.fb.i64Const(0)
 			cg.fb.localSet(*lanc)
 		}
-		// 檢核動態建構 opinion 的單純形公理
+		// Validate simplex axiom for dynamically constructed opinion
 		if cg.trackPromoOk {
 			cg.fb.localGet(lb)
 			cg.fb.i64Const(OpinionScale)
@@ -1846,7 +1847,7 @@ func (cg *wasmCodegen) emitOpinionToLocalsAnc(e *Expr, lb, ld, lu, la uint32, la
 		if err := cg.emitOpinionToLocalsAnc(e.Args[0], sb, sd, su, sa, lanc); err != nil {
 			return err
 		}
-		// factorPPM 截斷至 [0..OpinionScale]（與 OpinionDecay 一致）
+		// Clamp factorPPM to [0..OpinionScale] (matching OpinionDecay)
 		lf := cg.fb.allocLocal(wasmValI64)
 		if err := cg.emitI64(e.Args[1]); err != nil {
 			return err
@@ -1925,7 +1926,7 @@ func (cg *wasmCodegen) emitOpinionToLocalsAnc(e *Expr, lb, ld, lu, la uint32, la
 			return err
 		}
 		if cg.trackPromoOk {
-			// V8 回音室檢核：anc1 != 0 && anc2 != 0 && (anc1 & anc2) != 0 => clear promoOk
+			// V8 echo-chamber check: anc1 != 0 && anc2 != 0 && (anc1 & anc2) != 0 => clear promoOk
 			cg.fb.localGet(anc1)
 			cg.fb.i64Const(0)
 			cg.fb.op(wasmOpI64Ne)
@@ -1949,7 +1950,7 @@ func (cg *wasmCodegen) emitOpinionToLocalsAnc(e *Expr, lb, ld, lu, la uint32, la
 			cg.fb.localSet(*lanc)
 		}
 
-		// κ = u1*S + u2*S - u1*u2（皆 <= 2e12，完全不溢位 i64）
+		// k = u1*S + u2*S - u1*u2 (all <= 2e12, never overflows i64)
 		cg.fb.localGet(u1)
 		cg.fb.i64Const(OpinionScale)
 		cg.fb.op(wasmOpI64Mul)
@@ -1971,7 +1972,7 @@ func (cg *wasmCodegen) emitOpinionToLocalsAnc(e *Expr, lb, ld, lu, la uint32, la
 		cg.fb.op(wasmOpI64DivS)
 		cg.fb.localSet(la)
 
-		// 若 (u1 == 0 && u2 == 0) || k <= 0：取等權平均
+		// If (u1 == 0 && u2 == 0) || k <= 0: take equal-weight average
 		cg.fb.localGet(u1)
 		cg.fb.op(wasmOpI64Eqz)
 		cg.fb.localGet(u2)
@@ -2000,7 +2001,7 @@ func (cg *wasmCodegen) emitOpinionToLocalsAnc(e *Expr, lb, ld, lu, la uint32, la
 		}
 		cg.fb.elseOp()
 		{
-			// nb = ((b1*u2 + b2*u1) * S) / k（最大值 <= 1e18 < MaxInt64）
+			// nb = ((b1*u2 + b2*u1) * S) / k (max <= 1e18 < MaxInt64)
 			cg.fb.localGet(b1)
 			cg.fb.localGet(u2)
 			cg.fb.op(wasmOpI64Mul)
@@ -2028,7 +2029,7 @@ func (cg *wasmCodegen) emitOpinionToLocalsAnc(e *Expr, lb, ld, lu, la uint32, la
 			cg.fb.op(wasmOpI64DivS)
 			cg.fb.localSet(ld)
 
-			// nu = S - nb - nd; 若 nu < 0 則 nu = 0 且必要時 nd = S - nb
+			// nu = S - nb - nd; if nu < 0 then clamp nu = 0 and set nd = S - nb if needed
 			cg.fb.i64Const(OpinionScale)
 			cg.fb.localGet(lb)
 			cg.fb.op(wasmOpI64Sub)
@@ -2104,7 +2105,7 @@ func opinionCompIndex(comp string) int {
 	}
 }
 
-// emitOpinionComp 計算 opinion 運算式的單一分量並推入堆疊 (i64)。
+// emitOpinionComp computes a single component of an opinion expression and pushes it onto the stack (i64).
 func (cg *wasmCodegen) emitOpinionComp(e *Expr, comp string) error {
 	idx := opinionCompIndex(comp)
 	if b, ok := cg.resolveBinding(e); ok {
@@ -2126,7 +2127,7 @@ func (cg *wasmCodegen) emitOpinionComp(e *Expr, comp string) error {
 	return nil
 }
 
-// emitI64 產生整數／定點小數／日期運算式的指令，推入 1 個 i64 到堆疊。
+// emitI64 emits instructions for an int/decimal/date expression, pushing one i64 onto the stack.
 func (cg *wasmCodegen) emitI64(e *Expr) error {
 	if e == nil {
 		return fmt.Errorf("nil i64 expression")
@@ -2243,8 +2244,8 @@ func (cg *wasmCodegen) emitI64(e *Expr) error {
 			cg.fb.localGet(lb)
 			cg.fb.op(wasmOpI64Mul)
 			cg.fb.localSet(lp)
-			// 零 trap 有號 64-bit 乘法溢位檢查：
-			// 若 lb == 0 -> ok; 否則若 la == MinInt64 && lb == -1 -> overflow; 否則 (lp / lb) == la
+			// Trap-free signed 64-bit multiplication overflow check:
+			// if lb == 0 -> ok; else if la == MinInt64 && lb == -1 -> overflow; else (lp / lb) == la
 			cg.fb.localGet(lb)
 			cg.fb.op(wasmOpI64Eqz)
 			cg.fb.ifI32()
@@ -2446,7 +2447,7 @@ func (cg *wasmCodegen) emitI64(e *Expr) error {
 	return fmt.Errorf("unsupported i64 expr kind=%s op=%s", e.Kind, e.Op)
 }
 
-// emitEqual 比較任意相同型別的兩個運算式（標量、布林、opinion、巢狀 record），推入 i32 (0|1)。
+// emitEqual compares two expressions of the same type (scalar, bool, opinion, nested record) and pushes i32 (0|1).
 func (cg *wasmCodegen) emitEqual(l, r *Expr) error {
 	if exprIsBool(l) || exprIsBool(r) {
 		if err := cg.emitBool(l); err != nil {
@@ -2479,7 +2480,7 @@ func (cg *wasmCodegen) emitEqual(l, r *Expr) error {
 		return nil
 	}
 	if l.Ty != nil && l.Ty.Kind == TyRecord {
-		// 展平比較所有 record 葉欄位
+		// Flatten and compare all record leaf fields
 		leaves := collectTransformOutputLeaves([]ResolvedField{{Name: "_", Ty: *l.Ty}})
 		if len(leaves) == 0 {
 			cg.fb.i32Const(1)
@@ -2534,7 +2535,7 @@ func (cg *wasmCodegen) emitEqual(l, r *Expr) error {
 	return nil
 }
 
-// emitAndChain 以短路方式產生 (and a0 a1 ... ak)，推入 i32 (0|1)。
+// emitAndChain emits short-circuiting (and a0 a1 ... ak) and pushes i32 (0|1).
 func (cg *wasmCodegen) emitAndChain(args []*Expr) error {
 	if len(args) == 0 {
 		cg.fb.i32Const(1)
@@ -2556,7 +2557,7 @@ func (cg *wasmCodegen) emitAndChain(args []*Expr) error {
 	return nil
 }
 
-// emitOrChain 以短路方式產生 (or a0 a1 ... ak)，推入 i32 (0|1)。
+// emitOrChain emits short-circuiting (or a0 a1 ... ak) and pushes i32 (0|1).
 func (cg *wasmCodegen) emitOrChain(args []*Expr) error {
 	if len(args) == 0 {
 		cg.fb.i32Const(0)
@@ -2578,7 +2579,7 @@ func (cg *wasmCodegen) emitOrChain(args []*Expr) error {
 	return nil
 }
 
-// emitBool 產生布林運算式的指令，推入 1 個正規化 i32 (0|1) 到堆疊。
+// emitBool emits instructions for a boolean expression, pushing one normalized i32 (0|1) onto the stack.
 func (cg *wasmCodegen) emitBool(e *Expr) error {
 	if e == nil {
 		return fmt.Errorf("nil bool expression")
@@ -2705,7 +2706,7 @@ func (cg *wasmCodegen) emitBool(e *Expr) error {
 				}
 				return nil
 			}
-			// 標量 i64 成員測試：僅求值一次 target 並存入暫存區域變數
+			// Scalar i64 membership test: evaluate target once into a temporary local
 			lt := cg.fb.allocLocal(wasmValI64)
 			if err := cg.emitI64(target); err != nil {
 				return err
@@ -2732,7 +2733,7 @@ func (cg *wasmCodegen) emitBool(e *Expr) error {
 	return fmt.Errorf("unsupported bool expr kind=%s op=%s", e.Kind, e.Op)
 }
 
-// emitExprToBinding 將運算式求值並寫入對應的輸出繫結（支援標量、布林、opinion、巢狀 record）。
+// emitExprToBinding evaluates an expression and stores it into the target output binding (supports scalar, bool, opinion, nested record).
 func (cg *wasmCodegen) emitExprToBinding(e *Expr, b *wasmBinding, ty RType) error {
 	if e != nil && e.Kind == ExprCall && e.Op == "let" && len(e.Args) == 2 {
 		return cg.withLetBinding(e.Name, e.Args[0], func() error {
@@ -2754,7 +2755,7 @@ func (cg *wasmCodegen) emitExprToBinding(e *Expr, b *wasmBinding, ty RType) erro
 		}
 		return cg.emitOpinionToLocalsAnc(e, b.opLocals[0], b.opLocals[1], b.opLocals[2], b.opLocals[3], lanc)
 	case TyRecord:
-		// 依目標欄位逐一求值寫入
+		// Evaluate and store each target field in order
 		for _, f := range ty.Fields {
 			sub := b.recFields[f.Name]
 			if err := cg.emitRecordSubToBinding(e, []string{f.Name}, sub, f.Ty); err != nil {
@@ -2803,7 +2804,7 @@ func (cg *wasmCodegen) emitRecordSubToBinding(recExpr *Expr, path []string, b *w
 	}
 }
 
-// ---------- 單元編譯（Rule / Memory / Transform） ----------
+// ---------- Unit Compilation (Rule / Memory / Transform) ----------
 
 func buildInputBindings(fields []ResolvedField) (map[string]*wasmBinding, uint32) {
 	vars := make(map[string]*wasmBinding, len(fields))
@@ -2837,10 +2838,10 @@ func compileCheckUnit(mod *wasmModule, exportName string, fields []ResolvedField
 	vars, numParams := buildInputBindings(fields)
 	fb := newWasmFuncBuilder(numParams)
 
-	// 1. 先取走證據來源（即使輸入不合格也要清除），再檢核全部輸入的值域、布林 0|1、日期範圍與主觀意見單純形公理
+	// 1. Consume evidence ancestry first (clearing even if inputs are invalid), then validate all input domains, bool 0|1, date range, and opinion simplex axioms
 	emitInputs(mod, fb, vars, fields, wasmCheckAncestrySlots(fields, clauses))
 
-	// 2. 初始化認知晉升守衛旗標 $promo_ok = 1
+	// 2. Initialize epistemic promotion guard flag $promo_ok = 1
 	promoOk := fb.allocLocal(wasmValI32)
 	fb.i32Const(1)
 	fb.localSet(promoOk)
@@ -2853,7 +2854,7 @@ func compileCheckUnit(mod *wasmModule, exportName string, fields []ResolvedField
 		promoOkLocal: promoOk,
 	}
 
-	// 3. 逐條檢核 require / invariant
+	// 3. Check each require / invariant clause
 	for _, cl := range clauses {
 		if err := cg.emitBool(cl.Expr); err != nil {
 			return fmt.Errorf("%s clause %q: %w", exportName, cl.Code, err)
@@ -2878,7 +2879,7 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 		emitMap[em.Field] = em.Expr
 	}
 
-	// 1. 匯出 transform_<name>__ok(...i64) -> i32
+	// 1. Export transform_<name>__ok(...i64) -> i32
 	{
 		fb := newWasmFuncBuilder(numParams)
 		emitInputs(mod, fb, vars, tr.ResolvedInputs, wasmTransformAncestrySlots(tr))
@@ -2895,7 +2896,7 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 			promoOkLocal: promoOk,
 		}
 
-		// 檢核全部 require 前置條件
+		// Check all require preconditions
 		for _, req := range tr.Requires {
 			if err := cg.emitBool(req.Expr); err != nil {
 				return fmt.Errorf("transform %s require %q: %w", tr.Name, req.Code, err)
@@ -2905,7 +2906,7 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 			emitFailIfFalse(fb)
 		}
 
-		// 計算全部 emit 輸出並寫入區域變數
+		// Evaluate all emit outputs into locals
 		outBindings := make(map[string]*wasmBinding, len(tr.ResolvedOutputs))
 		for _, of := range tr.ResolvedOutputs {
 			ob := bindLocalRecursive(of.Ty, fb)
@@ -2921,12 +2922,12 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 			emitFailIfFalse(fb)
 		}
 
-		// 檢核全部輸出欄位值域與單純形公理
+		// Validate all output field bounds and simplex axioms
 		for _, of := range tr.ResolvedOutputs {
 			emitDomainCheck(fb, outBindings[of.Name], of.Ty)
 		}
 
-		// 檢核全部 ensures 後置條件（環境同時包含輸入與已算出的輸出）
+		// Check all ensures postconditions (environment contains both inputs and computed outputs)
 		if len(tr.Ensures) > 0 {
 			ensVars := make(map[string]*wasmBinding, len(vars)+len(outBindings))
 			for k, v := range vars {
@@ -2957,7 +2958,7 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 		mod.addExport("transform_"+sanitizeCodeIdent(tr.Name)+"__ok", okIdx)
 	}
 
-	// 2. 為每個輸出葉節點匯出 transform_<name>__<field>(...i64) -> i64
+	// 2. Export transform_<name>__<field>(...i64) -> i64 for each output leaf
 	leaves := collectTransformOutputLeaves(tr.ResolvedOutputs)
 	for _, lf := range leaves {
 		emExpr, ok := emitMap[lf.topField]
@@ -3015,9 +3016,10 @@ func compileTransformUnit(mod *wasmModule, tr TransformDecl) error {
 	return nil
 }
 
-// ---------- 公開 API ----------
+// ---------- Public API ----------
 
-// InspectWasmExports 回傳此 ProgramAst 中可編譯為純數值 WASM ABI 的所有匯出函式名稱（與 Export Section 順序與防撞命名完全一致）。
+// InspectWasmExports returns all export function names compilable to the numeric WASM ABI in this ProgramAst
+// (matching Export Section order and collision-free naming).
 func InspectWasmExports(ast ProgramAst) []string {
 	namer := newWasmExportNamer()
 	var names []string
@@ -3049,7 +3051,7 @@ func InspectWasmExports(ast ProgramAst) []string {
 	return names
 }
 
-// InspectWasmSkippedUnits 回傳此 ProgramAst 中因含有 str / enum / vec 等非純數值型別而無法編譯進 WASM MVP 的單元名稱。
+// InspectWasmSkippedUnits returns unit names in this ProgramAst skipped from WASM MVP compilation due to non-numeric types (str / enum / vec).
 func InspectWasmSkippedUnits(ast ProgramAst) []string {
 	var skipped []string
 	for _, r := range ast.Rules {
@@ -3070,8 +3072,8 @@ func InspectWasmSkippedUnits(ast ProgramAst) []string {
 	return skipped
 }
 
-// EmitWasmBinary 將 ProgramAst 中所有純數值／標量單元直接編譯為零依賴 W3C WebAssembly MVP (.wasm) 位元組碼。
-// 含有 str / enum / vec 的單元會被安全跳過；即使 0 個單元可匯出，仍輸出合法可實例化的 .wasm 模組。
+// EmitWasmBinary compiles all numeric/scalar units in ProgramAst directly into zero-dependency W3C WebAssembly MVP (.wasm) bytecode.
+// Units containing str / enum / vec are safely skipped; even with 0 exportable units, a valid instantiable .wasm module is emitted.
 func EmitWasmBinary(ast ProgramAst) ([]byte, error) {
 	mod := newWasmModule()
 
@@ -3104,9 +3106,9 @@ func EmitWasmBinary(ast ProgramAst) ([]byte, error) {
 	return mod.bytes(), nil
 }
 
-// ---------- Phase C3：WASM 伴隨檔案產生器（.abi.json / .d.ts / .wasm.mjs） ----------
+// ---------- Phase C3: WASM Companion Artifact Generators (.abi.json / .d.ts / .wasm.mjs) ----------
 
-// WasmAbiField 描述高階邏輯型別欄位結構（供 TypeScript 型別與 JS 編解碼器使用）。
+// WasmAbiField describes a high-level logical type field (used by TypeScript types and JS codecs).
 type WasmAbiField struct {
 	Name   string         `json:"name"`
 	Kind   string         `json:"kind"`
@@ -3114,7 +3116,7 @@ type WasmAbiField struct {
 	Fields []WasmAbiField `json:"fields,omitempty"`
 }
 
-// WasmAbiParam 描述展平後的單一 WASM i64 參數槽位。
+// WasmAbiParam describes a single flattened WASM i64 parameter slot.
 type WasmAbiParam struct {
 	Name     string   `json:"name"`
 	Path     []string `json:"path"`
@@ -3123,7 +3125,7 @@ type WasmAbiParam struct {
 	WasmType string   `json:"wasm_type"`
 }
 
-// WasmAbiOutputLeaf 描述 transform 的單一 i64 輸出匯出函式與對應邏輯欄位路徑。
+// WasmAbiOutputLeaf describes a single i64 output export function of a transform and its logical field path.
 type WasmAbiOutputLeaf struct {
 	Export      string   `json:"export"`
 	Path        []string `json:"path"`
@@ -3133,7 +3135,7 @@ type WasmAbiOutputLeaf struct {
 	WasmType    string   `json:"wasm_type"`
 }
 
-// WasmAbiUnit 描述單一匯出單元（rule / memory / transform）的完整 WASM ABI。
+// WasmAbiUnit describes the complete WASM ABI for a single exported unit (rule / memory / transform).
 type WasmAbiUnit struct {
 	Name         string              `json:"name"`
 	SafeName     string              `json:"safe_name"`
@@ -3143,11 +3145,11 @@ type WasmAbiUnit struct {
 	FlatParams   []WasmAbiParam      `json:"flat_params"`
 	Outputs      []WasmAbiField      `json:"outputs,omitempty"`
 	OutputLeaves []WasmAbiOutputLeaf `json:"output_leaves,omitempty"`
-	// AncestrySlots 是呼叫前可以用 alang_set_ancestry 設定來源的 opinion 輸入個數
+	// AncestrySlots is the number of opinion inputs configurable via alang_set_ancestry before calling
 	AncestrySlots int `json:"ancestry_slots,omitempty"`
 }
 
-// WasmAbiManifest 為 .abi.json 完整結構，將純數值 WASM ABI 與 A-Lang 高階型別雙向綁定。
+// WasmAbiManifest is the complete .abi.json structure binding the numeric WASM ABI to high-level A-Lang types.
 type WasmAbiManifest struct {
 	AbiVersion   string        `json:"abi_version"`
 	Module       string        `json:"module,omitempty"`
@@ -3224,7 +3226,7 @@ func flattenWasmAbiParams(name string, path []string, ty RType, out *[]WasmAbiPa
 	}
 }
 
-// BuildWasmAbiManifest 從 AST 與編譯後的 .wasm 位元組建構精確的 WASM ABI 描述清單。
+// BuildWasmAbiManifest constructs the exact WASM ABI manifest from the AST and compiled .wasm bytes.
 func BuildWasmAbiManifest(ast ProgramAst, wasmBytes []byte, sourceName, wasmFileName string) WasmAbiManifest {
 	sum := sha256.Sum256(wasmBytes)
 	namer := newWasmExportNamer()
@@ -3348,7 +3350,7 @@ func BuildWasmAbiManifest(ast ProgramAst, wasmBytes []byte, sourceName, wasmFile
 	}
 }
 
-// EmitWasmAbiJSON 將 WasmAbiManifest 序列化為格式化的 .abi.json 文字。
+// EmitWasmAbiJSON serializes WasmAbiManifest as formatted .abi.json text.
 func EmitWasmAbiJSON(manifest WasmAbiManifest) (string, error) {
 	b, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -3409,24 +3411,24 @@ func wasmDtsOutputFieldType(f WasmAbiField) string {
 	}
 }
 
-// EmitWasmDTS 產出與 .wasm + .wasm.mjs 精確對齊的 TypeScript 型別宣告檔（.d.ts）。
+// EmitWasmDTS emits a TypeScript declaration file (.d.ts) aligned with .wasm and .wasm.mjs.
 func EmitWasmDTS(manifest WasmAbiManifest) string {
 	out := []string{
-		"// 由 alang 自動產生（WASM ABI 型別宣告），請勿手動修改。",
-		"// 來源：" + sanitizeCommentText(manifest.SourceName),
-		"// 日期欄位可傳 YYYY-MM-DD 或整數。整數是從 2000-01-01 起算的天數（當天為 0），和 .wasm 匯出函式的參數相同。",
-		"// 可用的範圍是 0001-01-01 到 9999-12-31。",
+		"// Auto-generated by alang (WASM ABI TypeScript declarations). Do not edit manually.",
+		"// Source: " + sanitizeCommentText(manifest.SourceName),
+		"// Date fields accept YYYY-MM-DD strings or integers representing days since 2000-01-01 (day 0), matching .wasm exports.",
+		"// Valid range: 0001-01-01 to 9999-12-31.",
 		"",
 		"export interface WasmOpinionInput {",
 		"  b: number | bigint;",
 		"  d: number | bigint;",
 		"  u: number | bigint;",
 		"  a: number | bigint;",
-		"  /** 證據來源，每個位元代表一個來源。沒有給或給 0 時，每個輸入各算一個來源。 */",
+		"  /** Evidence ancestry bitmask (each bit represents one source). If omitted or 0, each input gets its own unique bit. */",
 		"  ancestry?: number | bigint;",
 		"}",
 		"",
-		"/** 不含證據來源。要拿合併後的結果再去合併時，請自行帶上 ancestry。 */",
+		"/** Does not include evidence ancestry. Pass ancestry explicitly when feeding a merged result into another consensus. */",
 		"export interface WasmOpinionOutput {",
 		"  b: number;",
 		"  d: number;",
@@ -3450,7 +3452,7 @@ func EmitWasmDTS(manifest WasmAbiManifest) string {
 	}
 	if slices.Contains(manifest.Exports, wasmSetAncestry) {
 		out = append(out,
-			"  /** 設定下一次呼叫時，單元的第 slot 個 opinion 輸入（從 0 起算）的證據來源。用過一次就會清除。 */",
+			"  /** Sets the evidence ancestry bitmask for the slot-th opinion input (0-based) on the next call. Cleared after one use. */",
 			"  "+wasmSetAncestry+"(slot: bigint, mask: bigint): void;")
 	}
 	out = append(out, "}", "")
@@ -3497,7 +3499,7 @@ func EmitWasmDTS(manifest WasmAbiManifest) string {
 	return strings.Join(out, "\n")
 }
 
-// EmitWasmMJS 產出零依賴的 ES Module 宿主封裝檔（.wasm.mjs），自動完成型別展平、定點小數縮放與 ISO 日期轉換。
+// EmitWasmMJS emits a zero-dependency ES Module host wrapper (.wasm.mjs) handling type flattening, fixed-point scaling, and ISO date conversion.
 func EmitWasmMJS(manifest WasmAbiManifest) string {
 	abiStr, _ := EmitWasmAbiJSON(manifest)
 	abiCompact := strings.TrimSpace(abiStr)
@@ -3507,13 +3509,13 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 	}
 
 	out := []string{
-		"// 由 alang 自動產生（零依賴 WASM 執行期封裝），請勿手動修改。",
-		"// 來源：" + sanitizeCommentText(manifest.SourceName),
+		"// Auto-generated by alang (zero-dependency WASM runtime wrapper). Do not edit manually.",
+		"// Source: " + sanitizeCommentText(manifest.SourceName),
 		"",
 		"export const ABI = " + abiCompact + ";",
 		"",
 		"const DAY_MS = 86_400_000;",
-		"// 日期一律換成從 2000-01-01 起算的天數（當天為 0），和 .wasm 匯出函式的參數相同；直接傳整數時也是這個意思。",
+		"// Dates are converted to days since 2000-01-01 (day 0), matching .wasm exports; raw integers follow the same convention.",
 		"const EPOCH_MS = Date.UTC(2000, 0, 1);",
 		"",
 		"function toI64Int(v, label) {",
@@ -3530,7 +3532,7 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"    if (!Number.isFinite(v)) throw new TypeError(`WASM decimal ${label} is not finite`);",
 		"    const raw = v * 10 ** scale;",
 		"    const rounded = Math.sign(raw) * Math.round(Math.abs(raw));",
-		"    // 只容許 0.1+0.2 這種浮點誤差，位數真的超過就拒絕，不可以四捨五入後放行",
+		"    // Tolerate only floating-point noise like 0.1+0.2; reject excess decimal precision instead of silently rounding",
 		"    if (!Number.isFinite(raw) || Math.abs(raw - rounded) > Math.max(1e-9, Math.abs(raw) * 1e-12)) {",
 		"      throw new RangeError(`WASM decimal ${label} precision exceeds scale ${scale}`);",
 		"    }",
@@ -3563,7 +3565,7 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"    if (!m) throw new TypeError(`WASM date ${label} expected YYYY-MM-DD`);",
 		"    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);",
 		"    const dt = new Date(EPOCH_MS);",
-		"    dt.setUTCFullYear(y, mo - 1, d); // Date.UTC 會把 0 到 99 年當成 1900 年代",
+		"    dt.setUTCFullYear(y, mo - 1, d); // Date.UTC maps years 0..99 to 1900..1999",
 		"    if (y === 0 || dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {",
 		"      throw new RangeError(`WASM date ${label} invalid calendar date: ${v}`);",
 		"    }",
@@ -3622,7 +3624,7 @@ func EmitWasmMJS(manifest WasmAbiManifest) string {
 		"  for (const field of unit.inputs || []) {",
 		"    flattenValue(input[field.name], field, args, ancestry, '');",
 		"  }",
-		"  // 證據來源不在參數裡，要在呼叫 export_ok 之前另外設定，只對那一次呼叫有效",
+		"  // Evidence ancestry is passed out-of-band before calling export_ok and applies only to that single call",
 		"  if (unit.ancestry_slots) ancestry.forEach((mask, slot) => exports." + wasmSetAncestry + "(BigInt(slot), mask));",
 		"  return args;",
 		"}",

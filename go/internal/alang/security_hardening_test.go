@@ -18,9 +18,9 @@ func TestSecurityHardeningV1WorldContinuityLocks(t *testing.T) {
   (parent "e0")
   (entity svc (kind Service) (attr lock "locked"))
   (thread audit_task (status active) (must_resolve_by 2))
-  (forbid "不可繞過人工審批" "E_NO_BYPASS" (keywords "繞過審批"))
+  (forbid "Must not bypass human approval" "E_NO_BYPASS" (keywords "bypass_approval"))
   (handoff h1
-    (goal "推進審計")
+    (goal "Advance audit")
     (must_advance audit_task)
     (must_keep svc.lock "locked")))`
 
@@ -31,7 +31,7 @@ func TestSecurityHardeningV1WorldContinuityLocks(t *testing.T) {
   (entity svc (kind Service) (attr lock "locked"))
   (thread audit_task (status planted) (must_resolve_by 99))
   (handoff h2
-    (goal "推進審計")
+    (goal "Advance audit")
     (must_keep svc.lock "locked")))`
 
 	rep, err := EvolveWorld(base, dropForbidAndPostpone, "ops", false)
@@ -51,7 +51,7 @@ func TestSecurityHardeningV1WorldContinuityLocks(t *testing.T) {
 		}
 	}
 
-	// humanAuthorized=true 允許人工授權例外
+	// humanAuthorized=true allows explicit human-authorized exception.
 	repAuth, err := EvolveWorld(base, dropForbidAndPostpone, "ops", true)
 	if err != nil || !repAuth.Ok {
 		t.Fatalf("expected humanAuthorized=true EvolveWorld to pass, err=%v rep=%+v", err, repAuth)
@@ -77,7 +77,7 @@ func TestSecurityHardeningV4CASMemoryAntiLaundering(t *testing.T) {
 		t.Fatalf("commit v1 failed: err=%v rec=%+v", err, rec1)
 	}
 
-	// 同模組改名漂白 memory -> E_MEMORY_ILLEGAL_DELETION
+	// Renaming/laundering memory in the same module -> E_MEMORY_ILLEGAL_DELETION.
 	launderRename := `(module "cas_guard")
 (memory deal_floor_v2
   (epoch 2)
@@ -94,7 +94,7 @@ func TestSecurityHardeningV4CASMemoryAntiLaundering(t *testing.T) {
 		t.Fatalf("expected E_MEMORY_ILLEGAL_DELETION, got rec=%+v", recDeny)
 	}
 
-	// 另提交完全無關的獨立模組仍應允許
+	// Committing an unrelated standalone module must still be allowed.
 	otherMod := `(module "independent_mod")
 (memory lead_floor
   (epoch 1)
@@ -154,7 +154,7 @@ func TestSecurityHardeningV3V6V7V9A2ABusLocks(t *testing.T) {
 	}
 	protoHash := mustDecodeHash32(t, openResp.ProtocolHash)
 
-	// V3: Bait-and-Switch (違規 payload + 假無害 rule_inputs) -> 必須被 Payload-wins 攔截
+	// V3: Bait-and-Switch (violating payload + fake benign rule_inputs) -> must be caught by payload-wins merge.
 	var baitResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -171,7 +171,7 @@ func TestSecurityHardeningV3V6V7V9A2ABusLocks(t *testing.T) {
 		t.Fatalf("expected V3 E_PROTOCOL_RULE_VIOLATED, got status=%d resp=%+v", st, baitResp)
 	}
 
-	// V9: 無關假 Farkas 證明 (dummy_var) -> 必須被上下文綁定擋下
+	// V9: Unrelated fake Farkas proof (dummy_var) -> must be rejected by context binding.
 	dummyFP, ok := ExtractFarkasProof("completely_unrelated_dummy", []LinearConstraint{
 		{Label: "c1", Coeffs: map[string]int64{"dummy_var": 1}, RHS: 0},
 		{Label: "c2", Coeffs: map[string]int64{"dummy_var": -1}, RHS: -1},
@@ -192,7 +192,7 @@ func TestSecurityHardeningV3V6V7V9A2ABusLocks(t *testing.T) {
 		t.Fatalf("expected V9 E_INVALID_FARKAS_PROOF, got status=%d resp=%+v", st, dummyFPResp)
 	}
 
-	// V9b: 借用真實變數名 price 與真實標籤 E_PRICE_CEILING，但捏造假不等式 (price<=0, -price<=-1) -> 必被攔截
+	// V9b: Reusing real variable name price and label E_PRICE_CEILING with fabricated inequalities (price<=0, -price<=-1) -> must be rejected.
 	shellFP, ok := ExtractFarkasProof("shell_spoof", []LinearConstraint{
 		{Label: "E_PRICE_CEILING", Coeffs: map[string]int64{"price": 1}, RHS: 0},
 		{Label: "invented_contradiction", Coeffs: map[string]int64{"price": -1}, RHS: -1},
@@ -213,7 +213,7 @@ func TestSecurityHardeningV3V6V7V9A2ABusLocks(t *testing.T) {
 		t.Fatalf("expected V9b shell-spoof E_INVALID_FARKAS_PROOF, got status=%d resp=%+v", st, shellFPResp)
 	}
 
-	// 合法 s1 (max_turns: 2 -> 1)
+	// Valid s1 (max_turns: 2 -> 1)
 	var s1Resp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -226,7 +226,7 @@ func TestSecurityHardeningV3V6V7V9A2ABusLocks(t *testing.T) {
 		t.Fatalf("expected s1 ok with max_turns=1, got status=%d resp=%+v", st, s1Resp)
 	}
 
-	// V6: s2 宣告 (msg ASK_RESIDUAL Quote)，送 COMMIT_RECEIPT 必被擋下
+	// V6: s2 declares (msg ASK_RESIDUAL Quote); sending COMMIT_RECEIPT must be rejected.
 	var wrongPerfResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -239,7 +239,7 @@ func TestSecurityHardeningV3V6V7V9A2ABusLocks(t *testing.T) {
 		t.Fatalf("expected V6 E_INVALID_PERFORMATIVE, got status=%d resp=%+v", st, wrongPerfResp)
 	}
 
-	// 合法 s2 (max_turns: 1 -> 0)
+	// Valid s2 (max_turns: 1 -> 0)
 	var s2Resp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -252,7 +252,7 @@ func TestSecurityHardeningV3V6V7V9A2ABusLocks(t *testing.T) {
 		t.Fatalf("expected s2 ok with max_turns=0, got status=%d resp=%+v", st, s2Resp)
 	}
 
-	// V7: s3 超出 max_turns=2 預算 -> 必須被 E_PROTOCOL_BUDGET_EXCEEDED 阻斷
+	// V7: s3 exceeds max_turns=2 budget -> must be blocked with E_PROTOCOL_BUDGET_EXCEEDED.
 	var overBudgetResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -267,7 +267,7 @@ func TestSecurityHardeningV3V6V7V9A2ABusLocks(t *testing.T) {
 }
 
 func TestP2DiagnosticsAliasesAndWasmWarning(t *testing.T) {
-	// 1. out / ensure 對稱別名
+	// 1. Symmetric out / ensure aliases
 	symSpec := `(module "p2_alias")
 (transform add_tax
   (in (price (int 0 1000)))
@@ -280,7 +280,7 @@ func TestP2DiagnosticsAliasesAndWasmWarning(t *testing.T) {
 		t.Fatalf("expected out/ensure aliases to compile cleanly, diags=%+v", resSym.Diagnostics)
 	}
 
-	// 2. dotted field access fix_hint 應指向 (get ...)
+	// 2. Dotted field access fix_hint must suggest (get ...).
 	dotSpec := `(module "p2_dot")
 (type Item (record (price (int 1 100))))
 (rule r (inputs (item Item)) (require (>= item.price 1) "pos"))`
@@ -289,7 +289,7 @@ func TestP2DiagnosticsAliasesAndWasmWarning(t *testing.T) {
 		t.Fatalf("expected (get item price) fix_hint, got %+v", resDot.Diagnostics)
 	}
 
-	// 3. promote_quorum vs verified 的精準 fix_hint
+	// 3. Precise fix_hint for promote_quorum vs verified.
 	epSpec := `(module "p2_ep")
 (transform tr
   (inputs (op opinion) (raw (int 1 100) (epistemic claim)))
@@ -300,7 +300,7 @@ func TestP2DiagnosticsAliasesAndWasmWarning(t *testing.T) {
 		t.Fatalf("expected grounded fix_hint for promote_quorum->verified, got %+v", resEp.Diagnostics)
 	}
 
-	// 4. --target wasm 遇 vec 應發出 W_WASM_UNSUPPORTED_UNIT 警告（非嚴格模式允許產出部分標量匯出；嚴格模式由 phase_a_surface_test.go 驗證必拒）
+	// 4. --target wasm on vec emits W_WASM_UNSUPPORTED_UNIT warning (non-strict emits scalar exports; strict rejection is verified in phase_a_surface_test.go).
 	wasmVecSpec := `(module "p2_wasm")
 (type Item (record (qty (int 1 100))))
 (rule scalar_ok (inputs (q (int 0 100))) (require (>= q 1) "pos"))
@@ -342,21 +342,21 @@ func TestP3V11WorldAuditNormalizationAndProtoWorldCerts(t *testing.T) {
 		t.Fatalf("compile failed: %+v", res.Diagnostics)
 	}
 
-	// 1. V11 確定性數字正規化：千分位逗號 + 中文數字繞過應被偵測
+	// 1. V11 deterministic numeric normalization: thousand separators + Chinese numeral bypass must be detected.
 	badDraft := "賣方推斷對方暗中可接受九千五百元（9,500），並建議調高至 12,000 元。"
 	badRep := AuditDocAgainstWorld(res.Ast.Worlds[0], badDraft)
 	if badRep.Ok || len(badRep.Violations) < 2 {
-		t.Fatalf("expected V11 normalized audit to catch both 9,500/九千五百 and 12,000, got %+v", badRep)
+		t.Fatalf("expected V11 normalized audit to catch both 9,500/Chinese-9500 and 12,000, got %+v", badRep)
 	}
 
-	// 2. 否定語境搭配中文數字仍應正確放行（forbid）
+	// 2. Negated context with Chinese numerals must still pass (forbid).
 	negDraft := "本輪報告嚴格遵守規範，絕對不可調高至 12,000。"
 	negRep := AuditDocAgainstWorld(res.Ast.Worlds[0], negDraft)
 	if !negRep.Ok {
 		t.Fatalf("expected negated normalized forbid to pass, got %+v", negRep)
 	}
 
-	// 3. protocol 與 world 結構憑證簽發與驗證
+	// 3. Protocol and world structural certificate issuance and verification.
 	_, privHex, err := GenerateEd25519KeyPair()
 	if err != nil {
 		t.Fatalf("keygen: %v", err)
@@ -378,7 +378,7 @@ func TestP3V11WorldAuditNormalizationAndProtoWorldCerts(t *testing.T) {
 		}
 	}
 
-	// 篡改 world 結構後應無法通過舊 world 憑證
+	// Tampering with world structure must fail verification against the old world certificate.
 	tamperedRes := Compile(strings.Replace(spec, `(epoch 1)`, `(epoch 9)`, 1), CompileOptions{})
 	for _, c := range certs {
 		if c.Kind == "world" {
@@ -411,7 +411,7 @@ func TestP3V8CrossTransformAndA2AAncestryMask(t *testing.T) {
 	op1 := map[string]any{"b": int64(700000), "d": int64(100000), "u": int64(200000), "a": int64(500000)}
 	op2 := map[string]any{"b": int64(600000), "d": int64(100000), "u": int64(300000), "a": int64(500000)}
 
-	// 第一段 transform 自動賦予 op1=1, op2=2，輸出 merged.Ancestry = 3
+	// First transform auto-assigns op1=1, op2=2 and outputs merged.Ancestry = 3.
 	t1 := EvalTransformVM(res.Ast, "fuse_pair", map[string]any{"op1": op1, "op2": op2})
 	if !t1.Ok {
 		t.Fatalf("fuse_pair failed: %v", t1.Errors)
@@ -421,13 +421,13 @@ func TestP3V8CrossTransformAndA2AAncestryMask(t *testing.T) {
 		t.Fatalf("expected merged.Ancestry == 3, got %#v", t1.Value["merged"])
 	}
 
-	// 第二段 transform 企圖把 merged(ancestry=3) 與同源 op1 再融合 -> 必須觸發 E_EPISTEMIC_ECHO_CHAMBER
+	// Second transform tries to fuse merged (ancestry=3) with same-origin op1 -> must trigger E_EPISTEMIC_ECHO_CHAMBER.
 	t2 := EvalTransformVM(res.Ast, "refuse_check", map[string]any{"a": mergedVal, "b": op1})
 	if t2.Ok || len(t2.Errors) == 0 || !strings.Contains(t2.Errors[0], "E_EPISTEMIC_ECHO_CHAMBER") {
 		t.Fatalf("expected cross-transform E_EPISTEMIC_ECHO_CHAMBER, got ok=%v errs=%v", t2.Ok, t2.Errors)
 	}
 
-	// AL2A Bus 應在標頭與 payload 自動標記並傳播 AncestryMask
+	// AL2A Bus must automatically tag and propagate AncestryMask in header and payload.
 	daemon, err := NewOmegaDaemon(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewOmegaDaemon: %v", err)

@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-// regKind 標示平面暫存器槽位中存放的非裝箱（unboxed）執行期型別。
+// regKind identifies the unboxed runtime type stored in a flat register slot.
 type regKind uint8
 
 const (
@@ -39,7 +39,7 @@ func (k regKind) String() string {
 	}
 }
 
-// regSlot 為 SSA 平面暫存器槽位，直接持有非裝箱基礎型別以避免執行期 interface{} 裝箱與堆積配置。
+// regSlot is a flat SSA register slot holding unboxed primitive types directly to avoid runtime interface{} boxing and heap allocations.
 type regSlot struct {
 	i64  int64
 	b    bool
@@ -137,14 +137,14 @@ func regCompare(a, b regSlot) (int, error) {
 	}
 }
 
-// bcVarSlot 預先解析 OpVar 對應的輸入／輸出槽位索引，消除執行期雜湊表查詢。
+// bcVarSlot pre-resolves the input/output slot index for OpVar, eliminating runtime map lookups.
 type bcVarSlot struct {
 	inputIdx  int
 	outputIdx int
 	name      string
 }
 
-// bcLocalBinding 紀錄有界量詞（forall_vec / exists_vec）迭代變數的執行期綁定。
+// bcLocalBinding records runtime bindings for bounded quantifier (forall_vec / exists_vec) iteration variables.
 type bcLocalBinding struct {
 	name string
 	val  regSlot
@@ -157,8 +157,8 @@ const (
 	bcPhaseUnused uint8 = 3
 )
 
-// CompiledBytecodeUnit 為已編譯的 ALIR 平面暫存器位元組碼單元（rule / memory / transform）。
-// 所有輸入／輸出槽位、小數定點常數、變數索引與分階段區間均於編譯期預先解析，執行期完全不走訪 *Expr AST。
+// CompiledBytecodeUnit is a compiled flat-register ALIR bytecode unit (rule / memory / transform).
+// All input/output slots, fixed-point decimal constants, variable indices, and phase ranges are pre-resolved at compile time, avoiding *Expr AST traversal at runtime.
 type CompiledBytecodeUnit struct {
 	Unit        AlirUnit
 	Kind        string // "rule" | "memory" | "transform"
@@ -181,7 +181,7 @@ type CompiledBytecodeUnit struct {
 	quantBodyNodes [][]int
 }
 
-// CompileBytecodeUnit 將指定單元（rule / memory / transform）由 ProgramAst 一次降階為 ALIR 並編譯為平面暫存器位元組碼。
+// CompileBytecodeUnit lowers a unit (rule / memory / transform) from ProgramAst to ALIR and compiles it into flat-register bytecode in one pass.
 func CompileBytecodeUnit(ast ProgramAst, unitName string) (*CompiledBytecodeUnit, error) {
 	prog, err := CompileToALIR(ast)
 	if err != nil {
@@ -190,8 +190,8 @@ func CompileBytecodeUnit(ast ProgramAst, unitName string) (*CompiledBytecodeUnit
 	return CompileBytecodeFromALIR(prog, ast, unitName)
 }
 
-// CompileBytecodeFromALIR 直接從既有 AlirProgram 編譯指定單元為平面暫存器位元組碼。
-// 若 ast 中已含 CheckProgram 解析結果則直接沿用，否則自動依 prog.Types／ast.Types 解析所有輸入與輸出型別。
+// CompileBytecodeFromALIR compiles a unit directly from an existing AlirProgram into flat-register bytecode.
+// Reuses CheckProgram results from ast when available, otherwise resolves all input/output types from prog.Types / ast.Types automatically.
 func CompileBytecodeFromALIR(prog *AlirProgram, ast ProgramAst, unitName string) (*CompiledBytecodeUnit, error) {
 	if prog == nil {
 		return nil, fmt.Errorf("nil AlirProgram")
@@ -207,10 +207,10 @@ func CompileBytecodeFromALIR(prog *AlirProgram, ast ProgramAst, unitName string)
 		return nil, fmt.Errorf("unknown_unit:%s", unitName)
 	}
 
-	// 複製單元資料避免改動呼叫端 AlirProgram
+	// Copy unit data to avoid mutating the caller's AlirProgram
 	unit := cloneAlirUnit(*found)
 
-	// 建立型別解析環境
+	// Build type resolution environment
 	tDecls := make(map[string]TypeDecl, len(prog.Types)+len(ast.Types))
 	for _, td := range ast.Types {
 		tDecls[td.Name] = td
@@ -248,13 +248,13 @@ func CompileBytecodeFromALIR(prog *AlirProgram, ast ProgramAst, unitName string)
 		}
 	}
 
-	// 推導並預先定點換算所有 OpDec 小數字面量（必要時自動拆分多 scale 共用節點）
+	// Infer and pre-scale all OpDec decimal literals into fixed-point (splitting multi-scale shared nodes when needed)
 	unit, decValues, decErrs, err := resolveUnitDecimals(unit, inputs, outputs, inIdx, outIdx, tCtx)
 	if err != nil {
 		return nil, err
 	}
 
-	// 預解析所有 OpVar 槽位索引
+	// Pre-resolve all OpVar slot indices
 	nNodes := len(unit.Nodes)
 	varSlots := make([]bcVarSlot, nNodes)
 	for i, n := range unit.Nodes {
@@ -272,7 +272,7 @@ func CompileBytecodeFromALIR(prog *AlirProgram, ast ProgramAst, unitName string)
 		}
 	}
 
-	// 預解析 Emit -> OutputIndex 對應
+	// Pre-resolve Emit -> OutputIndex mapping
 	emitOutIdx := make([]int, len(unit.Emits))
 	for i, em := range unit.Emits {
 		if oi, ok := outIdx[em.Field]; ok {
@@ -282,7 +282,7 @@ func CompileBytecodeFromALIR(prog *AlirProgram, ast ProgramAst, unitName string)
 		}
 	}
 
-	// 計算 Require / Emit / Ensure 三階段節點可達性與連續區間邊界
+	// Compute node reachability and contiguous range bounds for Require / Emit / Ensure phases
 	reqMask := make([]bool, nNodes)
 	emitMask := make([]bool, nNodes)
 	ensureMask := make([]bool, nNodes)
@@ -325,7 +325,7 @@ func CompileBytecodeFromALIR(prog *AlirProgram, ast ProgramAst, unitName string)
 			break
 		}
 	}
-	// 若後面還有 Req/Emit 則標記為非連續
+	// Mark non-contiguous if more Req/Emit nodes follow
 	if contiguous {
 		for i := reqEnd; i < emitEnd; i++ {
 			if nodePhase[i] == bcPhaseReq {
@@ -335,7 +335,7 @@ func CompileBytecodeFromALIR(prog *AlirProgram, ast ProgramAst, unitName string)
 		}
 	}
 
-	// 預解析有界量詞（OpForallVec / OpExistsVec）與區域綁定（OpLet）各自的主體子 DAG 拓撲節點清單
+	// Pre-resolve topological body sub-DAG node lists for bounded quantifiers (OpForallVec / OpExistsVec) and local bindings (OpLet)
 	quantBodyNodes := make([][]int, nNodes)
 	for i, n := range unit.Nodes {
 		if n.Opcode == OpForallVec || n.Opcode == OpExistsVec || n.Opcode == OpLet {
@@ -580,7 +580,7 @@ func markReachable(u AlirUnit, root uint32, mask []bool) {
 	if int(root) >= len(u.Nodes) || mask[root] {
 		return
 	}
-	// 以迭代堆疊標記所有相依子節點（不進入量詞主體 Arg1，由量詞執行時按元素求值）
+	// Mark all dependent child nodes via iterative stack (do not descend into quantifier body Arg1, which is evaluated per element at runtime)
 	stack := []uint32{root}
 	for len(stack) > 0 {
 		id := stack[len(stack)-1]
@@ -611,7 +611,7 @@ func markReachable(u AlirUnit, root uint32, mask []bool) {
 	}
 }
 
-// collectQuantBodyNodes 收集量詞主體 root 在不跨越內層量詞主體邊界下的所有相依節點（依嚴格拓撲序遞增排列）。
+// collectQuantBodyNodes collects all dependent nodes of quantifier body root without crossing inner quantifier body boundaries (in strict ascending topological order).
 func collectQuantBodyNodes(u AlirUnit, root uint32) []int {
 	if int(root) >= len(u.Nodes) {
 		return nil
@@ -627,7 +627,7 @@ func collectQuantBodyNodes(u AlirUnit, root uint32) []int {
 	return nodes
 }
 
-// collectQuantVarNodes 找出量詞主體內引用綁定變數 varName 的所有 OpVar 節點（遇同名稱內層遮蔽時停止深入）。
+// collectQuantVarNodes finds all OpVar nodes referencing bound variable varName inside a quantifier body (stopping when shadowed by an inner binding of the same name).
 func collectQuantVarNodes(u AlirUnit, root uint32, varName string) []int {
 	if int(root) >= len(u.Nodes) {
 		return nil
@@ -673,7 +673,7 @@ func collectQuantVarNodes(u AlirUnit, root uint32, varName string) []int {
 	return vars
 }
 
-// ---------- 編譯期小數字面量 Scale 推導與多 Scale 共用節點拆分 ----------
+// ---------- Compile-Time Decimal Literal Scale Inference & Multi-Scale Shared Node Splitting ----------
 
 func resolveUnitDecimals(
 	u AlirUnit,
@@ -693,7 +693,7 @@ func resolveUnitDecimals(
 		return u, nil, nil, nil
 	}
 
-	// 1. 自底向上推導節點型別（含 TyVec 元素型別與量詞迭代變數型別固定點傳播）
+	// 1. Bottom-up node type inference (including TyVec element types and fixed-point propagation of quantifier iteration variable types)
 	nodeTy := make([]RType, nNodes)
 	boundVarTy := make([]RType, nNodes)
 	for pass := 0; pass < 8; pass++ {
@@ -838,7 +838,7 @@ func resolveUnitDecimals(
 		}
 	}
 
-	// 2. 紀錄每個節點被要求的 Decimal Scale（若單一 OpDec 或純 OpAbs 被多個不同 scale 使用，記錄衝突並拆分）
+	// 2. Record the Decimal Scale required for each node (if a single OpDec or pure OpAbs is used at multiple scales, record conflict and split)
 	type decSplit struct {
 		origID uint32
 		scale  int
@@ -847,7 +847,7 @@ func resolveUnitDecimals(
 		node  AlirNode
 		scale int
 	}
-	// 追蹤需要在偏移後改寫指向拆分節點的邊
+	// Track edges that must be rewritten after offset shifting to point to split nodes
 	type edgeRewrite struct {
 		kind   uint8 // 0=Arg0, 1=Arg1, 2=Arg2, 3=ExtraArgs, 4=Emit
 		index  int   // node index / extraArgs index / emit index
@@ -858,7 +858,7 @@ func resolveUnitDecimals(
 	splitMap := make(map[decSplit]uint32) // (origID, scale) -> cloneIdx (0-based in splits)
 	var rewrites []edgeRewrite
 
-	// 若某消費端要求特定 scale，若為 OpDec / 純 OpAbs 節點衝突則排程拆分；否則遞迴往下傳播並記錄任何子節點拆分改寫
+	// When a consumer requires a specific scale, schedule a split on OpDec/pure-OpAbs conflict; otherwise propagate downward and record any child split rewrites
 	var demandScale func(id uint32, scale int) (uint32, bool)
 	demandScale = func(id uint32, scale int) (uint32, bool) {
 		if scale <= 0 || int(id) >= len(u.Nodes) {
@@ -886,7 +886,7 @@ func resolveUnitDecimals(
 			splitMap[key] = cIdx
 			return cIdx, true
 		}
-		// 若純 TyDecLit 之 OpAbs 本身被兩個不同 scale 共用，連同其子 OpDec 一併拆分至前端（維持拓撲序）
+		// If a pure TyDecLit OpAbs is shared across two different scales, split it along with its child OpDec to the front (preserving topological order)
 		if n.Opcode == OpAbs && nodeTy[id].Kind == TyDecLit && nodeScale[id] != 0 && nodeScale[id] != scale {
 			key := decSplit{origID: id, scale: scale}
 			if cIdx, ok := splitMap[key]; ok {
@@ -909,7 +909,7 @@ func resolveUnitDecimals(
 				}
 			}
 		}
-		// 傳播至尚未決定 scale 的小數運算子節點，並保留所有子節點拆分後的邊改寫
+		// Propagate to decimal operator nodes whose scale is not yet fixed, preserving all child split edge rewrites
 		if nodeTy[id].Kind == TyDecLit && nodeScale[id] == 0 {
 			nodeScale[id] = scale
 		}
@@ -966,7 +966,7 @@ func resolveUnitDecimals(
 		}
 	}
 
-	// 2a. Emits 目標型別傳播
+	// 2a. Propagate Emits target types
 	for i, em := range u.Emits {
 		if oi, ok := outIdx[em.Field]; ok && outputs[oi].Ty.Kind == TyDecimal {
 			if nodeTy[em.NodeID].Kind == TyDecLit {
@@ -975,7 +975,7 @@ func resolveUnitDecimals(
 		}
 	}
 
-	// 2b. 由上而下掃描所有節點以統一同級小數運算元之 Scale
+	// 2b. Top-down scan over all nodes to unify scales of sibling decimal operands
 	for i := nNodes - 1; i >= 0; i-- {
 		n := u.Nodes[i]
 		switch n.Opcode {
@@ -1080,7 +1080,7 @@ func resolveUnitDecimals(
 		}
 	}
 
-	// 2c. OpLet 延遲規模回推：確保主體內 (OpAdd/OpEq 等) 決定的 scale 能反向收斂至 let 綁定初始式（含巢狀 let）
+	// 2c. OpLet deferred scale back-propagation: ensure scale determined inside the body (e.g. OpAdd/OpEq) converges back to the let initializer (including nested lets)
 	lastLetScale := make([]int, nNodes)
 	for pass := 0; pass < nNodes; pass++ {
 		progressed := false
@@ -1109,7 +1109,7 @@ func resolveUnitDecimals(
 		}
 	}
 
-	// 3. 若有多 scale 衝突拆分，將拆分出的 OpDec 葉節點置於陣列最前端（維持嚴格拓撲序 child < parent）並統一平移舊節點 ID
+	// 3. If multi-scale splits occurred, place split OpDec leaves at the front of the array (preserving strict topological order child < parent) and shift old node IDs uniformly
 	if len(splits) > 0 {
 		shift := uint32(len(splits))
 		newNodes := make([]AlirNode, 0, len(splits)+len(u.Nodes))
@@ -1170,7 +1170,7 @@ func resolveUnitDecimals(
 		nodeScale = newScales
 	}
 
-	// 4. 預先換算全部 OpDec 為 int64 定點值
+	// 4. Pre-convert all OpDec nodes to int64 fixed-point values
 	decValues := make([]int64, len(u.Nodes))
 	decErrs := make([]error, len(u.Nodes))
 	for i, n := range u.Nodes {
@@ -1192,7 +1192,7 @@ func resolveUnitDecimals(
 	return u, decValues, decErrs, nil
 }
 
-// ---------- 非裝箱嚴格輸入／輸出驗證 ----------
+// ---------- Unboxed Strict Input/Output Validation ----------
 
 func validateVMValueToSlot(raw any, fieldPath string, ty RType, errs *[]string) regSlot {
 	push := func(reason string) {
@@ -1428,7 +1428,7 @@ func validateOutputSlotVM(slot regSlot, externalVal any, fieldPath string, ty RT
 	}
 }
 
-// ---------- 平面暫存器 SSA 線性執行引擎 ----------
+// ---------- Flat-Register SSA Linear Execution Engine ----------
 
 func execBytecodeNode(
 	bc *CompiledBytecodeUnit,
@@ -1735,7 +1735,7 @@ func execBytecodeNode(
 		regs[id] = regSlot{kind: regBool, b: rhs.b}
 
 	case OpAnd:
-		// 嚴格由左至右短路求值：遇前置錯誤立即傳播，絕不吞沒致命錯誤（如 E_OPINION_SIMPLEX）
+		// Strict left-to-right short-circuit evaluation: propagate prior errors immediately, never swallow fatal errors (e.g. E_OPINION_SIMPLEX)
 		extra := bc.Unit.ExtraArgs
 		for k := uint32(0); k < n.Arg1; k++ {
 			a := regs[extra[n.Arg0+k]]
@@ -1755,7 +1755,7 @@ func execBytecodeNode(
 		regs[id] = regSlot{kind: regBool, b: true}
 
 	case OpOr:
-		// 嚴格由左至右短路求值：遇前置錯誤立即傳播，絕不吞沒致命錯誤（如 E_OPINION_SIMPLEX）
+		// Strict left-to-right short-circuit evaluation: propagate prior errors immediately, never swallow fatal errors (e.g. E_OPINION_SIMPLEX)
 		extra := bc.Unit.ExtraArgs
 		for k := uint32(0); k < n.Arg1; k++ {
 			a := regs[extra[n.Arg0+k]]
@@ -2273,8 +2273,8 @@ func checkBytecodeClauses(clauses []AlirClauseRef, regs []regSlot) []string {
 	return errs
 }
 
-// ExecBytecodeRule 在平面暫存器 SSA 位元組碼 VM 中執行 rule 或 memory 單元，
-// 與 EvalRuleVM／EvalMemoryVM 維持 100% 位元一致語意。
+// ExecBytecodeRule executes a rule or memory unit in the flat-register SSA bytecode VM,
+// maintaining 100% bit-identical semantics with EvalRuleVM / EvalMemoryVM.
 func ExecBytecodeRule(bc *CompiledBytecodeUnit, input map[string]any) VMEvalResult {
 	if bc == nil {
 		return VMEvalResult{Ok: false, Errors: []string{"nil_bytecode_unit"}}
@@ -2296,8 +2296,8 @@ func ExecBytecodeRule(bc *CompiledBytecodeUnit, input map[string]any) VMEvalResu
 	return VMEvalResult{Ok: true}
 }
 
-// ExecBytecodeTransform 在平面暫存器 SSA 位元組碼 VM 中執行 transform 單元，
-// 依序完成輸入驗證、require 檢核、emit 線性求值、輸出範圍驗證與 ensures 檢核，與 EvalTransformVM 100% 位元一致。
+// ExecBytecodeTransform executes a transform unit in the flat-register SSA bytecode VM,
+// running input validation, require checks, linear emit evaluation, output bounds validation, and ensures checks with 100% bit-identical semantics to EvalTransformVM.
 func ExecBytecodeTransform(bc *CompiledBytecodeUnit, input map[string]any) VMTransformResult {
 	if bc == nil {
 		return VMTransformResult{Ok: false, Errors: []string{"nil_bytecode_unit"}}
@@ -2313,7 +2313,7 @@ func ExecBytecodeTransform(bc *CompiledBytecodeUnit, input map[string]any) VMTra
 	nNodes := len(bc.Unit.Nodes)
 	regs := make([]regSlot, nNodes)
 
-	// Phase 1: 執行 Require 階段節點並檢核前置條件
+	// Phase 1: evaluate Require phase nodes and check preconditions
 	if bc.contiguous {
 		for i := 0; i < bc.reqEnd; i++ {
 			execBytecodeNode(bc, i, regs, inRegs, nil, false, nil)
@@ -2329,7 +2329,7 @@ func ExecBytecodeTransform(bc *CompiledBytecodeUnit, input map[string]any) VMTra
 		return VMTransformResult{Ok: false, Errors: reqErrs}
 	}
 
-	// Phase 2: 執行 Emit 階段節點並收集內部與外部輸出
+	// Phase 2: evaluate Emit phase nodes and collect internal and external outputs
 	if bc.contiguous {
 		for i := bc.reqEnd; i < bc.emitEnd; i++ {
 			execBytecodeNode(bc, i, regs, inRegs, nil, false, nil)
@@ -2363,7 +2363,7 @@ func ExecBytecodeTransform(bc *CompiledBytecodeUnit, input map[string]any) VMTra
 		return VMTransformResult{Ok: false, Errors: emitErrs}
 	}
 
-	// Phase 3: 嚴格驗證所有輸出型別與上下界
+	// Phase 3: strictly validate all output types and bounds
 	var outErrs []string
 	for i, f := range bc.Outputs {
 		validateOutputSlotVM(outRegs[i], externalOut[f.Name], "output:"+f.Name, f.Ty, &outErrs)
@@ -2372,7 +2372,7 @@ func ExecBytecodeTransform(bc *CompiledBytecodeUnit, input map[string]any) VMTra
 		return VMTransformResult{Ok: false, Errors: outErrs}
 	}
 
-	// Phase 4: 執行 Ensures 後置條件檢核（輸出欄位自動覆寫同名變數槽位）
+	// Phase 4: check Ensures postconditions (output fields automatically shadow same-named variable slots)
 	if len(bc.Unit.Ensures) > 0 {
 		if bc.shadowedOutput {
 			ensRegs := make([]regSlot, nNodes)

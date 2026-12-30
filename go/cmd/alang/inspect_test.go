@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// 其他程式靠結束代碼和 error 分辨結果。
+// Callers distinguish outcomes via exit code and the error field.
 func TestInspectReportsProblems(t *testing.T) {
 	dir := t.TempDir()
 	deep := "(module \"deep\")\n(type T0 (record (x bool)))\n"
@@ -60,7 +60,7 @@ func TestInspectReportsProblems(t *testing.T) {
 	}
 }
 
-// 說明文件裡的指令照抄能用，結果也和文件寫的相同。
+// Commands in the guide work as written and match the documented output.
 func TestInspectGuideWorksAsWritten(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "INTEGRATION.md"))
 	if err != nil {

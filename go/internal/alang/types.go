@@ -1,12 +1,12 @@
 package alang
 
-// Span 記錄原始碼位置（1-based）。
+// Span records a 1-based source location.
 type Span struct {
 	Line int `json:"line"`
 	Col  int `json:"col"`
 }
 
-// SExprKind 區分 S-expression 節點型態。
+// SExprKind distinguishes S-expression node kinds.
 type SExprKind string
 
 const (
@@ -25,7 +25,7 @@ type SExpr struct {
 	Span  Span
 }
 
-// Diagnostic 為機器可讀的結構化診斷（與 TS 版欄位完全一致）。
+// Diagnostic is a machine-readable structured diagnostic (fields match the TS implementation).
 type Diagnostic struct {
 	Severity       string `json:"severity"`
 	Code           string `json:"code"`
@@ -63,7 +63,7 @@ func HasError(diags []Diagnostic) bool {
 	return false
 }
 
-// ---------- 型別 ----------
+// ---------- Types ----------
 
 type TypeKind string
 
@@ -135,7 +135,7 @@ type ResolvedField struct {
 	Ty   RType
 }
 
-// ---------- 運算式 ----------
+// ---------- Expressions ----------
 
 type ExprKind string
 
@@ -156,9 +156,9 @@ type Expr struct {
 	Bool           bool
 	Op             string
 	Args           []*Expr
-	FieldNames     []string // record_lit 的欄位名稱對照（與 Args 一一對應）
-	RoundMode      string   // scale_mul 的捨入模式：round_floor | round_ceil | round_half_even
-	VecElemRef     *TypeRef // vec_lit 的元素型別參考
+	FieldNames     []string // Field names for record_lit (1:1 with Args)
+	RoundMode      string   // Rounding mode for scale_mul: round_floor | round_ceil | round_half_even
+	VecElemRef     *TypeRef // Element type reference for vec_lit
 	Span           Span
 	Ty             *RType
 	Epistemic      EpistemicLevel
@@ -167,18 +167,18 @@ type Expr struct {
 	decLitScope    map[string]RType
 }
 
-// PromotionObligation 記錄 transform / rule / memory 內的認知晉升證明義務（由 Z3 驗證）。
+// PromotionObligation records a cognitive promotion proof obligation in transform / rule / memory (verified by Z3).
 type PromotionObligation struct {
 	Kind           string // "quorum" | "verified"
-	OpExpr         *Expr  // promote_quorum 的 opinion 運算式
+	OpExpr         *Expr  // Opinion expression for promote_quorum
 	MinBelief      int64
 	MaxUncertainty int64
-	GuardExpr      *Expr // promote_verified 的布林守衛運算式
+	GuardExpr      *Expr // Boolean guard expression for promote_verified
 	Span           Span
-	Scope          string // 出現在 "require" | "emit" | "ensures"
+	Scope          string // Appears in "require" | "emit" | "ensures"
 }
 
-// evidence 回傳晉升時要成立的條件或意見。
+// evidence returns the condition or opinion that must hold for promotion.
 func (p PromotionObligation) evidence() *Expr {
 	if p.Kind == "quorum" {
 		return p.OpExpr
@@ -186,29 +186,29 @@ func (p PromotionObligation) evidence() *Expr {
 	return p.GuardExpr
 }
 
-// PathGuard 記錄短路控制流（and / or / implies / if）中先於目前子運算式求值的路徑守衛條件。
+// PathGuard records a short-circuit control-flow guard (and / or / implies / if) evaluated prior to the current subexpression.
 type PathGuard struct {
 	Expr    *Expr
 	Negated bool
 }
 
-// IndexBoundObligation 記錄向量索引存取 (at vec idx) 的邊界證明義務（由 Z3 驗證 0 <= idx < len(vec)）。
+// IndexBoundObligation records a vector index access (at vec idx) bounds proof obligation (verified by Z3: 0 <= idx < len(vec)).
 type IndexBoundObligation struct {
 	VecExpr    *Expr
 	IdxExpr    *Expr
 	Span       Span
 	Scope      string      // "require" | "emit" | "ensures"
-	RequireIdx int         // 當 Scope == "require" 時為該 require/invariant 的索引（0-based），其餘為 -1
-	PathGuards []PathGuard // 同運算式內先於 (at ...) 求值的短路路徑守衛
+	RequireIdx int         // 0-based index of the require/invariant when Scope == "require"; -1 otherwise
+	PathGuards []PathGuard // Short-circuit path guards evaluated before (at ...) in the same expression
 }
 
-// ScaleMulOverflowObligation 記錄靜態端點可能溢位 int64 之 scale_mul 證明義務（由 Z3 在前置條件下驗證不溢位）。
+// ScaleMulOverflowObligation records a scale_mul proof obligation whose static endpoints may overflow int64 (verified by Z3 under preconditions).
 type ScaleMulOverflowObligation struct {
 	Expr       *Expr
 	Span       Span
 	Scope      string      // "require" | "emit" | "ensures"
-	RequireIdx int         // 當 Scope == "require" 時為該 require/invariant 的索引（0-based），其餘為 -1
-	PathGuards []PathGuard // 短路路徑守衛
+	RequireIdx int         // 0-based index of the require/invariant when Scope == "require"; -1 otherwise
+	PathGuards []PathGuard // Short-circuit path guards
 }
 
 // ---------- skill / rule / transform / memory / flow / protocol ----------
@@ -269,7 +269,7 @@ type TransformDecl struct {
 	ScaleMulOverflows []ScaleMulOverflowObligation
 }
 
-// MemoryDecl 為結晶記憶帳本原語：支援 epoch、Merkle parent_hash、演化策略與帶溯源的不變量。
+// MemoryDecl is the crystallized memory ledger primitive supporting epoch, Merkle parent_hash, evolution policy, and provenance-tracked invariants.
 type MemoryDecl struct {
 	Name              string
 	Epoch             int64
@@ -343,7 +343,7 @@ type FlowDecl struct {
 	SourceFile     string
 }
 
-// ProtocolDecl 為 Agent-to-Agent 多方會話型別（Multiparty Session Types, MPST）原語。
+// ProtocolDecl is the Agent-to-Agent Multiparty Session Types (MPST) primitive.
 type ProtoNode struct {
 	Kind            string // "step" | "choice" | "loop_to"
 	ID              string
@@ -376,7 +376,7 @@ type ProtocolDecl struct {
 	SourceFile string
 }
 
-// ImportDecl 記錄頂層模組匯入宣告：(import "path.alang")、(import "path.alang" (sha256 "...")) 或 (import "path.alang" (as alias))。
+// ImportDecl records a top-level module import declaration: (import "path.alang"), (import "path.alang" (sha256 "...")), or (import "path.alang" (as alias)).
 type ImportDecl struct {
 	Path      string
 	PinSHA256 string

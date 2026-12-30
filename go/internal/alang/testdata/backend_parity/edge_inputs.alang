@@ -1,4 +1,4 @@
-; 各語言最容易和 VM 不同的地方，見 TestBackendsMatchVMOnEdgeInputs
+; Edge cases where generated backends are most likely to diverge from the VM; see TestBackendsMatchVMOnEdgeInputs
 (module "backend_edge_inputs")
 
 (transform text
@@ -30,7 +30,7 @@
   (inputs (from date) (to date))
   (require (<= from to) "E_ORDER"))
 
-; 日期差約 101 年以上時乘積會超過 64 位元，執行時要拒絕
+; Date differences over ~101 years overflow int64 on multiplication and must be rejected at runtime
 (rule span
   (inputs (from date) (to date))
   (require (>= (mul_bounded (date_diff to from) 250000000000000) 0) "E_SPAN"))

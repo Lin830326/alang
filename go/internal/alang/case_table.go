@@ -7,16 +7,16 @@ import (
 	"unicode"
 )
 
-// 內建 VM 的 trim、upper、lower 用 Go 的規則：一個字元只對應一個字元，空白以 Unicode White_Space 為準。
-// 其他語言的內建函式規則不同（ß 變成 SS、İ 變成兩個字元），附帶的 Unicode 版本也不同，
-// 所以產生的程式碼自帶從 VM 取出的對應表。
+// The built-in VM's trim, upper, and lower follow Go's rules: 1:1 rune case mapping, and whitespace defined by Unicode White_Space.
+// Other languages' built-ins differ (e.g. ß -> SS, İ -> two code points) and ship different Unicode versions,
+// so generated code embeds lookup tables extracted directly from the VM.
 
-// whiteSpaceEsc 是 strings.TrimSpace 會去掉的字元，寫法在 JavaScript 和 Python 的字串裡都適用。
+// whiteSpaceEsc lists the characters stripped by strings.TrimSpace, formatted for both JavaScript and Python string literals.
 const whiteSpaceEsc = `\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000`
 
-var caseTableNote = "大小寫對應表（Unicode " + unicode.Version + "），和 alang 內建 VM 相同。"
+var caseTableNote = "Case-mapping table (Unicode " + unicode.Version + "), matching the alang built-in VM."
 
-// caseRun 是一段位移相同的字元。位移是 ±1 時大小寫交錯排列，每隔一個字元才有一個。
+// caseRun represents a contiguous run of code points with the same delta. When delta is ±1, upper/lower alternate with stride 2.
 type caseRun struct{ start, count, delta rune }
 
 func (r caseRun) step() rune {
@@ -26,7 +26,7 @@ func (r caseRun) step() rune {
 	return 1
 }
 
-// caseRuns 列出 to（unicode.ToUpper 或 unicode.ToLower）會改變的所有字元，由小到大。
+// caseRuns lists all code points changed by to (unicode.ToUpper or unicode.ToLower) in ascending order.
 func caseRuns(to func(rune) rune) []caseRun {
 	var runs []caseRun
 	for _, cr := range unicode.CaseRanges {
@@ -45,7 +45,7 @@ func caseRuns(to func(rune) rune) []caseRun {
 	return runs
 }
 
-// caseTable 把對應表壓成一行文字：每段是「與前一段結尾的間隔.個數.位移」，36 進位，以空白分隔。
+// caseTable compresses the mapping table into one line: each run is "gap_from_prev_end.count.delta" in base 36, space-separated.
 func caseTable(to func(rune) rune) string {
 	var parts []string
 	next := rune(0)
@@ -143,14 +143,14 @@ func pyTextHelpers(ast ProgramAst) []string {
 	return out
 }
 
-// rustTextHelpers 不含 trim：Rust 的 str::trim 本來就以 White_Space 為準。
+// rustTextHelpers omits trim because Rust's str::trim already follows Unicode White_Space.
 func rustTextHelpers(ast ProgramAst) []string {
 	upper, lower := astUsesOp(ast, "upper"), astUsesOp(ast, "lower")
 	if !upper && !lower {
 		return nil
 	}
 	out := []string{
-		"// " + caseTableNote + "每段是（起點、個數、位移），位移是 ±1 時每隔一個字元才有一個。",
+		"// " + caseTableNote + " Each run is (start, count, delta); when delta is +-1, stride is 2.",
 		"fn alang_map_case(s: &str, runs: &[(u32, u32, i32)]) -> ::std::string::String {",
 		"    s.chars()",
 		"        .map(|ch| {",

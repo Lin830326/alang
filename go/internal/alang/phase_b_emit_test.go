@@ -14,7 +14,7 @@ import (
 )
 
 // ============================================================================
-// Phase B W3 測試套件：R14, R16, R17, R18, R19, R20, R21 + CHAIN-2B 七目標收斂
+// Phase B W3 test suite: R14, R16, R17, R18, R19, R20, R21 + CHAIN-2B 7-target convergence
 // ============================================================================
 
 func evalRuleALIRTest(t *testing.T, prog *AlirProgram, ast ProgramAst, unitName string, input map[string]any) VMEvalResult {
@@ -35,7 +35,7 @@ func evalTransformALIRTest(t *testing.T, prog *AlirProgram, ast ProgramAst, unit
 	return ExecBytecodeTransform(bc, input)
 }
 
-// 1. R14 (EMIT-3, EMIT-4): Core TS/Py/Go/Rust + Skill guard.mjs + EmitTests 主體閘門 fail-closed 與授權通關
+// 1. R14 (EMIT-3, EMIT-4): Core TS/Py/Go/Rust + Skill guard.mjs + EmitTests principal gate fail-closed and authorized pass
 func TestPhaseB_R14_PrincipalGatesCoreAndSkill(t *testing.T) {
 	spec := `(module "phaseb_r14_core")
 (rule amt_ok
@@ -77,25 +77,25 @@ func TestPhaseB_R14_PrincipalGatesCoreAndSkill(t *testing.T) {
 import * as m from './payout.ts';
 
 const c0 = m.create_payout_flow();
-// "any" gate 維持 100% 舊介面相容（不需傳第 4 參數）
+// "any" gate stays 100% backward-compatible (4th argument not required)
 const s1 = m.step_payout_flow(c0, 'open', { amt_ok: { amount: 100 } });
 assert.equal(s1.ok, true);
 
-// verifier 閘門預設 fail-closed
+// verifier gate fails closed by default
 const denyVer = m.step_payout_flow(s1.ctx, 'verify');
 assert.equal(denyVer.ok, false);
 assert.equal(denyVer.error, 'principal_forbidden:fin_verify:requires_verifier');
 
-// 傳入 principal: 'verifier' 通關
+// Passing principal: 'verifier' succeeds
 const s2 = m.step_payout_flow(s1.ctx, 'verify', undefined, { principal: 'verifier' });
 assert.equal(s2.ok, true);
 
-// human 閘門預設 fail-closed
+// human gate fails closed by default
 const denyHum = m.step_payout_flow(s2.ctx, 'approve');
 assert.equal(denyHum.ok, false);
 assert.equal(denyHum.error, 'principal_forbidden:cfo_sign:requires_human');
 
-// 傳入 authorizeGate callback 通關
+// Passing authorizeGate callback succeeds
 const s3 = m.step_payout_flow(s2.ctx, 'approve', undefined, { authorizeGate: (g, p) => g === 'cfo_sign' && p === 'human' });
 assert.equal(s3.ok, true);
 
@@ -200,7 +200,7 @@ func TestR14Go(t *testing.T) {
 		}
 	})
 
-	// 1e. Skill guard.mjs: Ed25519 CapabilityToken 驗證（無憑證拒收、偽造簽章拒收、合法簽章通關）
+	// 1e. Skill guard.mjs: Ed25519 CapabilityToken verification (reject missing token, reject forged signature, accept valid signature)
 	t.Run("skill_guard_ed25519", func(t *testing.T) {
 		if _, err := exec.LookPath("node"); err != nil {
 			t.Skip("node not installed")
@@ -280,7 +280,7 @@ func TestR14Go(t *testing.T) {
 	})
 }
 
-// 2. R14 (SURF-9): 全 6 個 HTTP & MCP Stubs（TS/Py/Go）拒絕裸未簽章 ctx、拒絕篡改/跨 flow ctx_token、預設 fail-closed、支援簽章無狀態推進與顯式 dev mode
+// 2. R14 (SURF-9): All 6 HTTP & MCP stubs (TS/Py/Go) reject bare unsigned ctx, reject tampered/cross-flow ctx_token, fail-closed by default, support signed stateless progression and explicit dev mode
 func TestPhaseB_R14_StubsSignedCtxTokenAndFailClosed(t *testing.T) {
 	spec := `(module "phaseb_stub_sec")
 (flow flow_a
@@ -572,7 +572,7 @@ func TestGoStubR14(t *testing.T) {
 	})
 }
 
-// 3. R16 (EMIT-12, F9): ULP 浮點容差、Python decimal.Decimal / 10**400 防護、精確小數字串解碼
+// 3. R16 (EMIT-12, F9): ULP float tolerance, Python decimal.Decimal / 10**400 guard, exact decimal string decoding
 func TestPhaseB_R16_ULPDecimalAndPythonDecimalAndStrings(t *testing.T) {
 	spec := `(module "phaseb_r16_dec")
 (type Money (decimal -100000.00 100000.00 2))
@@ -658,7 +658,7 @@ for bad in [9.999999, 1000.0000009, Decimal("19.999"), "19.999"]:
     r = m.check_dec_check({"amt": bad, "item": {"price": 1.0}})
     assert r["ok"] is False and "amt:bad_precision" in r["errors"], (bad, r)
 
-# F9: 10**400 絕不可拋出未捕獲 OverflowError，必須回傳 amt:not_number
+# F9: 10**400 must never raise uncaught OverflowError; must return amt:not_number
 r_huge = m.check_dec_check({"amt": 10**400, "item": {"price": 1.0}})
 assert r_huge["ok"] is False and "amt:not_number" in r_huge["errors"], r_huge
 
@@ -712,7 +712,7 @@ func TestR16Go(t *testing.T) {
 	}
 }
 
-// 4. R17 (EMIT-6, R2-EMIT-4): ensures / promote_* / dynamic opinion simplex / V8 default ancestry / opinion 相等忽略 ancestry
+// 4. R17 (EMIT-6, R2-EMIT-4): ensures / promote_* / dynamic opinion simplex / V8 default ancestry / opinion equality ignores ancestry
 func TestPhaseB_R17_RuntimeGuaranteesAndOpinionEqualityParity(t *testing.T) {
 	spec := `(module "phaseb_r17_v8")
 (type Money (decimal -10000.00 10000.00 2))
@@ -753,7 +753,7 @@ func TestPhaseB_R17_RuntimeGuaranteesAndOpinionEqualityParity(t *testing.T) {
   (require (= w1 w2) "wrap_not_eq")
   (require (= xs ys) "vec_not_eq"))
 `
-	// 注意：這裡用 Z3: false，刻意測試未經 Z3 靜態排除之動態 ensures / promote / simplex 執行期防線
+	// Note: Z3: false intentionally exercises dynamic ensures / promote / simplex runtime guards not statically eliminated by Z3.
 	res := Compile(spec, CompileOptions{Z3: false, Strict: false, Emit: true, Target: TargetTS, SourceName: "v8.alang"})
 	if !res.Ok {
 		t.Fatalf("compile failed: %+v", res.Diagnostics)
@@ -1183,7 +1183,7 @@ func TestR18Go(t *testing.T) {
 	}
 }
 
-// 6. R19 (EMIT-10): 原地安全 at 邊界檢查（保留多錯誤蒐集、阻斷 Python xs[-1]）與 Go 延遲 alangIf
+// 6. R19 (EMIT-10): In-place safe at bounds checking (preserves multi-error collection, blocks Python xs[-1]) and lazy Go alangIf
 func TestPhaseB_R19_SafeAtBoundsAndLazyGoIf(t *testing.T) {
 	spec := `(module "phaseb_r19_at")
 (rule at_multi
@@ -1309,7 +1309,7 @@ func TestR19Go(t *testing.T) {
 	}
 }
 
-// 7. R20 (EMIT-19, R2-EMIT-6): Rust std 路徑零遮蔽、Struct/欄位消歧 + Go 碰撞消歧 + Python 全保留字跳脫
+// 7. R20 (EMIT-19, R2-EMIT-6): Rust std path non-shadowing, struct/field disambiguation + Go collision disambiguation + Python full keyword escaping
 func TestPhaseB_R20_RustStdCollisionAndPyKeywords(t *testing.T) {
 	// 7a. Rust & Go struct/prelude/field collision torture spec
 	collisionSpec := `(module "phaseb_r20_collide")
@@ -1439,7 +1439,7 @@ func TestR20GoCollide(t *testing.T) {
   (require (= class class_) "kw_str_eq")
   (require (= match case) "kw_soft_eq"))
 `
-	// 也直接驗證 pyFieldIdentMap 對 A-Lang 與 Python 共同關鍵字 (in/not/and/or/if/assert) 的安全跳脫
+	// Directly verify pyFieldIdentMap safely escapes keywords shared by A-Lang and Python (in/not/and/or/if/assert).
 	for _, kw := range []string{"in", "not", "and", "or", "if", "assert", "True", "False", "None"} {
 		m := pyFieldIdentMap([]ResolvedField{{Name: kw, Ty: RType{Kind: TyInt}}})
 		if m[kw] != kw+"_" {
@@ -1484,7 +1484,7 @@ print("PY_R20_OK")
 	}
 }
 
-// 8. R21 (EMIT-18, R2-EMIT-2): ALIR 保留 and/or 短路順序 + ALIR VM 嚴格左到右錯誤傳播（不吞噬 E_OPINION_SIMPLEX）
+// 8. R21 (EMIT-18, R2-EMIT-2): ALIR preserves and/or short-circuit order + ALIR VM strict left-to-right error propagation (never swallowing E_OPINION_SIMPLEX)
 func TestPhaseB_R21_ShortCircuitALIRAndAlirVM(t *testing.T) {
 	// 8a. Roundtrip .alang -> .alir -> .alang preserves bounds guard BEFORE (at xs idx)
 	guardSpec := `(module "phaseb_r21_sc")

@@ -1,7 +1,7 @@
-; 報價單雙主管聯合簽核（對標 akashic-works 報價模組需求）：
-;   - rule quote_math 驗證報價 >= 成本且折扣 <= 30%
-;   - flow quote_approval 要求 send_quote 必經「業務主管」與「生管主管」雙關核准，且必經 quote_math 規則檢核
-;   - 退回重算皆有 max_loops 3 上限
+; Dual-manager quote approval workflow (modeled after akashic-works quoting module):
+;   - rule quote_math verifies price >= cost and discount <= 30%
+;   - flow quote_approval requires send_quote to pass both sales_approve and prod_approve gates, plus quote_math validation
+;   - Both rejection rework loops are bounded by max_loops 3
 (module "quote_dual_approval")
 
 (rule quote_math

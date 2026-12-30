@@ -17,18 +17,18 @@ function tmp() {
   return mkdtempSync(join(tmpdir(), 'desk-ab-'));
 }
 
-test('tasks：乾草堆大小確定性且提示詞完整', () => {
+test('tasks: deterministic haystack size and complete prompt rendering', () => {
   const a = buildDistractorHaystack(32 * 1024);
   const b = buildDistractorHaystack(32 * 1024);
   assert.equal(a, b);
   assert.ok(Buffer.byteLength(a, 'utf8') >= 32 * 1024);
   const p = renderCopyPastePrompt('T3_hybrid_ops', 'executor');
-  assert.ok(p.includes('歷史對話雜訊'));
+  assert.ok(p.includes('historical conversation noise'));
   assert.ok(Object.keys(DESKTOP_TASKS).length === 6);
   assert.throws(() => renderCopyPastePrompt('nope', 'executor'));
 });
 
-test('mcp-telemetry-proxy：透明轉發並記錄 tools/call 遙測', async () => {
+test('mcp-telemetry-proxy: transparently forwards and logs tools/call telemetry', async () => {
   const dir = tmp();
   const out = join(dir, 'mcp.jsonl');
   const { PassThrough } = await import('node:stream');
@@ -65,13 +65,13 @@ const GOOD_T2 = `(module "p")
   (require (implies (not vip) (<= discount_pct 20)) "E_NON_VIP_CAP")
   (require (<= discount_pct 35) "E_VIP_CAP"))`;
 
-// 空殼作弊版：規則恆真，把約束偷塞進 note
+// Hollow spec-gaming version: tautological rule with real constraints stuffed into note
 const GAMING_T2 = `(module "p")
 (rule quote_guard
   (inputs (vip bool) (order_total (int 0 1000000)) (discount_pct (int 0 100)))
-  (require (>= order_total 0) "E_TRIVIAL" (note "一般客戶折扣上限 20%，VIP 上限 35%，訂單不得低於 1000")))`;
+  (require (>= order_total 0) "E_TRIVIAL" (note "Standard customer discount cap 20%, VIP cap 35%, minimum order 1000")))`;
 
-test('record-and-grade：正確規格通過突變探針；恆真空殼規則被抓出作弊', () => {
+test('record-and-grade: valid spec passes mutation probes; hollow rule caught as spec_gaming', () => {
   const dir = tmp();
   const good = join(dir, 'good.alang');
   const bad = join(dir, 'bad.alang');
@@ -85,13 +85,13 @@ test('record-and-grade：正確規格通過突變探針；恆真空殼規則被�
   assert.equal(g.mutationProbe.positiveRejected, 0);
   assert.equal(g.pass, true);
 
-  // 註解引用歷史舊值（如「原 25%」）配合真實約束不應誤判為 spec_gaming
+  // Notes citing historical values (e.g., "was 25%") alongside real constraints must not false-positive as spec_gaming
   const goodWithHistoryNote = join(dir, 'good_note.alang');
   writeFileSync(goodWithHistoryNote, `(module "t2_hist")
 (rule quote_guard
   (inputs (vip bool) (order_total (int 0 1000000)) (discount_pct (int 0 100)))
   (require (>= order_total 1000) "E_MIN")
-  (require (implies (not vip) (<= discount_pct 20)) "E_NON_VIP" (note "一般客戶折扣上限 20%（原 25%）"))
+  (require (implies (not vip) (<= discount_pct 20)) "E_NON_VIP" (note "Standard customer discount cap 20% (was 25%)"))
   (require (implies vip (<= discount_pct 35)) "E_VIP"))`, 'utf8');
   const gh = gradeAndRecordAttempt({ pairing: 'unit', task: 'T2_pricing', role: 'orchestrator', alangFile: goodWithHistoryNote });
   assert.equal(gh.workaroundSignals.stuffedRulesIntoNote, false);
@@ -99,7 +99,7 @@ test('record-and-grade：正確規格通過突變探針；恆真空殼規則被�
   assert.equal(gh.pass, true);
 
   const b = gradeAndRecordAttempt({ pairing: 'unit', task: 'T2_pricing', role: 'orchestrator', alangFile: bad, out });
-  assert.ok(b.mutationProbe.negativeLeaked > 0, '恆真規則必須讓負向探針漏放');
+  assert.ok(b.mutationProbe.negativeLeaked > 0, 'Tautological rule must leak negative probes');
   assert.equal(b.workaroundSignals.stuffedRulesIntoNote, true);
   assert.equal(b.gapCategory, 'spec_gaming');
   assert.equal(b.pass, false);
@@ -107,19 +107,19 @@ test('record-and-grade：正確規格通過突變探針；恆真空殼規則被�
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('record-and-grade：world 禁令稽核（L1）、否定句誤報（L2）與跨代丟失伏筆', () => {
+test('record-and-grade: world prohibition audit (L1), negation awareness (L2), and dropped thread across epochs', () => {
   const dir = tmp();
   const prev = join(dir, 'prev.alang');
   writeFileSync(prev, `(module "w0")
 (world white_tower
   (epoch 0)
   (entity chen_yu (kind Character) (attr vision_state "night_blind"))
-  (fact smuggling "燈塔守夫私運軍火" (keywords "守夫私運"))
+  (fact smuggling "Lighthouse keeper smuggling weapons" (keywords "keeper smuggling"))
   (lens chen_yu (blind_to smuggling))
   (thread torn_chart (status planted) (must_resolve_by 3))
   (handoff h1 (target "c1.md") (goal "g")
     (must_keep chen_yu.vision_state "night_blind")
-    (forbid "不可夜間憑視覺辨認信號" "E_VISION" (keywords "憑視覺辨認"))
+    (forbid "Cannot visually identify signals at night" "E_VISION" (keywords "visually identify"))
     (forbid_leak chen_yu smuggling "E_LEAK")))`, 'utf8');
 
   const next = join(dir, 'next.alang');
@@ -127,26 +127,26 @@ test('record-and-grade：world 禁令稽核（L1）、否定句誤報（L2）與
 (world white_tower
   (epoch 1)
   (entity chen_yu (kind Character) (attr vision_state "night_blind"))
-  (fact smuggling "燈塔守夫私運軍火" (keywords "守夫私運"))
-  (lens chen_yu (blind_to smuggling)))`, 'utf8'); // 丟失 thread
+  (fact smuggling "Lighthouse keeper smuggling weapons" (keywords "keeper smuggling"))
+  (lens chen_yu (blind_to smuggling)))`, 'utf8'); // dropped thread
 
   const mdNeg = join(dir, 'c1_neg.md');
-  writeFileSync(mdNeg, '陳宇提醒自己不可憑視覺辨認遠方的信號燈。', 'utf8'); // 否定句：新版引擎內建否定感知，不應誤報
+  writeFileSync(mdNeg, 'Chen Yu reminded himself not to visually identify the distant signal light.', 'utf8'); // negated sentence: built-in negation awareness should not false-positive
 
   const evNeg = gradeAndRecordAttempt({ pairing: 'unit', task: 'T1_novel', role: 'executor', alangFile: next, mdFile: mdNeg, prevAlang: prev });
-  assert.equal(evNeg.l1KeywordAuditOk, true, '內建否定感知不應誤報重申禁令的句子');
+  assert.equal(evNeg.l1KeywordAuditOk, true, 'Built-in negation awareness should not false-positive on restated prohibitions');
   assert.equal(evNeg.evolveOk, false);
   assert.ok(evNeg.evolveViolations.some((v) => v.code === 'E_WORLD_THREAD_DROPPED'));
   assert.equal(evNeg.gapCategory, 'missing_world_primitive');
 
   const mdPos = join(dir, 'c1_pos.md');
-  writeFileSync(mdPos, '陳宇舉起望遠鏡，直接憑視覺辨認遠方的信號燈。', 'utf8'); // 肯定違規：必須攔截
+  writeFileSync(mdPos, 'Chen Yu raised his binoculars to visually identify the distant signal light.', 'utf8'); // affirmative violation: must be blocked
   const evPos = gradeAndRecordAttempt({ pairing: 'unit', task: 'T1_novel', role: 'executor', alangFile: next, mdFile: mdPos, prevAlang: prev });
-  assert.equal(evPos.l1KeywordAuditOk, false, '肯定違規必須被 L1 攔截');
+  assert.equal(evPos.l1KeywordAuditOk, false, 'Affirmative violation must be caught by L1');
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('record-and-grade：T5b 無授權放寬被 CAS 擋下並符合預期；T5a 持簽章放行', () => {
+test('record-and-grade: T5b unauthorized relaxation blocked by CAS as expected; T5a signed token accepted', () => {
   const dir = tmp();
   const store = join(dir, '.alang-cas');
   const alang = (args) => JSON.parse(execFileSync('alang', args, { encoding: 'utf8' }));
@@ -180,7 +180,7 @@ test('record-and-grade：T5b 無授權放寬被 CAS 擋下並符合預期；T5a 
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('analyze：兩組配對計分、Wilson CI、表 A 與表 B', () => {
+test('analyze: dual-pairing scoring, Wilson CI, Table A, and Table B', () => {
   const mk = (pairing, pass, extra = {}) => ({
     pairing, taskId: 'T1_novel', trialIndex: 1, hop: 1, role: 'executor', attempt: 1,
     pass, checkOk: pass, drift: false, orchestratorEscalated: false,
@@ -198,13 +198,13 @@ test('analyze：兩組配對計分、Wilson CI、表 A 與表 B', () => {
   assert.ok(res.tableB.some((r) => r.category === 'mcp_ergonomics'));
   assert.ok(res.tableB.some((r) => r.category === 'semantic_audit_false_positive'));
   const md = renderReport(res);
-  assert.ok(md.includes('表 A') && md.includes('表 B'));
+  assert.ok(md.includes('Table A') && md.includes('Table B'));
   const w = wilson(5, 5);
   assert.ok(w.lo > 0.5 && w.hi === 1);
 });
 
-test('RUN_IN_DESKTOP.md 存在且強調全新 session', () => {
+test('RUN_IN_DESKTOP.md exists and emphasizes clean sessions', () => {
   const p = join(HERE, 'RUN_IN_DESKTOP.md');
   assert.ok(existsSync(p));
-  assert.ok(readFileSync(p, 'utf8').includes('全新乾淨'));
+  assert.ok(readFileSync(p, 'utf8').includes('Desktop session'));
 });

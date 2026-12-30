@@ -18,12 +18,12 @@ import (
 )
 
 const (
-	maxLSPContentLength   = 16 * 1024 * 1024 // 16 MiB（防 SURF-7 OOM）
-	maxLSPHeaderLineBytes = 64 * 1024        // 單行標頭上限
-	maxLSPHeaders         = 64               // 單封框標頭數量上限
+	maxLSPContentLength   = 16 * 1024 * 1024 // 16 MiB (prevents SURF-7 OOM)
+	maxLSPHeaderLineBytes = 64 * 1024        // Max bytes per header line
+	maxLSPHeaders         = 64               // Max headers per frame
 )
 
-// ---------- JSON-RPC 2.0 / LSP 訊息型別 ----------
+// ---------- JSON-RPC 2.0 / LSP Message Types ----------
 
 type lspIncomingMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -117,7 +117,7 @@ type lspContentChangeEvent struct {
 	Text  string    `json:"text"`
 }
 
-// ---------- LSP 伺服器狀態 ----------
+// ---------- LSP Server State ----------
 
 type lspDocument struct {
 	URI         string
@@ -151,7 +151,7 @@ func newLSPServer(out io.Writer, version string) *lspServer {
 	}
 }
 
-// ---------- Content-Length Frame 讀寫 ----------
+// ---------- Content-Length Frame I/O ----------
 
 func readBoundedHeaderLine(br *bufio.Reader, maxBytes int) (string, error) {
 	var buf []byte
@@ -289,8 +289,8 @@ func lspHasID(id json.RawMessage) bool {
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
-// ServeLSP 啟動標準 JSON-RPC 2.0 Content-Length 封框的 A-Lang Ω Language Server。
-// 支援 .alang 與 .alir 文件的即時 Z3 診斷發布、型別/認知/溯源 Hover 與前綴自動機自動補全。
+// ServeLSP starts the A-Lang Omega Language Server over standard JSON-RPC 2.0 Content-Length framing.
+// Supports live Z3 diagnostics, type/epistemic/provenance hover, and prefix-automaton completion for .alang and .alir documents.
 func ServeLSP(in io.Reader, out io.Writer, version string) error {
 	srv := newLSPServer(out, version)
 	br := bufio.NewReader(in)
@@ -316,14 +316,14 @@ func ServeLSP(in io.Reader, out io.Writer, version string) error {
 func (srv *lspServer) dispatchFrame(payload []byte) (shouldExit bool, retErr error) {
 	var msg lspIncomingMessage
 	if err := json.Unmarshal(payload, &msg); err != nil {
-		// 依 JSON-RPC 2.0 §5：Parse error 一律回傳 id: null 的 -32700（修正原死碼）
+		// Per JSON-RPC 2.0 §5: Parse error always returns -32700 with id: null (fixes dead code)
 		if sendErr := srv.sendError(json.RawMessage("null"), -32700, "Parse error: "+err.Error()); sendErr != nil {
 			return false, sendErr
 		}
 		return false, nil
 	}
 
-	// R2-SURF-6：最外層 panic 隔離，單筆畸形輸入絕不擊殺常駐 LSP 進程
+	// R2-SURF-6: outermost panic isolation so a single malformed input never crashes the long-lived LSP process
 	defer func() {
 		if r := recover(); r != nil {
 			if lspHasID(msg.ID) {
@@ -334,7 +334,7 @@ func (srv *lspServer) dispatchFrame(payload []byte) (shouldExit bool, retErr err
 		}
 	}()
 
-	// R2-SURF-6：強制執行 shutdown 狀態守衛（僅允許 exit，其餘請求回 -32600）
+	// R2-SURF-6: enforce shutdown state guard (only exit is allowed; all other requests return -32600)
 	if srv.shutdownRequested && msg.Method != "exit" {
 		if lspHasID(msg.ID) {
 			if err := srv.sendError(msg.ID, -32600, "Invalid Request: server is shutting down"); err != nil {
@@ -390,7 +390,7 @@ func (srv *lspServer) dispatchFrame(payload []byte) (shouldExit bool, retErr err
 		}
 
 	case "initialized":
-		// 通知訊息，無須回覆
+		// Notification message; no reply needed
 
 	case "shutdown":
 		srv.shutdownRequested = true
@@ -529,13 +529,13 @@ func (srv *lspServer) dispatchFrame(payload []byte) (shouldExit bool, retErr err
 	return false, nil
 }
 
-// ---------- 文件同步與即時診斷 ----------
+// ---------- Document Sync and Live Diagnostics ----------
 
 func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
-// normalizeLSPURI 正規化 file:// URI（統一 Windows 磁碟機大小寫與 %3A 編碼），避免 VS Code 與伺服器文件表鍵值失配。
+// normalizeLSPURI normalizes file:// URIs (unifying Windows drive letter casing and %3A encoding) to avoid key mismatches between VS Code and the server document table.
 func normalizeLSPURI(rawURI string) string {
 	trimmed := strings.TrimSpace(rawURI)
 	if trimmed == "" {
@@ -550,7 +550,7 @@ func normalizeLSPURI(rawURI string) string {
 		p = unesc
 	}
 	p = strings.ReplaceAll(p, "\\", "/")
-	// 正規化 Windows 磁碟機路徑：/c:/foo -> /C:/foo
+	// Normalize Windows drive letter path: /c:/foo -> /C:/foo
 	if len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' {
 		p = "/" + strings.ToUpper(p[1:2]) + p[2:]
 	}
@@ -561,7 +561,7 @@ func normalizeLSPURI(rawURI string) string {
 	return "file://" + p
 }
 
-// lspDirFromURI 將 file:// 目錄 URI 或本地目錄路徑轉為原生路徑（供 LSP initialize rootUri / workspaceFolders 使用）。
+// lspDirFromURI converts a file:// directory URI or local directory path into a native path (for LSP initialize rootUri / workspaceFolders).
 func lspDirFromURI(rawURI string) string {
 	trimmed := strings.TrimSpace(rawURI)
 	if trimmed == "" {
@@ -590,13 +590,13 @@ func lspDirFromURI(rawURI string) string {
 	return filepath.Clean(filepath.FromSlash(p))
 }
 
-// lspBaseDirFromURI 從 file:// URI 推導真實檔案所在目錄作為 CompileOptions.BaseDir（修 SURF-12 / F15）。
+// lspBaseDirFromURI derives the real file's parent directory from a file:// URI for CompileOptions.BaseDir (fixes SURF-12 / F15).
 func lspBaseDirFromURI(rawURI string) string {
 	trimmed := strings.TrimSpace(rawURI)
 	if trimmed == "" {
 		return ""
 	}
-	// 容忍直接傳入 Windows 磁碟機路徑（如 C:\foo\bar.alang）
+	// Tolerate raw Windows drive paths (e.g. C:\foo\bar.alang)
 	if len(trimmed) >= 3 && isASCIIAlpha(trimmed[0]) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/') {
 		return filepath.Dir(filepath.FromSlash(strings.ReplaceAll(trimmed, "\\", "/")))
 	}
@@ -623,7 +623,7 @@ func lspBaseDirFromURI(rawURI string) string {
 
 func lspSourceNameFromURI(uri, text string) string {
 	if uri != "" {
-		// 優先處理原始 Windows 磁碟機路徑（避免 url.Parse 將 "C:" 誤認為 scheme）
+		// Handle raw Windows drive paths first (prevents url.Parse from treating "C:" as a scheme)
 		if len(uri) >= 3 && isASCIIAlpha(uri[0]) && uri[1] == ':' && (uri[2] == '\\' || uri[2] == '/') {
 			if base := path.Base(strings.ReplaceAll(uri, "\\", "/")); base != "" && base != "." && base != "/" {
 				return SanitizeSourceName(base)
@@ -690,7 +690,7 @@ func (s *lspServer) updateAndPublish(uri string, version int, text string) error
 	})
 }
 
-// utf16ColToUTF8ByteOffset 將 LSP 3.17 預設的 UTF-16 code unit 欄位轉換為精準的 UTF-8 位元組偏移（絕不切斷多字節字元）。
+// utf16ColToUTF8ByteOffset converts LSP 3.17 UTF-16 code unit columns to exact UTF-8 byte offsets without splitting multibyte runes.
 func utf16ColToUTF8ByteOffset(line string, utf16Col int) int {
 	if utf16Col <= 0 {
 		return 0
@@ -715,7 +715,7 @@ func utf16ColToUTF8ByteOffset(line string, utf16Col int) int {
 	return len(line)
 }
 
-// utf8ByteOffsetToUTF16Col 將 Go 詞法分析器回報的 UTF-8 位元組偏移轉為 LSP UTF-16 code unit 欄位。
+// utf8ByteOffsetToUTF16Col converts UTF-8 byte offsets reported by the Go lexer to LSP UTF-16 code unit columns.
 func utf8ByteOffsetToUTF16Col(line string, byteOff int) int {
 	if byteOff <= 0 {
 		return 0
@@ -881,7 +881,7 @@ func extractWordAtPosition(text string, pos lspPosition) (string, int, int) {
 	if col >= len(line) {
 		col = len(line) - 1
 	}
-	// 若游標緊鄰詞尾（如在空白或右括號上），往前退一格檢查是否緊貼識別字
+	// If the cursor sits right after a word (e.g. on whitespace or closing paren), step back one character to check for an adjacent identifier
 	if !isLSPIdentChar(line[col]) && col > 0 && isLSPIdentChar(line[col-1]) {
 		col--
 	}
@@ -896,7 +896,7 @@ func extractWordAtPosition(text string, pos lspPosition) (string, int, int) {
 		}
 		return line[start:end], utf8ByteOffsetToUTF16Col(line, start), utf8ByteOffsetToUTF16Col(line, end)
 	}
-	// 檢查雙字元或單字元算子（<=, >=, !=, =, <, >, +, -）
+	// Check two-character or single-character operators (<=, >=, !=, =, <, >, +, -)
 	isOpCh := func(b byte) bool {
 		return b == '=' || b == '!' || b == '<' || b == '>' || b == '+' || b == '-'
 	}
@@ -928,7 +928,7 @@ func findEnclosingUnitName(text string, lineZeroBased int) (kind, name string) {
 		if tr == "" {
 			continue
 		}
-		// .alir 區塊
+		// .alir block
 		if strings.HasPrefix(tr, "ENDUNIT") || strings.HasPrefix(tr, "ENDFLOW") || strings.HasPrefix(tr, "ENDPROTO") {
 			if i < lineZeroBased {
 				return "", ""
@@ -952,7 +952,7 @@ func findEnclosingUnitName(text string, lineZeroBased int) (kind, name string) {
 				return "protocol", f[1]
 			}
 		}
-		// .alang 頂層區塊
+		// .alang top-level block
 		for _, k := range []string{"rule", "transform", "memory", "flow", "protocol", "world"} {
 			prefix := "(" + k + " "
 			if strings.HasPrefix(tr, prefix) {
@@ -970,7 +970,7 @@ func findEnclosingUnitName(text string, lineZeroBased int) (kind, name string) {
 	return "", ""
 }
 
-// ---------- Hover（型別、認知安全格與溯源顯示） ----------
+// ---------- Hover (Types, Epistemic Lattice, and Provenance) ----------
 
 func formatBoundedRTypeMarkdown(rt *RType, ref *TypeRef) string {
 	if rt != nil {
@@ -1086,7 +1086,7 @@ func (s *lspServer) handleHover(uri string, pos lspPosition) *lspHover {
 		End:   lspPosition{Line: pos.Line, Character: endCol},
 	}
 
-	// .alir SSA 節點 @<id> 即時推導型別與認知等級
+	// .alir SSA node @<id> live type and epistemic level inference
 	if isALIRDocument(uri, text) && strings.HasPrefix(word, "@") {
 		lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(text, "\uFEFF"), "\r\n", "\n"), "\n")
 		endLine := pos.Line + 1
@@ -1123,17 +1123,17 @@ func (s *lspServer) handleHover(uri string, pos lspPosition) *lspHover {
 		return nil
 	}
 
-	// 1. 優先查詢游標所在區塊的 inputs / outputs
+	// 1. Prefer inputs / outputs of the block containing the cursor
 	if md := lookupUnitSymbolHover(ast, enclosingKind, enclosingName, sym, findResolved); md != "" {
 		return &lspHover{Contents: lspMarkupContent{Kind: "markdown", Value: md}, Range: rng}
 	}
 
-	// 2. 查詢全檔所有 rule / transform / memory 的 inputs / outputs
+	// 2. Search inputs / outputs across all rule / transform / memory units in the file
 	if md := lookupUnitSymbolHover(ast, "", "", sym, findResolved); md != "" {
 		return &lspHover{Contents: lspMarkupContent{Kind: "markdown", Value: md}, Range: rng}
 	}
 
-	// 3. 查詢具名型別 (type ...)
+	// 3. Search named types (type ...)
 	for _, td := range ast.Types {
 		if td.Name == sym {
 			md := fmt.Sprintf("### Type `%s`\n\n- **Bounded Type**: `%s`\n- **Epistemic Level**: `%s`\n- **Provenance**: module `%s` (line %d)",
@@ -1142,7 +1142,7 @@ func (s *lspServer) handleHover(uri string, pos lspPosition) *lspHover {
 		}
 	}
 
-	// 4. 查詢 Memory / Rule / Transform 單元名稱本身
+	// 4. Search Memory / Rule / Transform unit names themselves
 	for _, m := range ast.Memories {
 		if m.Name == sym {
 			var sb strings.Builder
@@ -1187,7 +1187,7 @@ func (s *lspServer) handleHover(uri string, pos lspPosition) *lspHover {
 		}
 	}
 
-	// 5. 查詢 Flow 與其狀態／閘門／副作用／預算
+	// 5. Search Flows and their states / gates / effects / budgets
 	for _, fl := range ast.Flows {
 		if fl.Name == sym {
 			md := fmt.Sprintf("### Flow `%s`\n\n- **Start**: `%s` → **Ends**: `%s`\n- **States**: %d, **Gates**: %d, **Edges**: %d\n- **Provenance**: module `%s`",
@@ -1215,7 +1215,7 @@ func (s *lspServer) handleHover(uri string, pos lspPosition) *lspHover {
 		}
 	}
 
-	// 6. 查詢 Protocol 與角色
+	// 6. Search Protocols and roles
 	for _, pr := range ast.Protocols {
 		if pr.Name == sym {
 			md := fmt.Sprintf("### Protocol `%s`\n\n- **Roles**: `%s`\n- **Deadline**: `%d ms`\n- **Budgets**: %d",
@@ -1228,7 +1228,7 @@ func (s *lspServer) handleHover(uri string, pos lspPosition) *lspHover {
 		}
 	}
 
-	// 6b. 查詢 World 及其 Entity / Fact / Thread / Handoff / Rel（F15）
+	// 6b. Search Worlds and their Entity / Fact / Thread / Handoff / Rel (F15)
 	for _, w := range ast.Worlds {
 		if w.Name == sym {
 			md := fmt.Sprintf("### World `%s`\n\n- **Epoch**: `%d`\n- **Parent**: `%s`\n- **Entities**: %d, **Facts**: %d, **Threads**: %d, **Handoffs**: %d",
@@ -1298,7 +1298,7 @@ func (s *lspServer) handleHover(uri string, pos lspPosition) *lspHover {
 		}
 	}
 
-	// 7. 內建算子說明
+	// 7. Built-in operator documentation
 	if docText, okOp := alangBuiltinDocs[sym]; okOp {
 		md := fmt.Sprintf("### Built-in `%s`\n\n%s", sym, docText)
 		return &lspHover{Contents: lspMarkupContent{Kind: "markdown", Value: md}, Range: rng}
@@ -1374,7 +1374,7 @@ func findProofSummary(proofs []RuleProof, unit string) string {
 	return ""
 }
 
-// ---------- Completion（.alir 自動機詞元補全 & .alang 語法／作用域補全） ----------
+// ---------- Completion (.alir Automaton Token Completion & .alang Syntax/Scope Completion) ----------
 
 func (s *lspServer) handleCompletion(uri string, pos lspPosition) lspCompletionList {
 	docKey := normalizeLSPURI(uri)
@@ -1393,7 +1393,7 @@ func (s *lspServer) handleCompletion(uri string, pos lspPosition) lspCompletionL
 
 	prefix := lspPrefixUpToPosition(text, pos)
 
-	// .alir 文件直接委派給型別堆疊前綴自動機 ValidateAndCompleteALIRPrefix
+	// Delegate .alir documents directly to the type-stack prefix automaton ValidateAndCompleteALIRPrefix
 	if isALIRDocument(uri, text) {
 		pv := ValidateAndCompleteALIRPrefix(prefix)
 		st, _ := analyzeALIRPrefixState(prefix)
@@ -1410,7 +1410,7 @@ func (s *lspServer) handleCompletion(uri string, pos lspPosition) lspCompletionL
 		return lspCompletionList{IsIncomplete: false, Items: items}
 	}
 
-	// .alang 文件：依游標前綴與所在作用域提供頂層形式、算子與作用域內變數補全
+	// .alang documents: provide top-level forms, operators, and in-scope variable completions based on cursor prefix and enclosing scope
 	return buildAlangCompletions(text, prefix, pos, ast)
 }
 
@@ -1449,7 +1449,7 @@ func alirTokenCompletionDetail(tok, category string, st *alirAutomatonState) str
 }
 
 func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst) lspCompletionList {
-	// 萃取游標前正在輸入的詞元前綴
+	// Extract the token prefix currently being typed before the cursor
 	curStart := len(prefix)
 	for curStart > 0 && !isLSPWordBoundary(prefix[curStart-1]) {
 		curStart--
@@ -1475,7 +1475,7 @@ func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst)
 		})
 	}
 
-	// 1. 作用域內輸入與輸出變數（若游標不在 '(' 正後方，給予最高優先度）
+	// 1. In-scope input and output variables (highest priority when cursor is not immediately after '(')
 	enclosingKind, enclosingName := findEnclosingUnitName(text, pos.Line)
 	varGroup := "0"
 	if afterLParen {
@@ -1537,7 +1537,7 @@ func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst)
 		}
 	}
 
-	// 2. 已宣告的具名型別與 World 符號
+	// 2. Declared named types and World symbols
 	for _, td := range ast.Types {
 		addItem(td.Name, 22, "type "+formatTypeRefSExpr(td.Ref), "1")
 	}
@@ -1554,7 +1554,7 @@ func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst)
 		}
 	}
 
-	// 3. 頂層宣告形式
+	// 3. Top-level declaration forms
 	topForms := []struct {
 		name   string
 		detail string
@@ -1574,7 +1574,7 @@ func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst)
 		addItem(tf.name, 14, tf.detail, "2")
 	}
 
-	// 4. 內建運算子
+	// 4. Built-in operators
 	opNames := make([]string, 0, len(ops))
 	for k := range ops {
 		opNames = append(opNames, k)
@@ -1588,7 +1588,7 @@ func buildAlangCompletions(text, prefix string, pos lspPosition, ast ProgramAst)
 		addItem(op, 3, detail, "3")
 	}
 
-	// 5. 區塊子句、型別與認知安全格關鍵字
+	// 5. Block clauses, types, and epistemic lattice keywords
 	clauseKws := []string{
 		"inputs", "outputs", "require", "emit", "ensures", "invariant",
 		"epoch", "parent_hash", "parent", "evolution", "epistemic", "note", "author", "sha256",

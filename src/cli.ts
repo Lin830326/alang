@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * alang CLI 入口（v2.6.0 — 純 Go 核心引擎嚴格委派）：
- *   - 僅解析套件內建 <repoRoot>/dist/alang(.exe) 或受信任 PATH（顯式排除 CWD，阻斷 SURF-4 CWD 劫持）。
- *   - 全面委派純 Go 編譯器與執行期（淘汰舊版 TS CLI 退回路徑，消除語法裂腦 F16）。
+ * alang CLI entry point (v2.6.0 -- strict delegation to the pure-Go core engine):
+ *   - Resolves only the bundled <repoRoot>/dist/alang(.exe) or trusted PATH entries
+ *     (explicitly excluding CWD to prevent SURF-4 CWD hijacking).
+ *   - Delegates everything to the pure-Go compiler and runtime (removes legacy TS CLI fallback to eliminate syntax split-brain F16).
  */
 
 import { spawnSync } from 'node:child_process';
@@ -25,22 +26,23 @@ function sameDir(a: string, b: string): boolean {
 }
 
 /**
- * 嚴格定位純 Go `alang` 執行檔（SURF-4）：
- *   1. 優先採用套件自身目錄 `<repoRoot>/dist/alang(.exe)`（絕不探測 `process.cwd()/dist`）；
- *   2. 次選掃描 `PATH` 中的絕對目錄，明確跳過空項、`.` 與 `process.cwd()`（避免 Windows CreateProcess 優先執行目前目錄惡意二進位）。
+ * Strictly locates the pure-Go `alang` executable (SURF-4):
+ *   1. Prefers the package's own `<repoRoot>/dist/alang(.exe)` (never probes `process.cwd()/dist`);
+ *   2. Falls back to scanning absolute directories in `PATH`, explicitly skipping empty entries, `.`, and `process.cwd()`
+ *      (prevents Windows CreateProcess from executing a malicious binary in the current directory).
  */
 function findGoAlangBinary(): string | null {
   const thisDir = dirname(fileURLToPath(import.meta.url));
   const repoRoot = dirname(thisDir);
   const binNames = process.platform === 'win32' ? ['alang.exe', 'alang'] : ['alang', 'alang.exe'];
 
-  // 1. 套件內建 <repoRoot>/dist/alang(.exe)
+  // 1. Bundled <repoRoot>/dist/alang(.exe)
   for (const name of binNames) {
     const bundled = join(repoRoot, 'dist', name);
     if (isRegularFile(bundled)) return bundled;
   }
 
-  // 2. 受信任 PATH（僅接受絕對路徑且明確排除目前工作目錄，防止相對 PATH / CWD 劫持）
+  // 2. Trusted PATH (only absolute paths, explicitly excluding CWD to prevent relative PATH / CWD hijacking)
   const cwd = process.cwd();
   const rawPath = process.env.PATH ?? process.env.Path ?? '';
   for (const entry of rawPath.split(delimiter)) {
@@ -64,7 +66,7 @@ function delegateToGoBinary(cliArgs: string[]): never {
           ok: false,
           error: 'go_binary_not_found',
           message:
-            '找不到純 Go 核心編譯器（<repoRoot>/dist/alang(.exe) 或 PATH）。請先執行：cd go && go build -o ../dist/alang.exe ./cmd/alang',
+            'Pure-Go core compiler not found (<repoRoot>/dist/alang(.exe) or PATH). Run: cd go && go build -o ../dist/alang.exe ./cmd/alang',
         },
         null,
         2,
@@ -83,7 +85,7 @@ function delegateToGoBinary(cliArgs: string[]): never {
           ok: false,
           error: 'go_binary_exec_failed',
           binary: bin,
-          message: `無法啟動純 Go 編譯器 (${bin})：${res.error.message}。請先執行：cd go && go build -o ../dist/alang.exe ./cmd/alang`,
+          message: `Failed to launch pure-Go compiler (${bin}): ${res.error.message}. Run: cd go && go build -o ../dist/alang.exe ./cmd/alang`,
         },
         null,
         2,

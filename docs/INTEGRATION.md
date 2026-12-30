@@ -65,7 +65,7 @@ alang inspect --json policy.alang
         {"name": "vip", "kind": "bool"}
       ],
       "conditions": [
-        {"code": "E_NON_VIP_CAP", "note": "一般客戶折扣不可超過 25%"},
+        {"code": "E_NON_VIP_CAP", "note": "Standard customers cannot exceed a 25% discount"},
         {"code": "E_HARD_CAP"}
       ]
     }
@@ -98,11 +98,11 @@ git worktree remove ../old
 ```
 
 ```text
-變鬆 rule discount_limit
-  E_NON_VIP_CAP（一般客戶折扣不可超過 25%）
-    新版收下，舊版拒絕：{"discount_pct":26,"vip":false}
+looser rule discount_limit
+  E_NON_VIP_CAP (Standard customers cannot exceed a 25% discount)
+    accepted by new, rejected by old: {"discount_pct":26,"vip":false}
 
-共 1 個單元：變鬆 1
+Total 1 units: looser 1
 ```
 
 舊版要整個資料夾一起取出來。只取出一個檔案時，它引用的檔案會用到現在的版本，那裡面變鬆的規則就不會列出來。
@@ -122,7 +122,7 @@ git worktree remove ../old
       "looser": [
         {
           "code": "E_NON_VIP_CAP",
-          "note": "一般客戶折扣不可超過 25%",
+          "note": "Standard customers cannot exceed a 25% discount",
           "example": {"discount_pct": 26, "vip": false}
         }
       ]
@@ -199,9 +199,9 @@ alang eval --stdio --allow-root rules
 → {"v":1,"id":"1","op":"eval","input":{"path":"policy.albc","unit":"discount_limit","input":{"discount_pct":20,"vip":false}}}
 ← {"v":1,"id":"1","ok":true,"result":{}}
 → {"v":1,"id":"2","op":"eval","input":{"path":"policy.albc","unit":"discount_limit","input":{"discount_pct":30,"vip":false}}}
-← {"v":1,"id":"2","ok":false,"error":{"code":"E_RULE","message":"discount_limit 有 1 項條件不成立","retry":"no","details":{"issues":[{"code":"E_NON_VIP_CAP","note":"一般客戶折扣不可超過 25%"}]}}}
+← {"v":1,"id":"2","ok":false,"error":{"code":"E_RULE","message":"discount_limit failed 1 condition(s)","retry":"no","details":{"issues":[{"code":"E_NON_VIP_CAP","note":"Standard customers cannot exceed a 25% discount"}]}}}
 → {"v":1,"id":"3","op":"eval","input":{"path":"policy.albc","unit":"discount_limit","input":{"discount_pct":"30%","vip":false}}}
-← {"v":1,"id":"3","ok":false,"error":{"code":"E_INPUT_TYPE","message":"輸入有 1 處不符合 discount_limit 的宣告","retry":"no","details":{"issues":[{"path":["discount_pct"],"reason":"not_integer"}]}}}
+← {"v":1,"id":"3","ok":false,"error":{"code":"E_INPUT_TYPE","message":"input has 1 field(s) violating discount_limit declaration","retry":"no","details":{"issues":[{"path":["discount_pct"],"reason":"not_integer"}]}}}
 ```
 
 要求的欄位都要填：`v` 是 1，`id` 是 1 到 128 個字的文字，`op` 是 `eval`；`path` 是資料夾裡的相對路徑，`unit` 是 `rule` 或 `memory` 的名稱，最裡面的 `input` 是要檢查的資料。

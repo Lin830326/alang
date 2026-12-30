@@ -204,7 +204,7 @@ func TestV240_CLI_StrictFlagValidation(t *testing.T) {
 		t.Fatalf("write spec: %v", err)
 	}
 
-	// 1. --go-package（空白分隔）必拒並提示 --go-pkg，絕不可靜默寫出 package alangspec
+	// 1. --go-package (space-separated) must be rejected with hint --go-pkg, never silently writing package alangspec.
 	badGoOut := filepath.Join(tmpDir, "should_not_exist.go")
 	rc, out := runCLI("build", specFile, "--target", "go", "--out", badGoOut, "--go-package", "healthpkg")
 	if rc != 2 {
@@ -221,13 +221,13 @@ func TestV240_CLI_StrictFlagValidation(t *testing.T) {
 		t.Fatalf("expected build with unknown flag to NOT create output file %s", badGoOut)
 	}
 
-	// 2. --go-package=healthpkg（等號格式）同樣必拒並提示 --go-pkg
+	// 2. --go-package=healthpkg (= form) must also be rejected with hint --go-pkg.
 	rc, out = runCLI("build", specFile, "--target", "go", "--out", badGoOut, "--go-package=healthpkg")
 	if rc != 2 || !strings.Contains(out, `"error": "unknown_flag"`) || !strings.Contains(out, `"did_you_mean": "--go-pkg"`) {
 		t.Fatalf("expected rc=2 + did_you_mean --go-pkg for --go-package=, got rc=%d out=%s", rc, out)
 	}
 
-	// 3. 正確 --go-pkg 正常通過並產生 package healthpkg
+	// 3. Valid --go-pkg succeeds and generates package healthpkg.
 	goodGoOut := filepath.Join(tmpDir, "health.go")
 	rc, out = runCLI("build", specFile, "--target", "go", "--out", goodGoOut, "--go-pkg", "healthpkg")
 	if rc != 0 {
@@ -238,13 +238,13 @@ func TestV240_CLI_StrictFlagValidation(t *testing.T) {
 		t.Fatalf("expected generated Go file with package healthpkg, err=%v code=%s", err, string(goCode))
 	}
 
-	// 4. 值旗標缺值必拒
+	// 4. Value flag missing its value must be rejected.
 	rc, out = runCLI("build", specFile, "--target", "go", "--out", badGoOut, "--go-pkg")
 	if rc != 2 || !strings.Contains(out, `"error": "missing_flag_value"`) {
 		t.Fatalf("expected missing_flag_value for bare --go-pkg, rc=%d out=%s", rc, out)
 	}
 
-	// 5. check 不接受 build 專屬旗標（--go-pkg）與布林旗標誤附值（--z3=true）
+	// 5. check rejects build-only flags (--go-pkg) and boolean flags given a value (--z3=true).
 	rc, out = runCLI("check", specFile, "--go-pkg", "healthpkg")
 	if rc != 2 || !strings.Contains(out, `"error": "unknown_flag"`) || !strings.Contains(out, `"command": "check"`) {
 		t.Fatalf("expected unknown_flag for check --go-pkg, rc=%d out=%s", rc, out)
@@ -254,13 +254,13 @@ func TestV240_CLI_StrictFlagValidation(t *testing.T) {
 		t.Fatalf("expected flag_takes_no_value for check --z3=true, rc=%d out=%s", rc, out)
 	}
 
-	// 6. 多餘位置參數必拒
+	// 6. Extra positional arguments must be rejected.
 	rc, out = runCLI("build", specFile, "extra_arg.alang", "--out", filepath.Join(tmpDir, "x.ts"))
 	if rc != 2 || !strings.Contains(out, `"error": "unexpected_arguments"`) {
 		t.Fatalf("expected unexpected_arguments for extra positional arg, rc=%d out=%s", rc, out)
 	}
 
-	// 7. mcp 未知旗標必拒並提示 --allow-root
+	// 7. Unknown mcp flag must be rejected with hint --allow-root.
 	rc, out = runCLI("mcp", "--allow-roots", tmpDir)
 	if rc != 2 || !strings.Contains(out, "--allow-roots") || !strings.Contains(out, "--allow-root") {
 		t.Fatalf("expected mcp unknown flag error hinting --allow-root, rc=%d out=%s", rc, out)

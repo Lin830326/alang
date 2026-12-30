@@ -1,7 +1,7 @@
 (module "omega_supply_chain")
 
 (skill "omega-supply-chain"
-  (when "當需要執行供應鏈報價審核、AI 估價共識晉升、128-bit 精準定點計價、雙主體簽核狀態機或跨 Agent 採購協商時觸發"))
+  (when "Trigger when running supply-chain quote auditing, AI estimate quorum promotion, 128-bit exact fixed-point pricing, dual-principal approval state machines, or cross-agent procurement negotiation"))
 
 (type Money (decimal 0.00 100000000.00 2))
 (type QuoteReq (record (sku (str 3 32)) (qty (int 1 10000)) (unit_price Money)))
@@ -15,10 +15,10 @@
     (cost Money)
     (discount_bps (int 0 5000)))
   (invariant (>= (get req unit_price) cost) "price_below_cost"
-    (note "成本紅線：單價不得低於基準成本")
+    (note "Cost floor invariant: unit price must not be below baseline cost")
     (author "principal:human:cfo"))
   (invariant (<= discount_bps 3500) "discount_exceeds_cap"
-    (note "供應鏈最高折讓不得超過 35%")
+    (note "Maximum supply-chain discount must not exceed 35%")
     (author "principal:human:cfo")))
 
 (transform settle_ai_quote

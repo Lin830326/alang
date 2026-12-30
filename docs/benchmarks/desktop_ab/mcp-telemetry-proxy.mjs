@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// 透明 stdio MCP 遙測代理：包住 `alang mcp`，逐筆記錄每次 tools/call 的工具名稱、參數大小、
-// 回應大小、延遲、是否出錯與重複查 guide 次數；訊息本身原封不動轉發（模型無感）。
-// 用法：node mcp-telemetry-proxy.mjs --pairing neon+hydrgon --out logs/mcp_neon_hydrgon.jsonl [--alang alang]
+// Transparent stdio MCP telemetry proxy: wraps `alang mcp` and logs each tools/call
+// (tool name, request/response size, latency, error status, and repeated guide lookups)
+// while forwarding all messages unmodified (invisible to the model).
+// Usage: node mcp-telemetry-proxy.mjs --pairing neon+hydrgon --out logs/mcp_neon_hydrgon.jsonl [--alang alang]
 import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';

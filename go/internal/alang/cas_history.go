@@ -16,8 +16,8 @@ import (
 	"time"
 )
 
-// CASRejectedEvent 記錄被擋下之提交嘗試（例如矛盾規則、未授權放寬），存於 audit/rejected.jsonl，
-// 獨立於 RFC-6962 已提交物件樹 audit/log.jsonl，避免破壞 Merkle 物件完整性校驗。
+// CASRejectedEvent records a rejected commit attempt (e.g. contradictory rule, unauthorized relaxation) in audit/rejected.jsonl,
+// separate from the RFC-6962 committed object log audit/log.jsonl so Merkle integrity is never disrupted.
 type CASRejectedEvent struct {
 	TimestampUnixMicro int64  `json:"timestamp_unix_micro"`
 	Module             string `json:"module,omitempty"`
@@ -28,7 +28,7 @@ type CASRejectedEvent struct {
 	Message            string `json:"message"`
 }
 
-// CASInvariantDiff 記錄單條記憶不變量在相鄰 Epoch 間的具體變化。
+// CASInvariantDiff records the change to a single memory invariant between adjacent epochs.
 type CASInvariantDiff struct {
 	Code    string `json:"code"`
 	Change  string `json:"change"` // ADDED | REMOVED | TIGHTENED | RELAXED | MODIFIED
@@ -37,7 +37,7 @@ type CASInvariantDiff struct {
 	Note    string `json:"note,omitempty"`
 }
 
-// CASHistoryEntry 記錄單一記憶單元在某次提交的 Epoch 差異快照。
+// CASHistoryEntry records the epoch diff snapshot of a single memory unit on a commit.
 type CASHistoryEntry struct {
 	AuditIndex         int                `json:"audit_index"`
 	TimestampUnixMicro int64              `json:"timestamp_unix_micro"`
@@ -50,7 +50,7 @@ type CASHistoryEntry struct {
 	Changes            []CASInvariantDiff `json:"changes,omitempty"`
 }
 
-// CASHistoryReport 彙整 CAS 儲存庫的跨 Epoch 可讀變更歷程與被拒嘗試紀錄。
+// CASHistoryReport aggregates cross-epoch human-readable change history and rejected attempts for a CAS store.
 type CASHistoryReport struct {
 	Ok             bool               `json:"ok"`
 	StoreDir       string             `json:"store_dir"`
@@ -71,12 +71,12 @@ func (s *CASStore) spentTokensPath() string {
 	return filepath.Join(s.dir, "trust", "spent_tokens.jsonl")
 }
 
-// TrustRotationMessage 回傳 RotateHumanTrust 輪替人類信任根公鑰之規範簽章原文（R7）。
+// TrustRotationMessage returns the canonical message signed for RotateHumanTrust key rotation (R7).
 func TrustRotationMessage(oldPubHex, newPubHex string) []byte {
 	return []byte("ALANG_ROTATE_TRUST_V1:" + strings.ToLower(strings.TrimSpace(oldPubHex)) + "->" + strings.ToLower(strings.TrimSpace(newPubHex)))
 }
 
-// SignTrustRotation 以舊人類私鑰簽署信任根輪替聲明，回傳 128-hex Ed25519 簽章字串（R7）。
+// SignTrustRotation signs a trust-root rotation statement with the old human private key, returning a 128-hex Ed25519 signature (R7).
 func SignTrustRotation(oldPubHex, newPubHex string, oldPriv ed25519.PrivateKey) string {
 	if len(oldPriv) != ed25519.PrivateKeySize {
 		return ""
@@ -84,8 +84,8 @@ func SignTrustRotation(oldPubHex, newPubHex string, oldPriv ed25519.PrivateKey) 
 	return hex.EncodeToString(ed25519.Sign(oldPriv, TrustRotationMessage(oldPubHex, newPubHex)))
 }
 
-// ComputeRelaxationSpecHash 計算目標 .alang 規格的規範 ALIR 雜湊（與 ProofCertificate.ModuleHash 一致），
-// 供 SignRelaxationCapToken 綁定單次放寬授權之 SpecHash（R7）。
+// ComputeRelaxationSpecHash computes the canonical ALIR hash of a target .alang spec (matching ProofCertificate.ModuleHash)
+// for binding one-time relaxation authorization via SignRelaxationCapToken (R7).
 func ComputeRelaxationSpecHash(src, baseDir string) (string, error) {
 	res := Compile(src, CompileOptions{Z3: false, Strict: false, BaseDir: baseDir})
 	if !res.Ok {
@@ -100,9 +100,9 @@ func ComputeRelaxationSpecHash(src, baseDir string) (string, error) {
 	return hex.EncodeToString(alirProg.Digest[:]), nil
 }
 
-// InitHumanTrust 將人類授權者之 64-hex Ed25519 公鑰釘選至 .alang-cas/trust/human.pub。
-// 一旦啟用，記憶／世界放寬提交必須提供通過該公鑰驗簽且綁定目標 SpecHash 之一次性 CapabilityToken，單純 --human-authorized 旗標無效。
-// 若 trust/human.pub 已存在，將嚴格拒絕覆寫（E_TRUST_ALREADY_INITIALIZED），必須改走 RotateHumanTrust（R7）。
+// InitHumanTrust pins the human authorizer's 64-hex Ed25519 public key to .alang-cas/trust/human.pub.
+// Once enabled, memory/world relaxation commits require a one-time CapabilityToken signed by this key and bound to the target SpecHash; --human-authorized alone is rejected.
+// If trust/human.pub already exists, overwriting is strictly refused (E_TRUST_ALREADY_INITIALIZED); use RotateHumanTrust instead (R7).
 func (s *CASStore) InitHumanTrust(pubHex string) error {
 	if s.readOnly {
 		return errors.New("E_CAS_READ_ONLY: CAS store opened read-only")
@@ -126,8 +126,8 @@ func (s *CASStore) InitHumanTrust(pubHex string) error {
 	})
 }
 
-// RotateHumanTrust 以現有釘選舊私鑰對 "ALANG_ROTATE_TRUST_V1:<oldPub>-><newPub>" 之 Ed25519 簽章驗證後，
-// 原子輪替 trust/human.pub 並將輪替事件寫入 RFC-6962 不可竄改稽核日誌 audit/log.jsonl（R7）。
+// RotateHumanTrust verifies an Ed25519 signature over "ALANG_ROTATE_TRUST_V1:<oldPub>-><newPub>" using the currently pinned old key,
+// atomically rotates trust/human.pub, and appends the rotation event to the tamper-evident RFC-6962 audit/log.jsonl (R7).
 func (s *CASStore) RotateHumanTrust(newPubHex, oldKeySigHex, author string) error {
 	if s.readOnly {
 		return errors.New("E_CAS_READ_ONLY: CAS store opened read-only")
@@ -209,7 +209,7 @@ func (s *CASStore) RotateHumanTrust(newPubHex, oldKeySigHex, author string) erro
 	})
 }
 
-// HasHumanTrust 檢查是否已於 .alang-cas/trust/human.pub 釘選人類授權公鑰。
+// HasHumanTrust checks whether a human authorization public key is pinned at .alang-cas/trust/human.pub.
 func (s *CASStore) HasHumanTrust() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -336,7 +336,7 @@ func (s *CASStore) verifyHumanCapTokenLocked(tok *CapabilityToken, allowedSpecHa
 	if !strings.EqualFold(strings.TrimSpace(tok.PubKeyHex), pinnedPub) {
 		return errors.New("E_CAPABILITY_TOKEN_REQUIRED: capability token public key does not match pinned .alang-cas/trust/human.pub")
 	}
-	// R7：強制有限過期時間 > 0 與非空目標 SpecHash 綁定，杜絕萬能永久憑證
+	// R7: require finite expiration > 0 and non-empty target SpecHash binding to prevent universal immortal tokens
 	if tok.ExpiresUnixMicro <= 0 {
 		return errors.New("E_EXPIRED_CAPABILITY: relaxation capability token requires finite positive expires_unix_micro")
 	}
@@ -354,7 +354,7 @@ func (s *CASStore) verifyHumanCapTokenLocked(tok *CapabilityToken, allowedSpecHa
 	if matchedSpec == "" {
 		return fmt.Errorf("E_CAPABILITY_TOKEN_REQUIRED: capability token spec_hash %q does not match target module/unit hash", tok.SpecHash)
 	}
-	// R7：持久化已消費權杖重放帳本檢查
+	// R7: check persisted consumed-token replay ledger
 	spent, sErr := s.isCapTokenSpentLocked(*tok)
 	if sErr != nil {
 		return fmt.Errorf("E_CAPABILITY_TOKEN_REQUIRED: %w", sErr)
@@ -501,7 +501,7 @@ func casCompactStorePath(storeDir string) string {
 	return clean
 }
 
-// CompactStatus 輸出極簡高密度單行文字摘要（300 條紅線下比 Markdown 表格更精簡），供 AI 毫秒級低 Token 喚醒。
+// CompactStatus outputs a dense, minimal single-line-per-item summary (more compact than Markdown tables at 300+ rules) for low-token AI wakeup.
 func (s *CASStore) CompactStatus() (string, error) {
 	st, err := s.Status()
 	if err != nil {
@@ -518,7 +518,7 @@ func (s *CASStore) CompactStatus() (string, error) {
 	}
 	fmt.Fprintf(&sb, "# CAS %s | tree=%d root=%s ok=%v%s\n", casSanitizeLine(casCompactStorePath(st.StoreDir)), st.TreeSize, casShortHash(st.MerkleRoot), st.IntegrityOk, trustTag)
 
-	// 讀取每個 active memory 的精簡不變量（避免 verbose JSON 與重複中繼欄位）
+	// Read compact invariants of each active memory (avoiding verbose JSON and repeated metadata fields)
 	for _, mem := range st.ActiveMemories {
 		fmt.Fprintf(&sb, "@mem %s e%d (%s)\n", casSanitizeLine(mem.Unit), mem.Epoch, casShortHash(mem.HeadHash))
 		srcText, err := s.GetSource(mem.HeadHash)
@@ -591,7 +591,7 @@ func (s *CASStore) CompactStatus() (string, error) {
 		}
 	}
 
-	// 列出本機匯流排尚在進行中的 A2A 會話（F19：讓冷啟動 Agent 一眼看見活動協商）
+	// List active A2A sessions on the local bus (F19: lets cold-started agents immediately see ongoing negotiations)
 	busSessDir := filepath.Join(s.dir, "bus", "sessions")
 	if entries, err := os.ReadDir(busSessDir); err == nil {
 		for _, ent := range entries {
@@ -638,7 +638,7 @@ func casUnitEvoStatus(detail, unit string) string {
 	return ""
 }
 
-// HistoryDiff 重建每個記憶與世界單元的跨 Epoch 變更歷程（逐條比對新增、刪除、收緊、放寬與世界連續性變化）並附上被拒嘗試紀錄。
+// HistoryDiff reconstructs cross-epoch change history for every memory and world unit (added, removed, tightened, relaxed, and world continuity diffs) along with rejected attempts.
 func (s *CASStore) HistoryDiff(unitFilter string) (CASHistoryReport, error) {
 	s.mu.Lock()
 	_ = s.loadAuditLogLocked()
@@ -765,7 +765,7 @@ func (s *CASStore) HistoryDiff(unitFilter string) (CASHistoryReport, error) {
 			prevByUnit[m.Name] = cur
 		}
 
-		// F23：同步納入 World 跨 Epoch 演化差異（實體屬性、伏筆狀態、持久禁令增刪）
+		// F23: also include cross-epoch World evolution diffs (entity attrs, thread statuses, persistent ban additions/removals)
 		for _, w := range comp.Ast.Worlds {
 			if unitFilter != "" && w.Name != unitFilter {
 				continue
@@ -822,7 +822,7 @@ func (s *CASStore) HistoryDiff(unitFilter string) (CASHistoryReport, error) {
 func casDiffWorlds(oldW, newW WorldDecl) []CASInvariantDiff {
 	var diffs []CASInvariantDiff
 
-	// 1. 實體屬性變更
+	// 1. Entity attribute changes
 	oldAttrs := map[string]string{}
 	for _, e := range oldW.Entities {
 		for _, a := range e.Attrs {
@@ -848,7 +848,7 @@ func casDiffWorlds(oldW, newW WorldDecl) []CASInvariantDiff {
 		}
 	}
 
-	// 2. 伏筆狀態變更
+	// 2. Thread status changes
 	oldThreads := map[string]string{}
 	for _, th := range oldW.Threads {
 		oldThreads[th.ID] = th.Status
@@ -870,7 +870,7 @@ func casDiffWorlds(oldW, newW WorldDecl) []CASInvariantDiff {
 		}
 	}
 
-	// 3. World 頂層持久禁令增刪
+	// 3. World top-level persistent ban additions/removals
 	oldForbids := map[string]string{}
 	for _, fb := range oldW.Forbids {
 		oldForbids[fb.Code] = fb.Description
@@ -896,7 +896,7 @@ func casDiffWorlds(oldW, newW WorldDecl) []CASInvariantDiff {
 	return diffs
 }
 
-// FormatHistoryCompact 將 CASHistoryReport 轉成精簡可讀文字，便於 AI 一眼完成事後稽核。
+// FormatHistoryCompact formats a CASHistoryReport into concise readable text for quick AI post-mortem auditing.
 func FormatHistoryCompact(rep CASHistoryReport) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "# CAS HISTORY %s | commits=%d rejected=%d\n", casSanitizeLine(rep.StoreDir), len(rep.Entries), len(rep.RejectedEvents))

@@ -27,7 +27,7 @@ import (
 
 const omegaDaemonVersion = "2.6.0"
 
-// A2AMailboxMessage 表示 A2A 會話匯流排中每一步經過驗證並入箱的不可變稽核訊息。
+// A2AMailboxMessage represents an immutable verified audit message enqueued in the A2A session bus.
 type A2AMailboxMessage struct {
 	Seq              int                  `json:"seq"`
 	TurnCount        int                  `json:"turn_count"`
@@ -48,7 +48,7 @@ type A2AMailboxMessage struct {
 	TimestampMicro   int64                `json:"timestamp_unix_micro"`
 }
 
-// MPSTSessionState 為即時多方會話型別（MPST）會話狀態快照。
+// MPSTSessionState is a live snapshot of a Multiparty Session Types (MPST) session.
 type MPSTSessionState struct {
 	SessionID         string           `json:"session_id"`
 	ProtocolName      string           `json:"protocol_name"`
@@ -100,10 +100,10 @@ func isLocalBusRequest(r *http.Request) bool {
 	return v
 }
 
-// localBusLockStaleAge 控制本機匯流排過期鎖判定門檻（預設 120 秒，僅供單元測試調整）。
+// localBusLockStaleAge controls the stale lock threshold for the local bus (default 120s; adjustable for unit tests only).
 var localBusLockStaleAge = 120 * time.Second
 
-// OmegaDaemon 為高併發多 Agent HTTP + 二進位 AL2A 執行期與 MPST 會話常駐服務。
+// OmegaDaemon is the concurrent multi-agent HTTP + binary AL2A runtime and MPST session daemon.
 type OmegaDaemon struct {
 	store     *CASStore
 	fencing   *FencingTracker
@@ -113,17 +113,17 @@ type OmegaDaemon struct {
 	sessions           map[string]*mpstSession
 	flows              map[string]FlowRuntimeCtx
 	flowFencing        map[string]*FencingTracker
-	seenEnvelopes      map[string]string // wireSHA256 -> sessionID（防跨會話重放）
+	seenEnvelopes      map[string]string // wireSHA256 -> sessionID (prevents cross-session replay)
 	allowedImportRoots []string
 }
 
-// NewOmegaDaemon 建立具備持久化 CASStore、FencingTracker、MPST 會話註冊表與 Flow 狀態註冊表的 OmegaDaemon，
-// 並自動從 <storeDir>/bus/sessions/ 還原既有未過期與歷史 MPST 會話（支援崩潰復原與免 Server 本地匯流排）。
+// NewOmegaDaemon creates an OmegaDaemon with a persistent CASStore, FencingTracker, MPST session registry, and Flow state registry,
+// automatically restoring existing active and historical MPST sessions from <storeDir>/bus/sessions/ (supporting crash recovery and the serverless local bus).
 func NewOmegaDaemon(storeDir string) (*OmegaDaemon, error) {
 	return NewOmegaDaemonWithAuth(storeDir, strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN")))
 }
 
-// NewOmegaDaemonWithAuth 建立帶有可選 Bearer 驗證權杖的 OmegaDaemon。
+// NewOmegaDaemonWithAuth creates an OmegaDaemon with an optional Bearer auth token.
 func NewOmegaDaemonWithAuth(storeDir, authToken string) (*OmegaDaemon, error) {
 	store, err := OpenCASStore(storeDir)
 	if err != nil {
@@ -142,7 +142,7 @@ func NewOmegaDaemonWithAuth(storeDir, authToken string) (*OmegaDaemon, error) {
 	return d, nil
 }
 
-// AllowImportRoot 由伺服器端顯式註冊允許 HTTP API 透過 base_dir 解析 (import ...) 的受信任根目錄（CRYPTO-6）。
+// AllowImportRoot explicitly registers a trusted root directory on the server side for resolving (import ...) via base_dir in the HTTP API (CRYPTO-6).
 func (d *OmegaDaemon) AllowImportRoot(dir string) {
 	trimmed := strings.TrimSpace(dir)
 	if trimmed == "" {
@@ -182,7 +182,7 @@ func (d *OmegaDaemon) validateClientBaseDir(r *http.Request, rawBaseDir string) 
 	if trimmed == "" {
 		return "", nil
 	}
-	// 免 Server 本機匯流排（進程內呼叫）仍允許本地 CLI 傳遞規格所在目錄
+	// Serverless local bus (in-process call) still allows the local CLI to pass the spec's parent directory
 	if isLocalBusRequest(r) {
 		return filepath.Clean(trimmed), nil
 	}
@@ -195,7 +195,7 @@ func (d *OmegaDaemon) validateClientBaseDir(r *http.Request, rawBaseDir string) 
 	}
 	absReq = filepath.Clean(absReq)
 
-	// 僅允許位於 storeDir 內，或伺服器端經 AllowImportRoot 顯式註冊的受信任目錄內
+	// Only allow paths inside storeDir or inside trusted roots explicitly registered via AllowImportRoot
 	var roots []string
 	if d.store != nil && strings.TrimSpace(d.store.dir) != "" {
 		if absStore, sErr := filepath.Abs(d.store.dir); sErr == nil {
@@ -233,7 +233,7 @@ func (d *OmegaDaemon) flowFencingForSessionLocked(sessionID string) *FencingTrac
 	return ft
 }
 
-// SetAuthToken 設定或更新 HTTP API Bearer 驗證權杖（空字串表示關閉驗證）。
+// SetAuthToken sets or updates the HTTP API Bearer auth token (empty string disables auth).
 func (d *OmegaDaemon) SetAuthToken(tok string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -274,7 +274,7 @@ func (d *OmegaDaemon) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// OmegaDaemonServeOptions 控制 ServeOmegaDaemonWithOptions 的監聽安全選項。
+// OmegaDaemonServeOptions controls listener security options for ServeOmegaDaemonWithOptions.
 type OmegaDaemonServeOptions struct {
 	AuthToken           string
 	AllowInsecureNoAuth bool
@@ -293,14 +293,14 @@ func isLoopbackListenAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// ServeOmegaDaemon 綁定監聽位址並在背景提供 HTTP 服務直到 ctx.Done()，立即回傳實際綁定的 listener.Addr().String()。
+// ServeOmegaDaemon binds the listen address and serves HTTP in the background until ctx.Done(), immediately returning listener.Addr().String().
 func ServeOmegaDaemon(ctx context.Context, addr, storeDir string) (string, error) {
 	return ServeOmegaDaemonWithOptions(ctx, addr, storeDir, OmegaDaemonServeOptions{
 		AuthToken: strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN")),
 	})
 }
 
-// ServeOmegaDaemonWithOptions 綁定監聽位址並強制非迴環位址須設定 AuthToken（除非顯式允許）。
+// ServeOmegaDaemonWithOptions binds the listen address and requires AuthToken on non-loopback addresses unless explicitly allowed.
 func ServeOmegaDaemonWithOptions(ctx context.Context, addr, storeDir string, opts OmegaDaemonServeOptions) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -339,17 +339,17 @@ func ServeOmegaDaemonWithOptions(ctx context.Context, addr, storeDir string, opt
 	return ln.Addr().String(), nil
 }
 
-// Store 回傳 Daemon 持有的持久化 CASStore。
+// Store returns the persistent CASStore held by the daemon.
 func (d *OmegaDaemon) Store() *CASStore {
 	return d.store
 }
 
-// Fencing 回傳 Daemon 持有的單調遞增 FencingTracker。
+// Fencing returns the monotonic FencingTracker held by the daemon.
 func (d *OmegaDaemon) Fencing() *FencingTracker {
 	return d.fencing
 }
 
-// Handler 回傳 OmegaDaemon 的完整 HTTP 路由處理器。
+// Handler returns the complete HTTP router handler for OmegaDaemon.
 func (d *OmegaDaemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", d.handleHealthz)
@@ -364,7 +364,7 @@ func (d *OmegaDaemon) Handler() http.Handler {
 	return mux
 }
 
-// ---------- JSON 請求／回應工具 ----------
+// ---------- JSON Request / Response Helpers ----------
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -694,7 +694,7 @@ func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
 			flowDecl := ast.Flows[i]
 			sid := strings.TrimSpace(req.SessionID)
 
-			// 驗證客戶端 Ctx：有 session_id 時一律禁止；無 session_id 時禁止預先通過閘門/規則、禁止瞬移至非 start 狀態、禁止竄改 loop_counts（CRYPTO-8）
+			// Validate client Ctx: forbidden when session_id is present; without session_id, forbid pre-passed gates/rules, teleporting to non-start states, and tampering with loop_counts (CRYPTO-8)
 			if req.Ctx != nil {
 				if sid != "" {
 					writeJSON(w, http.StatusForbidden, vmRunResponse{
@@ -745,7 +745,7 @@ func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			// 持有 d.mu 橫跨讀取、驗鑰、StepFlowVM 與寫回，消除 max_loops 併發 TOCTOU 競態（CRYPTO-8）
+			// Hold d.mu across read, key verification, StepFlowVM, and writeback to eliminate max_loops concurrent TOCTOU races (CRYPTO-8)
 			d.mu.Lock()
 			var flowCtx FlowRuntimeCtx
 			if req.Ctx != nil {
@@ -789,7 +789,7 @@ func (d *OmegaDaemon) handleVMRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			// 若 CAS store 已釘選 trust/human.pub，針對 human 閘門或 human 憑證嚴格核對公鑰，阻斷自簽冒充（CRYPTO-8）
+			// If CAS store pins trust/human.pub, strictly verify the public key for human gates or human tokens to block self-signed impersonation (CRYPTO-8)
 			if d.store != nil && d.store.HasHumanTrust() {
 				pinnedRaw, pErr := os.ReadFile(d.store.humanTrustPath())
 				pinnedPub := strings.ToLower(strings.TrimSpace(string(pinnedRaw)))
@@ -867,7 +867,7 @@ func cloneFlowRuntimeCtx(c FlowRuntimeCtx) FlowRuntimeCtx {
 	}
 }
 
-// ---------- 5. MPST 會話狀態機核心引擎 ----------
+// ---------- 5. MPST Session State Machine Core Engine ----------
 
 func normalizeProtoStack(stack []protoFrame) []protoFrame {
 	for len(stack) > 0 {
@@ -906,7 +906,7 @@ func findProtoStepTarget(nodes []ProtoNode, targetID string) ([]protoFrame, bool
 	return nil, false
 }
 
-// advanceLoops 在進入下一步或結束前自動處理連續的 loop_to 跳轉與預算扣除。
+// advanceLoops automatically processes consecutive loop_to jumps and budget deductions before advancing or terminating.
 func advanceLoops(rootNodes []ProtoNode, stack []protoFrame, budgets map[string]int64) ([]protoFrame, string, string) {
 	for {
 		stack = normalizeProtoStack(stack)
@@ -925,7 +925,7 @@ func advanceLoops(rootNodes []ProtoNode, stack []protoFrame, budgets map[string]
 			}
 		}
 		for _, bName := range node.UsesBudgets {
-			// max_turns 已於本回合主步進原子扣減，此處僅檢查剩餘額度不重複扣減。
+			// max_turns was already atomically decremented in this turn's main step; only check remaining budget here without double-charging.
 			if bName == "max_turns" {
 				continue
 			}
@@ -1072,7 +1072,7 @@ func propagatePayloadOpinionAncestry(val any, ty RType, roleBit uint64, headerAn
 	case TyOpinion:
 		switch ov := val.(type) {
 		case OpinionVal:
-			// CRYPTO-11：無條件 OR 發送角色位元 roleBit 與標頭血統遮罩，防止自帶非零 ancestry 規避回音室偵測
+			// CRYPTO-11: unconditionally OR sender roleBit with header ancestry mask to prevent bypassing echo-chamber detection via pre-set non-zero ancestry
 			ov.Ancestry |= roleBit | headerAncestry
 			return ov, ov.Ancestry
 		case *OpinionVal:
@@ -1158,9 +1158,9 @@ func recordFieldSetMatch(rf RType, payloadMap map[string]any) bool {
 	return true
 }
 
-// mergePayloadIntoRuleInputs 強制執行「Payload-wins merge」：
-// 允許接收端透過 rule_inputs 補充額外上下文欄位（如 contract_cap），但凡與已簽章 payload 對應的欄位或巢狀紀錄，
-// 一律以 payload 中的權威數值覆寫，防止 Bait-and-Switch 雙面數據掉包（V3）。
+// mergePayloadIntoRuleInputs enforces "Payload-wins merge":
+// allows the receiver to supply extra context fields (e.g. contract_cap) via rule_inputs, while any field or nested record
+// matching the signed payload is unconditionally overwritten with the authoritative payload value to prevent Bait-and-Switch substitution (V3).
 func mergePayloadIntoRuleInputs(ast ProgramAst, step ProtoNode, unit string, payload any, existing map[string]any) map[string]any {
 	ins, resolved, ok := requiredUnitInputs(ast, unit)
 	if !ok {
@@ -1175,7 +1175,7 @@ func mergePayloadIntoRuleInputs(ast ProgramAst, step ProtoNode, unit string, pay
 		return merged
 	}
 	if payloadMap, isMap := payload.(map[string]any); isMap {
-		// 1. 頂層欄位直接同名覆寫
+		// 1. Overwrite top-level fields with matching names directly
 		for _, in := range ins {
 			if pv, exists := payloadMap[in.Name]; exists {
 				if merged == nil {
@@ -1184,7 +1184,7 @@ func mergePayloadIntoRuleInputs(ast ProgramAst, step ProtoNode, unit string, pay
 				merged[in.Name] = pv
 			}
 		}
-		// 2. 若 rule/memory 輸入為紀錄型別（且對應步驟 payload 型別或欄位完全吻合），將 payload 覆寫進該紀錄輸入
+		// 2. If a rule/memory input is a record type (matching the step payload type or exact fields), overwrite the payload into that record input
 		for idx, in := range ins {
 			matchesType := step.PayloadType.IsNamed && in.Type.IsNamed && in.Type.Name == step.PayloadType.Name
 			matchesFields := idx < len(resolved) && recordFieldSetMatch(resolved[idx].Ty, payloadMap)
@@ -1325,8 +1325,8 @@ func symbolMatchesToken(sym string, candidates map[string]bool) bool {
 	if candidates[lower] {
 		return true
 	}
-	// R1 結構化鍵名（u:<name> / f:<parent>.<field> / len:... / op:... / elem:...）僅接受精確抽取之識別字匹配，
-	// 杜絕含 "__" 的欄位名藉前／後綴子字串模糊比對冒充真實變數。
+	// R1 structured keys (u:<name> / f:<parent>.<field> / len:... / op:... / elem:...) only accept exact extracted identifier matches,
+	// preventing field names containing "__" from spoofing real variables via prefix/suffix substring matching.
 	ids := extractStructuredKeyIdentifiers(raw)
 	for _, id := range ids {
 		if candidates[strings.ToLower(id)] {
@@ -1405,7 +1405,7 @@ func extractPayloadLinearInts(payload any, resolved *RType) map[string]int64 {
 }
 
 func validateFarkasProofContext(ast ProgramAst, step ProtoNode, hasStep bool, residual *ResidualPacket, effectivePayload any, fp FarkasProof) error {
-	// R8 (CRYPTO-4)：未宣告 requires_rule / requires_memory 之協議步驟一律拒收 Farkas 證明
+	// R8 (CRYPTO-4): protocol steps without declared requires_rule / requires_memory always reject Farkas proofs
 	if !hasStep || len(step.RequiresRules) == 0 {
 		return farkasErr("Farkas proof rejected on step %q with no requires_rule or requires_memory", step.ID)
 	}
@@ -1566,7 +1566,7 @@ func compileSessionSourceWithCAS(src, baseDir string, boundCAS []BoundCASMemory)
 	if !HasError(diags) {
 		if mErr := MergeBoundCASMemoriesIntoAst(&ast, boundCAS); mErr != nil {
 			code := extractErrorCodePrefix(mErr, "E_CAS_MEMORY_CONFLICT")
-			diags = append(diags, makeDiag(code, "cas", Span{Line: 1, Col: 1}, mErr.Error(), "確認協定宣告與 CAS 已提交記憶之型別定義一致", "error", nil))
+			diags = append(diags, makeDiag(code, "cas", Span{Line: 1, Col: 1}, mErr.Error(), "verify protocol declarations match the type definitions of committed CAS memories", "error", nil))
 		}
 	}
 	diags = append(diags, CheckProgram(&ast)...)
@@ -1644,7 +1644,7 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 靜態編譯、匯入模組展開（僅限受信任 base_dir）、CAS 記憶綁定與 MPST 因果／有界迴圈驗證
+	// Static compilation, import expansion (trusted base_dir only), CAS memory binding, and MPST causality/bounded-loop verification
 	compRes := compileSessionSourceWithCAS(req.Source, baseDir, boundCAS)
 	if !compRes.Ok {
 		errCode := "E_PROTOCOL_INVALID"
@@ -1688,7 +1688,7 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 		knownRoles[rName] = true
 	}
 
-	// 驗證並預綁定 role_pub_keys（角色必在 proto.Roles、公鑰為 32-byte hex、禁止同一公鑰跨角色重複綁定）
+	// Validate and pre-bind role_pub_keys (roles must be in proto.Roles, pubkeys are 32-byte hex, same pubkey cannot bind multiple roles)
 	roleKeys := make(map[string]string, len(req.RolePubKeys))
 	if len(req.RolePubKeys) > 0 {
 		roleNames := make([]string, 0, len(req.RolePubKeys))
@@ -1746,7 +1746,7 @@ func (d *OmegaDaemon) handleA2ASessionOpen(w http.ResponseWriter, r *http.Reques
 		waiters:           make(map[chan struct{}]struct{}),
 	}
 
-	// 先完成持久化落盤再發布至 d.sessions，避免未落盤即對外可見且絕不吞掉寫檔錯誤（CRYPTO-14 / R2-CRYPTO-2）
+	// Persist to disk before publishing to d.sessions so unpersisted state is never visible and write errors are never swallowed (CRYPTO-14 / R2-CRYPTO-2)
 	sess.mu.Lock()
 	if err := d.saveSessionLocked(sess); err != nil {
 		sess.mu.Unlock()
@@ -1854,7 +1854,7 @@ func (d *OmegaDaemon) handleA2ASessionJoin(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// R11 (R2-CRYPTO-5a)：嚴格模式或提供 pop_sig_hex 時，強制驗證 Ed25519 Proof-of-Possession，防止無私鑰搶佔他人公鑰或綁定無效公鑰
+	// R11 (R2-CRYPTO-5a): in strict mode or when pop_sig_hex is provided, enforce Ed25519 Proof-of-Possession to prevent claiming another party's pubkey without the private key or binding invalid pubkeys
 	popSigHex := strings.TrimSpace(req.PoPSigHex)
 	if sess.requireSignedAL2A || popSigHex != "" {
 		if popSigHex == "" {
@@ -1873,7 +1873,7 @@ func (d *OmegaDaemon) handleA2ASessionJoin(w http.ResponseWriter, r *http.Reques
 			writeJoinError(w, http.StatusForbidden, sess.id, "E_ROLE_ALREADY_BOUND", fmt.Sprintf("role %q is already bound to a different public key", role))
 			return
 		}
-		// 同一角色以相同公鑰重複加入 -> 冪等 200 OK
+		// Same role re-joining with the same pubkey -> idempotent 200 OK
 		writeJSON(w, http.StatusOK, a2aSessionJoinResponse{
 			Ok:           true,
 			SessionID:    sess.id,
@@ -2041,19 +2041,19 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 1. 檢查會話是否已終止
+	// 1. Check whether the session has already terminated
 	if curState.Completed {
 		writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_COMPLETED", "protocol session has already completed", nil)
 		return
 	}
 
-	// 2. 檢查協定 Deadline 是否已逾期
+	// 2. Check whether the protocol deadline has expired
 	if sess.deadlineUnixMicro > 0 && time.Now().UnixMicro() > sess.deadlineUnixMicro {
 		writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_DEADLINE_EXCEEDED", fmt.Sprintf("protocol deadline %d exceeded", sess.deadlineUnixMicro), nil)
 		return
 	}
 
-	// 3. 驗證 HTTP 傳入的 performative（若非空；F22 附上合法清單）
+	// 3. Validate HTTP-supplied performative (if non-empty; F22 attaches valid list)
 	effectivePerformative := strings.TrimSpace(req.Performative)
 	if effectivePerformative != "" && !isValidA2APerformative(effectivePerformative) {
 		writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE",
@@ -2061,15 +2061,15 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 4. 強制檢查 MPST 角色輪次順序（錯誤角色必回 HTTP 409 + E_PROTOCOL_TURN_VIOLATION）
+	// 4. Enforce MPST role turn order (wrong role always returns HTTP 409 + E_PROTOCOL_TURN_VIOLATION)
 	role := strings.TrimSpace(req.Role)
 	if role != curState.ExpectedRole {
 		writeStepError(w, http.StatusConflict, sess.id, curState, "E_PROTOCOL_TURN_VIOLATION", fmt.Sprintf("expected role %q, got %q", curState.ExpectedRole, role), nil)
 		return
 	}
 
-	// 5. 角色公鑰綁定與 AL2A 簽章信封、ProtocolHash、跨會話防重放、單調 FencingToken 及簽章負載解包驗證（CRYPTO-7）
-	//    必須於步進／分支決策前解包，確保嚴格模式下的 choice branch、step_id 與所有欄位完全源自已簽章封包。
+	// 5. Verify role pubkey binding, AL2A signed envelope, ProtocolHash, cross-session replay protection, monotonic FencingToken, and signed payload unpacking (CRYPTO-7).
+	//    Must unpack before step/branch decisions so choice branch, step_id, and all fields in strict mode come solely from the signed packet.
 	effectivePayload := req.Payload
 	effectiveResidual := req.Residual
 	effectiveFarkas := req.FarkasProof
@@ -2121,8 +2121,8 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 			}
 		}
 
-		// ProtocolHash 綁定檢核：嚴格模式必須完全等於 sess.protocolHash（拒絕全零與舊版僅名雜湊）；
-		// 非嚴格舊模式保留與既有 sha256(protocolName) 測試之相容，但仍拒絕錯誤雜湊。
+		// ProtocolHash binding check: strict mode requires exact match with sess.protocolHash (rejects all-zero and legacy name-only hash);
+		// non-strict legacy mode retains compatibility with existing sha256(protocolName) tests while still rejecting wrong hashes.
 		var zeroHash [32]byte
 		legacyNameHash := sha256.Sum256([]byte(sess.protocol.Name))
 		if strictRole {
@@ -2139,9 +2139,9 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 			}
 		}
 
-		// 跨會話重放防護（CRYPTO-7）：
-		// 1) 若標頭帶 SessionHash，必與目前 sess.id 相符；
-		// 2) 全域已用信封雜湊表攔截任何已於同會話或他會話消耗過的簽章封包。
+		// Cross-session replay protection (CRYPTO-7):
+		// 1) If header carries SessionHash, it must match current sess.id;
+		// 2) Global seen-envelope hash table blocks any signed packet already consumed in this or another session.
 		var zeroSessHash [16]byte
 		if env.SessionHash != zeroSessHash && env.SessionHash != ComputeSessionHash16(sess.id) {
 			writeStepError(w, http.StatusConflict, sess.id, curState, "E_SESSION_MISMATCH", "AL2A envelope session_hash does not match target session_id", nil)
@@ -2158,21 +2158,21 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 			return
 		}
 
-		// 預檢 FencingToken（尚未提交，避免後續驗證失敗汙染 FencingTracker）
+		// Pre-check FencingToken (do not commit yet to avoid polluting FencingTracker on later validation failure)
 		if err := d.fencing.checkStale(fencingScope, env.FencingToken); err != nil {
 			writeStepError(w, http.StatusConflict, sess.id, curState, "E_STALE_FENCING_TOKEN", err.Error(), nil)
 			return
 		}
 
-		// 嚴格模式下檢查 TurnCounter 必須符合預期下一回合（防跳回合／重排封包）
+		// In strict mode, verify TurnCounter matches the expected next turn (prevents skipped/reordered packets)
 		if strictRole && env.TurnCounter != 0 && int(env.TurnCounter) != sess.turnCount+1 {
 			writeStepError(w, http.StatusConflict, sess.id, curState, "E_TURN_MISMATCH",
 				fmt.Sprintf("envelope turn_counter %d does not match expected turn %d", env.TurnCounter, sess.turnCount+1), nil)
 			return
 		}
 
-		// 嚴格模式下先全面清空未簽章 HTTP 外溢欄位（peer_unit/peer_source/objective/residual/farkas/rule_inputs/payload/performative/branch/step_id），
-		// 杜絕非 bundle、空負載或部分欄位回退至未簽章 HTTP 內容（CRYPTO-7）。
+		// In strict mode, clear all unsigned HTTP spillover fields first (peer_unit/peer_source/objective/residual/farkas/rule_inputs/payload/performative/branch/step_id),
+		// preventing non-bundle, empty-payload, or partial fields from falling back to unsigned HTTP content (CRYPTO-7).
 		if strictRole {
 			effectivePerformative = ""
 			effectivePayload = nil
@@ -2186,7 +2186,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 			effectiveStepID = ""
 		}
 
-		// 從已驗章的 env.Payload 提取權威負載：
+		// Extract authoritative payload from verified env.Payload:
 		if len(env.Payload) == 0 {
 			if strictRole {
 				writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_A2A_SIGNATURE", "strict signed AL2A envelope requires non-empty JSON payload", nil)
@@ -2201,7 +2201,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 				}
 			} else if bundleMap, isMap := rawObj.(map[string]any); isMap {
 				if isBundle, _ := bundleMap["_al2a_bundle"].(bool); isBundle {
-					// 簽章內若含 session_id，必嚴格等於當前會話 ID
+					// If signed bundle contains session_id, it must strictly equal the current session ID
 					if sidRaw, hasSID := bundleMap["session_id"]; hasSID && sidRaw != nil {
 						sidStr, okS := sidRaw.(string)
 						if !okS || strings.TrimSpace(sidStr) != sess.id {
@@ -2211,7 +2211,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 						}
 					}
 
-					// 簽章內若含 branch / step_id，必覆寫並檢核與未簽章 HTTP 參數一致（防中間人翻轉分支）
+					// If signed bundle contains branch / step_id, overwrite and verify consistency with unsigned HTTP params (prevents MITM branch flipping)
 					if brRaw, hasBr := bundleMap["branch"]; hasBr && brRaw != nil {
 						brStr, okB := brRaw.(string)
 						if !okB {
@@ -2296,7 +2296,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 						effectiveRuleInputs = nil
 					}
 
-					// CRYPTO-7：bundle 未攜帶 peer_unit / peer_source / objective 時強制歸零，絕不沿用未簽章 HTTP 欄位
+					// CRYPTO-7: zero out peer_unit / peer_source / objective when absent from bundle; never fall back to unsigned HTTP fields
 					if v, ok := bundleMap["peer_unit"].(string); ok && strings.TrimSpace(v) != "" {
 						effectivePeerUnit = strings.TrimSpace(v)
 					} else {
@@ -2318,7 +2318,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 						effectiveObjective = nil
 					}
 				} else if strictRole {
-					// 嚴格模式下非 _al2a_bundle 之已簽章 JSON 僅能作為 payload，禁止夾帶任何未簽章 HTTP residual/farkas/objective
+					// In strict mode, non-_al2a_bundle signed JSON may only serve as payload; smuggling unsigned HTTP residual/farkas/objective is forbidden
 					effectivePayload = rawObj
 				}
 			} else if strictRole {
@@ -2326,7 +2326,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 			}
 		}
 
-		// 若簽章 bundle 覆寫了 performative，重新驗證合法性
+		// If the signed bundle overwrote performative, re-validate it
 		if effectivePerformative != "" && !isValidA2APerformative(effectivePerformative) {
 			writeStepError(w, http.StatusBadRequest, sess.id, curState, "E_INVALID_PERFORMATIVE",
 				fmt.Sprintf("invalid performative %q (valid: %s; or omit performative to use step msg)", effectivePerformative, validA2APerformativesList), nil)
@@ -2337,7 +2337,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		rawWireBytes = wire
 	}
 
-	// 6. 於候選副本上識別並推進 MPST 步進／分支（所有前置檢查未通過前絕不汙染會話狀態）
+	// 6. Identify and advance MPST step/branch on a candidate copy (never mutate session state before all preconditions pass)
 	candStack := cloneProtoStack(normalizeProtoStack(sess.stack))
 	candBudgets := make(map[string]int64, len(sess.remainingBudgets))
 	maps.Copy(candBudgets, sess.remainingBudgets)
@@ -2430,7 +2430,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 6a. 若附帶 ResidualPacket，先行驗證 WorldHash / ALANG-ALIR 一致性（R2-CRYPTO-3），再強制淨空 known 私密欄位（CRYPTO-10）
+	// 6a. If ResidualPacket is attached, verify WorldHash / ALANG-ALIR consistency first (R2-CRYPTO-3), then strip private known fields (CRYPTO-10)
 	if effectiveResidual != nil {
 		if err := VerifyResidualPacketIntegrity(*effectiveResidual); err != nil {
 			writeStepError(w, http.StatusUnprocessableEntity, sess.id, curState, "E_RESIDUAL_HASH_MISMATCH", err.Error(), nil)
@@ -2441,8 +2441,8 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 6b. 條件式 Performative 校驗（V6）：若步驟宣告的 msg 名稱本身為保留 A2A 語用原語（如 ASK_RESIDUAL / PROPOSE），
-	// 則強制要求請求之 performative 與步驟一致，防止階段錯置欺騙。
+	// 6b. Conditional Performative check (V6): if the step's msg name is a reserved A2A performative (e.g. ASK_RESIDUAL / PROPOSE),
+	// require the request's performative to match the step to prevent phase confusion spoofing.
 	if hasExecutedStep && isValidA2APerformative(executedStep.MsgName) {
 		if effectivePerformative == "" {
 			effectivePerformative = executedStep.MsgName
@@ -2453,7 +2453,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 7. 有型別 Wire Payload 遞迴驗證（ResolvedPayload != nil）與跨邊界 AncestryMask 血統釘選（P3-2）
+	// 7. Recursive typed wire payload validation (ResolvedPayload != nil) and cross-boundary AncestryMask pinning (P3-2)
 	if hasExecutedStep && executedStep.ResolvedPayload != nil {
 		if effectivePayload != nil {
 			if pErrs := ValidatePayloadValue(effectivePayload, *executedStep.ResolvedPayload, "payload"); len(pErrs) > 0 {
@@ -2477,8 +2477,8 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 8. 強制檢核步驟宣告的 requires_rule / requires_memory（Payload-wins merge + 嚴格與非嚴格模式缺輸入皆必回 409，CRYPTO-14）；
-	//    若協議步驟顯式宣告為 REFUTE_FARKAS 且附帶 farkas_proof，則改由第 9 步以嚴格線性對偶證明驗證該等約束與殘差聯立 UNSAT。
+	// 8. Enforce step-declared requires_rule / requires_memory (Payload-wins merge + missing input returns 409 in both strict and non-strict modes, CRYPTO-14);
+	//    if the step is explicitly REFUTE_FARKAS with a farkas_proof, defer to step 9 to verify joint UNSAT with the residual via strict linear dual proof.
 	skipRuleWitnessForRefute := hasExecutedStep && executedStep.MsgName == "REFUTE_FARKAS" && effectiveFarkas != nil
 	if hasExecutedStep && len(executedStep.RequiresRules) > 0 && !skipRuleWitnessForRefute {
 		payloadMap, payloadIsMap := effectivePayload.(map[string]any)
@@ -2516,7 +2516,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 9. 零信任 Farkas 證明數學檢核與會話語境綁定（V9：任何竄改、偽造或與會話無關的證明必回 422 E_INVALID_FARKAS_PROOF）
+	// 9. Zero-trust Farkas proof mathematical verification and session context binding (V9: any tampered, forged, or unrelated proof returns 422 E_INVALID_FARKAS_PROOF)
 	var farkasVerified *bool
 	if effectiveFarkas != nil {
 		if err := VerifyFarkasProof(*effectiveFarkas); err != nil {
@@ -2531,7 +2531,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		farkasVerified = &v
 	}
 
-	// 10. 扣減全域 max_turns 預算並自動推進後續 loop_to（V7：超支回 HTTP 409 + E_PROTOCOL_BUDGET_EXCEEDED）
+	// 10. Deduct global max_turns budget and auto-advance subsequent loop_to (V7: exhaustion returns HTTP 409 + E_PROTOCOL_BUDGET_EXCEEDED)
 	if hasExecutedStep {
 		if rem, hasMaxTurns := candBudgets["max_turns"]; hasMaxTurns {
 			if rem <= 0 {
@@ -2547,7 +2547,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 11. 若附帶 ResidualPacket（且非純 REFUTE_FARKAS 零 Z3 否證），執行零 LLM Token 的 Z3 交集與最優化求解
+	// 11. If ResidualPacket is attached (and not pure zero-Z3 REFUTE_FARKAS refutation), run zero-LLM-token Z3 intersection and optimization solving
 	var residualRes *ResidualSolveResult
 	var witness map[string]any
 	if effectiveResidual != nil && (effectiveFarkas == nil || effectivePeerUnit != "" || effectivePeerSource != "") {
@@ -2566,8 +2566,8 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 		witness = res.Witness
 	}
 
-	// 12. 全部檢核通過後，原子推進 FencingToken、會話狀態、持久化落盤並喚醒等待者；
-	//     若 saveSessionLocked 失敗，完整回退記憶體狀態與 FencingToken 並回傳 500（R2-CRYPTO-2）。
+	// 12. Once all checks pass, atomically advance FencingToken, session state, disk persistence, and wake waiters;
+	//     if saveSessionLocked fails, fully roll back in-memory state and FencingToken and return 500 (R2-CRYPTO-2).
 	prevStack := sess.stack
 	prevBudgets := sess.remainingBudgets
 	prevTurnCount := sess.turnCount
@@ -2670,7 +2670,7 @@ func (d *OmegaDaemon) handleA2ASessionStep(w http.ResponseWriter, r *http.Reques
 	})
 	sess.mailbox = append(sess.mailbox, mailboxMsg)
 	if err := d.saveSessionLocked(sess); err != nil {
-		// 持久化失敗：嚴格回滾記憶體狀態與 FencingToken，絕不靜默吞錯回傳 200 OK
+		// Persistence failed: strictly roll back in-memory state and FencingToken; never silently swallow the error and return 200 OK
 		sess.stack = prevStack
 		sess.remainingBudgets = prevBudgets
 		sess.turnCount = prevTurnCount
@@ -3192,7 +3192,7 @@ func (d *OmegaDaemon) loadPersistedSessions() error {
 		if tamperedCode == "" {
 			compRes = compileSessionSourceWithCAS(rec.Source, rec.BaseDir, boundCAS)
 		} else {
-			// 已偵測 CAS 記憶遭篡改／遺失時仍保留 fail-closed 會話佔位，確保後續呼叫明確回報 422 E_CAS_SOURCE_TAMPERED
+			// Retain a fail-closed session placeholder when CAS memory tampering/loss is detected so subsequent calls explicitly report 422 E_CAS_SOURCE_TAMPERED
 			cleanSrc := strings.TrimPrefix(rec.Source, "\uFEFF")
 			var rawAst ProgramAst
 			if IsALIRSource(cleanSrc) {
@@ -3311,7 +3311,7 @@ func runLocalBusOnce(storeDir, method, pathAndQuery string, reqBody any) (int, [
 	var status int
 	var respBytes []byte
 	err := withLocalBusLock(storeDir, func() error {
-		// CRYPTO-14：免 Server 本地檔案鎖匯流排不經網路監聽，應不受 ALANG_DAEMON_TOKEN 誤觸發 401
+		// CRYPTO-14: serverless local file-locked bus does not listen over the network and must not trigger 401 from ALANG_DAEMON_TOKEN
 		d, err := NewOmegaDaemonWithAuth(storeDir, "")
 		if err != nil {
 			return err
@@ -3337,8 +3337,8 @@ func runLocalBusOnce(storeDir, method, pathAndQuery string, reqBody any) (int, [
 	return status, respBytes, err
 }
 
-// ExecuteLocalBus 以免啟動背景 TCP Daemon 的方式（Serverless Local Bus），透過跨進程原子鎖與
-// <storeDir>/bus/sessions/<id>.json 持久化狀態執行完整的零信任 A2A 匯流排操作。
+// ExecuteLocalBus runs full zero-trust A2A bus operations without starting a background TCP daemon (Serverless Local Bus),
+// using cross-process atomic locks and persisted state in <storeDir>/bus/sessions/<id>.json.
 func ExecuteLocalBus(storeDir, method, pathAndQuery string, reqBody any, waitMs int) (int, []byte, error) {
 	if strings.TrimSpace(storeDir) == "" {
 		storeDir = ".alang-cas"

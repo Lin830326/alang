@@ -1,9 +1,9 @@
-# 逐一執行產生的 Python，把結果寫成 JSON。
+# Run generated Python modules one by one and write results as JSON.
 import importlib
 import json
 import sys
 
-mods = [importlib.import_module(f"s{i}") for i in range(int(sys.argv[1]))]  # 沒有單元的規格也要能載入
+mods = [importlib.import_module(f"s{i}") for i in range(int(sys.argv[1]))]  # Specs without units must still load
 out = []
 with open("cases.json", encoding="utf-8") as f:
     units = json.load(f)

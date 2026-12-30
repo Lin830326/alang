@@ -9,9 +9,9 @@ import (
 	"unicode/utf8"
 )
 
-// ---------- 非數值語意狀態層 AST（World / Entity / Fact / Rel / Lens / Thread / Handoff） ----------
+// ---------- Non-numeric semantic state layer AST (World / Entity / Fact / Rel / Lens / Thread / Handoff) ----------
 
-// WorldAttr 描述實體在特定時間點（epoch）的符號屬性與來源標記。
+// WorldAttr describes a symbolic attribute of an entity at a specific epoch along with its provenance tag.
 type WorldAttr struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
@@ -19,7 +19,7 @@ type WorldAttr struct {
 	Span  Span   `json:"-"`
 }
 
-// WorldEntity 描述世界中的具名實體（例如小說角色、系統微服務、工區或契約方）。
+// WorldEntity describes a named entity in the world (e.g. a character, microservice, work zone, or contracting party).
 type WorldEntity struct {
 	ID    string      `json:"id"`
 	Kind  string      `json:"kind,omitempty"`
@@ -27,7 +27,7 @@ type WorldEntity struct {
 	Span  Span        `json:"-"`
 }
 
-// WorldFact 描述世界中的符號事實與選配關鍵字（供 --audit-doc 偵測視角穿幫）。
+// WorldFact describes a symbolic fact in the world and optional keywords (used by --audit-doc to detect POV leaks).
 type WorldFact struct {
 	ID       string   `json:"id"`
 	Summary  string   `json:"summary"`
@@ -38,7 +38,7 @@ type WorldFact struct {
 	Span     Span     `json:"-"`
 }
 
-// WorldRel 描述實體間的有向符號關係（例如 MentorOf elder_shen lin_mo）。
+// WorldRel describes a directed symbolic relationship between entities (e.g. MentorOf elder_shen lin_mo).
 type WorldRel struct {
 	Kind string `json:"kind"`
 	From string `json:"from"`
@@ -47,7 +47,7 @@ type WorldRel struct {
 	Span Span   `json:"-"`
 }
 
-// WorldLens 描述特定主體的視角認知邊界：knows / suspects 與 blind_to 互斥，防止接手 AI 上帝視角穿幫。
+// WorldLens describes the epistemic POV boundary of a principal: knows/suspects and blind_to are mutually exclusive, preventing omniscient POV leaks across AI handoffs.
 type WorldLens struct {
 	Entity   string   `json:"entity"`
 	Knows    []string `json:"knows,omitempty"`
@@ -56,7 +56,7 @@ type WorldLens struct {
 	Span     Span     `json:"-"`
 }
 
-// WorldThread 描述伏筆、長期敘事線或跨班次口頭待辦承諾帳本。
+// WorldThread describes a foreshadowing thread, long-running narrative arc, or cross-shift commitment ledger.
 type WorldThread struct {
 	ID            string `json:"id"`
 	Status        string `json:"status"` // planted | active | advanced | resolved | abandoned
@@ -68,7 +68,7 @@ type WorldThread struct {
 	Span          Span   `json:"-"`
 }
 
-// WorldKeepRule 鎖定交接期間不可吃書或篡改的實體屬性值；可選配 (until_resolved <thread>) 條件生命週期。
+// WorldKeepRule locks an entity attribute value against retconning or tampering across handoffs; optionally supports (until_resolved <thread>) lifecycle.
 type WorldKeepRule struct {
 	Entity        string `json:"entity"`
 	Attr          string `json:"attr"`
@@ -77,8 +77,8 @@ type WorldKeepRule struct {
 	Span          Span   `json:"-"`
 }
 
-// WorldForbidRule 描述下一棒文稿或操作禁止出現的違規敘述與關鍵字；
-// 支援 (sticky)、(until_resolved <thread>)、(unit ...)、(cooccur ...) 與 (audience internal|external)。
+// WorldForbidRule describes forbidden statements and keywords for the next-turn document or action;
+// supports (sticky), (until_resolved <thread>), (unit ...), (cooccur ...), and (audience internal|external).
 type WorldForbidRule struct {
 	Description   string   `json:"description"`
 	Code          string   `json:"code"`
@@ -91,7 +91,7 @@ type WorldForbidRule struct {
 	Span          Span     `json:"-"`
 }
 
-// WorldLeakRule 禁止指定實體在下一棒獲知其 blind_to 的事實。
+// WorldLeakRule forbids a specified entity from learning a fact it is blind_to in the next turn.
 type WorldLeakRule struct {
 	Entity   string `json:"entity"`
 	Fact     string `json:"fact"`
@@ -100,8 +100,8 @@ type WorldLeakRule struct {
 	Span     Span   `json:"-"`
 }
 
-// WorldRevealRule 宣告條件式揭露生命週期：(reveal <entity> <fact> (via <thread>))。
-// 當 <thread> 於新版世界轉為 resolved 時，允許 <entity> 合法獲知 <fact> 而不需全域 --human-authorized。
+// WorldRevealRule declares a conditional reveal lifecycle: (reveal <entity> <fact> (via <thread>)).
+// When <thread> transitions to resolved in the new world, <entity> is allowed to learn <fact> without global --human-authorized.
 type WorldRevealRule struct {
 	Entity string `json:"entity"`
 	Fact   string `json:"fact"`
@@ -109,7 +109,7 @@ type WorldRevealRule struct {
 	Span   Span   `json:"-"`
 }
 
-// WorldHandoff 綁定目標文件（如 chapters/ch16.md）的下一棒交接契約。
+// WorldHandoff binds a next-turn handoff contract to a target document (e.g. chapters/ch16.md).
 type WorldHandoff struct {
 	ID          string            `json:"id"`
 	Target      string            `json:"target,omitempty"`
@@ -122,7 +122,7 @@ type WorldHandoff struct {
 	Span        Span              `json:"-"`
 }
 
-// WorldDecl 為頂層非數值語意狀態原語：(world <名稱> ...)。
+// WorldDecl is the top-level non-numeric semantic state primitive: (world <name> ...).
 type WorldDecl struct {
 	Name       string            `json:"name"`
 	Epoch      int64             `json:"epoch"`
@@ -160,7 +160,7 @@ func worldIdentOrStr(sx SExpr) (string, bool) {
 func parseWorldAudience(raw string, unit string, span Span, diags *[]Diagnostic) string {
 	aud := strings.ToLower(strings.TrimSpace(raw))
 	if aud != "internal" && aud != "external" {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, span, "無效的 audience 值："+raw, "僅允許 internal | external", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, span, "invalid audience value: "+raw, "Only internal | external are allowed", "error", nil))
 		return ""
 	}
 	return aud
@@ -168,13 +168,13 @@ func parseWorldAudience(raw string, unit string, span Span, diags *[]Diagnostic)
 
 func parseWorldReveal(item SExpr, unit string, diags *[]Diagnostic) (WorldRevealRule, bool) {
 	if len(item.Items) < 4 {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `(reveal <entity> <fact> (via <thread>)) 格式錯誤`, `例如：(reveal seller buyer_true_max (via th_close_deal))`, "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `invalid (reveal <entity> <fact> (via <thread>)) syntax`, `Example: (reveal seller buyer_true_max (via th_close_deal))`, "error", nil))
 		return WorldRevealRule{}, false
 	}
 	ent, ok1 := worldIdentOrStr(item.Items[1])
 	fc, ok2 := worldIdentOrStr(item.Items[2])
 	if !ok1 || !ok2 {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "reveal 的 entity 與 fact 必須是識別字或字串", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "reveal entity and fact must be identifiers or strings", "", "error", nil))
 		return WorldRevealRule{}, false
 	}
 	var threadID string
@@ -187,7 +187,7 @@ func parseWorldReveal(item SExpr, unit string, diags *[]Diagnostic) (WorldReveal
 		threadID = tv
 	}
 	if strings.TrimSpace(threadID) == "" {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(reveal <entity> <fact> (via <thread>)) 缺少目標 thread", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(reveal <entity> <fact> (via <thread>)) is missing target thread", "", "error", nil))
 		return WorldRevealRule{}, false
 	}
 	return WorldRevealRule{
@@ -200,7 +200,7 @@ func parseWorldReveal(item SExpr, unit string, diags *[]Diagnostic) (WorldReveal
 
 func parseWorldForbidClause(items []SExpr, span Span, unit, defaultCode string, defaultSticky bool, diags *[]Diagnostic) (WorldForbidRule, bool) {
 	if len(items) < 2 {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, span, `(forbid "<禁止事項>" ["<錯誤碼>"] [(keywords "詞1,詞2")] [(sticky)] [(until_resolved <thread>)] [(unit "...")] [(cooccur "...")] [(audience internal|external)]) 格式錯誤`, "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, span, `invalid (forbid "<rule>" ["<code>"] [(keywords "k1,k2")] [(sticky)] [(until_resolved <thread>)] [(unit "...")] [(cooccur "...")] [(audience internal|external)]) syntax`, "", "error", nil))
 		return WorldForbidRule{}, false
 	}
 	desc, okD := worldIdentOrStr(items[1])
@@ -241,7 +241,7 @@ func parseWorldForbidClause(items []SExpr, span Span, unit, defaultCode string, 
 					fb.UntilResolved = tv
 				}
 			} else {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, "(until_resolved <thread>) 需要 1 個 thread 名稱", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, "(until_resolved <thread>) requires 1 thread name", "", "error", nil))
 			}
 		case "unit", "units":
 			for _, uItem := range extra.Items[1:] {
@@ -261,7 +261,7 @@ func parseWorldForbidClause(items []SExpr, span Span, unit, defaultCode string, 
 					fb.Audience = parseWorldAudience(av, unit, extra.Span, diags)
 				}
 			} else {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, "(audience internal|external) 需要 1 個參數", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, "(audience internal|external) requires 1 argument", "", "error", nil))
 			}
 		}
 	}
@@ -273,7 +273,7 @@ func parseWorldForbidClause(items []SExpr, span Span, unit, defaultCode string, 
 
 func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	if len(form.Items) < 2 || (form.Items[1].Kind != SAtom && form.Items[1].Kind != SStr) {
-		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(world <名稱> ...) 缺少名稱", `例如：(world chronicles (epoch 1) ...)`, "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(world <name> ...) is missing a name", `Example: (world chronicles (epoch 1) ...)`, "error", nil))
 		return
 	}
 	unit := form.Items[1].Str
@@ -282,49 +282,49 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	for _, item := range form.Items[2:] {
 		h, ok := headOf(item)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "world 內每個子句必須是 (關鍵字 ...)", "可用子句：epoch / parent / entity / fact / rel / lens / thread / handoff", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "each clause inside world must be (<keyword> ...)", "Allowed clauses: epoch / parent / entity / fact / rel / lens / thread / handoff", "error", nil))
 			continue
 		}
 		switch h {
 		case "epoch":
 			if len(item.Items) != 2 || item.Items[1].Kind != SNum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(epoch <非負整數>) 格式錯誤", "例如：(epoch 15)", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "invalid (epoch <non-negative int>) syntax", "Example: (epoch 15)", "error", nil))
 			} else {
 				w.Epoch = item.Items[1].Num
 			}
 		case "parent", "parent_hash":
 			if len(item.Items) != 2 || (item.Items[1].Kind != SStr && item.Items[1].Kind != SAtom) {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `(parent "<識別或雜湊>") 格式錯誤`, `例如：(parent "ch14")`, "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `invalid (parent "<id-or-hash>") syntax`, `Example: (parent "ch14")`, "error", nil))
 			} else {
 				w.ParentHash = item.Items[1].Str
 			}
 		case "entity":
 			if len(item.Items) < 2 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(entity <id> (kind ...) (attr ...) ...) 缺少實體 ID", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(entity <id> (kind ...) (attr ...) ...) is missing entity ID", "", "error", nil))
 				continue
 			}
 			eid, okID := worldIdentOrStr(item.Items[1])
 			if !okID {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Items[1].Span, "entity ID 必須是識別字或字串", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Items[1].Span, "entity ID must be an identifier or string", "", "error", nil))
 				continue
 			}
 			ent := WorldEntity{ID: eid, Span: item.Span}
 			for _, sub := range item.Items[2:] {
 				sh, okS := headOf(sub)
 				if !okS {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "entity 內子句格式錯誤", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "invalid clause syntax inside entity", "", "error", nil))
 					continue
 				}
 				switch sh {
 				case "kind":
 					if len(sub.Items) != 2 {
-						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(kind <類型>) 需要 1 個參數", "", "error", nil))
+						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(kind <type>) requires 1 argument", "", "error", nil))
 					} else if kv, okK := worldIdentOrStr(sub.Items[1]); okK {
 						ent.Kind = kv
 					}
 				case "attr", "state":
 					if sh == "state" && len(sub.Items) >= 2 && sub.Items[1].Kind == SList {
-						// 相容巢狀 (state (k "v") ...) 寫法
+						// Compatible with nested (state (k "v") ...) syntax.
 						for _, pair := range sub.Items[1:] {
 							if pair.Kind == SList && len(pair.Items) >= 2 {
 								ak, okA := worldIdentOrStr(pair.Items[0])
@@ -337,13 +337,13 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 						continue
 					}
 					if len(sub.Items) < 3 {
-						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `(attr <鍵> "<值>" [(since "<標記>")]) 格式錯誤`, "", "error", nil))
+						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `invalid (attr <key> "<value>" [(since "<tag>")]) syntax`, "", "error", nil))
 						continue
 					}
 					ak, okA := worldIdentOrStr(sub.Items[1])
 					av, okV := worldIdentOrStr(sub.Items[2])
 					if !okA || !okV {
-						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "attr 鍵值必須是識別字或字串", "", "error", nil))
+						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "attr key and value must be identifiers or strings", "", "error", nil))
 						continue
 					}
 					at := WorldAttr{Key: ak, Value: av, Span: sub.Span}
@@ -357,20 +357,20 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 					}
 					ent.Attrs = append(ent.Attrs, at)
 				default:
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "entity 內不認得 "+sh, "可用子句：kind / attr / state", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "unrecognized clause "+sh+" inside entity", "Allowed clauses: kind / attr / state", "error", nil))
 				}
 			}
 			w.Entities = append(w.Entities, ent)
 
 		case "fact":
 			if len(item.Items) < 3 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `(fact <fact_id> "<摘要>" [(keywords "詞1,詞2")] [(since "...")]) 格式錯誤`, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `invalid (fact <fact_id> "<summary>" [(keywords "k1,k2")] [(since "...")]) syntax`, "", "error", nil))
 				continue
 			}
 			fid, okF := worldIdentOrStr(item.Items[1])
 			sum, okSum := worldIdentOrStr(item.Items[2])
 			if !okF || !okSum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "fact ID 與摘要必須是識別字或字串", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "fact ID and summary must be identifiers or strings", "", "error", nil))
 				continue
 			}
 			fc := WorldFact{ID: fid, Summary: sum, Span: item.Span}
@@ -408,14 +408,14 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 
 		case "rel":
 			if len(item.Items) < 4 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `(rel <關係名> <來源實體> <目標實體> [(note "...")]) 格式錯誤`, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `invalid (rel <kind> <from_entity> <to_entity> [(note "...")]) syntax`, "", "error", nil))
 				continue
 			}
 			rk, ok1 := worldIdentOrStr(item.Items[1])
 			rf, ok2 := worldIdentOrStr(item.Items[2])
 			rt, ok3 := worldIdentOrStr(item.Items[3])
 			if !ok1 || !ok2 || !ok3 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "rel 參數必須是識別字或字串", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "rel arguments must be identifiers or strings", "", "error", nil))
 				continue
 			}
 			rel := WorldRel{Kind: rk, From: rf, To: rt, Span: item.Span}
@@ -429,12 +429,12 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 
 		case "lens", "epistemic_view":
 			if len(item.Items) < 2 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(lens <entity_id> (knows ...) (suspects ...) (blind_to ...)) 格式錯誤", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "invalid (lens <entity_id> (knows ...) (suspects ...) (blind_to ...)) syntax", "", "error", nil))
 				continue
 			}
 			eid, okE := worldIdentOrStr(item.Items[1])
 			if !okE {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Items[1].Span, "lens 實體名格式錯誤", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Items[1].Span, "invalid lens entity name", "", "error", nil))
 				continue
 			}
 			ln := WorldLens{Entity: eid, Span: item.Span}
@@ -457,19 +457,19 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 				case "blind_to":
 					ln.BlindTo = append(ln.BlindTo, ids...)
 				default:
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "lens 內不認得 "+sh, "可用子句：knows / suspects / blind_to", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "unrecognized clause "+sh+" inside lens", "Allowed clauses: knows / suspects / blind_to", "error", nil))
 				}
 			}
 			w.Lenses = append(w.Lenses, ln)
 
 		case "thread":
 			if len(item.Items) < 2 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(thread <id> (status planted|active|advanced|resolved|abandoned) ...) 格式錯誤", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "invalid (thread <id> (status planted|active|advanced|resolved|abandoned) ...) syntax", "", "error", nil))
 				continue
 			}
 			tid, okT := worldIdentOrStr(item.Items[1])
 			if !okT {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Items[1].Span, "thread ID 格式錯誤", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Items[1].Span, "invalid thread ID", "", "error", nil))
 				continue
 			}
 			th := WorldThread{ID: tid, Status: "active", Span: item.Span}
@@ -492,7 +492,7 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 						th.MustResolveBy = sub.Items[1].Num
 						th.HasDeadline = true
 					} else {
-						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "("+sh+" <整數epoch>) 需要整數", "", "error", nil))
+						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "("+sh+" <int-epoch>) requires an integer", "", "error", nil))
 					}
 				case "owner":
 					if sv, okV := worldIdentOrStr(sub.Items[1]); okV {
@@ -503,19 +503,19 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 						th.Note = sv
 					}
 				default:
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "thread 內不認得 "+sh, "可用子句：status / planted_at / must_resolve_by / owner / note", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "unrecognized clause "+sh+" inside thread", "Allowed clauses: status / planted_at / must_resolve_by / owner / note", "error", nil))
 				}
 			}
 			w.Threads = append(w.Threads, th)
 
 		case "handoff", "intent":
 			if len(item.Items) < 2 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(handoff <id> ...) 缺少名稱", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(handoff <id> ...) is missing a name", "", "error", nil))
 				continue
 			}
 			hid, okH := worldIdentOrStr(item.Items[1])
 			if !okH {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Items[1].Span, "handoff 名稱格式錯誤", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Items[1].Span, "invalid handoff name", "", "error", nil))
 				continue
 			}
 			ho := WorldHandoff{ID: hid, Span: item.Span}
@@ -556,15 +556,15 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 										kp.UntilResolved = tv
 									}
 								} else {
-									*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, "must_keep 僅支援選配子句 (until_resolved <thread>)", "", "error", nil))
+									*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, "must_keep only supports optional clause (until_resolved <thread>)", "", "error", nil))
 								}
 							}
 							ho.MustKeep = append(ho.MustKeep, kp)
 						} else {
-							*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `(must_keep <entity>.<attr> "<預期值>" [(until_resolved <thread>)]) 格式錯誤`, `例如：(must_keep lin_mo.physical_state "left_arm_fractured")`, "error", nil))
+							*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `invalid (must_keep <entity>.<attr> "<expected>" [(until_resolved <thread>)]) syntax`, `Example: (must_keep lin_mo.physical_state "left_arm_fractured")`, "error", nil))
 						}
 					} else {
-						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `(must_keep <entity>.<attr> "<預期值>") 至少需要 2 個參數`, "", "error", nil))
+						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `(must_keep <entity>.<attr> "<expected>") requires at least 2 arguments`, "", "error", nil))
 					}
 				case "forbid":
 					defaultCode := fmt.Sprintf("E_%s_FORBID_%d", sanitizeAutoCodeIdent(hid), len(ho.Forbids)+1)
@@ -574,7 +574,7 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 
 				case "forbid_leak":
 					if len(sub.Items) < 3 {
-						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `(forbid_leak <entity_id> <fact_id> ["<錯誤碼>"] [(audience internal|external)]) 格式錯誤`, "", "error", nil))
+						*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, `invalid (forbid_leak <entity_id> <fact_id> ["<code>"] [(audience internal|external)]) syntax`, "", "error", nil))
 						continue
 					}
 					ent, ok1 := worldIdentOrStr(sub.Items[1])
@@ -601,7 +601,7 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 					}
 
 				default:
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "handoff 內不認得 "+sh, "可用子句：target / goal / must_advance / must_keep / forbid / forbid_leak / reveal", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "unrecognized clause "+sh+" inside handoff", "Allowed clauses: target / goal / must_advance / must_keep / forbid / forbid_leak / reveal", "error", nil))
 				}
 			}
 			w.Handoffs = append(w.Handoffs, ho)
@@ -618,14 +618,14 @@ func parseWorld(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 			}
 
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "world 內不認得 "+h, "可用子句：epoch / parent / entity / fact / rel / lens / thread / forbid / reveal / handoff", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "unrecognized clause "+h+" inside world", "Allowed clauses: epoch / parent / entity / fact / rel / lens / thread / forbid / reveal / handoff", "error", nil))
 		}
 	}
 
 	ast.Worlds = append(ast.Worlds, w)
 }
 
-// ---------- 零 Z3 毫秒級符號靜態驗證 ----------
+// ---------- Zero-Z3 millisecond symbolic static verification ----------
 
 func validThreadStatus(s string) bool {
 	switch s {
@@ -635,14 +635,14 @@ func validThreadStatus(s string) bool {
 	return false
 }
 
-// VerifyWorlds 針對所有 (world ...) 執行毫秒級關係與視角靜態驗證（無需數值算術或 Z3）。
+// VerifyWorlds performs millisecond relational and POV static verification across all (world ...) units (no numeric arithmetic or Z3 required).
 func VerifyWorlds(ast *ProgramAst) []Diagnostic {
 	var diags []Diagnostic
 	worldSeen := map[string]bool{}
 
 	for _, w := range ast.Worlds {
 		if worldSeen[w.Name] {
-			diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, w.Span, "重複的 world 名稱 "+w.Name, "", "error", nil))
+			diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, w.Span, "duplicate world name "+w.Name, "", "error", nil))
 			continue
 		}
 		worldSeen[w.Name] = true
@@ -650,7 +650,7 @@ func VerifyWorlds(ast *ProgramAst) []Diagnostic {
 		entities := map[string]map[string]string{}
 		for _, e := range w.Entities {
 			if _, dup := entities[e.ID]; dup {
-				diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, e.Span, "重複的 entity ID："+e.ID, "", "error", nil))
+				diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, e.Span, "duplicate entity ID: "+e.ID, "", "error", nil))
 				continue
 			}
 			attrMap := map[string]string{}
@@ -663,7 +663,7 @@ func VerifyWorlds(ast *ProgramAst) []Diagnostic {
 		facts := map[string]WorldFact{}
 		for _, f := range w.Facts {
 			if _, dup := facts[f.ID]; dup {
-				diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, f.Span, "重複的 fact ID："+f.ID, "", "error", nil))
+				diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, f.Span, "duplicate fact ID: "+f.ID, "", "error", nil))
 				continue
 			}
 			facts[f.ID] = f
@@ -672,21 +672,21 @@ func VerifyWorlds(ast *ProgramAst) []Diagnostic {
 		threads := map[string]WorldThread{}
 		for _, th := range w.Threads {
 			if _, dup := threads[th.ID]; dup {
-				diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, th.Span, "重複的 thread ID："+th.ID, "", "error", nil))
+				diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, th.Span, "duplicate thread ID: "+th.ID, "", "error", nil))
 				continue
 			}
 			if !validThreadStatus(th.Status) {
-				diags = append(diags, makeDiag("E_SYNTAX", w.Name, th.Span, "無效的 thread status："+th.Status, "僅允許 planted | active | advanced | resolved | abandoned", "error", nil))
+				diags = append(diags, makeDiag("E_SYNTAX", w.Name, th.Span, "invalid thread status: "+th.Status, "Only planted | active | advanced | resolved | abandoned are allowed", "error", nil))
 			}
 			if th.Owner != "" {
 				if _, ok := entities[th.Owner]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, th.Span, "thread "+th.ID+" 的 owner 引用未宣告實體 "+th.Owner, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, th.Span, "thread "+th.ID+" owner references undeclared entity "+th.Owner, "", "error", nil))
 				}
 			}
 			if th.HasDeadline && th.MustResolveBy < w.Epoch && th.Status != "resolved" && th.Status != "abandoned" {
 				diags = append(diags, makeDiag("E_WORLD_THREAD_OVERDUE", w.Name, th.Span,
-					fmt.Sprintf("伏筆／待辦 %s 已逾期（must_resolve_by=%d < epoch=%d），狀態仍為 %s", th.ID, th.MustResolveBy, w.Epoch, th.Status),
-					"請於本章收束並更新 (status resolved) 或顯式標記 (status abandoned)", "error",
+					fmt.Sprintf("thread %s is overdue (must_resolve_by=%d < epoch=%d), still in status %s", th.ID, th.MustResolveBy, w.Epoch, th.Status),
+					"Resolve it in this epoch and update to (status resolved), or explicitly mark (status abandoned)", "error",
 					map[string]any{"thread": th.ID, "deadline_epoch": th.MustResolveBy, "current_epoch": w.Epoch, "status": th.Status}))
 			}
 			threads[th.ID] = th
@@ -694,33 +694,33 @@ func VerifyWorlds(ast *ProgramAst) []Diagnostic {
 
 		for _, r := range w.Rels {
 			if _, ok := entities[r.From]; !ok {
-				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, r.Span, "rel "+r.Kind+" 引用未宣告來源實體 "+r.From, "", "error", nil))
+				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, r.Span, "rel "+r.Kind+" references undeclared source entity "+r.From, "", "error", nil))
 			}
 			if _, ok := entities[r.To]; !ok {
-				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, r.Span, "rel "+r.Kind+" 引用未宣告目標實體 "+r.To, "", "error", nil))
+				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, r.Span, "rel "+r.Kind+" references undeclared target entity "+r.To, "", "error", nil))
 			}
 		}
 
 		lensByEntity := map[string]WorldLens{}
 		for _, ln := range w.Lenses {
 			if _, dup := lensByEntity[ln.Entity]; dup {
-				// R9 (CRYPTO-12)：禁止同一實體重複宣告 lens，防止以第二個空 lens 覆寫 knows 繞過洩漏檢查
-				diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, ln.Span, "重複的 lens 實體定義："+ln.Entity, "每個實體在同一 epoch 僅能宣告一個 lens，請合併 knows / suspects / blind_to", "error", nil))
+				// R9 (CRYPTO-12): forbid duplicate lens declarations for the same entity to prevent overwriting knows with a second empty lens and bypassing leak checks.
+				diags = append(diags, makeDiag("E_WORLD_DUPLICATE_ID", w.Name, ln.Span, "duplicate lens entity definition: "+ln.Entity, "Each entity may declare at most one lens per epoch; merge knows / suspects / blind_to", "error", nil))
 				continue
 			}
 			if _, ok := entities[ln.Entity]; !ok {
-				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ln.Span, "lens 引用未宣告實體 "+ln.Entity, "", "error", nil))
+				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ln.Span, "lens references undeclared entity "+ln.Entity, "", "error", nil))
 			}
 			knownOrSus := map[string]string{}
 			for _, f := range ln.Knows {
 				if _, ok := facts[f]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ln.Span, "lens "+ln.Entity+" knows 引用未宣告事實 "+f, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ln.Span, "lens "+ln.Entity+" knows references undeclared fact "+f, "", "error", nil))
 				}
 				knownOrSus[f] = "knows"
 			}
 			for _, f := range ln.Suspects {
 				if _, ok := facts[f]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ln.Span, "lens "+ln.Entity+" suspects 引用未宣告事實 "+f, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ln.Span, "lens "+ln.Entity+" suspects references undeclared fact "+f, "", "error", nil))
 				}
 				if _, exists := knownOrSus[f]; !exists {
 					knownOrSus[f] = "suspects"
@@ -728,12 +728,12 @@ func VerifyWorlds(ast *ProgramAst) []Diagnostic {
 			}
 			for _, f := range ln.BlindTo {
 				if _, ok := facts[f]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ln.Span, "lens "+ln.Entity+" blind_to 引用未宣告事實 "+f, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ln.Span, "lens "+ln.Entity+" blind_to references undeclared fact "+f, "", "error", nil))
 				}
 				if prevState, clash := knownOrSus[f]; clash {
 					diags = append(diags, makeDiag("E_WORLD_EPISTEMIC_CONFLICT", w.Name, ln.Span,
-						fmt.Sprintf("實體 %s 的視角矛盾：事實 %s 同時出現在 %s 與 blind_to", ln.Entity, f, prevState),
-						"同一實體在同一 epoch 不可既知道／懷疑某事實又對其 blind_to，請擇一保留", "error",
+						fmt.Sprintf("POV contradiction for entity %s: fact %s appears in both %s and blind_to", ln.Entity, f, prevState),
+						"An entity cannot simultaneously know/suspect a fact and be blind_to it in the same epoch; keep only one", "error",
 						map[string]any{"entity": ln.Entity, "fact": f, "conflict": []string{prevState, "blind_to"}}))
 				}
 			}
@@ -743,19 +743,19 @@ func VerifyWorlds(ast *ProgramAst) []Diagnostic {
 		for _, fb := range w.Forbids {
 			if fb.UntilResolved != "" {
 				if _, ok := threads[fb.UntilResolved]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, fb.Span, "world forbid until_resolved 引用未宣告 thread "+fb.UntilResolved, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, fb.Span, "world forbid until_resolved references undeclared thread "+fb.UntilResolved, "", "error", nil))
 				}
 			}
 		}
 		for _, rv := range w.Reveals {
 			if _, ok := entities[rv.Entity]; !ok {
-				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "reveal 引用未宣告實體 "+rv.Entity, "", "error", nil))
+				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "reveal references undeclared entity "+rv.Entity, "", "error", nil))
 			}
 			if _, ok := facts[rv.Fact]; !ok {
-				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "reveal 引用未宣告事實 "+rv.Fact, "", "error", nil))
+				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "reveal references undeclared fact "+rv.Fact, "", "error", nil))
 			}
 			if _, ok := threads[rv.Thread]; !ok {
-				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "reveal via 引用未宣告 thread "+rv.Thread, "", "error", nil))
+				diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "reveal via references undeclared thread "+rv.Thread, "", "error", nil))
 			}
 		}
 
@@ -763,64 +763,64 @@ func VerifyWorlds(ast *ProgramAst) []Diagnostic {
 			for _, tid := range ho.MustAdvance {
 				th, ok := threads[tid]
 				if !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ho.Span, "handoff "+ho.ID+" must_advance 引用未宣告 thread "+tid, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, ho.Span, "handoff "+ho.ID+" must_advance references undeclared thread "+tid, "", "error", nil))
 					continue
 				}
 				if th.Status == "resolved" || th.Status == "abandoned" {
 					diags = append(diags, makeDiag("E_WORLD_HANDOFF_CONFLICT", w.Name, ho.Span,
-						fmt.Sprintf("handoff %s 要求推進已結案的 thread %s（status=%s）", ho.ID, tid, th.Status),
-						"請從 must_advance 移除已結案的伏筆或待辦", "error", nil))
+						fmt.Sprintf("handoff %s requires advancing already-closed thread %s (status=%s)", ho.ID, tid, th.Status),
+						"Remove closed threads from must_advance", "error", nil))
 				}
 			}
 			for _, kp := range ho.MustKeep {
 				if kp.UntilResolved != "" {
 					if _, ok := threads[kp.UntilResolved]; !ok {
-						diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, kp.Span, "handoff must_keep until_resolved 引用未宣告 thread "+kp.UntilResolved, "", "error", nil))
+						diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, kp.Span, "handoff must_keep until_resolved references undeclared thread "+kp.UntilResolved, "", "error", nil))
 					}
 				}
 				attrMap, ok := entities[kp.Entity]
 				if !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, kp.Span, "handoff must_keep 引用未宣告實體 "+kp.Entity, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, kp.Span, "handoff must_keep references undeclared entity "+kp.Entity, "", "error", nil))
 					continue
 				}
 				actual, exists := attrMap[kp.Attr]
 				if !exists || actual != kp.Expected {
 					diags = append(diags, makeDiag("E_WORLD_HANDOFF_CONFLICT", w.Name, kp.Span,
-						fmt.Sprintf("handoff must_keep 要求 %s.%s=%q，但目前狀態為 %q", kp.Entity, kp.Attr, kp.Expected, actual),
-						"請同步修正 entity 屬性或更新 must_keep 預期值", "error", nil))
+						fmt.Sprintf("handoff must_keep requires %s.%s=%q, but current state is %q", kp.Entity, kp.Attr, kp.Expected, actual),
+						"Update the entity attribute or synchronize the must_keep expected value", "error", nil))
 				}
 			}
 			for _, fb := range ho.Forbids {
 				if fb.UntilResolved != "" {
 					if _, ok := threads[fb.UntilResolved]; !ok {
-						diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, fb.Span, "handoff forbid until_resolved 引用未宣告 thread "+fb.UntilResolved, "", "error", nil))
+						diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, fb.Span, "handoff forbid until_resolved references undeclared thread "+fb.UntilResolved, "", "error", nil))
 					}
 				}
 			}
 			for _, rv := range ho.Reveals {
 				if _, ok := entities[rv.Entity]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "handoff reveal 引用未宣告實體 "+rv.Entity, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "handoff reveal references undeclared entity "+rv.Entity, "", "error", nil))
 				}
 				if _, ok := facts[rv.Fact]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "handoff reveal 引用未宣告事實 "+rv.Fact, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "handoff reveal references undeclared fact "+rv.Fact, "", "error", nil))
 				}
 				if _, ok := threads[rv.Thread]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "handoff reveal via 引用未宣告 thread "+rv.Thread, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, rv.Span, "handoff reveal via references undeclared thread "+rv.Thread, "", "error", nil))
 				}
 			}
 			for _, lk := range ho.ForbidLeaks {
 				if _, ok := entities[lk.Entity]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, lk.Span, "handoff forbid_leak 引用未宣告實體 "+lk.Entity, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, lk.Span, "handoff forbid_leak references undeclared entity "+lk.Entity, "", "error", nil))
 					continue
 				}
 				if _, ok := facts[lk.Fact]; !ok {
-					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, lk.Span, "handoff forbid_leak 引用未宣告事實 "+lk.Fact, "", "error", nil))
+					diags = append(diags, makeDiag("E_WORLD_UNKNOWN_REF", w.Name, lk.Span, "handoff forbid_leak references undeclared fact "+lk.Fact, "", "error", nil))
 					continue
 				}
 				if ln, ok := lensByEntity[lk.Entity]; ok && slices.Contains(ln.Knows, lk.Fact) {
 					diags = append(diags, makeDiag("W_REDUNDANT_LEAK_GUARD", w.Name, lk.Span,
-						fmt.Sprintf("實體 %s 已經 knows %s，forbid_leak 防護已失效", lk.Entity, lk.Fact),
-						"請移除已失效的 forbid_leak 或確認該實體應維持 blind_to", "warning", nil))
+						fmt.Sprintf("entity %s already knows %s; forbid_leak guard is no longer effective", lk.Entity, lk.Fact),
+						"Remove the obsolete forbid_leak or confirm the entity should remain blind_to", "warning", nil))
 				}
 			}
 		}
@@ -829,7 +829,7 @@ func VerifyWorlds(ast *ProgramAst) []Diagnostic {
 	return diags
 }
 
-// ---------- 跨代世界演化檢查（防止失憶、吃書與視角穿幫） ----------
+// ---------- Cross-epoch world evolution verification (prevents amnesia, retcons, and POV leaks) ----------
 
 type WorldEvolutionViolation struct {
 	Code    string `json:"code"`
@@ -902,11 +902,11 @@ func worldFoldedTokenSet(tokens []string) map[string]bool {
 }
 
 func worldForbidPreservesStrength(oldFb WorldForbidRule, oldPersistent bool, cand worldForbidEntry) (bool, string) {
-	// 1. 不可從頂層／sticky 降級為非 sticky handoff 禁令（封堵兩步降級再刪除繞過）
+	// 1. Cannot downgrade from top-level/sticky to a non-sticky handoff forbid (blocks two-step downgrade-then-delete bypass).
 	if oldPersistent && !cand.topLevel && !cand.rule.Sticky {
-		return false, "禁令從頂層／sticky 降級為非 sticky handoff 禁令"
+		return false, "forbid downgraded from top-level/sticky to non-sticky handoff forbid"
 	}
-	// 2. 關鍵字集合不可縮減（允許補充新關鍵字，禁止刪除既有關鍵字）
+	// 2. Keyword set cannot shrink (adding new keywords is allowed; removing existing keywords is forbidden).
 	if len(oldFb.Keywords) > 0 {
 		newSet := worldKeywordSet(cand.rule.Keywords)
 		for _, okw := range oldFb.Keywords {
@@ -915,54 +915,54 @@ func worldForbidPreservesStrength(oldFb WorldForbidRule, oldPersistent bool, can
 				nk = strings.ToLower(strings.TrimSpace(okw))
 			}
 			if nk != "" && !newSet[nk] {
-				return false, fmt.Sprintf("禁令關鍵字 %q 遭刪減", okw)
+				return false, fmt.Sprintf("forbid keyword %q was removed", okw)
 			}
 		}
 	}
-	// 3. 不可對原本永久禁令事後偷加 until_resolved，亦不可更換成其他 thread（收緊為永久 "" 允許）
+	// 3. Cannot retroactively attach until_resolved to a permanent forbid, nor swap to another thread (tightening to permanent "" is allowed).
 	if oldFb.UntilResolved == "" && cand.rule.UntilResolved != "" {
-		return false, fmt.Sprintf("永久禁令遭事後附加 (until_resolved %s)", cand.rule.UntilResolved)
+		return false, fmt.Sprintf("permanent forbid had (until_resolved %s) retroactively attached", cand.rule.UntilResolved)
 	}
 	if oldFb.UntilResolved != "" && cand.rule.UntilResolved != "" && cand.rule.UntilResolved != oldFb.UntilResolved {
-		return false, fmt.Sprintf("禁令 until_resolved 條件從 %s 遭竄改為 %s", oldFb.UntilResolved, cand.rule.UntilResolved)
+		return false, fmt.Sprintf("forbid until_resolved condition changed from %s to %s", oldFb.UntilResolved, cand.rule.UntilResolved)
 	}
-	// 4. 不可事後新增或縮減 unit / cooccur 限制（空集合代表最嚴格的無條件觸發）
+	// 4. Cannot retroactively add or narrow unit/cooccur guards (empty set represents the strictest unconditional match).
 	if len(oldFb.Units) == 0 && len(cand.rule.Units) > 0 {
-		return false, "無單位限制之禁令遭事後縮限 unit 範圍"
+		return false, "unrestricted forbid was retroactively narrowed with unit constraints"
 	}
 	if len(oldFb.Units) > 0 && len(cand.rule.Units) > 0 {
 		newUnits := worldFoldedTokenSet(cand.rule.Units)
 		for _, u := range oldFb.Units {
 			if fu := foldAuditTextPreservePunct(u); fu != "" && !newUnits[fu] {
-				return false, fmt.Sprintf("禁令 unit %q 遭移除", u)
+				return false, fmt.Sprintf("forbid unit %q was removed", u)
 			}
 		}
 	}
 	if len(oldFb.Cooccur) == 0 && len(cand.rule.Cooccur) > 0 {
-		return false, "無共現限制之禁令遭事後縮限 cooccur 範圍"
+		return false, "unrestricted forbid was retroactively narrowed with cooccur constraints"
 	}
 	if len(oldFb.Cooccur) > 0 && len(cand.rule.Cooccur) > 0 {
 		newCo := worldFoldedTokenSet(cand.rule.Cooccur)
 		for _, c := range oldFb.Cooccur {
 			if fc := foldAuditTextPreservePunct(c); fc != "" && !newCo[fc] {
-				return false, fmt.Sprintf("禁令 cooccur %q 遭移除", c)
+				return false, fmt.Sprintf("forbid cooccur %q was removed", c)
 			}
 		}
 	}
-	// 5. 不可縮限受眾（"" 代表全部受眾，不可降為僅 internal 或僅 external）
+	// 5. Cannot narrow audience ("" means all audiences; cannot downgrade to internal-only or external-only).
 	oldAud := strings.ToLower(strings.TrimSpace(oldFb.Audience))
 	newAud := strings.ToLower(strings.TrimSpace(cand.rule.Audience))
 	if oldAud == "" && newAud != "" {
-		return false, fmt.Sprintf("全受眾禁令遭縮限為 audience=%s", newAud)
+		return false, fmt.Sprintf("all-audience forbid was narrowed to audience=%s", newAud)
 	}
 	if oldAud != "" && newAud != "" && newAud != oldAud {
-		return false, fmt.Sprintf("禁令受眾從 %s 遭竄改為 %s", oldAud, newAud)
+		return false, fmt.Sprintf("forbid audience changed from %s to %s", oldAud, newAud)
 	}
 	return true, ""
 }
 
-// EvolveWorld 比對相鄰兩代 (world ...) 的語意連續性，攔截伏筆遺忘、屬性吃書、禁令兩步弱化、
-// epoch 倒退、未授權 abandoned 與違規視角洩漏；並支援 (until_resolved <thread>) 與 (reveal ... (via <thread>)) 條件生命週期。
+// EvolveWorld compares semantic continuity across two adjacent (world ...) epochs, blocking dropped threads, retconned attributes, two-step forbid weakening,
+// epoch rollback, unauthorized abandonment, and POV leaks; also supports (until_resolved <thread>) and (reveal ... (via <thread>)) conditional lifecycles.
 func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldEvolutionReport, error) {
 	oldRes := Compile(oldSrc, CompileOptions{Z3: false, Strict: false})
 	if !oldRes.Ok {
@@ -988,12 +988,12 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 		NewEpoch: newW.Epoch,
 	}
 
-	// R9 (CRYPTO-12 Bypass #3)：禁止未經人類授權將 world epoch 倒退（例如 2 -> 1）
+	// R9 (CRYPTO-12 Bypass #3): forbid rolling back world epoch (e.g. 2 -> 1) without human authorization.
 	if newW.Epoch < oldW.Epoch && !humanAuthorized {
 		rep.Ok = false
 		rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 			Code:    "E_WORLD_EPOCH_DOWNGRADE",
-			Message: fmt.Sprintf("world %s 未經授權不得將 epoch 從 %d 倒退至 %d", oldW.Name, oldW.Epoch, newW.Epoch),
+			Message: fmt.Sprintf("world %s cannot roll back epoch from %d to %d without authorization", oldW.Name, oldW.Epoch, newW.Epoch),
 		})
 	}
 
@@ -1021,19 +1021,19 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 			rep.Ok = false
 			rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 				Code:    "E_WORLD_THREAD_DROPPED",
-				Message: fmt.Sprintf("未結案伏筆／待辦 %s（原狀態 %s）在新版 epoch %d 憑空消失", oldTh.ID, oldTh.Status, newW.Epoch),
+				Message: fmt.Sprintf("open thread %s (previous status %s) vanished in epoch %d", oldTh.ID, oldTh.Status, newW.Epoch),
 			})
 			continue
 		}
 		if nt.Status != oldTh.Status {
 			rep.Changes = append(rep.Changes, fmt.Sprintf("thread %s: %s -> %s", oldTh.ID, oldTh.Status, nt.Status))
 		}
-		// R9 (CRYPTO-12 Bypass #4)：禁止未經授權將進行中／已埋設伏筆標為 abandoned 棄坑
+		// R9 (CRYPTO-12 Bypass #4): forbid marking active/planted threads as abandoned without human authorization.
 		if nt.Status == "abandoned" && !humanAuthorized {
 			rep.Ok = false
 			rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 				Code:    "E_WORLD_UNAUTHORIZED_ABANDON",
-				Message: fmt.Sprintf("未結案伏筆／待辦 %s（原狀態 %s）未經授權不得於 epoch %d 轉為 abandoned", oldTh.ID, oldTh.Status, newW.Epoch),
+				Message: fmt.Sprintf("open thread %s (previous status %s) cannot be marked abandoned at epoch %d without authorization", oldTh.ID, oldTh.Status, newW.Epoch),
 			})
 			continue
 		}
@@ -1042,20 +1042,20 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 				rep.Ok = false
 				rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 					Code:    "E_WORLD_DEADLINE_POSTPONED",
-					Message: fmt.Sprintf("未結案伏筆／待辦 %s 原定 deadline epoch=%d，未經授權不得於 epoch %d 延後或移除期限", oldTh.ID, oldTh.MustResolveBy, newW.Epoch),
+					Message: fmt.Sprintf("open thread %s had deadline epoch=%d, which cannot be extended or removed at epoch %d without authorization", oldTh.ID, oldTh.MustResolveBy, newW.Epoch),
 				})
 			}
 			if mustAdvanceSet[oldTh.ID] && oldTh.Status != "planted" && nt.Status == "planted" {
 				rep.Ok = false
 				rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 					Code:    "E_WORLD_THREAD_REGRESSED",
-					Message: fmt.Sprintf("受 must_advance 約束之 thread %s 原狀態為 %s，未經授權不得倒退回 planted", oldTh.ID, oldTh.Status),
+					Message: fmt.Sprintf("must_advance thread %s (previous status %s) cannot regress to planted without authorization", oldTh.ID, oldTh.Status),
 				})
 			}
 		}
 	}
 
-	// 檢查上一代 handoff 的 must_keep、forbid 與 forbid_leak 是否在下一代被違反
+	// Verify whether previous handoff must_keep, forbid, and forbid_leak contracts are preserved in the new epoch.
 	newEntAttrs := map[string]map[string]string{}
 	for _, e := range newW.Entities {
 		m := map[string]string{}
@@ -1065,7 +1065,7 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 		newEntAttrs[e.ID] = m
 	}
 
-	// R9 (CRYPTO-12 Bypass #2)：縱深防禦偵測並合併重複 lens，防止第二個空 lens 覆蓋 knows
+	// R9 (CRYPTO-12 Bypass #2): defense-in-depth detection and merging of duplicate lenses to prevent a second empty lens from overwriting knows.
 	newLensByEnt := map[string]WorldLens{}
 	seenNewLens := map[string]bool{}
 	for _, ln := range newW.Lenses {
@@ -1073,7 +1073,7 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 			rep.Ok = false
 			rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 				Code:    "E_WORLD_DUPLICATE_LENS",
-				Message: fmt.Sprintf("world %s 新版 epoch %d 對實體 %s 重複宣告 lens", oldW.Name, newW.Epoch, ln.Entity),
+				Message: fmt.Sprintf("world %s epoch %d declares duplicate lens for entity %s", oldW.Name, newW.Epoch, ln.Entity),
 			})
 			merged := newLensByEnt[ln.Entity]
 			merged.Knows = append(merged.Knows, ln.Knows...)
@@ -1112,7 +1112,7 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 	}
 
 	checkForbidPreserved := func(fb WorldForbidRule, oldPersistent bool, scopeLabel string) {
-		// 條件生命週期：(until_resolved <thread>) 且該 thread 於本代正式轉為 resolved -> 合法退場
+		// Conditional lifecycle: (until_resolved <thread>) retires legitimately when that thread transitions to resolved in this epoch.
 		if fb.UntilResolved != "" && worldThreadResolvedInTransition(oldThreads, newThreads, fb.UntilResolved) {
 			rep.Changes = append(rep.Changes, fmt.Sprintf("forbid %s retired: thread %s resolved", fb.Code, fb.UntilResolved))
 			return
@@ -1130,7 +1130,7 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 			rep.Ok = false
 			rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 				Code:    "E_WORLD_FORBID_DROPPED",
-				Message: fmt.Sprintf("%s宣告之禁令 %q (%s) 在新版 epoch %d 被靜默刪除", scopeLabel, fb.Description, fb.Code, newW.Epoch),
+				Message: fmt.Sprintf("forbid %q (%s) declared by %swas silently dropped in epoch %d", fb.Description, fb.Code, scopeLabel, newW.Epoch),
 			})
 			return
 		}
@@ -1145,7 +1145,7 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 		rep.Ok = false
 		rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 			Code:    "E_WORLD_FORBID_WEAKENED",
-			Message: fmt.Sprintf("%s宣告之禁令 %q (%s) 在新版 epoch %d 遭弱化（%s）", scopeLabel, fb.Description, fb.Code, newW.Epoch, lastReason),
+			Message: fmt.Sprintf("forbid %q (%s) declared by %swas weakened in epoch %d (%s)", fb.Description, fb.Code, scopeLabel, newW.Epoch, lastReason),
 		})
 	}
 
@@ -1153,7 +1153,7 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 		checkForbidPreserved(fb, true, fmt.Sprintf("world %s ", oldW.Name))
 	}
 
-	// 僅採信上一代（oldW）既有宣告之 (reveal <entity> <fact> (via <thread>))，防範新版自簽 reveal 偷渡洩漏
+	// Only trust (reveal <entity> <fact> (via <thread>)) already declared in the previous epoch (oldW) to prevent self-signed reveals smuggling leaks.
 	oldRevealThreads := map[[2]string][]string{}
 	for _, rv := range oldW.Reveals {
 		key := [2]string{rv.Entity, rv.Fact}
@@ -1168,11 +1168,11 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 
 	for _, ho := range oldW.Handoffs {
 		for _, fb := range ho.Forbids {
-			// 若該 forbid 標記為 (sticky)，或新版沿用同一個 handoff ID，則強制檢核保留與強度
+			// Enforce preservation and strength if the forbid is marked (sticky) or the new epoch reuses the same handoff ID.
 			if !fb.Sticky && !newHandoffIDs[ho.ID] {
 				continue
 			}
-			checkForbidPreserved(fb, fb.Sticky, fmt.Sprintf("上一代 handoff %s ", ho.ID))
+			checkForbidPreserved(fb, fb.Sticky, fmt.Sprintf("previous handoff %s ", ho.ID))
 		}
 		for _, kp := range ho.MustKeep {
 			actual := ""
@@ -1188,7 +1188,7 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 					rep.Ok = false
 					rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 						Code:    "E_WORLD_CONTINUITY_BROKEN",
-						Message: fmt.Sprintf("上一代 handoff %s 鎖定 %s.%s=%q，但新版 epoch %d 吃書改為 %q", ho.ID, kp.Entity, kp.Attr, kp.Expected, newW.Epoch, actual),
+						Message: fmt.Sprintf("previous handoff %s locked %s.%s=%q, but epoch %d retconned it to %q", ho.ID, kp.Entity, kp.Attr, kp.Expected, newW.Epoch, actual),
 					})
 				}
 			}
@@ -1210,7 +1210,7 @@ func EvolveWorld(oldSrc, newSrc, worldName string, humanAuthorized bool) (WorldE
 					rep.Ok = false
 					rep.Violations = append(rep.Violations, WorldEvolutionViolation{
 						Code:    "E_WORLD_EPISTEMIC_LEAK",
-						Message: fmt.Sprintf("上一代 handoff %s 禁止 %s 獲知事實 %s（%s），但新版視角已標為 knows", ho.ID, lk.Entity, lk.Fact, lk.Code),
+						Message: fmt.Sprintf("previous handoff %s forbade %s from learning fact %s (%s), but new lens marks it as knows", ho.ID, lk.Entity, lk.Fact, lk.Code),
 					})
 				}
 			}
@@ -1232,14 +1232,14 @@ func firstDiagMsg(diags []Diagnostic) string {
 	return "unknown error"
 }
 
-// kangxiRadicalsNFKC 對應 Unicode U+2F00..U+2FD5 全部 214 個康熙部首之標準 NFKC 漢字。
+// kangxiRadicalsNFKC maps all 214 Kangxi Radicals (Unicode U+2F00..U+2FD5) to their standard NFKC CJK Unified Ideographs.
 var kangxiRadicalsNFKC = []rune("一丨丶丿乙亅二亠人儿入八冂冖冫几凵刀力勹匕匚匸十卜卩厂厶又口囗土士夂夊夕大女子宀寸小尢尸屮山巛工己巾干幺广廴廾弋弓彐彡彳心戈戶手支攴文斗斤方无日曰月木欠止歹殳毋比毛氏气水火爪父爻爿片牙牛犬玄玉瓜瓦甘生用田疋疒癶白皮皿目矛矢石示禸禾穴立竹米糸缶网羊羽老而耒耳聿肉臣自至臼舌舛舟艮色艸虍虫血行衣襾見角言谷豆豕豸貝赤走足身車辛辰辵邑酉釆里金長門阜隶隹雨靑非面革韋韭音頁風飛食首香馬骨高髟鬥鬯鬲鬼魚鳥鹵鹿麥麻黃黍黑黹黽鼎鼓鼠鼻齊齒龍龜龠")
 
-// s2tPairs 提供零外部依賴之確定性簡體→繁體折疊對照表（涵蓋數字、工程、財務、契約、安全與敘事常用簡體字）。
+// s2tPairs provides a zero-dependency deterministic Simplified-to-Traditional CJK folding table (covering numerals, engineering, finance, contracts, security, and narrative terms).
 var s2tPairs = []string{
-	// 數字與大寫金額
+	// Numerals and financial uppercase digits
 	"万萬", "亿億", "两兩", "贰貳", "叁參", "陆陸",
-	// 高頻動詞／副詞／連詞
+	// High-frequency verbs, adverbs, and conjunctions
 	"调調", "宽寬", "预預", "删刪", "减減", "严嚴", "启啟", "动動", "挂掛", "锁鎖",
 	"绕繞", "过過", "违違", "规規", "标標", "进進", "场場", "压壓", "浇澆",
 	"筑築", "检檢", "验驗", "测測", "报報", "图圖", "书書", "记記", "录錄", "账帳",
@@ -1328,9 +1328,9 @@ func toHalfwidthRune(r rune) rune {
 	return r
 }
 
-// foldAuditRuneNFKC 執行 R10 (CRYPTO-13) 純 Go 確定性正規化：
-// 僅移除 Unicode Cf 不可見格式字元（\u200B / \uFEFF / \u200D 等），完整保留所有標點，
-// 並執行 NFKC 相容折疊（全形、數學粗斜體字母數字、康熙部首、上標/圓圈數字）與簡→繁折疊。
+// foldAuditRuneNFKC performs R10 (CRYPTO-13) pure-Go deterministic normalization:
+// strips only invisible Unicode Cf format characters (\u200B / \uFEFF / \u200D, etc.), preserves all punctuation,
+// and applies NFKC compatibility folding (fullwidth, math bold/italic alphanumerics, Kangxi radicals, superscript/circled digits) plus Simplified-to-Traditional CJK folding.
 func foldAuditRuneNFKC(r rune) (string, bool) {
 	if unicode.Is(unicode.Cf, r) {
 		return "", false
@@ -1347,7 +1347,7 @@ func foldAuditRuneNFKC(r rune) (string, bool) {
 		// Unicode Mathematical Bold / Double-Struck / Sans / Monospace Digits
 		return string(rune('0' + (r-0x1D7CE)%10)), true
 	case r >= 0x2F00 && r <= 0x2FD5:
-		// Kangxi Radicals -> 標準 CJK 統一表意文字
+		// Kangxi Radicals -> standard CJK Unified Ideographs
 		mapped := kangxiRadicalsNFKC[r-0x2F00]
 		if tr, ok := s2tRuneMap[mapped]; ok {
 			mapped = tr
@@ -1407,7 +1407,7 @@ func foldAuditRuneNFKC(r rune) (string, bool) {
 	return string(lr), true
 }
 
-// s2tPhraseReplacer 處理簡繁一對多歧義詞彙（例如「准」在繁體中保留於核准／不准，而标准／准备折疊為準）。
+// s2tPhraseReplacer handles one-to-many Simplified-to-Traditional phrase disambiguation before character-level folding.
 var s2tPhraseReplacer = strings.NewReplacer(
 	"标准", "標準",
 	"准备", "準備",
@@ -1418,7 +1418,7 @@ var s2tPhraseReplacer = strings.NewReplacer(
 	"准时", "準時",
 )
 
-// foldAuditTextPreservePunct 執行 Cf 清除 + NFKC + 簡繁折疊 + 數字千分位逗號清除，完整保留標點與原始數字／單位字元。
+// foldAuditTextPreservePunct performs Cf stripping + NFKC + Simplified-to-Traditional folding + thousands-separator comma removal while preserving punctuation and original digits/units.
 func foldAuditTextPreservePunct(raw string) string {
 	raw = s2tPhraseReplacer.Replace(raw)
 	var folded []rune
@@ -1490,13 +1490,13 @@ func isChineseNumeralRune(r rune) bool {
 	return ok
 }
 
-// parseChineseNumeralSpan 將確定性中文數字片段（如 "九千五百"、"一萬二"、"兩萬六千五"、"十二"）轉為阿拉伯整數。
-// R10 修復：非零尾數不再誤清 lastUnit，且「一萬二」不重複加總，確保 一萬二->12000、兩萬六千五->26500、一萬零二->10002。
+// parseChineseNumeralSpan converts deterministic Chinese numeral spans (e.g. 9500, 12000, 26500, 12) into Arabic integers.
+// R10 fix: non-zero trailing digits no longer clear lastUnit, and colloquial shorthand (e.g. 1.2 wan -> 12000) is not double-counted while explicit zero (1 wan 0 2 -> 10002) is preserved.
 func parseChineseNumeralSpan(runes []rune) (int64, bool) {
 	if len(runes) == 0 {
 		return 0, false
 	}
-	// 副詞「千萬」（無前導數字，如「千萬不可」）保留原文不當作數字 10000000
+	// Keep the bare 2-character adverbial phrase (without a leading digit) as literal text rather than parsing it as 10000000.
 	if len(runes) == 2 && runes[0] == '千' && runes[1] == '萬' {
 		return 0, false
 	}
@@ -1508,7 +1508,7 @@ func parseChineseNumeralSpan(runes []rune) (int64, bool) {
 		}
 	}
 	if !hasUnit {
-		// 單字如 "一" / "兩" 不強行轉換以免干擾日常詞彙；兩位以上純中文數字如 "九五零零" 才轉
+		// Do not force-convert single characters to avoid disrupting ordinary prose; only convert 2+ digit pure Chinese numerals.
 		if len(runes) < 2 {
 			return 0, false
 		}
@@ -1558,7 +1558,7 @@ func parseChineseNumeralSpan(runes []rune) (int64, bool) {
 		} else {
 			d := currDigit
 			if d < 0 {
-				d = 1 // 支援 "十二"、"十"
+				d = 1 // Support shorthand leading ten (e.g. 10, 12).
 			}
 			section += d * u
 			currDigit = -1
@@ -1567,8 +1567,8 @@ func parseChineseNumeralSpan(runes []rune) (int64, bool) {
 		}
 	}
 	if currDigit >= 0 {
-		// 口語省位進位："一萬二" -> 12000，"兩萬六千五" -> 26500，"兩千五" -> 2500，"三百五" -> 350；
-		// 若前有顯式「零」（如 "一萬零二" -> 10002），則不套用省位進位。
+		// Colloquial omitted-unit carry (e.g. 1 wan 2 -> 12000, 2 wan 6 qian 5 -> 26500);
+		// skipped when preceded by an explicit zero (e.g. 1 wan 0 2 -> 10002).
 		if lastUnit >= 100 && currDigit > 0 && !sawZero {
 			section += currDigit * (lastUnit / 10)
 		} else {
@@ -1578,7 +1578,7 @@ func parseChineseNumeralSpan(runes []rune) (int64, bool) {
 	return total + section, true
 }
 
-// parseArabicChineseUnit 展開混合阿拉伯數字＋「萬／億」（例如 "1.2萬" -> "12000"、"2.65萬" -> "26500"）。
+// parseArabicChineseUnit expands mixed Arabic digits + CJK 10^4 / 10^8 unit suffixes (e.g. 1.2*10^4 -> "12000", 2.65*10^4 -> "26500").
 func parseArabicChineseUnit(runes []rune, start int) (string, int, bool) {
 	if start >= len(runes) || runes[start] < '0' || runes[start] > '9' {
 		return "", 0, false
@@ -1638,8 +1638,8 @@ type auditNormText struct {
 	folded        string
 	foldedRunes   []rune
 	norm          string
-	normOrigStart []int // norm 每個 rune 對應 foldedRunes 之起始索引
-	normOrigEnd   []int // norm 每個 rune 對應 foldedRunes 之結束索引（不含）
+	normOrigStart []int // Start index in foldedRunes for each rune in norm
+	normOrigEnd   []int // Exclusive end index in foldedRunes for each rune in norm
 }
 
 func normalizeAuditDocWithMap(raw string) auditNormText {
@@ -1699,15 +1699,15 @@ func normalizeAuditDocWithMap(raw string) auditNormText {
 	}
 }
 
-// normalizeAuditDocText 執行零 LLM、100% 確定性文字正規化（V11 + R10）：
-// 僅清除 Unicode Cf 不可見字元、NFKC + 簡繁折疊（保留標點）、移除千分位逗號、並將中文／萬億數字詞轉成阿拉伯數字。
+// normalizeAuditDocText performs zero-LLM, 100% deterministic text normalization (V11 + R10):
+// strips invisible Unicode Cf characters, applies NFKC + Simplified-to-Traditional folding (preserving punctuation), removes thousands commas, and converts Chinese/unit numeral phrases to Arabic digits.
 func normalizeAuditDocText(raw string) string {
 	return normalizeAuditDocWithMap(raw).norm
 }
 
-// ---------- 極簡 AI 喚醒導航卡與文稿防穿幫稽核 ----------
+// ---------- Compact AI wake-up lens card and document POV-leak auditing ----------
 
-// FormatWorldLens 輸出 < 250 tokens 的極簡交接導航卡，供下一棒無記憶 AI 立即接手且不跑偏。
+// FormatWorldLens outputs a <250-token compact handoff navigation card so the next stateless AI can resume immediately without drifting.
 func FormatWorldLens(w WorldDecl, actorFilter string, compact bool) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "# LENS world=%s e%d parent=%s\n", w.Name, w.Epoch, w.ParentHash)
@@ -1717,7 +1717,7 @@ func FormatWorldLens(w WorldDecl, actorFilter string, compact bool) string {
 		factMap[f.ID] = f
 	}
 
-	// 當指定 --actor 時，除目標角色本身外，同時保留 HANDOFF 依賴（must_keep/forbid_leak）與直接關聯實體，避免喚醒卡漏掉關鍵上下文
+	// When --actor is specified, retain HANDOFF dependencies (must_keep/forbid_leak) and directly related entities alongside the target actor so the wake-up card never drops key context.
 	relevantEntities := map[string]bool{}
 	if actorFilter != "" {
 		relevantEntities[actorFilter] = true
@@ -1897,9 +1897,9 @@ func FormatWorldLens(w WorldDecl, actorFilter string, compact bool) string {
 	return sb.String()
 }
 
-// AuditDocOptions 控制 --audit-doc 的文稿受眾與語境稽核參數（R10）。
+// AuditDocOptions controls audience and context auditing parameters for --audit-doc (R10).
 type AuditDocOptions struct {
-	Audience string `json:"audience,omitempty"` // "" (預設嚴格/external) | "internal" | "external"
+	Audience string `json:"audience,omitempty"` // "" (default strict/external) | "internal" | "external"
 }
 
 type WorldDocViolation struct {
@@ -1933,17 +1933,17 @@ var docAuditClauseBreakers = []string{
 	"but", "however", "instead", "yet", "still", "nevertheless",
 }
 
-// docAuditCompoundExclusions 在否定判斷前先遮罩非否定複合詞與違規狀語（R10），
-// 防止「未來」「沉沒」「未經核准」等詞中的單字「未／沒」誤把真實違規當成否定放行。
+// docAuditCompoundExclusions masks non-negating compound words and violation adverbials before negation checks (R10),
+// preventing single-character negation substrings inside benign or violation-condition compounds from falsely clearing real violations.
 var docAuditCompoundExclusions = []string{
-	// 含「未」但為違規條件狀語或非否定複合詞
+	// Violation-condition adverbials or non-negating compounds containing the "not-yet" character
 	"未經核准", "未經許可", "未經授權", "未經同意", "未經允許",
 	"未獲核准", "未獲批准", "未獲許可", "未獲同意", "未獲授權",
 	"未簽核", "未核准", "未授權",
 	"未來", "未必", "未免", "未知", "未央", "未雨綢繆",
-	// 含「沒」但非否定
+	// Non-negating compounds containing the "submerge/confiscate" homograph character
 	"沉沒", "沈沒", "淹沒", "沒收", "出沒", "埋沒", "隱沒", "吞沒", "覆沒", "淪沒", "湮沒", "沒落", "沒頂", "神出鬼沒",
-	// 含「無」或「不」之常見非否定複合詞
+	// Common non-negating compounds containing "no/not" characters
 	"無線", "無疑", "無妨", "無數", "無論", "無償", "無縫", "無塵", "無人機", "無損",
 	"不顧", "不管", "不妨", "不料", "不斷", "不停", "不止", "不惜", "不擇手段",
 }
@@ -1982,7 +1982,7 @@ func isASCIIToken(s string) bool {
 	return true
 }
 
-// findLastTokenIndex 支援英文單詞邊界檢查，避免 "piano" 命中 "no" 或 "butter" 命中 "but"。
+// findLastTokenIndex enforces ASCII word boundaries so e.g. "piano" does not match "no" and "butter" does not match "but".
 func findLastTokenIndex(haystack, needle string) int {
 	if needle == "" || len(needle) > len(haystack) {
 		return -1
@@ -2016,7 +2016,7 @@ func isDigitByte(b byte) bool {
 	return b >= '0' && b <= '9'
 }
 
-// hasValidNumericBoundary 防止數字關鍵字在較長數字內部誤配（如 "500" 誤中 "26500"、"1200" 誤中 "12000"）。
+// hasValidNumericBoundary prevents numeric keywords from matching inside longer numbers (e.g. "500" inside "26500" or "1200" inside "12000").
 func hasValidNumericBoundary(doc string, start, end int) bool {
 	if start < 0 || end > len(doc) || start >= end {
 		return false
@@ -2036,7 +2036,7 @@ func hasValidNumericBoundary(doc string, start, end int) bool {
 }
 
 func endsWithColonNegHeader(beforeColon []rune) bool {
-	// 去除緊鄰冒號前的空白與 Markdown 粗斜體符號
+	// Trim whitespace and Markdown bold/italic markers immediately preceding the colon.
 	trimmed := strings.TrimRight(string(beforeColon), " \t*_`\"'」）)]")
 	for _, hdr := range docAuditColonNegHeaders {
 		if strings.HasSuffix(trimmed, hdr) {
@@ -2052,9 +2052,9 @@ func endsWithColonNegHeader(beforeColon []rune) bool {
 	return false
 }
 
-// isMatchNegated 執行 R10 子句級否定傳播判斷：
-// 允許否定詞跨「、」「或」「**」傳播至同一子句所有並列項目（bounded by 。／；／\n／,），
-// 並在判斷否定前先套用轉折詞截斷與複合詞排除清單（未來／沉沒／未經核准／piano 等）。
+// isMatchNegated performs R10 clause-level negation propagation:
+// allows negation tokens to propagate across list separators and Markdown markers to parallel items in the same clause (bounded by sentence/clause delimiters),
+// applying adversative truncation and compound-exclusion masking before checking negation.
 func isMatchNegated(doc string, matchByteIdx int) bool {
 	runes := []rune(doc[:matchByteIdx])
 	const maxClauseRunes = 160
@@ -2069,7 +2069,7 @@ func isMatchNegated(doc string, matchByteIdx int) bool {
 			window = window[i+1:]
 			i = 0
 		case ':', '：':
-			// 若冒號前為「禁止事項：」「嚴禁：」等禁令導語，允許跨冒號傳播否定；否則截斷
+			// If the text before the colon is a prohibition lead-in header, allow negation to propagate across the colon; otherwise truncate.
 			if !endsWithColonNegHeader(window[:i]) {
 				window = window[i+1:]
 				i = 0
@@ -2082,7 +2082,7 @@ func isMatchNegated(doc string, matchByteIdx int) bool {
 			left = left[pos+len(brk):]
 		}
 	}
-	// 先遮罩非否定複合詞與違規條件狀語，再判雙重否定與否定詞
+	// Mask non-negating compounds and violation adverbials first, then check double negation and negation tokens.
 	masked := left
 	for _, excl := range docAuditCompoundExclusions {
 		if strings.Contains(masked, excl) {
@@ -2102,7 +2102,7 @@ func isMatchNegated(doc string, matchByteIdx int) bool {
 	return false
 }
 
-// hasAffirmativeMatch 判斷關鍵字在文稿中是否至少出現一次「非否定語境」的命中。
+// hasAffirmativeMatch reports whether a keyword occurs at least once in a non-negated context in the document.
 func hasAffirmativeMatch(lowerDoc, lowerKw string) bool {
 	if lowerKw == "" {
 		return false
@@ -2155,7 +2155,7 @@ func matchesUnitGuard(foldedRunes []rune, fStart, fEnd int, units []string) bool
 			continue
 		}
 		if isASCIIToken(fu) {
-			// 英文/ASCII 單位允許緊接數字（如 12000usd / 12m），但避免夾在純英文單字中間（如 from 中的 m）
+			// Allow ASCII units directly adjacent to digits (e.g. 12000usd / 12m) while avoiding matches inside pure alphabetic words (e.g. "m" in "from").
 			off := 0
 			for off <= len(ctx)-len(fu) {
 				rel := strings.Index(ctx[off:], fu)
@@ -2215,7 +2215,7 @@ func spansOverlap(a, b [2]int) bool {
 	return a[0] < b[1] && b[0] < a[1]
 }
 
-// findGuardedMatchSpan 在正規化文稿中尋找符合數值邊界、unit/cooccur 守衛及（對 forbid）否定語境的未重複命中區間。
+// findGuardedMatchSpan finds a non-overlapping match span in normalized text satisfying numeric boundaries, unit/cooccur guards, and (for forbid) non-negated context.
 func findGuardedMatchSpan(nt auditNormText, kw string, checkNegation bool, units, cooccurs []string, seenSpans [][2]int) ([2]int, bool) {
 	nk := normalizeAuditDocText(kw)
 	if nk == "" {
@@ -2275,7 +2275,7 @@ func auditRuleAppliesToAudience(ruleAudience, docAudience string, defaultExterna
 		return true
 	}
 	if defaultExternalOnly {
-		// forbid_leak 預設僅於 external（或預設嚴格）文稿攔截；若顯式標記 (audience internal) 則於 internal 亦攔截
+		// forbid_leak defaults to blocking external (or default strict) documents; if explicitly tagged (audience internal), also blocks internal documents.
 		if ra == "internal" {
 			return da == "internal"
 		}
@@ -2300,13 +2300,13 @@ func sortKeywordsLongestFirst(kws []string) []string {
 	return out
 }
 
-// AuditDocAgainstWorld 針對 .md 文稿內容執行確定性防吃書與防視角穿幫關鍵字掃描。
+// AuditDocAgainstWorld runs deterministic anti-retcon and anti-POV-leak keyword scanning on .md document content.
 func AuditDocAgainstWorld(w WorldDecl, docContent string) WorldDocAuditReport {
 	return AuditDocAgainstWorldWithOptions(w, docContent, AuditDocOptions{})
 }
 
-// AuditDocAgainstWorldWithOptions 在 AuditDocAgainstWorld 基礎上支援 Audience（internal / external）、
-// Unicode Cf 清除 + NFKC + 簡繁折疊、子句級否定傳播、unit/cooccur 守衛與重疊數字去重（R10）。
+// AuditDocAgainstWorldWithOptions extends AuditDocAgainstWorld with Audience (internal / external),
+// Unicode Cf stripping + NFKC + Simplified-to-Traditional folding, clause-level negation propagation, unit/cooccur guards, and overlapping numeric deduplication (R10).
 func AuditDocAgainstWorldWithOptions(w WorldDecl, docContent string, opts AuditDocOptions) WorldDocAuditReport {
 	rep := WorldDocAuditReport{
 		Ok:    true,
@@ -2333,7 +2333,7 @@ func AuditDocAgainstWorldWithOptions(w WorldDecl, docContent string, opts AuditD
 					Code:    fb.Code,
 					Kind:    "forbid",
 					Matched: kw,
-					Message: fmt.Sprintf("文稿觸犯禁令 %s（%s），偵測到違規片段 %q", fb.Code, fb.Description, kw),
+					Message: fmt.Sprintf("document violated forbid %s (%s): detected forbidden fragment %q", fb.Code, fb.Description, kw),
 				})
 			}
 		}
@@ -2364,7 +2364,7 @@ func AuditDocAgainstWorldWithOptions(w WorldDecl, docContent string, opts AuditD
 						Code:    lk.Code,
 						Kind:    "forbid_leak",
 						Matched: kw,
-						Message: fmt.Sprintf("文稿發生視角穿幫 %s：實體 %s 不可獲知 %s，但偵測到 %q", lk.Code, lk.Entity, lk.Fact, kw),
+						Message: fmt.Sprintf("document POV leak %s: entity %s must not know %s, but detected %q", lk.Code, lk.Entity, lk.Fact, kw),
 					})
 				}
 			}
@@ -2396,7 +2396,7 @@ func formatWorldForbidSExpr(sb *strings.Builder, indent string, fb WorldForbidRu
 	sb.WriteString(")")
 }
 
-// FormatWorldSExpr 將 WorldDecl 無損投影回標準 S-Expression .alang 原始碼（完整保留頂層 forbid、sticky、until_resolved 與 reveal）。
+// FormatWorldSExpr losslessly projects a WorldDecl back into standard S-Expression .alang source (preserving top-level forbid, sticky, until_resolved, and reveal).
 func FormatWorldSExpr(sb *strings.Builder, w WorldDecl) {
 	fmt.Fprintf(sb, "(world %s\n", w.Name)
 	fmt.Fprintf(sb, "  (epoch %d)\n", w.Epoch)
@@ -2469,7 +2469,7 @@ func FormatWorldSExpr(sb *strings.Builder, w WorldDecl) {
 		}
 		sb.WriteString(")\n")
 	}
-	// R9 (CRYPTO-12 Bypass #5)：完整無損投影頂層 forbid 與 reveal，杜絕 ALIR/ALBC 往返遺失禁令
+	// R9 (CRYPTO-12 Bypass #5): losslessly project top-level forbid and reveal so ALIR/ALBC round-trips never drop prohibitions.
 	for _, fb := range w.Forbids {
 		formatWorldForbidSExpr(sb, "  ", fb, false)
 		sb.WriteByte('\n')

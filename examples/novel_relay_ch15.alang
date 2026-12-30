@@ -1,7 +1,7 @@
 (module "chronicles_ch15_state")
 
-; AI 原生非數值語意狀態與跨棒接力契約範例：《窯火殘卷》第 15 章結束快照
-; 不取代 chapters/ch16.md 的散文內文，而是當作下一棒 AI 的導航儀與防跑偏護欄。
+; AI-native non-numeric semantic state and cross-agent handoff contract example: "Kilnfire Chronicles" Chapter 15 end snapshot
+; Does not replace the prose in chapters/ch16.md; instead serves as a navigator and anti-drift guardrail for the next AI agent.
 
 (world chronicles
   (epoch 15)
@@ -16,11 +16,11 @@
     (attr role "mentor")
     (attr location "guild_hall"))
 
-  (fact guild_ledger_forged "公會帳冊遭人偽造")
-  (fact elder_shen_is_villain "師父沈長老實為幕後黑手"
-    (keywords "師父是幕後黑手,沈長老是主謀,沈長老策劃一切"))
+  (fact guild_ledger_forged "The guild ledger was forged")
+  (fact elder_shen_is_villain "Master Elder Shen is the true mastermind"
+    (keywords "master is the mastermind,elder shen is the mastermind,elder shen orchestrated everything"))
 
-  (rel MentorOf elder_shen lin_mo (note "表面師徒，實為利用關係"))
+  (rel MentorOf elder_shen lin_mo (note "Master and apprentice on the surface, exploitative in reality"))
 
   (lens lin_mo
     (knows guild_ledger_forged)
@@ -31,13 +31,13 @@
     (planted_at "ch04")
     (must_resolve_by 18)
     (owner lin_mo)
-    (note "進地下水道前必須交代銅鑰缺角的來歷"))
+    (note "Must explain the origin of the chipped bronze key before entering the underground sewer"))
 
   (handoff ch16_contract
     (target "chapters/ch16.md")
-    (goal "推進廢窯對峙並讓林默發現銅鑰缺角與爐灰印記的關聯")
+    (goal "Advance the abandoned kiln confrontation and let Lin Mo discover the link between the chipped bronze key and the kiln ash mark")
     (must_advance bronze_key_chip)
     (must_keep lin_mo.physical_state "left_arm_fractured")
-    (forbid "林默不可使用左手施力或雙手拉滿弓" "E_CONTINUITY_LEFT_ARM"
-      (keywords "左手施力,雙手拉滿弓,雙手結印"))
+    (forbid "Lin Mo must not exert force with his left hand or draw a bow with both hands" "E_CONTINUITY_LEFT_ARM"
+      (keywords "exert force with left hand,draw bow with both hands,two-handed seal"))
     (forbid_leak lin_mo elder_shen_is_villain "E_EPISTEMIC_LEAK")))

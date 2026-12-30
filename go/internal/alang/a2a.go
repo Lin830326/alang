@@ -22,8 +22,8 @@ const (
 	a2aHeaderSize = 128
 )
 
-// A2AEnvelope 為 Agent-to-Agent 零幻覺二進位封包：
-// 固定 128-byte 標頭 ("AL2A") + 64-byte Ed25519 簽章 + 32-byte 公鑰 + 任意二進位負載。
+// A2AEnvelope is the zero-hallucination binary packet for Agent-to-Agent communication:
+// fixed 128-byte header ("AL2A") + 64-byte Ed25519 signature + 32-byte public key + arbitrary binary payload.
 type A2AEnvelope struct {
 	FencingToken   uint64   `json:"fencing_token"`
 	ProtocolHash   [32]byte `json:"protocol_hash"`
@@ -38,7 +38,7 @@ type A2AEnvelope struct {
 	Signature      []byte   `json:"signature"`
 }
 
-// ComputeSessionHash16 計算會話 ID 的 16-byte 雜湊摘要，供寫入 AL2A 128-byte 標頭保留區 [100:116] 綁定會話防止跨會話重放。
+// ComputeSessionHash16 computes a 16-byte hash digest of the session ID for the reserved AL2A 128-byte header field [100:116] to bind sessions and prevent cross-session replay.
 func ComputeSessionHash16(sessionID string) [16]byte {
 	var out [16]byte
 	if strings.TrimSpace(sessionID) == "" {
@@ -49,13 +49,13 @@ func ComputeSessionHash16(sessionID string) [16]byte {
 	return out
 }
 
-// JoinPoPMessage 產生 /v1/a2a/session/join Proof-of-Possession 簽章原文（R11 共享協定契約）：
+// JoinPoPMessage builds the canonical Proof-of-Possession message signed for /v1/a2a/session/join (R11 shared protocol contract):
 // "ALANG_JOIN_POP_V1:" + sessionID + "|" + role + "|" + strings.ToLower(pubKeyHex)
 func JoinPoPMessage(sessionID, role, pubKeyHex string) []byte {
 	return []byte("ALANG_JOIN_POP_V1:" + strings.TrimSpace(sessionID) + "|" + strings.TrimSpace(role) + "|" + strings.ToLower(strings.TrimSpace(pubKeyHex)))
 }
 
-// SignJoinPoP 以角色 Ed25519 私鑰簽發 /v1/a2a/session/join 所需之 pop_sig_hex（64-byte hex 簽章）。
+// SignJoinPoP signs the pop_sig_hex (64-byte hex signature) required for /v1/a2a/session/join with the role's Ed25519 private key.
 func SignJoinPoP(sessionID, role string, privKey ed25519.PrivateKey) string {
 	if len(privKey) != ed25519.PrivateKeySize {
 		return ""
@@ -69,7 +69,7 @@ func SignJoinPoP(sessionID, role string, privKey ed25519.PrivateKey) string {
 	return hex.EncodeToString(sig)
 }
 
-// VerifyJoinPoP 驗證 /v1/a2a/session/join 的 Ed25519 Proof-of-Possession 簽章。
+// VerifyJoinPoP verifies the Ed25519 Proof-of-Possession signature for /v1/a2a/session/join.
 func VerifyJoinPoP(sessionID, role, pubKeyHex, popSigHex string) error {
 	pub, err := parseEd25519PublicKey(pubKeyHex)
 	if err != nil {
@@ -86,8 +86,8 @@ func VerifyJoinPoP(sessionID, role, pubKeyHex, popSigHex string) error {
 	return nil
 }
 
-// EncodeA2AEnvelope 將 A2AEnvelope 編碼為 128-byte 標頭 + Ed25519 簽章 + 公鑰 + 負載之線材格式。
-// 簽章覆蓋完整 128-byte 標頭、公鑰與負載，任何 1-bit 篡改均會在解碼驗證時失敗。
+// EncodeA2AEnvelope encodes an A2AEnvelope into wire format: 128-byte header + Ed25519 signature + public key + payload.
+// The signature covers the full 128-byte header, public key, and payload; any 1-bit tampering fails decoding verification.
 func EncodeA2AEnvelope(env A2AEnvelope, priv ed25519.PrivateKey) ([]byte, error) {
 	if len(priv) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("E_INVALID_A2A_SIGNATURE: invalid ed25519 private key length %d", len(priv))
@@ -97,7 +97,7 @@ func EncodeA2AEnvelope(env A2AEnvelope, priv ed25519.PrivateKey) ([]byte, error)
 		return nil, errors.New("E_INVALID_A2A_SIGNATURE: envelope PubKey does not match private key")
 	}
 
-	// 建構精確 128-byte 固定標頭：
+	// Build exact 128-byte fixed header:
 	// [0:4]   Magic "AL2A" (4)
 	// [4]     Version uint8 (1)
 	// [5]     Flags uint8 (1)
@@ -124,16 +124,16 @@ func EncodeA2AEnvelope(env A2AEnvelope, priv ed25519.PrivateKey) ([]byte, error)
 	binary.LittleEndian.PutUint32(header[88:92], uint32(len(env.Payload)))
 	binary.LittleEndian.PutUint64(header[92:100], env.AncestryMask)
 	copy(header[100:116], env.SessionHash[:])
-	// header[116:128] 保留區固定為 0
+	// header[116:128] reserved bytes are fixed to 0
 
-	// 組合簽章原文：Header(128) || PubKey(32) || Payload
+	// Assemble signing message: Header(128) || PubKey(32) || Payload
 	signed := make([]byte, 0, a2aHeaderSize+len(pub)+len(env.Payload))
 	signed = append(signed, header[:]...)
 	signed = append(signed, pub...)
 	signed = append(signed, env.Payload...)
 	sig := ed25519.Sign(priv, signed)
 
-	// 線材輸出：Header(128) || Signature(64) || PubKey(32) || Payload
+	// Wire output: Header(128) || Signature(64) || PubKey(32) || Payload
 	wire := make([]byte, 0, a2aHeaderSize+len(sig)+len(pub)+len(env.Payload))
 	wire = append(wire, header[:]...)
 	wire = append(wire, sig...)
@@ -142,7 +142,7 @@ func EncodeA2AEnvelope(env A2AEnvelope, priv ed25519.PrivateKey) ([]byte, error)
 	return wire, nil
 }
 
-// DecodeAndVerifyA2AEnvelope 驗證 128-byte AL2A 標頭與 Ed25519 簽章，失敗時回傳含 E_INVALID_A2A_SIGNATURE 的錯誤。
+// DecodeAndVerifyA2AEnvelope verifies the 128-byte AL2A header and Ed25519 signature, returning an error containing E_INVALID_A2A_SIGNATURE on failure.
 func DecodeAndVerifyA2AEnvelope(wire []byte) (A2AEnvelope, error) {
 	if len(wire) < a2aHeaderSize+ed25519.SignatureSize {
 		return A2AEnvelope{}, errors.New("E_INVALID_A2A_SIGNATURE: truncated A2A envelope")
@@ -212,9 +212,9 @@ func DecodeAndVerifyA2AEnvelope(wire []byte) (A2AEnvelope, error) {
 	}, nil
 }
 
-// ---------- 部分求值殘差封包（Partial Evaluation Residual） ----------
+// ---------- Partial Evaluation Residual Packet ----------
 
-// ResidualPacket 封裝部分求值後的殘差約束：僅保留未知輸入與未摺疊之殘差條件，供零詞元 A2A 協商使用。
+// ResidualPacket encapsulates residual constraints after partial evaluation, retaining only unknown inputs and unfolded residual clauses for zero-token A2A negotiation.
 type ResidualPacket struct {
 	Unit             string         `json:"unit"`
 	Known            map[string]any `json:"known"`
@@ -227,7 +227,7 @@ type ResidualPacket struct {
 	PrivacyNotice    string         `json:"privacy_notice,omitempty"`
 }
 
-// ResidualSolveResult 為 SolveResidualA2A 對等體約束交集與確定性最佳化求解結果。
+// ResidualSolveResult holds the peer constraint intersection and deterministic optimization result from SolveResidualA2A.
 type ResidualSolveResult struct {
 	Ok                bool           `json:"ok"`
 	Status            string         `json:"status"`
@@ -418,7 +418,7 @@ func a2aConstOpinion(e *Expr) (OpinionVal, bool) {
 	return OpinionVal{}, false
 }
 
-// a2aPartialEvalExpr 執行代換與純運算常數摺疊，不改變語意地盡可能簡化表達式。
+// a2aPartialEvalExpr performs substitution and pure constant folding, simplifying expressions as much as possible without altering semantics.
 func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
 	if e == nil {
 		return nil
@@ -432,7 +432,7 @@ func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
 		}
 		return egCloneExpr(e)
 	case ExprCall:
-		// 優先處理 (get rec field) 已知欄位代換
+		// Handle known field substitution in (get rec field) first
 		if e.Op == "get" && len(e.Args) == 1 {
 			if e.Args[0].Kind == ExprVar {
 				if fm, ok := env.recFields[e.Args[0].Name]; ok {
@@ -469,7 +469,7 @@ func a2aPartialEvalExpr(e *Expr, env *peEnv) *Expr {
 				}
 			}
 			delete(subEnv.recFields, e.Name)
-			// 若 val 已完全求值為常數，直接代入；否則保留 let 並避免外層同名 known 污染內層綁定
+			// If val evaluated to a constant, substitute directly; otherwise keep let and prevent outer same-named known from shadowing inner bindings
 			if val.Kind == ExprInt || val.Kind == ExprDec || val.Kind == ExprStr || val.Kind == ExprBool {
 				subEnv.vars[e.Name] = val
 				return a2aPartialEvalExpr(e.Args[1], subEnv)
@@ -946,7 +946,7 @@ func a2aExtractLinearForm(e *Expr, sign int64, form *a2aLinForm) bool {
 }
 
 func a2aCancelLinearTerms(terms []a2aLinTerm) ([]*Expr, []*Expr) {
-	// 合併相同子表達式正負係數（支援 x - x 抵銷）
+	// Combine positive/negative coefficients of identical subexpressions (supports x - x cancellation)
 	counts := map[string]int64{}
 	exprByKey := map[string]*Expr{}
 	order := make([]string, 0, len(terms))
@@ -1010,7 +1010,7 @@ func a2aBuildSignedSum(pos, neg []*Expr, constVal int64, isDec bool, scale int) 
 		}
 		return cur
 	}
-	// 僅有負項（無正項）
+	// Only negative terms (no positive terms)
 	if len(neg) == 0 {
 		return a2aMakeNumConst(constVal, isDec, scale)
 	}
@@ -1021,7 +1021,7 @@ func a2aBuildSignedSum(pos, neg []*Expr, constVal int64, isDec bool, scale int) 
 	return cur
 }
 
-// a2aFoldLinearArith 將巢狀加減中的常數項（如 (+ (- x 6900) 1500)）合併為單一常數，避免私密常數原文殘留於殘差中。
+// a2aFoldLinearArith merges constants inside nested additions/subtractions (e.g. (+ (- x 6900) 1500)) into a single constant so raw private constants do not leak into residuals.
 func a2aFoldLinearArith(op string, lhs, rhs *Expr) *Expr {
 	okL, decL, scL := a2aExprNumericKind(lhs)
 	okR, decR, scR := a2aExprNumericKind(rhs)
@@ -1039,7 +1039,7 @@ func a2aFoldLinearArith(op string, lhs, rhs *Expr) *Expr {
 	if !a2aExtractLinearForm(rhs, rSign, &form) {
 		return nil
 	}
-	// 僅在確實能合併多個常數或抵銷變數時重寫，避免無謂變形
+	// Rewrite only when multiple constants actually merge or variables cancel, avoiding pointless reshaping
 	pos, neg := a2aCancelLinearTerms(form.terms)
 	cancelled := len(pos)+len(neg) < len(form.terms)
 	if form.constCnt < 2 && !cancelled {
@@ -1063,8 +1063,8 @@ func a2aFlipCmpOp(op string) string {
 	}
 }
 
-// a2aNormalizeLinearComparison 將線性比較式中的已知常數全部移項並合併至右式（例如 (>= (- price 6900) 1500) -> (>= price 8400)），
-// 消除減法／移項形式對單獨私密常數（如 secret_cost=6900）的拆解洩露（CRYPTO-10）。
+// a2aNormalizeLinearComparison moves and merges all known constants in linear comparisons to the right-hand side (e.g. (>= (- price 6900) 1500) -> (>= price 8400)),
+// eliminating leakage of individual private constants (like secret_cost=6900) through subtraction/transposition forms (CRYPTO-10).
 func a2aNormalizeLinearComparison(op string, lhs, rhs *Expr) *Expr {
 	okL, decL, scL := a2aExprNumericKind(lhs)
 	okR, decR, scR := a2aExprNumericKind(rhs)
@@ -1075,13 +1075,13 @@ func a2aNormalizeLinearComparison(op string, lhs, rhs *Expr) *Expr {
 	if !a2aExtractLinearForm(lhs, 1, &form) || !a2aExtractLinearForm(rhs, -1, &form) {
 		return nil
 	}
-	// 只有存在加減運算且含至少一個常數，或可抵銷變數項時才進行線性正規化
+	// Normalize linearly only when addition/subtraction with at least one constant is present or variables cancel
 	pos, neg := a2aCancelLinearTerms(form.terms)
 	cancelled := len(pos)+len(neg) < len(form.terms)
 	if !(form.hasArith && form.constCnt >= 1) && !cancelled {
 		return nil
 	}
-	// 目前 form 表示： (Σ pos - Σ neg) + constVal <op> 0  <=>  (Σ pos - Σ neg) <op> -constVal
+	// Current form represents: (sum(pos) - sum(neg)) + constVal <op> 0  <=>  (sum(pos) - sum(neg)) <op> -constVal
 	if form.constVal == math.MinInt64 {
 		return nil
 	}
@@ -1133,8 +1133,8 @@ func a2aCanonicalWorldHash(residualAlang, residualAlir string, known map[string]
 	return hex.EncodeToString(h[:])
 }
 
-// VerifyResidualPacketIntegrity 校驗 ResidualPacket 的 WorldHash 是否同時覆蓋 ResidualAlang、ResidualAlir 與 Known，
-// 且當兩者並存時驗證其語意與正規化 ALIR 完全一致，防止 ResidualAlang vs ResidualAlir 分裂腦竄改（R2-CRYPTO-3）。
+// VerifyResidualPacketIntegrity verifies that ResidualPacket's WorldHash covers ResidualAlang, ResidualAlir, and Known,
+// and when both exist, verifies their semantics and canonical ALIR match exactly, preventing ResidualAlang vs ResidualAlir split-brain tampering (R2-CRYPTO-3).
 func VerifyResidualPacketIntegrity(pkt ResidualPacket) error {
 	alangStr := pkt.ResidualAlang
 	alirStr := pkt.ResidualAlir
@@ -1175,14 +1175,14 @@ func VerifyResidualPacketIntegrity(pkt ResidualPacket) error {
 	return nil
 }
 
-// PartialEvalOptions 控制部分求值殘差封包的輸出行為。
+// PartialEvalOptions controls the output behavior of partial evaluation residual packets.
 type PartialEvalOptions struct {
 	KeepKnown bool
 	BaseDir   string
 }
 
-// SanitizeResidualKnownAny 清除殘差封包外殼中的 known 私密欄位（縱深防禦），
-// 若存在 residual_alir 或 residual_alang 亦同步重算 world_hash 以維持封包一致性。
+// SanitizeResidualKnownAny strips private known fields from a residual packet wrapper (defense in depth),
+// recomputing world_hash when residual_alir or residual_alang is present to keep packet consistency.
 func SanitizeResidualKnownAny(raw any) any {
 	switch v := raw.(type) {
 	case ResidualPacket:
@@ -1229,16 +1229,16 @@ func SanitizeResidualKnownAny(raw any) any {
 	}
 }
 
-// PartialEvalResidual 將已知輸入值代換進規則／記憶的所有條件並常數摺疊：
-// - 恆真子句直接消除
-// - 任一子句摺疊為 false 或已知值超出型別值域時，立即短路回報 UnsatImmediately=true 與 ViolatedCode
-// - 其餘未知輸入與殘差條件編譯為精簡的 ResidualAlang、ResidualAlir 與 SHA-256 WorldHash
-// - 預設自動淨空輸出封包中的 Known（避免私密成本等 known 欄位外洩）；若需保留請呼叫 PartialEvalResidualWithOptions。
+// PartialEvalResidual substitutes known input values into all clauses of a rule/memory and constant-folds:
+// - Tautological clauses are eliminated
+// - If any clause folds to false or a known value violates its type range, short-circuits immediately with UnsatImmediately=true and ViolatedCode
+// - Remaining unknown inputs and residual clauses are compiled into compact ResidualAlang, ResidualAlir, and SHA-256 WorldHash
+// - Redacts Known from the output packet by default (preventing private cost leaks); call PartialEvalResidualWithOptions to keep Known.
 func PartialEvalResidual(src, unitName string, known map[string]any) (ResidualPacket, error) {
 	return PartialEvalResidualWithOptions(src, unitName, known, PartialEvalOptions{KeepKnown: false})
 }
 
-// PartialEvalResidualWithOptions 執行部分求值並依選項決定是否保留 Known 欄位與設定匯入基準目錄。
+// PartialEvalResidualWithOptions performs partial evaluation with options controlling whether Known is retained and the import base directory.
 func PartialEvalResidualWithOptions(src, unitName string, known map[string]any, opts PartialEvalOptions) (ResidualPacket, error) {
 	ast, err := meParseAndCheckWithBaseDir(src, opts.BaseDir)
 	if err != nil {
@@ -1271,7 +1271,7 @@ func PartialEvalResidualWithOptions(src, unitName string, known map[string]any, 
 
 	for _, rf := range unit.resolved {
 		if rf.Ty.Kind == TyRecord {
-			// 支援巢狀 map[string]any 與點號鍵（如 "order.amount"）部分或完整已知
+			// Support partial or complete known values via nested map[string]any and dotted keys (e.g. "order.amount")
 			recKnown := map[string]any{}
 			if rawRec, exists := known[rf.Name]; exists {
 				if m, isMap := rawRec.(map[string]any); isMap {
@@ -1349,7 +1349,7 @@ func PartialEvalResidualWithOptions(src, unitName string, known map[string]any, 
 					}}
 					break
 				}
-				// 恆真子句直接消除
+				// Eliminate tautological clause directly
 				continue
 			}
 			residualClauses = append(residualClauses, RequireClause{
@@ -1421,7 +1421,7 @@ func PartialEvalResidualWithOptions(src, unitName string, known map[string]any, 
 	}, nil
 }
 
-// ---------- 零詞元對等體約束交集與二分最佳化求解 ----------
+// ---------- Zero-Token Peer Constraint Intersection and Binary-Search Optimization ----------
 
 func a2aAssertKnownBindings(known map[string]any, resolved []ResolvedField) ([]string, []string) {
 	if len(known) == 0 {
@@ -1471,13 +1471,13 @@ func a2aAssertKnownBindings(known map[string]any, resolved []ResolvedField) ([]s
 	return asserts, conflicts
 }
 
-// SolveResidualA2A 將對等 Agent 的記憶／規則與收到的 ResidualPacket 約束在 Z3 中做邏輯交集求解。
+// SolveResidualA2A solves the logical intersection of a peer agent's memory/rule and a received ResidualPacket in Z3.
 func SolveResidualA2A(peerSrc, peerUnit string, residual ResidualPacket, objective map[string]string) (ResidualSolveResult, error) {
 	return SolveResidualA2AWithKnown(peerSrc, peerUnit, nil, residual, objective, nil)
 }
 
-// SolveResidualA2AWithKnown 支援直接代入本方私密輸入（peerKnown）與指定多目標最佳化順序（priority），
-// 並偵測未綁定的非協商自由變數回報於 UnboundPeerInputs。
+// SolveResidualA2AWithKnown substitutes local private inputs (peerKnown), supports multi-objective optimization priority,
+// and reports unbound non-negotiated free variables in UnboundPeerInputs.
 func SolveResidualA2AWithKnown(peerSrc, peerUnit string, peerKnown map[string]any, residual ResidualPacket, objective map[string]string, priority []string) (ResidualSolveResult, error) {
 	return SolveResidualA2AWithBaseDir(peerSrc, "", peerUnit, peerKnown, residual, objective, priority)
 }
@@ -1508,8 +1508,8 @@ func a2aBuildPublicProposal(witness map[string]any, peerKnown map[string]any) ma
 	return pub
 }
 
-// SolveResidualA2AWithBaseDir 在 SolveResidualA2AWithKnown 基礎上支援對含 (import ...) 之對等規格傳入 peerBaseDir，
-// 並強制驗證 ResidualPacket 的 WorldHash 與 ALANG/ALIR 一致性（R2-CRYPTO-3），同時於 PublicProposal 排除呼叫方私密 known 鍵（F24）。
+// SolveResidualA2AWithBaseDir extends SolveResidualA2AWithKnown with peerBaseDir for peer specs containing (import ...),
+// enforces ResidualPacket WorldHash and ALANG/ALIR consistency (R2-CRYPTO-3), and excludes caller private known keys from PublicProposal (F24).
 func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnown map[string]any, residual ResidualPacket, objective map[string]string, priority []string) (result ResidualSolveResult, err error) {
 	defer catchSmtGiveUp(&err, "E_A2A_SMT_UNSUPPORTED: ")
 	if err := VerifyResidualPacketIntegrity(residual); err != nil {
@@ -1572,7 +1572,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 		combinedResolved = pUnit.resolved
 	}
 
-	// 合併 residual.Known 與 peerKnown（peerKnown 優先）
+	// Merge residual.Known and peerKnown (peerKnown takes precedence)
 	mergedKnown := make(map[string]any, len(residual.Known)+len(peerKnown))
 	for k, v := range residual.Known {
 		mergedKnown[k] = v
@@ -1581,7 +1581,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 		mergedKnown[k] = v
 	}
 
-	// 偵測本方規則中有哪些非協商輸入既未出現在 residual 也未透過 --known 綁定
+	// Detect local rule inputs that appear neither in residual nor in --known
 	resInputSet := map[string]bool{}
 	if hasResUnit {
 		for _, rf := range rUnit.resolved {
@@ -1612,7 +1612,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 		}, nil
 	}
 
-	// 建構基礎 SMT-LIB2 腳本
+	// Build base SMT-LIB2 script
 	var leaves []smtLeafVar
 	baseLines := []string{"(set-option :produce-unsat-cores true)", "(set-logic ALL)"}
 	for _, f := range combinedResolved {
@@ -1651,7 +1651,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 		addUnitClauses("res_", rUnit.clauses)
 	}
 
-	// 1. 可行性檢查與初始見證
+	// 1. Feasibility check and initial witness
 	checkLines := slices.Clone(baseLines)
 	assumeAll := "()"
 	if len(allSyms) > 0 {
@@ -1704,7 +1704,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 		}, nil
 	}
 
-	// 2. 確定性二分搜尋最佳化（與 Z3 -in -smt2 rlimit 模式 100% 相容）
+	// 2. Deterministic binary-search optimization (100% compatible with Z3 -in -smt2 rlimit mode)
 	optBase := []string{"(set-logic ALL)"}
 	for _, f := range combinedResolved {
 		optBase = append(optBase, smtDeclare(f.Name, f.Ty)...)
@@ -1712,7 +1712,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 	optBase = append(optBase, knownAsserts...)
 	optBase = append(optBase, hardClauseLines...)
 
-	// 零摩擦正規化：相容 {"price":"minimize"} 與 {"minimize":"price"} 兩種常見寫法
+	// Zero-friction normalization: accept both {"price":"minimize"} and {"minimize":"price"}
 	isDirWord := func(s string) bool {
 		switch strings.ToLower(strings.TrimSpace(s)) {
 		case "maximize", "max", "minimize", "min":
@@ -1729,7 +1729,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 		}
 	}
 
-	// 依 --priority 指定順序優先最佳化，其餘依變數名稱字典序排序
+	// Optimize in --priority order first, then remaining variables in lexicographical order
 	seenObj := map[string]bool{}
 	objKeys := make([]string, 0, len(normObj))
 	for _, pk := range priority {
@@ -1792,7 +1792,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 			}
 			vBlock := qSec["__V__"]
 			w := parseGetValueStructured(vBlock, combinedResolved, leafTypes)
-			// 直接從 S-expr 取原始整數值（保留 decimal 精確 scaled int64 與 date 整數日數）
+			// Extract raw integer directly from S-expr (preserving exact scaled int64 for decimal and integer day count for date)
 			rawVal, okV := a2aExtractRawLeafInt(vBlock, smtKey)
 			if !okV {
 				return 0, nil, false
@@ -1800,7 +1800,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 			return rawVal, w, true
 		}
 
-		// 以目前可行見證縮小初始搜尋區間
+		// Narrow initial search bounds using current feasible witness
 		curVal, curW, okCur := probeWithWitness("true")
 		if !okCur {
 			return ResidualSolveResult{Ok: false, Status: "unsat"}, nil
@@ -1846,7 +1846,7 @@ func SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, peerUnit string, peerKnow
 			}
 		}
 
-		// 鎖定此目標最優值，支援多目標字典序最佳化
+		// Pin optimal value for this objective to support lexicographical multi-objective optimization
 		optBase = append(optBase, fmt.Sprintf("(assert (= %s %s))", smtKey, smtInt(bestVal)))
 		optimizedAny = true
 	}
@@ -1887,10 +1887,10 @@ func a2aExtractRawLeafInt(block, smtName string) (int64, bool) {
 	return 0, false
 }
 
-// ---------- MPST 協定雜湊與有型別 Wire Payload 驗證（v2.1.0） ----------
+// ---------- MPST Protocol Hash and Typed Wire Payload Validation (v2.1.0) ----------
 
-// ComputeProtocolHash 針對協定原始碼與協定名稱計算確定性、零依賴的 SHA-256 雜湊，
-// 供 AL2A 二進位信封之 ProtocolHash 欄位綁定會話協定拓撲。
+// ComputeProtocolHash computes a deterministic, zero-dependency SHA-256 hash over protocol source and name,
+// binding the session protocol topology in the AL2A binary envelope's ProtocolHash field.
 func ComputeProtocolHash(src, protoName string) ([32]byte, error) {
 	trimmedSrc := strings.TrimSpace(src)
 	if trimmedSrc == "" {
@@ -1904,8 +1904,8 @@ func ComputeProtocolHash(src, protoName string) ([32]byte, error) {
 	return sha256.Sum256([]byte("alang-mpst-v2.1\x00" + trimmedName + "\x00" + normSrc)), nil
 }
 
-// ValidatePayloadValue 遞迴驗證 JSON 反序列化後的任意負載值是否符合已解析的 A-Lang RType 規格，
-// 涵蓋 int / decimal / str / bool / date / enum / record / vec / opinion，回傳清楚錯誤清單（空 slice 代表合法）。
+// ValidatePayloadValue recursively validates an arbitrary JSON-deserialized payload against a resolved A-Lang RType,
+// covering int / decimal / str / bool / date / enum / record / vec / opinion, returning a list of clear errors (empty slice means valid).
 func ValidatePayloadValue(val any, ty RType, path string) []string {
 	p := strings.TrimSpace(path)
 	if p == "" {
@@ -2072,7 +2072,7 @@ func ValidatePayloadValue(val any, ty RType, path string) []string {
 				errs = append(errs, fmt.Sprintf("%s: opinion requires numeric fields b, d, u, a", p))
 				return errs
 			}
-			// 同時支援正規化浮點 [0,1]（|b+d+u-1| <= 1e-6）與 A-Lang 定點 PPM 整數 [0..1_000_000]（b+d+u == 1_000_000）
+			// Support both normalized floats [0,1] (|b+d+u-1| <= 1e-6) and A-Lang fixed-point PPM integers [0..1_000_000] (b+d+u == 1_000_000)
 			floatUnitValid := bf >= 0 && bf <= 1 && df >= 0 && df <= 1 && uf >= 0 && uf <= 1 && af >= 0 && af <= 1 &&
 				math.Abs((bf+df+uf)-1.0) <= 1e-6
 			bi, okBI := toInt64Strict(ov["b"])

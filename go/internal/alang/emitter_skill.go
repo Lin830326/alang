@@ -11,7 +11,7 @@ import (
 	"unicode"
 )
 
-// SkillBundle 為 Dual-Brain Skill Compiler 產出的完整技能包（SKILL.md + Tri-Modal 記憶 + 零依賴 guard.mjs）。
+// SkillBundle is the complete skill bundle emitted by the Dual-Brain Skill Compiler (SKILL.md + Tri-Modal memory + zero-dependency guard.mjs).
 type SkillBundle struct {
 	SkillName   string `json:"skill_name"`
 	SkillMD     string `json:"skill_md"`
@@ -62,13 +62,13 @@ func deriveSkillName(ast ProgramAst) string {
 	return "alang-skill"
 }
 
-// sanitizeSkillJSON 跳脫 JSON 字串中的連續反引號與控制字元，確保無法跳出 Markdown 程式碼圍欄（且 JSON.parse 語意完全等價）。
+// sanitizeSkillJSON escapes consecutive backticks and control characters in JSON strings so they cannot break out of Markdown code fences (while keeping JSON.parse semantics identical).
 func sanitizeSkillJSON(raw string) string {
 	s := sanitizeCommentText(raw)
 	return strings.ReplaceAll(s, "`", `\u0060`)
 }
 
-// sanitizeSkillAction 淨化 flow edge.Action 供 SKILL.md 說明與指令範例使用，杜絕換行／反引號圍欄逃逸與殼層注入。
+// sanitizeSkillAction sanitizes flow edge.Action for SKILL.md docs and CLI examples, preventing newline/backtick fence escapes and shell injection.
 func sanitizeSkillAction(action string) string {
 	clean := strings.TrimSpace(sanitizeCommentText(action))
 	clean = strings.ReplaceAll(clean, "`", "")
@@ -89,7 +89,7 @@ func sanitizeSkillAction(action string) string {
 	return sanitizeSkillJSON(jsonQ(clean))
 }
 
-// skillCodeFence 計算大於內容中所有連續反引號數量的安全 Markdown 圍欄（至少 3 個反引號），保證無法閉合逃逸。
+// skillCodeFence computes a safe Markdown fence longer than any consecutive backtick run in content (at least 3 backticks), preventing fence breakout.
 func skillCodeFence(lines []string) string {
 	maxRun := 2
 	for _, l := range lines {
@@ -353,7 +353,7 @@ func emitGuardMJS(ast ProgramAst, sourceName string) string {
 	return strings.Join(out, "\n")
 }
 
-// EmitSkillBundle 將通過編譯驗證的 A-Lang Ω 規格編譯為 Dual-Brain Agent Skill Bundle。
+// EmitSkillBundle compiles a verified A-Lang Omega spec into a Dual-Brain Agent Skill Bundle.
 func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 	if !res.Ok {
 		return SkillBundle{}, errors.New("cannot emit skill bundle from failed CompileResult")
@@ -383,7 +383,7 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 	}
 	guardMJS := emitGuardMJS(ast, sourceName)
 
-	desc := fmt.Sprintf("A-Lang Ω 形式化驗證雙腦技能包（%d 規則、%d 轉換、%d 結晶記憶、%d 流程、%d 協定）。",
+	desc := fmt.Sprintf("Formally verified A-Lang Omega Dual-Brain Skill Bundle (%d rules, %d transforms, %d memories, %d flows, %d protocols).",
 		len(ast.Rules), len(ast.Transforms), len(ast.Memories), len(ast.Flows), len(ast.Protocols))
 	if ast.Skill != nil && strings.TrimSpace(ast.Skill.When) != "" {
 		desc = strings.TrimSpace(ast.Skill.When)
@@ -449,52 +449,52 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 		"description: "+jsonQ(desc),
 		"---",
 		"",
-		"# "+skillName+"（A-Lang Ω Dual-Brain Skill）",
+		"# "+skillName+" (A-Lang Omega Dual-Brain Skill)",
 		"",
-		"> 此技能包由 A-Lang Ω 自動編譯產生，結合「右腦 LLM 語意推理（System 1）」與「左腦 Z3 證明 + 確定性守護腳本（System 2）」。",
+		"> Auto-compiled by A-Lang Omega, combining Right-Brain LLM semantic reasoning (System 1) with Left-Brain Z3 proofs + deterministic guard scripts (System 2).",
 		"",
-		"## 雙腦操作鐵律（Dual-Brain Operational Rules）",
+		"## Dual-Brain Operational Rules",
 		"",
-		"1. **不可心算代替驗證**：執行任何規則檢核、結晶記憶校驗、計價／資料轉換或狀態機推進前，**必須**透過下方 `node scripts/guard.mjs` 執行確定性檢核，並以回傳的 JSON（`ok: true/false`）為唯一事實依據。",
-		"2. **嚴禁 AI 自行簽章放行 `human` 閘門**：凡標註為 `human` 主體的閘門，代表必須取得真實人類授權（或已簽章的 `human` Capability Token），**AI Agent 絕對不可自行偽造、繞過或自填通過**。",
-		"3. **嚴禁跳過 `verifier` 閘門**：標註為 `verifier` 的閘門僅能由確定性檢核器／驗證工具簽發，不可憑語意臆測宣稱已驗證。",
-		"4. **不可篡改結晶記憶產物**：`memory.albc` 具 SHA-256 內容定址完整性保護（`"+albcHashHex+"`），任何規則演進皆應回到 `.alang` / `.alir` 經 Z3 重新驗證編譯，切勿手動修改 `scripts/guard.mjs`。",
+		"1. **Never substitute mental math for verification**: before executing any rule check, memory check, pricing/data transform, or flow step, you **must** run `node scripts/guard.mjs` below and treat the returned JSON (`ok: true/false`) as the sole source of truth.",
+		"2. **Never self-sign `human` gates**: any gate marked with the `human` principal requires real human authorization (or a signed `human` Capability Token); **AI agents must never forge, bypass, or self-approve it**.",
+		"3. **Never skip `verifier` gates**: gates marked `verifier` may only be signed by deterministic verifiers/checkers, never claimed via semantic guesswork.",
+		"4. **Never tamper with crystallized memory artifacts**: `memory.albc` is protected by SHA-256 content-addressed integrity (`"+albcHashHex+"`). Any rule evolution must go back to `.alang` / `.alir` and be re-verified with Z3; never edit `scripts/guard.mjs` by hand.",
 	)
 	if len(humanGates) > 0 {
-		md = append(md, "", "**本技能包受人類主體強制把關之 `human` 閘門**："+strings.Join(humanGates, "、"))
+		md = append(md, "", "**`human` gates enforced by human principal**: "+strings.Join(humanGates, ", "))
 	}
 	if len(verifierGates) > 0 {
-		md = append(md, "", "**本技能包受驗證器把關之 `verifier` 閘門**："+strings.Join(verifierGates, "、"))
+		md = append(md, "", "**`verifier` gates enforced by verifier principal**: "+strings.Join(verifierGates, ", "))
 	}
 
 	md = append(md,
 		"",
-		"## 確定性檢核指令（`scripts/guard.mjs`）",
+		"## Deterministic Guard CLI (`scripts/guard.mjs`)",
 		"",
-		"此腳本為零外部依賴純 JavaScript ESM，支援 Node 20+ / Node 24 原生執行（無需 TypeScript 編譯器或額外 flags）；通過時退出碼為 `0`，失敗時退出碼為 `1`。",
+		"Zero-dependency pure JavaScript ESM supporting native Node 20+ / Node 24 execution (no TypeScript compiler or extra flags); exits `0` on pass and `1` on failure.",
 		"",
-		"跨平台輸入旗標（同時相容 Windows PowerShell、cmd、macOS 與 Linux，避免單引號 JSON 跳脫錯誤）：",
-		"- `--input-file <path>`：從 UTF-8 JSON 檔讀取輸入（自動去 BOM）。",
-		"- `--stdin`：從標準輸入管道讀取 JSON。",
-		"- `--session-file <path>`：於 `step` 指令自動讀寫 Flow Session 狀態檔（免手動複製 `ctx` JSON）。",
+		"Cross-platform input flags (compatible with Windows PowerShell, cmd, macOS, and Linux, avoiding single-quote JSON escaping issues):",
+		"- `--input-file <path>`: read input from a UTF-8 JSON file (strips BOM automatically).",
+		"- `--stdin`: read JSON from standard input.",
+		"- `--session-file <path>`: automatically load/save Flow Session state during `step` (no manual `ctx` JSON copying).",
 		"",
 	)
 	var cliLines []string
 	for _, r := range ast.Rules {
 		cliLines = append(cliLines,
-			fmt.Sprintf("# rule %s — 範例 JSON 存入 input.json：%s", r.Name, sampleJSON(r.Name)),
+			fmt.Sprintf("# rule %s - save sample JSON to input.json: %s", r.Name, sampleJSON(r.Name)),
 			fmt.Sprintf("node scripts/guard.mjs check %s --input-file input.json", r.Name),
 		)
 	}
 	for _, m := range ast.Memories {
 		cliLines = append(cliLines,
-			fmt.Sprintf("# memory %s — 範例 JSON 存入 input.json：%s", m.Name, sampleJSON(m.Name)),
+			fmt.Sprintf("# memory %s - save sample JSON to input.json: %s", m.Name, sampleJSON(m.Name)),
 			fmt.Sprintf("node scripts/guard.mjs check %s --input-file input.json", m.Name),
 		)
 	}
 	for _, tr := range ast.Transforms {
 		cliLines = append(cliLines,
-			fmt.Sprintf("# transform %s — 範例 JSON 存入 input.json：%s", tr.Name, sampleJSON(tr.Name)),
+			fmt.Sprintf("# transform %s - save sample JSON to input.json: %s", tr.Name, sampleJSON(tr.Name)),
 			fmt.Sprintf("node scripts/guard.mjs transform %s --input-file input.json", tr.Name),
 		)
 	}
@@ -522,7 +522,7 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 			}
 			riJSON, _ := json.Marshal(ri)
 			cliLines = append(cliLines,
-				fmt.Sprintf("# flow %s — 規則輸入存入 rule_inputs.json：%s", fl.Name, sanitizeSkillJSON(string(riJSON))),
+				fmt.Sprintf("# flow %s - save rule inputs to rule_inputs.json: %s", fl.Name, sanitizeSkillJSON(string(riJSON))),
 				fmt.Sprintf("node scripts/guard.mjs step %s %s --session-file session.json --input-file rule_inputs.json", fl.Name, safeAction),
 			)
 		} else {
@@ -536,7 +536,7 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 	md = append(md, cliLines...)
 	md = append(md, fence)
 
-	// 針對交給 EmitExplain 渲染進 SKILL.md 的副本淨化 edge.Action（避免惡意反引號或換行逃逸 Markdown 表格／Mermaid 圍欄）
+	// Sanitize edge.Action on the copy passed to EmitExplain for SKILL.md (prevents malicious backticks or newlines from breaking Markdown tables / Mermaid fences)
 	explainRes := res
 	if len(res.Ast.Flows) > 0 {
 		flowsCopy := make([]FlowDecl, len(res.Ast.Flows))
@@ -557,14 +557,14 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 	explainBody := strings.TrimSpace(EmitExplain(explainRes, sourceName))
 	md = append(md,
 		"",
-		"## 三態同構記憶產物（Tri-Modal Artifacts）",
+		"## Tri-Modal Artifacts",
 		"",
-		"| 檔案 | 用途 | 完整性／說明 |",
+		"| File | Purpose | Integrity / Notes |",
 		"| --- | --- | --- |",
-		"| `memory.alang` | 人類審閱態 S-Expression 規格 | 雙向無損投影 |",
-		"| `memory.alir` | AI 零括號線性 SSA 中間表示 | AC-Canonical Hash-Consed DAG |",
-		"| `memory.albc` | 二進位記憶快照 | SHA-256: `"+albcHashHex+"` |",
-		"| `scripts/guard.mjs` | 零依賴純 JS ESM 確定性執行器 | 與 Z3 證明位元對齊 |",
+		"| `memory.alang` | Human-reviewable S-Expression spec | Lossless bidirectional projection |",
+		"| `memory.alir` | AI bracket-free linear SSA IR | AC-Canonical Hash-Consed DAG |",
+		"| `memory.albc` | Binary memory snapshot | SHA-256: `"+albcHashHex+"` |",
+		"| `scripts/guard.mjs` | Zero-dependency pure JS ESM deterministic runner | Bit-aligned with Z3 proofs |",
 		"",
 		"---",
 		"",
@@ -583,7 +583,7 @@ func EmitSkillBundle(res CompileResult, rawSource string) (SkillBundle, error) {
 	}, nil
 }
 
-// WriteSkillBundle 將 SkillBundle 寫入 <outRootDir>/<bundle.SkillName>/ 目錄並回傳技能目錄路徑。
+// WriteSkillBundle writes SkillBundle into <outRootDir>/<bundle.SkillName>/ and returns the skill directory path.
 func WriteSkillBundle(bundle SkillBundle, outRootDir string) (string, error) {
 	name := toKebabCase(bundle.SkillName)
 	skillDir := filepath.Join(outRootDir, name)

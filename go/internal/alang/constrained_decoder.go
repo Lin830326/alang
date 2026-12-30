@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// PrefixValidation 表示線性 SSA (.alir) 前綴自動機的即時型別堆疊驗證與合法詞元遮罩結果。
+// PrefixValidation holds the live type-stack validation and valid token mask result from the linear SSA (.alir) prefix automaton.
 type PrefixValidation struct {
 	ValidPrefix      bool     `json:"valid_prefix"`
 	CompleteLine     bool     `json:"complete_line"`
@@ -18,7 +18,7 @@ type PrefixValidation struct {
 	Reason           string   `json:"reason,omitempty"`
 }
 
-// allALIRValidOpcodes 列出所有受支援的 ALIR 算子（依固定邏輯順序，供詞元遮罩與文法匯出使用）。
+// allALIRValidOpcodes lists all supported ALIR opcodes in fixed logical order for token masking and grammar export.
 var allALIRValidOpcodes = []string{
 	"var", "int", "dec", "str", "bool",
 	"eq", "ne", "lt", "le", "gt", "ge",
@@ -33,12 +33,12 @@ var allALIRValidOpcodes = []string{
 var alirRoundModes = []string{"round_floor", "round_ceil", "round_half_even"}
 var alirEpistemicLevels = []string{"axiom", "verified", "grounded", "claim", "untrusted"}
 
-// specializedSymbols 從既有 ProgramAst 萃取所有作用域內已宣告的識別字，用於特化受約束解碼文法。
+// specializedSymbols extracts all declared identifiers in scope from an existing ProgramAst to specialize constrained decoding grammars.
 type specializedSymbols struct {
-	Vars         []string // 不含前導 '%' 的輸入變數名
-	Types        []string // 已宣告之具名型別名
-	Outputs      []string // Transform 的輸出欄位名
-	RecordFields []string // Record 欄位名
+	Vars         []string // Input variable names without leading '%'
+	Types        []string // Declared named types
+	Outputs      []string // Transform output field names
+	RecordFields []string // Record field names
 }
 
 func extractSpecializedSymbols(ast *ProgramAst) specializedSymbols {
@@ -134,12 +134,12 @@ func joinGrammarAlternation(items []string, prefix string) string {
 	return strings.Join(parts, " | ")
 }
 
-// ExportConstrainedGrammar 將 .alir 零括號線性 SSA 語法匯出為受約束解碼文法：
-//   - "gbnf"        : llama.cpp GBNF 文法
-//   - "lark"        : vLLM / Outlines Lark CFG 文法
-//   - "json_schema" : 結構化 .alir 指令流 JSON Schema (Draft 2020-12)
+// ExportConstrainedGrammar exports the bracket-free linear SSA .alir syntax as a constrained decoding grammar:
+//   - "gbnf"        : llama.cpp GBNF grammar
+//   - "lark"        : vLLM / Outlines Lark CFG grammar
+//   - "json_schema" : structured .alir instruction stream JSON Schema (Draft 2020-12)
 //
-// 若傳入非 nil 的 ast，會自動將文法特化為僅允許該規格中已宣告的變數 (%<name>)、具名型別與輸出欄位。
+// When a non-nil ast is provided, the grammar is specialized to only allow variables (%<name>), named types, and output fields declared in that spec.
 func ExportConstrainedGrammar(format string, ast *ProgramAst) (string, error) {
 	syms := extractSpecializedSymbols(ast)
 	switch strings.ToLower(strings.TrimSpace(format)) {
@@ -150,7 +150,7 @@ func ExportConstrainedGrammar(format string, ast *ProgramAst) (string, error) {
 	case "json_schema":
 		return exportALIRJSONSchema(syms)
 	default:
-		return "", fmt.Errorf("不支援的受約束解碼文法格式 %q（僅支援 gbnf | lark | json_schema）", format)
+		return "", fmt.Errorf("unsupported constrained decoding grammar format %q (supported: gbnf | lark | json_schema)", format)
 	}
 }
 
@@ -716,7 +716,7 @@ func exportALIRJSONSchema(syms specializedSymbols) (string, error) {
 	return strings.TrimRight(buf.String(), "\n"), nil
 }
 
-// ---------- 型別堆疊前綴自動機（Type-Stack Prefix Automaton） ----------
+// ---------- Type-Stack Prefix Automaton ----------
 
 type alirAutomatonState struct {
 	seenHeader     bool
@@ -931,7 +931,7 @@ func (st *alirAutomatonState) consumeCompletedLine(rawLine string) {
 		case "int":
 			st.addSSANode(id, TyInt, TypeRef{Spec: TypeSpec{Kind: TyInt}, Epistemic: EpAxiom}, EpAxiom)
 		case "dec":
-			// 小數字面量可對齊至較大 scale 的 decimal 變數，故 Scale 保留 0 以允許同型別合法配對。
+			// Decimal literals can align to higher-scale decimal variables, so keep Scale 0 to allow valid same-type pairing.
 			st.addSSANode(id, TyDecimal, TypeRef{Spec: TypeSpec{Kind: TyDecimal, Scale: 0}, Epistemic: EpAxiom}, EpAxiom)
 		case "str":
 			st.addSSANode(id, TyStr, TypeRef{Spec: TypeSpec{Kind: TyStr}, Epistemic: EpAxiom}, EpAxiom)
@@ -1176,7 +1176,7 @@ func containsStr(slice []string, target string) bool {
 	return false
 }
 
-// validateSSASlot 檢查第 slotIdx 個 SSA 運算元 token，並在型別不符時回傳明確錯誤與合法候選遮罩。
+// validateSSASlot checks the slotIdx-th SSA operand token, returning a clear error and valid candidate mask on type mismatch.
 func (st *alirAutomatonState) validateSSASlot(
 	tok string,
 	trailingSpace bool,
@@ -1188,10 +1188,10 @@ func (st *alirAutomatonState) validateSSASlot(
 	if containsStr(allowed, tok) {
 		return true, nil
 	}
-	// 若為尚未輸入完畢的最後一個 token 且尚未打空白，檢查是否為某合法候選的前綴
+	// If this is an incomplete trailing token with no trailing space, check whether it is a prefix of any valid candidate
 	if isLastToken && !trailingSpace {
-		// 若 tok 本身已是完整且存在於符號表中的錯型別 @id（例如 @0 是 int 但期待 bool），
-		// 只有當它仍是另一個更長合法 @id 的前綴且尚未結束時才放行，否則立刻攔截型別錯誤。
+		// If tok is already a complete @id in the symbol table with the wrong type (e.g. @0 is int when bool is expected),
+		// allow it only if it is also a prefix of another longer valid @id and not yet terminated; otherwise reject immediately.
 		if id, isID := st.parseSSAID(tok); isID {
 			if actualKind, exists := st.ssaTypes[id]; exists {
 				longerMatches := filterByPrefix(allowed, tok)
@@ -1258,15 +1258,15 @@ func isQuotedLiteralComplete(s string) bool {
 	return !escaped
 }
 
-// ValidateAndCompleteALIRPrefix 實作有狀態的 .alir 型別堆疊前綴自動機（Type-Stack Prefix Automaton）。
-// 會先掃描所有已完成行建立即時符號表（varTypes、ssaTypes、ssaEpistemic、nextID），
-// 再逐詞元解析最後一個活躍行並回傳合法性與嚴格型別過濾後的 AllowedTokens。
+// ValidateAndCompleteALIRPrefix implements a stateful .alir Type-Stack Prefix Automaton.
+// It scans all completed lines to build a live symbol table (varTypes, ssaTypes, ssaEpistemic, nextID),
+// then parses the last active line token by token and returns validity plus strictly type-filtered AllowedTokens.
 func ValidateAndCompleteALIRPrefix(alirPrefix string) PrefixValidation {
 	st, activeLine := analyzeALIRPrefixState(alirPrefix)
 	trailingSpace := len(activeLine) > 0 && (activeLine[len(activeLine)-1] == ' ' || activeLine[len(activeLine)-1] == '\t')
 	trimmed := strings.TrimSpace(activeLine)
 
-	// 情況 1：活躍行為空行或純縮排
+	// Case 1: active line is blank or whitespace-only
 	if trimmed == "" {
 		if st.inUnit {
 			return PrefixValidation{
@@ -1308,7 +1308,7 @@ func ValidateAndCompleteALIRPrefix(alirPrefix string) PrefixValidation {
 		}
 	}
 
-	// 註解行一律合法
+	// Comment lines are always valid
 	if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
 		return PrefixValidation{
 			ValidPrefix:      true,
@@ -1323,12 +1323,12 @@ func ValidateAndCompleteALIRPrefix(alirPrefix string) PrefixValidation {
 		return PrefixValidation{ValidPrefix: true, ExpectedCategory: "top_level", AllowedTokens: []string{}}
 	}
 
-	// 情況 2：UNIT 內部語句逐詞元驗證
+	// Case 2: token-by-token validation of statements inside UNIT
 	if st.inUnit {
 		return st.validateUnitActiveLine(toks, trailingSpace)
 	}
 
-	// 情況 3：FLOW 內部語句
+	// Case 3: statements inside FLOW
 	if st.inFlow {
 		flowKws := []string{"STATES", "START", "ENDS", "EFFECTS", "GATES", "BUDGET", "REQ_GATE", "REQ_RULE", "EDGE", "ENDFLOW"}
 		if len(toks) == 1 {
@@ -1351,7 +1351,7 @@ func ValidateAndCompleteALIRPrefix(alirPrefix string) PrefixValidation {
 		return PrefixValidation{ValidPrefix: true, CompleteLine: true, ExpectedCategory: "flow_operand", AllowedTokens: []string{}}
 	}
 
-	// 情況 4：PROTO 內部語句
+	// Case 4: statements inside PROTO
 	if st.inProto {
 		protoKws := []string{"ROLES", "BUDGET", "DEADLINE", "STEP", "CHOICE", "BRANCH", "ENDBRANCH", "ENDCHOICE", "LOOP", "ENDPROTO"}
 		if len(toks) == 1 {
@@ -1374,7 +1374,7 @@ func ValidateAndCompleteALIRPrefix(alirPrefix string) PrefixValidation {
 		return PrefixValidation{ValidPrefix: true, CompleteLine: true, ExpectedCategory: "proto_operand", AllowedTokens: []string{}}
 	}
 
-	// 情況 5：頂層語句
+	// Case 5: top-level statements
 	return st.validateTopLevelActiveLine(toks, trailingSpace)
 }
 
@@ -1457,7 +1457,7 @@ func (st *alirAutomatonState) validateUnitActiveLine(toks []string, trailingSpac
 	unitStmts := []string{expectedSSA, "IN", "OUT", "REQ", "INV", "EMIT", "ENS", "ENDUNIT"}
 	kw := toks[0]
 
-	// 僅有第一個詞元時
+	// When only the first token is present
 	if len(toks) == 1 {
 		if kw == expectedSSA {
 			opcodes := make([]string, len(allALIRValidOpcodes))
@@ -1522,7 +1522,7 @@ func (st *alirAutomatonState) validateUnitActiveLine(toks []string, trailingSpac
 		}
 	}
 
-	// 多於一個詞元：依語句類別分派
+	// Multiple tokens: dispatch by statement category
 	switch {
 	case kw == expectedSSA:
 		return st.validateSSAInstruction(toks, trailingSpace)
@@ -1597,7 +1597,7 @@ func (st *alirAutomatonState) validateClauseLine(toks []string, trailingSpace bo
 	if len(toks) == 2 {
 		return PrefixValidation{ValidPrefix: true, CompleteLine: false, ExpectedCategory: "string_literal", AllowedTokens: []string{}}
 	}
-	// toks[2] 為錯誤碼字串字面量
+	// toks[2] is the error code string literal
 	if len(toks) == 3 {
 		if isQuotedLiteralComplete(toks[2]) {
 			if kw == "ENS" {
@@ -1613,7 +1613,7 @@ func (st *alirAutomatonState) validateClauseLine(toks []string, trailingSpace bo
 	if kw == "ENS" {
 		return PrefixValidation{ValidPrefix: false, ExpectedCategory: "eol", AllowedTokens: []string{}, Reason: "ENS takes only <@bool> \"<code_str>\""}
 	}
-	// 驗證選配的 NOTE / AUTHOR 成對參數
+	// Validate optional paired NOTE / AUTHOR arguments
 	metaKws := []string{"NOTE", "AUTHOR"}
 	for i := 3; i < len(toks); i++ {
 		if (i-3)%2 == 0 {

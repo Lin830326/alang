@@ -15,8 +15,8 @@ func TestWorld_ParseVerifyRoundTripAndAudit(t *testing.T) {
     (attr physical_state "left_arm_fractured" (since "ch03"))
     (attr location "abandoned_kiln"))
   (entity elder_shen (kind Character) (attr role "mentor"))
-  (fact guild_ledger_forged "公會帳冊遭偽造")
-  (fact elder_shen_is_villain "師父實為幕後黑手" (keywords "師父是幕後黑手,沈長老是主謀"))
+  (fact guild_ledger_forged "Guild ledger was forged")
+  (fact elder_shen_is_villain "Mentor is the mastermind" (keywords "mentor is the mastermind,Elder Shen is the mastermind"))
   (rel MentorOf elder_shen lin_mo)
   (lens lin_mo
     (knows guild_ledger_forged)
@@ -25,13 +25,13 @@ func TestWorld_ParseVerifyRoundTripAndAudit(t *testing.T) {
     (status planted)
     (planted_at "ch04")
     (must_resolve_by 18)
-    (note "進地下水道前交代銅鑰缺角"))
+    (note "Note chipped bronze key before entering the sewer"))
   (handoff ch16_contract
     (target "chapters/ch16.md")
-    (goal "推進窯場對峙")
+    (goal "Advance the kiln confrontation")
     (must_advance bronze_key_chip)
     (must_keep lin_mo.physical_state "left_arm_fractured")
-    (forbid "林默不可用左手拉弓" "E_LEFT_ARM" (keywords "左手拉弓,雙手拉滿弓"))
+    (forbid "Lin Mo cannot draw a bow with his left hand" "E_LEFT_ARM" (keywords "draw a bow with left hand,draws the bow with both hands"))
     (forbid_leak lin_mo elder_shen_is_villain "E_EPISTEMIC_LEAK")))
 `
 	// 1. Compile & verify
@@ -71,12 +71,12 @@ func TestWorld_ParseVerifyRoundTripAndAudit(t *testing.T) {
 	}
 
 	// 4. Audit Markdown draft: catches both left-arm continuity break and epistemic leak
-	badDraft := "第 16 章：林默怒極，雙手拉滿弓指向黑影，大喊道：我早就知道沈長老是主謀！"
+	badDraft := "Chapter 16: Enraged, Lin Mo draws the bow with both hands at the shadow and shouts that he always knew Elder Shen is the mastermind!"
 	auditBad := AuditDocAgainstWorld(res.Ast.Worlds[0], badDraft)
 	if auditBad.Ok || len(auditBad.Violations) != 2 {
 		t.Fatalf("expected 2 violations on bad draft, got %+v", auditBad)
 	}
-	goodDraft := "第 16 章：林默忍住左臂隱痛，單手拾起缺角銅鑰，盯著爐灰上的陌生印記沉思。"
+	goodDraft := "Chapter 16: Enduring the ache in his left arm, Lin Mo picks up the chipped bronze key with one hand and studies the strange mark in the ash."
 	auditGood := AuditDocAgainstWorld(res.Ast.Worlds[0], goodDraft)
 	if !auditGood.Ok {
 		t.Fatalf("expected good draft to pass audit, got %+v", auditGood)
@@ -90,7 +90,7 @@ func TestWorld_StaticContradictionsAndEvolutionGuards(t *testing.T) {
 (world w
   (epoch 20)
   (entity hero (kind Character))
-  (fact secret "秘密")
+  (fact secret "secret")
   (lens hero (knows secret) (blind_to secret))
   (thread forgotten (status planted) (must_resolve_by 18)))
 `
@@ -113,7 +113,7 @@ func TestWorld_StaticContradictionsAndEvolutionGuards(t *testing.T) {
 (world saga
   (epoch 15)
   (entity lin_mo (kind Character) (attr arm "fractured"))
-  (fact villain "秘密")
+  (fact villain "secret")
   (lens lin_mo (blind_to villain))
   (thread key_clue (status planted) (must_resolve_by 18))
   (handoff h15
@@ -125,7 +125,7 @@ func TestWorld_StaticContradictionsAndEvolutionGuards(t *testing.T) {
 (world saga
   (epoch 16)
   (entity lin_mo (kind Character) (attr arm "healed"))
-  (fact villain "秘密")
+  (fact villain "secret")
   (lens lin_mo (knows villain)))
 `
 	evoBad, err := EvolveWorld(ch15, ch16Bad, "saga", false)

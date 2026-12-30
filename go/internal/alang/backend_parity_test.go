@@ -19,14 +19,14 @@ import (
 	"unicode/utf8"
 )
 
-// 每種輸出語言都實際編譯並執行同一批隨機資料，再和內建 VM 的結果比對。
-// 只檢查產生的文字看不出能不能編譯：Rust 的 "=" 錯誤就是這樣漏掉的。
-// 比對範圍是 rule、memory、transform；flow 只確認程式碼能載入或編譯。
+// Every target language compiles and runs the same random inputs and is compared against the built-in VM.
+// Inspecting generated text alone cannot catch compile errors (e.g., the Rust "=" bug).
+// Comparison covers rule, memory, and transform; flow verifies only that generated code loads or compiles.
 
 const (
 	parityCorpusCases = 400
 	paritySpecCases   = 60
-	parityMaxSafeInt  = 1<<53 - 1 // 輸入走 JSON，超過這個範圍 TypeScript 讀不準
+	parityMaxSafeInt  = 1<<53 - 1 // Inputs travel via JSON; TypeScript loses precision above this bound.
 )
 
 type parityUnit struct {
@@ -49,7 +49,7 @@ type paritySpec struct {
 	res  CompileResult
 }
 
-// parityBackend 執行所有單元；某個單元不支援時，該格為 nil。
+// parityBackend runs all units; unsupported units have a nil entry.
 type parityBackend struct {
 	name string
 	run  func(t *testing.T, specs []paritySpec, units []parityUnit) [][]parityResult
@@ -97,7 +97,7 @@ func TestEveryBackendCompilesAndMatchesVM(t *testing.T) {
 				passed++
 			}
 		}
-		// 全過或全不過的資料比不出差別
+		// Inputs that always pass or always fail cannot distinguish behavior.
 		if u.corpus && (passed == 0 || passed == len(u.Cases)) {
 			t.Fatalf("corpus unit %s: %d of %d cases pass; the random inputs no longer exercise it", u.name, passed, len(u.Cases))
 		}
@@ -138,7 +138,7 @@ func TestEveryBackendCompilesAndMatchesVM(t *testing.T) {
 	}
 }
 
-// parityCase 是一筆指定的輸入。
+// parityCase is a single explicit input case.
 type parityCase struct {
 	name, kind, unit string
 	input            map[string]any
@@ -146,7 +146,7 @@ type parityCase struct {
 
 func parityText(s string) map[string]any { return map[string]any{"s": s} }
 
-// TestBackendsMatchVMOnEdgeInputs 收錄曾經和 VM 結果不同、已經修好的輸入，並讓每個 Unicode 字元都跑過 trim、upper、lower。
+// TestBackendsMatchVMOnEdgeInputs covers previously fixed VM parity edge cases and runs every Unicode code point through trim, upper, and lower.
 func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
 	cases := []parityCase{
 		{"trim U+FEFF", "transform", "text", parityText("\ufeffa")},
@@ -191,7 +191,7 @@ func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
 			continue
 		}
 		s := string(c)
-		if strings.TrimSpace(s) == "" { // 每個空白各跑一筆，其餘的合併
+		if strings.TrimSpace(s) == "" { // Test each whitespace character individually; batch the rest.
 			cases = append(cases, parityCase{fmt.Sprintf("trim %+q", s), "transform", "text", parityText(s + "a" + s)})
 		} else {
 			solid = append(solid, s)
@@ -211,13 +211,13 @@ func TestBackendsMatchVMOnEdgeInputs(t *testing.T) {
 	}
 }
 
-// 小數也可以用文字傳入。Go 和 Rust 的輸入型別只收浮點數，不在此列。
+// Decimals may also be passed as strings. Go and Rust input structs accept floats only and are excluded.
 func TestDecimalStringsMatchVM(t *testing.T) {
 	var cases []parityCase
 	for _, s := range []string{
 		"4.99", "5.00", "5.000", "5.01", "5.004", "5.0040", "05.00", "5", "-0.00", "-0.01",
 		"", " 5.00", "5.00 ", "5.", ".5", "1e0", "+1", "1,000.00", "0x1",
-		"92233720368547758.08", "184467440737095516.16", "18446744073709551616", // 超過 64 位元，不可以繞回 0
+		"92233720368547758.08", "184467440737095516.16", "18446744073709551616", // Exceeds 64 bits; must not wrap around to 0.
 	} {
 		cases = append(cases, parityCase{strconv.Quote(s), "rule", "price", map[string]any{"amount": s}})
 	}
@@ -226,7 +226,7 @@ func TestDecimalStringsMatchVM(t *testing.T) {
 	}
 }
 
-// parityDiffs 讓每種語言執行指定的輸入，回傳結果和 VM 不同的語言。
+// parityDiffs runs the given inputs in each backend and returns languages that disagree with the VM.
 func parityDiffs(t *testing.T, cases []parityCase, skip ...string) map[string][]string {
 	t.Helper()
 	path := filepath.Join("testdata", "backend_parity", "edge_inputs.alang")
@@ -254,11 +254,11 @@ func parityDiffs(t *testing.T, cases []parityCase, skip ...string) map[string][]
 	return differs
 }
 
-// parityKey 把結果轉成可以直接比較的文字，並去掉不影響判定的差別：
-//   - VM 的錯誤會多附說明（"E_X: 說明"），只比代碼。
-//   - 小數最多 6 位，更後面的是浮點誤差。
-//   - 沒有證據來源時，Rust 寫 0，其他語言不寫。
-//   - WASM 只回傳通過與否和數值，沒有錯誤代碼和證據來源。
+// parityKey normalizes results into a comparable string, stripping irrelevant differences:
+//   - VM errors include descriptions ("E_X: note"); compare only codes.
+//   - Decimals compare to at most 6 fractional digits to ignore float noise.
+//   - When ancestry is unset, Rust emits 0 while other languages omit it.
+//   - WASM returns only pass/fail and numeric outputs, without error codes or ancestry.
 func parityKey(t *testing.T, backend string, r parityResult) string {
 	t.Helper()
 	out := map[string]any{"ok": r.Ok}
@@ -302,7 +302,7 @@ func tidyParityValue(v any, dropAncestry bool) any {
 	return v
 }
 
-// ---------- 各語言 ----------
+// ---------- Backends ----------
 
 func runParityALIR(t *testing.T, specs []paritySpec, units []parityUnit) [][]parityResult {
 	progs := make([]*AlirProgram, len(specs))
@@ -367,7 +367,7 @@ func runParityGo(t *testing.T, specs []paritySpec, units []parityUnit) [][]parit
 		pkg := fmt.Sprintf("s%d", i)
 		writeParity(t, dir, pkg+"/s.go", []byte(EmitGo(s.res.Ast, s.path, pkg)))
 		if !used[i] {
-			pkg = "_" // 沒有單元可以比對，仍要編譯
+			pkg = "_" // Still compile even when no units are compared.
 		}
 		fmt.Fprintf(&imports, "\t%s \"parity/s%d\"\n", pkg, i)
 	}
@@ -396,9 +396,9 @@ func runParityRust(t *testing.T, specs []paritySpec, units []parityUnit) [][]par
 	return readParity(t, dir, units)
 }
 
-// ---------- 規格與資料 ----------
+// ---------- Specs and data ----------
 
-// loadParitySpecs 收集涵蓋所有運算子的 corpus 和倉庫裡每一份能通過檢查的規格。
+// loadParitySpecs collects the operator corpus and every valid spec in the repository.
 func loadParitySpecs(t *testing.T) []paritySpec {
 	t.Helper()
 	root := filepath.Join("..", "..", "..")
@@ -413,7 +413,7 @@ func loadParitySpecs(t *testing.T) []paritySpec {
 	var specs []paritySpec
 	for _, p := range paths {
 		if strings.HasPrefix(filepath.Base(p), "bad_") {
-			continue // 故意寫錯的範例
+			continue // Intentionally invalid example.
 		}
 		specs = append(specs, paritySpec{path: p, res: compileParity(t, p)})
 	}
@@ -429,7 +429,7 @@ func compileParity(t *testing.T, path string) CompileResult {
 	return res
 }
 
-// readParityFile 統一換行，否則 Windows 和 Linux 的隨機資料會不同。
+// readParityFile normalizes line endings so random test data stays identical on Windows and Linux.
 func readParityFile(t *testing.T, path string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -447,7 +447,7 @@ func newParityUnit(spec int, kind, name string) parityUnit {
 	return parityUnit{Spec: spec, Fn: prefix + sanitizeCodeIdent(name), kind: kind, name: name}
 }
 
-// unusedOperators 列出沒有任何規格用到的運算子，新增運算子時才不會漏測。
+// unusedOperators lists operators not exercised by any spec so new operators are not missed.
 func unusedOperators(specs []paritySpec) []string {
 	used := map[string]bool{}
 	var walk func(e *Expr)
@@ -520,7 +520,7 @@ func buildParityUnits(t *testing.T, specs []paritySpec) []parityUnit {
 	return units
 }
 
-// parityWant 是內建 VM 的結果，其他語言都和它比。
+// parityWant computes the built-in VM reference result for other backends.
 func parityWant(t *testing.T, specs []paritySpec, units []parityUnit) [][]parityResult {
 	t.Helper()
 	want := make([][]parityResult, len(units))
@@ -564,7 +564,7 @@ func roundTripALIR(t *testing.T, s paritySpec) *AlirProgram {
 	return decoded
 }
 
-// normParity 經過一次 JSON，讓各語言的數字型別和欄位順序一致。
+// normParity round-trips through JSON to normalize numeric types and field order across languages.
 func normParity(t *testing.T, ok bool, value any, errs []string) parityResult {
 	t.Helper()
 	r := parityResult{Ok: ok, Errors: errs}
@@ -580,10 +580,10 @@ func normParity(t *testing.T, ok bool, value any, errs []string) parityResult {
 	return r
 }
 
-// ---------- 執行工具 ----------
+// ---------- Tool runners ----------
 
-// findTool 找出真的能執行的工具，找不到時回傳空字串。
-// Windows 的 python3 可能只是開啟 Microsoft Store 的捷徑，所以要試跑。
+// findTool locates a working executable and returns "" if unavailable.
+// On Windows, python3 may be a Microsoft Store alias, so probe it by running it.
 func findTool(names ...string) string {
 	for _, name := range names {
 		arg := "--version"
@@ -602,7 +602,7 @@ func findTool(names ...string) string {
 	return ""
 }
 
-// parityTool 找不到工具時略過測試。CI 上則算失敗，否則某個語言會在沒人發現的情況下不再被測試。
+// parityTool skips locally if a tool is missing, but fails on CI so a backend cannot silently stop being tested.
 func parityTool(t *testing.T, names ...string) string {
 	t.Helper()
 	if p := findTool(names...); p != "" {
@@ -627,7 +627,7 @@ func parityDir(t *testing.T, units []parityUnit, driver string) string {
 	return dir
 }
 
-// fillParity 填好範本裡的 //標記//。
+// fillParity replaces //MARKER// placeholders in the template.
 func fillParity(t *testing.T, dir, tmpl, name string, pairs ...string) {
 	t.Helper()
 	writeParity(t, dir, name, []byte(strings.NewReplacer(pairs...).Replace(readParityFile(t, filepath.Join(dir, tmpl)))))
@@ -682,7 +682,7 @@ var (
 	rustWordRe   = regexp.MustCompile(`\w+`)
 )
 
-// rustWireImpls 從產生的程式碼讀出 struct，為它們補上 JSON 讀寫。flow 專用的 struct 用到 Map，不在比對範圍內。
+// rustWireImpls inspects generated structs and adds JSON serialization; flow structs use Map and are excluded.
 func rustWireImpls(mod, code string) string {
 	type field struct{ name, ty string }
 	structs := map[string][]field{}
@@ -722,22 +722,22 @@ func rustWireImpls(mod, code string) string {
 	return sb.String()
 }
 
-// ---------- 隨機資料 ----------
+// ---------- Random inputs ----------
 
-// parityGen 依型別產生輸入。規格裡出現過的數字、文字和日期會優先使用，才碰得到條件的邊界。
-// 種子固定，每次執行的資料相同。
+// parityGen generates typed inputs, biasing toward literals from the spec to hit boundary conditions.
+// Fixed seed ensures deterministic runs.
 type parityGen struct {
 	r     *rand.Rand
 	nums  []float64
 	strs  []string
 	dates []time.Time
-	dirty bool // 這一筆是否摻入超出範圍的值
+	dirty bool // Whether this sample injects an out-of-range value.
 }
 
 var (
 	parityNumRe = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
 	parityStrRe = regexp.MustCompile(`"([^"\\]*)"`)
-	parityOdd   = []string{"", " ", " a ", "\t甲\n", "\u3000甲乙", "\u00a0ab", "😀", "😀😀", "é", "É", "e\u0301", "ſ", "a\u200b", "\"\\", "AB", "ab ",
+	parityOdd   = []string{"", " ", " a ", "\t€\n", "\u3000€Ω", "\u00a0ab", "😀", "😀😀", "é", "É", "e\u0301", "ſ", "a\u200b", "\"\\", "AB", "ab ",
 		"\ufeffab", "\u0085ab", "\x1cab", "ß", "ŉ", "ᾳ", "İ", "ΑΣ"}
 )
 
@@ -788,10 +788,10 @@ func (g *parityGen) value(ty RType) any {
 		unit := math.Pow10(ty.Scale)
 		v := float64(g.integer(ty.Min, ty.Max, unit)) / unit
 		if g.spoil() {
-			return v + 0.5/unit // 小數位數超過宣告
+			return v + 0.5/unit // Exceeds declared decimal scale.
 		}
 		if g.r.Intn(8) == 0 {
-			return math.Nextafter(v, math.Inf(1)) // 像 0.1+0.2 這種浮點誤差
+			return math.Nextafter(v, math.Inf(1)) // Floating-point noise like 0.1+0.2.
 		}
 		return v
 	case TyBool:
@@ -832,7 +832,7 @@ func (g *parityGen) value(ty RType) any {
 	panic("unsupported input type " + string(ty.Kind))
 }
 
-// integer 回傳 [lo, hi] 內的整數；unit 是小數型別的放大倍數。
+// integer returns an integer in [lo, hi]; unit is the decimal scale factor.
 func (g *parityGen) integer(lo, hi int64, unit float64) int64 {
 	lo, hi = max(lo, -parityMaxSafeInt+1), min(hi, parityMaxSafeInt-1)
 	if g.spoil() {
@@ -855,13 +855,13 @@ func (g *parityGen) integer(lo, hi int64, unit float64) int64 {
 func (g *parityGen) text(ty RType) string {
 	fits := func(s string) bool { n := int64(utf8.RuneCountInString(s)); return n >= ty.Min && n <= ty.Max }
 	if g.spoil() {
-		return strings.Repeat("長", int(min(ty.Max, 200))+1)
+		return strings.Repeat("€", int(min(ty.Max, 200))+1)
 	}
 	pool := slices.DeleteFunc(slices.Clone(g.strs), func(s string) bool { return !fits(s) })
 	if len(pool) > 0 && g.r.Intn(5) != 0 {
 		return pool[g.r.Intn(len(pool))]
 	}
-	letters := []rune("abcXYZ019 _-甲乙é😀")
+	letters := []rune("abcXYZ019 _-€Ωé😀")
 	out := make([]rune, ty.Min+g.r.Int63n(min(ty.Max-ty.Min, 12)+1))
 	for i := range out {
 		out[i] = letters[g.r.Intn(len(letters))]

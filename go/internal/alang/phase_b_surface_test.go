@@ -84,11 +84,11 @@ func phaseBRunCLI(t *testing.T, binPath string, extraEnv []string, args ...strin
 }
 
 // ============================================================================
-// R12 (SURF-1, SURF-2, F18): MCP 信任邊界、多根工作區隔離與唯讀 CAS 零目錄建立
+// R12 (SURF-1, SURF-2, F18): MCP trust boundaries, multi-root workspace isolation, and read-only CAS zero-dir creation
 // ============================================================================
 
 func TestPhaseB_R12_MCPTrustBoundary_NoInitTrustAndAgentOnlyTokens(t *testing.T) {
-	// 1) 檢查 tools/list Schema：alang_cas 移除 init_trust/pub_hex；alang_a2a principal 僅允許 agent
+	// 1) Inspect tools/list schema: alang_cas omits init_trust/pub_hex; alang_a2a principal allows only agent.
 	var listOut bytes.Buffer
 	if err := ServeMCP(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &listOut, "2.3.1"); err != nil {
 		t.Fatalf("ServeMCP tools/list failed: %v", err)
@@ -132,7 +132,7 @@ func TestPhaseB_R12_MCPTrustBoundary_NoInitTrustAndAgentOnlyTokens(t *testing.T)
 		t.Fatalf("expected alang_cas and alang_a2a in tools/list")
 	}
 
-	// 2) 直接呼叫 alang_cas(init_trust) 必被拒絕
+	// 2) Calling alang_cas(init_trust) directly must be rejected.
 	pubHex, privHex, err := GenerateEd25519KeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestPhaseB_R12_MCPTrustBoundary_NoInitTrustAndAgentOnlyTokens(t *testing.T)
 		t.Fatalf("expected rejected init_trust to NOT create %s", casDir)
 	}
 
-	// 3) alang_a2a(sign_token) 拒絕 human 與 verifier，僅允許 agent
+	// 3) alang_a2a(sign_token) rejects human and verifier, allowing only agent.
 	for _, forbidden := range []string{"human", "verifier"} {
 		res, txt := mcpTestCall(t, "alang_a2a", map[string]any{
 			"op":        "sign_token",
@@ -195,7 +195,7 @@ func TestPhaseB_R12_MCPMultiRootConfinement_EnvRootsListAndWriteGuards(t *testin
 	_ = os.WriteFile(specC, []byte(validSpec), 0o644)
 	_ = os.WriteFile(secretLibC, []byte(`(module "sec") (type SecretInt (int 1 9))`), 0o644)
 
-	// 1) ALANG_ALLOWED_ROOTS 多根隔離（DX：proj-a + proj-b 雙根同時放行，proj-c 必拒）
+	// 1) ALANG_ALLOWED_ROOTS multi-root isolation (DX: proj-a + proj-b both allowed, proj-c rejected).
 	t.Setenv("ALANG_ALLOWED_ROOTS", projA+string(os.PathListSeparator)+projB)
 
 	resA, txtA := mcpTestCall(t, "alang_check", map[string]any{"path": specA, "z3": false})
@@ -211,7 +211,7 @@ func TestPhaseB_R12_MCPMultiRootConfinement_EnvRootsListAndWriteGuards(t *testin
 		t.Fatalf("expected proj-c rejected under ALANG_ALLOWED_ROOTS, got res=%v txt=%s", resC, txtC)
 	}
 
-	// 2) SURF-2：inline source 絕不可借用未授權 path 作為 BaseDir 解析 import
+	// 2) SURF-2: inline source must never borrow an unauthorized path as BaseDir for resolving imports.
 	inlineImportSpec := `(module "inline_test") (import "./secret_lib.alang") (rule r1 (inputs (x SecretInt)) (require (>= x 1) "E_X"))`
 	inlineRes, inlineTxt := mcpTestCall(t, "alang_check", map[string]any{
 		"source": inlineImportSpec,
@@ -222,7 +222,7 @@ func TestPhaseB_R12_MCPMultiRootConfinement_EnvRootsListAndWriteGuards(t *testin
 		t.Fatalf("SURF-2 violation: inline source borrowed untrusted path BaseDir and loaded proj-c/secret_lib.alang: %s", inlineTxt)
 	}
 
-	// 3) SURF-2：residual / cert_json / proof_json / doc_path 隱式檔案路徑回退於越界目錄必拒
+	// 3) SURF-2: implicit file path fallbacks in residual / cert_json / proof_json / doc_path must be rejected outside allowed roots.
 	outsideResidual := filepath.Join(projC, "res.json")
 	_ = os.WriteFile(outsideResidual, []byte(`{"unit":"r1","residual_alang":""}`), 0o644)
 	outsideCert := filepath.Join(projC, "cert.json")
@@ -266,7 +266,7 @@ func TestPhaseB_R12_MCPMultiRootConfinement_EnvRootsListAndWriteGuards(t *testin
 		t.Fatalf("expected outside doc_path rejected, got res=%v txt=%s", dRes, dTxt)
 	}
 
-	// 4) 寫入防護：即使開啟 AllowWrite=true，.git / .ssh / trust/ 永遠禁止寫入
+	// 4) Write protection: even with AllowWrite=true, .git / .ssh / trust/ are always forbidden.
 	allowW := true
 	optsAllowWrite := MCPServerOptions{AllowedRoots: []string{projA}, AllowWrite: &allowW}
 	for _, forbiddenTarget := range []string{
@@ -284,7 +284,7 @@ func TestPhaseB_R12_MCPMultiRootConfinement_EnvRootsListAndWriteGuards(t *testin
 			t.Fatalf("expected write to %s rejected with E_MCP_FORBIDDEN_WRITE_TARGET, got res=%v txt=%s", forbiddenTarget, wRes, wTxt)
 		}
 	}
-	// 正常受控路徑寫入應成功
+	// Normal allowed path write must succeed.
 	okOut := filepath.Join(projA, "generated", "a.ts")
 	okWRes, okWTxt := phaseBMCPCallWithOptions(t, optsAllowWrite, "alang_build", map[string]any{
 		"source":   validSpec,
@@ -296,7 +296,7 @@ func TestPhaseB_R12_MCPMultiRootConfinement_EnvRootsListAndWriteGuards(t *testin
 		t.Fatalf("expected normal allowed write to succeed, got res=%v txt=%s", okWRes, okWTxt)
 	}
 
-	// 5) MCP 動態 roots/list 握手（清除 ALANG_ALLOWED_ROOTS 以驗證客戶端動態宣告多根）
+	// 5) MCP dynamic roots/list handshake (clear ALANG_ALLOWED_ROOTS to test dynamic client-declared roots).
 	t.Setenv("ALANG_ALLOWED_ROOTS", "")
 	toFileURI := func(p string) string {
 		s := filepath.ToSlash(p)
@@ -357,7 +357,7 @@ func TestPhaseB_R12_MCPMultiRootConfinement_EnvRootsListAndWriteGuards(t *testin
 		},
 	})
 
-	// proj-a & proj-b 放行，proj-c 拒絕
+	// proj-a & proj-b allowed, proj-c rejected.
 	sendJSON(map[string]any{
 		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
 		"params": map[string]any{"name": "alang_check", "arguments": map[string]any{"path": specA, "z3": false}},
@@ -387,7 +387,7 @@ func TestPhaseB_R12_MCPMultiRootConfinement_EnvRootsListAndWriteGuards(t *testin
 		t.Fatalf("ServeMCPWithOptions exit err: %v", err)
 	}
 
-	// 6) CLI `alang mcp --allow-root ...` 預設唯讀，加 `--allow-write` 才可寫入
+	// 6) CLI `alang mcp --allow-root ...` is read-only by default; requires `--allow-write` to write.
 	binPath := phaseBBuildTestCLI(t)
 	runMCPSubprocess := func(extraArgs []string, reqLine string) map[string]any {
 		t.Helper()
@@ -427,7 +427,7 @@ func TestPhaseB_R12_F18_CASReadOnlyNeverCreatesStoreDir(t *testing.T) {
 	ghostMCP := filepath.Join(base, "ghost-mcp-cas")
 	ghostCLI := filepath.Join(base, "ghost-cli-cas")
 
-	// 1) MCP 唯讀操作對不存在的儲存庫絕不建立目錄
+	// 1) Read-only MCP operations must never create a directory for a missing store.
 	for _, call := range []map[string]any{
 		{"op": "status", "store_dir": ghostMCP},
 		{"op": "status", "store_dir": ghostMCP, "compact": true},
@@ -444,7 +444,7 @@ func TestPhaseB_R12_F18_CASReadOnlyNeverCreatesStoreDir(t *testing.T) {
 		}
 	}
 
-	// 2) CLI 唯讀操作對不存在的儲存庫絕不建立目錄
+	// 2) Read-only CLI operations must never create a directory for a missing store.
 	binPath := phaseBBuildTestCLI(t)
 	for _, cliArgs := range [][]string{
 		{"cas", "status", "--store", ghostCLI},
@@ -461,7 +461,7 @@ func TestPhaseB_R12_F18_CASReadOnlyNeverCreatesStoreDir(t *testing.T) {
 			t.Fatalf("F18 violation: CLI %v created %s on disk!", cliArgs, ghostCLI)
 		}
 	}
-	// audit --index 0 於空儲存庫應回傳非 0 且同樣不建立目錄
+	// audit --index 0 on an empty store must return non-zero and also create no directory.
 	rcIdx, _ := phaseBRunCLI(t, binPath, nil, "cas", "audit", "--store", ghostCLI, "--index", "0")
 	if rcIdx == 0 {
 		t.Fatalf("expected cas audit --index 0 on missing store to exit non-zero")
@@ -472,7 +472,7 @@ func TestPhaseB_R12_F18_CASReadOnlyNeverCreatesStoreDir(t *testing.T) {
 }
 
 // ============================================================================
-// R13 (SURF-4, EMIT-2, F16): 移除 CWD 劫持與過時 TS CLI 回退，並加固 TS/Py 註解淨化
+// R13 (SURF-4, EMIT-2, F16): Remove CWD hijacking and legacy TS CLI fallback; harden TS/Py comment sanitization
 // ============================================================================
 
 func TestPhaseB_R13_TSCliNoCwdHijackAndFlowDelegationAndCommentSanitize(t *testing.T) {
@@ -481,7 +481,7 @@ func TestPhaseB_R13_TSCliNoCwdHijackAndFlowDelegationAndCommentSanitize(t *testi
 		t.Fatal(err)
 	}
 
-	// 1) 靜態斷言 src/cli.ts 已徹底移除 process.cwd()/dist 劫持與 V1_V2_MARKERS 分裂邏輯
+	// 1) Static assertion that src/cli.ts removed process.cwd()/dist hijacking and V1_V2_MARKERS split logic.
 	cliTSBytes, err := os.ReadFile(filepath.Join(repoRoot, "src", "cli.ts"))
 	if err != nil {
 		t.Fatalf("read src/cli.ts: %v", err)
@@ -494,7 +494,7 @@ func TestPhaseB_R13_TSCliNoCwdHijackAndFlowDelegationAndCommentSanitize(t *testi
 		t.Fatalf("SURF-4 violation: src/cli.ts still probes CWD ./dist/")
 	}
 
-	// 2) 確保套件自帶 dist/alang(.exe) 存在（供真實執行 node src/cli.ts 驗證）
+	// 2) Ensure bundled dist/alang(.exe) exists (for live node src/cli.ts verification).
 	binName := "alang"
 	if runtime.GOOS == "windows" {
 		binName = "alang.exe"
@@ -507,12 +507,12 @@ func TestPhaseB_R13_TSCliNoCwdHijackAndFlowDelegationAndCommentSanitize(t *testi
 		}
 	}
 
-	// 若環境具備 node，實測 CWD 放誘餌 ./dist/alang(.exe) 絕不會被劫持，且 node src/cli.ts check 接受 v2.3.1 flow
+	// If node is available, verify a decoy ./dist/alang(.exe) in CWD does not hijack execution and node src/cli.ts check accepts v2.3.1 flow.
 	if nodePath, lookErr := exec.LookPath("node"); lookErr == nil {
 		decoyDir := t.TempDir()
 		decoyDist := filepath.Join(decoyDir, "dist")
 		_ = os.MkdirAll(decoyDist, 0o755)
-		// 放置假的 ./dist/alang(.exe) 與 ./alang(.exe) 誘餌檔案
+		// Place fake ./dist/alang(.exe) and ./alang(.exe) decoy files.
 		_ = os.WriteFile(filepath.Join(decoyDist, binName), []byte("NOT_A_REAL_BINARY_HIJACK_DECOY"), 0o755)
 		_ = os.WriteFile(filepath.Join(decoyDir, binName), []byte("NOT_A_REAL_BINARY_HIJACK_DECOY"), 0o755)
 
@@ -534,7 +534,7 @@ func TestPhaseB_R13_TSCliNoCwdHijackAndFlowDelegationAndCommentSanitize(t *testi
 			t.Fatalf("expected `node src/cli.ts check` from decoy CWD to delegate to package Go binary and accept v2.3.1 flow, err=%v out=%s", runErr, string(out))
 		}
 
-		// EMIT-2：實測 src/emitter_ts.ts 與 src/emitter_py.ts 註解換行與 U+2028 淨化
+		// EMIT-2: live test src/emitter_ts.ts and src/emitter_py.ts newline and U+2028 comment sanitization.
 		checkEmitScript := `import { parseProgram } from './src/parser.ts'; import { checkProgram } from './src/checker.ts'; import { emitTypeScript } from './src/emitter_ts.ts'; import { emitPython } from './src/emitter_py.ts'; const src = '(module "mod\ninjected") (rule r1 (inputs (x (int 0 10))) (require (>= x 1) "E_MIN"))'; const { ast } = parseProgram(src); checkProgram(ast); const badName = 'spec\u2028evil\nconsole.log(1).alang'; const ts = emitTypeScript(ast, badName); const py = emitPython(ast, badName); if (ts.includes('\u2028') || ts.includes('\nconsole.log(1)') || ts.includes('\ninjected')) { throw new Error('TS comment injection escaped: ' + ts.slice(0, 200)); } if (py.includes('\u2028') || py.includes('\nconsole.log(1)') || py.includes('\ninjected')) { throw new Error('Py comment injection escaped: ' + py.slice(0, 200)); } console.log('EMIT2_OK');`
 		emitCmd := exec.Command(nodePath, "--input-type=module", "-e", checkEmitScript)
 		emitCmd.Dir = repoRoot
@@ -546,7 +546,7 @@ func TestPhaseB_R13_TSCliNoCwdHijackAndFlowDelegationAndCommentSanitize(t *testi
 }
 
 // ============================================================================
-// R14 (SURF-9): MCP alang_run 伺服器權威 Flow Session 與顯式 simulate 模式
+// R14 (SURF-9): MCP alang_run server-authoritative flow session and explicit simulate mode
 // ============================================================================
 
 func TestPhaseB_R14_MCPAlangRunAuthoritativeSessionsAndSimulateMode(t *testing.T) {
@@ -618,7 +618,7 @@ func TestPhaseB_R14_MCPAlangRunAuthoritativeSessionsAndSimulateMode(t *testing.T
 		return isErr, payload, txt
 	}
 
-	// 1) 預設權威模式拒絕偽造 inline passed_gates / passedGates / passed_rules / 非起點狀態
+	// 1) Default authoritative mode rejects forged inline passed_gates / passedGates / passed_rules / non-start state.
 	for name, forgedCtx := range map[string]map[string]any{
 		"snake_passed_gates": {"state": "reviewed", "passed_gates": []string{"cfo_sign"}, "passed_rules": []string{"precheck"}},
 		"camel_passedGates":  {"state": "draft", "passedGates": []string{"cfo_sign"}},
@@ -637,14 +637,14 @@ func TestPhaseB_R14_MCPAlangRunAuthoritativeSessionsAndSimulateMode(t *testing.T
 		}
 	}
 
-	// 2) 權威 session_id 多步推進（draft -> reviewed -> approved）與跨規格綁定檢查
+	// 2) Authoritative session_id multi-step progression (draft -> reviewed -> approved) and cross-spec binding check.
 	_, initPayload, initTxt := callRun(map[string]any{"source": flowSpec, "unit": "payout_flow"})
 	sid, _ := initPayload["session_id"].(string)
 	if initPayload["ok"] != true || sid == "" || initPayload["simulated"] != false {
 		t.Fatalf("expected authoritative session creation with simulated=false, got: %s", initTxt)
 	}
 
-	// 不可同時帶 session_id 與 ctx 覆寫
+	// Cannot supply both session_id and ctx override.
 	_, ovPayload, ovTxt := callRun(map[string]any{
 		"source":     flowSpec,
 		"unit":       "payout_flow",
@@ -668,7 +668,7 @@ func TestPhaseB_R14_MCPAlangRunAuthoritativeSessionsAndSimulateMode(t *testing.T
 		t.Fatalf("expected step 1 submit -> reviewed, got: %s", s1Txt)
 	}
 
-	// 跨規格替換攻擊：拿既有 session_id 換成無閘門的 otherFlowSpec -> 必拒 E_FLOW_SESSION_MISMATCH
+	// Cross-spec swap attack: reusing existing session_id with gateless otherFlowSpec -> must reject E_FLOW_SESSION_MISMATCH.
 	_, swapPayload, swapTxt := callRun(map[string]any{
 		"source":     otherFlowSpec,
 		"unit":       "payout_flow",
@@ -679,7 +679,7 @@ func TestPhaseB_R14_MCPAlangRunAuthoritativeSessionsAndSimulateMode(t *testing.T
 		t.Fatalf("expected spec swap on existing session_id rejected with E_FLOW_SESSION_MISMATCH, got: %s", swapTxt)
 	}
 
-	// Step 2 (無 token)：必被 E_PRINCIPAL_UNAUTHORIZED 擋下，且狀態維持 reviewed
+	// Step 2 (no token): must be blocked with E_PRINCIPAL_UNAUTHORIZED while state remains reviewed.
 	_, noTokPayload, noTokTxt := callRun(map[string]any{
 		"source":     flowSpec,
 		"unit":       "payout_flow",
@@ -690,7 +690,7 @@ func TestPhaseB_R14_MCPAlangRunAuthoritativeSessionsAndSimulateMode(t *testing.T
 		t.Fatalf("expected approve without token rejected, got: %s", noTokTxt)
 	}
 
-	// Step 2 (合法離線簽發 human token)：順利抵達 approved 並回報 simulated=false 與 wire_transfer 副作用
+	// Step 2 (valid offline-signed human token): reaches approved with simulated=false and wire_transfer effect.
 	_, s2Payload, s2Txt := callRun(map[string]any{
 		"source":     flowSpec,
 		"unit":       "payout_flow",
@@ -702,7 +702,7 @@ func TestPhaseB_R14_MCPAlangRunAuthoritativeSessionsAndSimulateMode(t *testing.T
 		t.Fatalf("expected authoritative approve -> approved with simulated=false, got: %s", s2Txt)
 	}
 
-	// 3) 顯式 mode="simulate"：允許無狀態預演任意 ctx，且永遠回傳 simulated=true
+	// 3) Explicit mode="simulate": allows stateless dry-run with arbitrary ctx and always returns simulated=true.
 	_, simPayload, simTxt := callRun(map[string]any{
 		"source": flowSpec,
 		"unit":   "payout_flow",
@@ -722,11 +722,11 @@ func TestPhaseB_R14_MCPAlangRunAuthoritativeSessionsAndSimulateMode(t *testing.T
 }
 
 // ============================================================================
-// R15 (SURF-10): MCP alang_cert 完整驗章 Schema、全憑證簽發、嚴格預設與狀態分離
+// R15 (SURF-10): MCP alang_cert full signature schema, all-unit issuance, strict default, and status separation
 // ============================================================================
 
 func TestPhaseB_R15_CertSchemaIssueAllStrictDefaultAndDistinctStatus(t *testing.T) {
-	// 1) 驗證 tools/list 中 alang_cert 暴露 require_signature / trusted_pub_keys / strict_complete / strict
+	// 1) Verify tools/list exposes require_signature / trusted_pub_keys / strict_complete / strict on alang_cert.
 	var listOut bytes.Buffer
 	if err := ServeMCP(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &listOut, "2.3.1"); err != nil {
 		t.Fatalf("tools/list failed: %v", err)
@@ -752,7 +752,7 @@ func TestPhaseB_R15_CertSchemaIssueAllStrictDefaultAndDistinctStatus(t *testing.
 		}
 	}
 
-	// 2) MCP alang_cert(issue) 應改用 IssueAllProofCertificates（涵蓋 rule + protocol + world）
+	// 2) MCP alang_cert(issue) uses IssueAllProofCertificates (covering rule + protocol + world).
 	fullSpec := `(module "r15_all")
 (type Bid (record (price (int 10 1000))))
 (rule r_cap (inputs (p (int 10 1000))) (require (<= p 500) "E_CAP"))
@@ -787,7 +787,7 @@ func TestPhaseB_R15_CertSchemaIssueAllStrictDefaultAndDistinctStatus(t *testing.
 		}
 	}
 
-	// 3) 區分 integrity_ok 與 signature_verified 布林狀態（A: 未簽無強制 / B: 未簽強制簽章 / C: 信任簽章 / D: 不受信任公鑰 / E: 竄改摘要）
+	// 3) Separate integrity_ok and signature_verified booleans (A: unsigned optional / B: unsigned required / C: trusted sig / D: untrusted key / E: tampered digest).
 	// A: unsigned, require_signature=false -> ok=true, integrity_ok=true, signature_verified=false
 	_, verATxt := mcpTestCall(t, "alang_cert", map[string]any{
 		"op": "verify", "source": fullSpec, "cert_json": issueUnsigned.Certificates,
@@ -848,7 +848,7 @@ func TestPhaseB_R15_CertSchemaIssueAllStrictDefaultAndDistinctStatus(t *testing.
 		t.Fatalf("Case E mismatch (want ok=false integrity=false sig=false): %s", verETxt)
 	}
 
-	// 4) Strict=true 預設：含警告的規格於 MCP 與 CLI cert issue 預設失敗，顯式放寬才通過
+	// 4) Strict=true default: specs with warnings fail by default in MCP and CLI cert issue unless explicitly relaxed.
 	warnSpec := `(module "r15_warn")
 (rule r_warn (inputs (x (int 0 100)))
   (require (>= x 10) "E_GE10")
@@ -886,7 +886,7 @@ func TestPhaseB_R15_CertSchemaIssueAllStrictDefaultAndDistinctStatus(t *testing.
 }
 
 // ============================================================================
-// R11 (Join PoP) + R3 (--root) + R10 (--audience) 配套整合測試
+// R11 (Join PoP) + R3 (--root) + R10 (--audience) integration tests
 // ============================================================================
 
 func TestPhaseB_R11_BusJoinAutoPoP_CLIAndMCP(t *testing.T) {
@@ -931,7 +931,7 @@ func TestPhaseB_R11_BusJoinAutoPoP_CLIAndMCP(t *testing.T) {
 		}
 	}
 
-	// 1) CLI `bus join --key-file` 零額外旗標自動簽署並附帶 pop_sig_hex
+	// 1) CLI `bus join --key-file` auto-signs and attaches pop_sig_hex with zero extra flags.
 	binPath := phaseBBuildTestCLI(t)
 	keyFile := filepath.Join(t.TempDir(), "buyer.key.json")
 	keyJSON, _ := json.Marshal(map[string]any{"pub_key": buyerPub, "priv_key": buyerPriv})
@@ -943,7 +943,7 @@ func TestPhaseB_R11_BusJoinAutoPoP_CLIAndMCP(t *testing.T) {
 	}
 	verifyJoinPoP(t, lastJoin, "sess-pop-cli", "buyer", buyerPub)
 
-	// 2) MCP `alang_bus(op="join", priv_key_hex=...)`（即使省略 pub_key_hex 亦自動推導公鑰並附帶 pop_sig_hex）
+	// 2) MCP `alang_bus(op="join", priv_key_hex=...)` auto-derives pub_key_hex and attaches pop_sig_hex even if pub_key_hex is omitted.
 	res, txt := mcpTestCall(t, "alang_bus", map[string]any{
 		"op":           "join",
 		"server":       srv.URL,
@@ -974,7 +974,7 @@ func TestPhaseB_R3_R10_ProjectRootAndAudienceHooks(t *testing.T) {
 		t.Fatalf("expected invalid --root rejected with rc=2, rc=%d out=%s", rc, out)
 	}
 
-	// R10: CLI lens --audit-doc --audience 與 MCP world_audit_doc audience
+	// R10: CLI lens --audit-doc --audience and MCP world_audit_doc audience.
 	worldFile := filepath.Join(rootDir, "world.alang")
 	docFile := filepath.Join(rootDir, "draft.md")
 	worldSrc := `(module "r10_w")
@@ -1012,7 +1012,7 @@ func TestPhaseB_R3_R10_ProjectRootAndAudienceHooks(t *testing.T) {
 		t.Fatalf("expected invalid MCP audience rejected, got %+v", badAudRes)
 	}
 
-	// Guide 文件檢查
+	// Guide documentation check.
 	for _, pair := range [][2]string{
 		{"check", "--root"},
 		{"lens", "--audience"},

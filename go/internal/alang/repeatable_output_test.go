@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// 同一份規格每次產生的檔案都要相同，否則重新建置會出現沒有意義的差異。
+// Generated files for the same spec must be byte-identical across runs to avoid noisy rebuild diffs.
 func TestGeneratedFilesAreTheSameEveryTime(t *testing.T) {
 	src := `(module "shop")
 (rule paid (inputs (ok bool)) (require ok "E_PAID"))
@@ -45,7 +45,7 @@ func TestGeneratedFilesAreTheSameEveryTime(t *testing.T) {
 		}
 	}
 
-	// 和其他語言一樣照名稱排序
+	// Sort by name, matching the other backends.
 	code := Compile(src, CompileOptions{Emit: true, Target: TargetGo}).Code
 	for _, want := range []string{
 		`EffectGates = map[string][]string{"archive": []string{"robot"}, "charge": []string{"manager", "auditor"}, "refund": []string{"auditor"}, "ship": []string{"manager"}}`,

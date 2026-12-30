@@ -1,7 +1,7 @@
 (module "a2a_live_arena")
 
 (skill "a2a-live-arena"
-  (when "當需要執行 3 方自主代理（Buyer / Seller / Escrow）於真實 TCP A2A Bus 進行 Ed25519 簽章議價、Farkas 不可滿足證明反駁、純數值 WASM 託管結算與 RFC-6962 Merkle 帳本稽核時觸發"))
+  (when "Trigger when running a 3-party autonomous agent arena (Buyer / Seller / Escrow) over a real TCP A2A Bus with Ed25519-signed negotiation, Farkas unsatisfiability refutation, numeric-only WASM escrow settlement, and RFC-6962 Merkle ledger auditing"))
 
 (type OrderProposal
   (record
@@ -32,16 +32,16 @@
     (unit_price_cents (int 100 100000))
     (discount_bps (int 0 5000)))
   (invariant (>= qty 1) "escrow_qty_min"
-    (note "託管結算最低數量不得小於 1")
+    (note "Escrow settlement minimum quantity must be at least 1")
     (author "principal:human:escrow_officer"))
   (invariant (>= unit_price_cents 5000) "escrow_price_floor"
-    (note "託管防傾銷底線：單價不得低於 5000 cents ($50.00)")
+    (note "Escrow anti-dumping floor: unit price must be at least 5000 cents ($50.00)")
     (author "principal:human:escrow_officer"))
   (invariant (<= discount_bps 4500) "escrow_discount_cap"
-    (note "託管折讓紅線：最高折讓不得超過 4500 bps (45%)")
+    (note "Escrow discount hard cap: maximum discount cannot exceed 4500 bps (45%)")
     (author "principal:human:escrow_officer"))
   (invariant (<= unit_price_cents 50000) "escrow_price_ceiling"
-    (note "託管異常單價上限：不得超過 50000 cents ($500.00)")
+    (note "Escrow abnormal unit price ceiling: cannot exceed 50000 cents ($500.00)")
     (author "principal:human:escrow_officer")))
 
 (rule escrow_safety_rule

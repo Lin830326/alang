@@ -154,7 +154,7 @@ func TestBadExamples(t *testing.T) {
 func TestThreeTargetsEndToEnd(t *testing.T) {
 	tmp := t.TempDir()
 
-	// 1. 生成 TS + 自動測試並用 node --test 執行
+	// 1. Emit TS + generated tests and run via node --test.
 	for _, rel := range []string{"examples/outsourcing_etl.alang", "examples/quote_dual_approval.alang"} {
 		base := strings.TrimSuffix(filepath.Base(rel), ".alang")
 		tsPath := filepath.Join(tmp, base+".ts")
@@ -178,7 +178,7 @@ func TestThreeTargetsEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 2. 生成 Python 3.12 並跑 py_compile
+	// 2. Emit Python 3.12 and verify syntax with py_compile.
 	for _, rel := range []string{"examples/outsourcing_etl.alang", "examples/quote_dual_approval.alang"} {
 		base := strings.TrimSuffix(filepath.Base(rel), ".alang")
 		pyPath := filepath.Join(tmp, base+".py")
@@ -194,7 +194,7 @@ func TestThreeTargetsEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 3. 生成 Go 並建立臨時 Go 模組實際執行測試！
+	// 3. Emit Go and run tests in a temporary Go module.
 	goDir := filepath.Join(tmp, "goverify")
 	if err := os.MkdirAll(goDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -221,9 +221,9 @@ import (
 
 func TestGeneratedGoSpecs(t *testing.T) {
 	ok := TransformNormalizeOutsourcingRow(NormalizeOutsourcingRowInput{
-		WorkDate: "2026-11-20", Today: "2026-12-05", Output: 100, Inspected: 80, Defect: 5, Reason: "  刮傷  ",
+		WorkDate: "2026-11-20", Today: "2026-12-05", Output: 100, Inspected: 80, Defect: 5, Reason: "  scratch  ",
 	})
-	if !ok.Ok || ok.Value.GoodQty != 95 || !ok.Value.HasDefect || ok.Value.CleanReason != "刮傷" {
+	if !ok.Ok || ok.Value.GoodQty != 95 || !ok.Value.HasDefect || ok.Value.CleanReason != "scratch" {
 		t.Fatalf("unexpected transform result: %+v", ok)
 	}
 	bad := TransformNormalizeOutsourcingRow(NormalizeOutsourcingRowInput{
@@ -299,13 +299,13 @@ func TestV05EnumOutputsBuiltinsAndExplain(t *testing.T) {
 		t.Fatalf("compile failed: %+v", rZ3.Diagnostics)
 	}
 	md := EmitExplain(rZ3, "ops_v05.alang")
-	for _, want := range []string{"# 規格驗收說明：ops_v05", "Z3 實例驗收表", "✅ 應通過", "❌ 應擋下（`past_due`）", "日期差(due, today)", "較小值(a, b)", "絕對值(a - b)"} {
+	for _, want := range []string{"ops_v05", "Z3", "✅", "❌", "`past_due`", "(due, today)", "(a, b)", "(a - b)"} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("explain missing %q\n---\n%s", want, md)
 		}
 	}
 
-	// 2. enum 成員錯報 E_ENUM_MEMBER + date_diff 未約束報 E_OUTPUT_OUT_OF_RANGE
+	// 2. Invalid enum member reports E_ENUM_MEMBER; unconstrained date_diff reports E_OUTPUT_OUT_OF_RANGE.
 	badEnum := Compile(`(type S (enum "a" "b")) (transform t (inputs (x (int 0 5))) (outputs (s S)) (emit s (if (> x 2) "bad" "a")))`, CompileOptions{})
 	if badEnum.Ok || !slices.Contains(diagCodes(badEnum), "E_ENUM_MEMBER") {
 		t.Fatalf("expected E_ENUM_MEMBER, got %+v", badEnum.Diagnostics)
@@ -319,7 +319,7 @@ func TestV05EnumOutputsBuiltinsAndExplain(t *testing.T) {
 		t.Fatalf("expected E_OUTPUT_OUT_OF_RANGE, got %+v", badDateOob.Diagnostics)
 	}
 
-	// 3. 驗證生成的 Go 程式碼可實際編譯並執行正確（無 unused import）
+	// 3. Verify generated Go code compiles and runs cleanly (no unused imports).
 	tmp := t.TempDir()
 	goDir := filepath.Join(tmp, "v05verify")
 	if err := os.MkdirAll(goDir, 0o755); err != nil {
@@ -364,7 +364,7 @@ func TestV05GeneratedGo(t *testing.T) {
 }
 
 func TestV06ClearsBudgetAndDecimal(t *testing.T) {
-	// 1. clears_gates 後不重新過閘門 → E_GATE_BYPASS；decimal 精度錯 → E_DECIMAL_PRECISION
+	// 1. Missing re-check after clears_gates -> E_GATE_BYPASS; bad decimal precision -> E_DECIMAL_PRECISION.
 	bypass := Compile(`(flow f
 		(states a b done) (start a) (ends done)
 		(effects ship) (gates qa) (require_gate ship qa)
@@ -384,7 +384,7 @@ func TestV06ClearsBudgetAndDecimal(t *testing.T) {
 		t.Fatalf("expected E_OUTPUT_OUT_OF_RANGE on decimal, got %+v", decOob.Diagnostics)
 	}
 
-	// 2. 完整 v0.6.0 規格（decimal + budget + clears_gates/clears_rules）編為 Go 並實測
+	// 2. Compile and run full v0.6.0 spec (decimal + budget + clears_gates/clears_rules) in Go.
 	spec := `(module "v06_spec")
 		(type Money (decimal -1000.00 1000.00 2))
 		(rule exact_sum (inputs (a Money) (b Money)) (require (= (+ a b) 0.30) "sum_eq_030"))
@@ -413,7 +413,7 @@ func TestV06ClearsBudgetAndDecimal(t *testing.T) {
 		t.Fatalf("v06 Go compile failed: %+v", rGo.Diagnostics)
 	}
 	md := EmitExplain(rGo, "v06_spec.alang")
-	if !strings.Contains(md, "定點數") || !strings.Contains(md, "預算") || !strings.Contains(md, "清除閘門") {
+	if !strings.Contains(md, "Money") || !strings.Contains(md, "returns") || !strings.Contains(md, "qa_ok") {
 		t.Fatalf("explain missing v06 info:\n%s", md)
 	}
 

@@ -28,7 +28,7 @@ func requireZ3ForTest(t *testing.T) {
 	}
 }
 
-// ---------- 1. CORE-3: vec_lit / TyVec / TyRecord / TyOpinion 結構相等 ----------
+// ---------- 1. CORE-3: vec_lit / TyVec / TyRecord / TyOpinion structural equality ----------
 
 func TestPhaseACore3VecLitAndStructEquality(t *testing.T) {
 	requireZ3ForTest(t)
@@ -133,7 +133,7 @@ func TestPhaseACore3VecLitAndStructEquality(t *testing.T) {
 	})
 }
 
-// ---------- 2. CORE-7: at 輸出遮蔽、require 順序、短路守衛與 if 遞迴防 Stack Overflow ----------
+// ---------- 2. CORE-7: at output shadowing, require ordering, short-circuit guards, and if recursion stack-overflow guard ----------
 
 func TestPhaseACore7AtShadowingOrderAndIfRecursion(t *testing.T) {
 	requireZ3ForTest(t)
@@ -239,7 +239,7 @@ func TestPhaseACore7AtShadowingOrderAndIfRecursion(t *testing.T) {
 	})
 }
 
-// ---------- 3. CORE-11: SMT 註解換行淨化、smtStr 反斜線跳脫、MinInt64 溢位修復 ----------
+// ---------- 3. CORE-11: SMT comment newline sanitization, smtStr backslash escaping, MinInt64 overflow fix ----------
 
 func TestPhaseACore11SmtSanitizationEscapesAndMinInt64(t *testing.T) {
 	requireZ3ForTest(t)
@@ -262,7 +262,7 @@ func TestPhaseACore11SmtSanitizationEscapesAndMinInt64(t *testing.T) {
 	})
 
 	t.Run("smtStr_backslash_escape_prevents_unicode_aliasing", func(t *testing.T) {
-		// 在 A-Lang 中 "\\u{61}" 為 6 字元字面量 \u{61}，絕不可與 1 字元 "a" 相等
+		// In A-Lang, "\\u{61}" is the 6-character literal \u{61} and must never equal the 1-character string "a".
 		srcContra := `(module "core11_esc")
 (rule r_esc
   (inputs (s (str 1 16)))
@@ -273,7 +273,7 @@ func TestPhaseACore11SmtSanitizationEscapesAndMinInt64(t *testing.T) {
 			t.Fatalf("expected E_RULE_CONTRADICTION between \\u{61} and \"a\", got %+v (proofs=%+v)", res.Diagnostics, res.Proofs)
 		}
 
-		// 單獨約束 (= s "\\u{61}") 應可滿足且 Z3 get-value 往返無損解碼回 6 字元 `\u{61}`
+		// Standalone constraint (= s "\\u{61}") must be satisfiable and Z3 get-value must round-trip back to the 6-char `\u{61}`.
 		srcSat := `(module "core11_esc_rt")
 (rule r_rt
   (inputs (s (str 1 16)))
@@ -311,7 +311,7 @@ func TestPhaseACore11SmtSanitizationEscapesAndMinInt64(t *testing.T) {
 	})
 }
 
-// ---------- 4. CORE-12: Flow 空動作、clears_gates+passes 一致性、Protocol 強化 ----------
+// ---------- 4. CORE-12: Flow empty action, clears_gates+passes consistency, Protocol hardening ----------
 
 func TestPhaseACore12FlowEmptyActionAndProtocolHardening(t *testing.T) {
 	t.Run("reject_empty_action_in_parser_and_checker", func(t *testing.T) {
@@ -327,7 +327,7 @@ func TestPhaseACore12FlowEmptyActionAndProtocolHardening(t *testing.T) {
 			t.Fatalf("expected E_SYNTAX for empty/whitespace flow action, got %+v", res.Diagnostics)
 		}
 
-		// 直接構造 AST 測試 checker 層亦拒空動作且絕不跳過非確定性檢查
+		// Directly construct AST to verify checker also rejects empty actions without skipping determinism checks.
 		ast := ProgramAst{
 			Module: "prog_flow",
 			Flows: []FlowDecl{
@@ -400,7 +400,7 @@ func TestPhaseACore12FlowEmptyActionAndProtocolHardening(t *testing.T) {
 			t.Fatalf("expected E_PROTOCOL_CAUSAL_GAP for cross-branch loop_to, got %+v", resCross.Diagnostics)
 		}
 
-		// 合法 loop_to 跳回外層祖先 step s0 應通過
+		// Valid loop_to jumping back to an outer ancestor step s0 must pass.
 		srcValidLoop := `(module "core12_ok_loop")
 (protocol p
   (roles a b)
@@ -417,7 +417,7 @@ func TestPhaseACore12FlowEmptyActionAndProtocolHardening(t *testing.T) {
 			t.Fatalf("expected valid ancestor loop_to to pass, got %+v", resValidLoop.Diagnostics)
 		}
 
-		// choice 後若角色 c 僅在 b1 出現、未在 b2 出現，c 不可直接發起 choice 後的 step
+		// After choice, if role c only appeared in b1 and not b2, c must not initiate the post-choice step.
 		srcPostGap := `(module "core12_post_choice")
 (protocol p
   (roles a b c)
@@ -435,7 +435,7 @@ func TestPhaseACore12FlowEmptyActionAndProtocolHardening(t *testing.T) {
 	})
 }
 
-// ---------- 5. R2-CORE-1 + SURF-11: Ctrl-Z 阻斷、LRU 執行緒安全快取、ALANG_Z3_PATH 絕對路徑 ----------
+// ---------- 5. R2-CORE-1 + SURF-11: Ctrl-Z blocking, thread-safe LRU cache, ALANG_Z3_PATH absolute path ----------
 
 func TestPhaseAR2Core1AndSurf11CtrlZPoolCacheAndZ3Path(t *testing.T) {
 	t.Run("reject_ctrl_z_in_parser_and_escape_in_smtStr", func(t *testing.T) {
@@ -480,7 +480,7 @@ func TestPhaseAR2Core1AndSurf11CtrlZPoolCacheAndZ3Path(t *testing.T) {
 			t.Fatalf("expected newest key k19 to remain, got ok=%v v=%q", ok, v)
 		}
 
-		// 併發寫入、讀取與 ResetCache（在 go test -race 下驗證無資料競態）
+		// Concurrent writes, reads, and ResetCache (verify race-free under go test -race).
 		var wg sync.WaitGroup
 		for g := 0; g < 8; g++ {
 			wg.Add(1)
@@ -520,7 +520,7 @@ func TestPhaseAR2Core1AndSurf11CtrlZPoolCacheAndZ3Path(t *testing.T) {
 			}
 		}
 
-		// 合法本機絕對路徑應成功回傳
+		// Valid local absolute path must be returned.
 		fakeZ3 := filepath.Join(t.TempDir(), "fake_z3.exe")
 		if err := os.WriteFile(fakeZ3, []byte("stub"), 0o600); err != nil {
 			t.Fatalf("write fake z3: %v", err)
@@ -533,7 +533,7 @@ func TestPhaseAR2Core1AndSurf11CtrlZPoolCacheAndZ3Path(t *testing.T) {
 	})
 }
 
-// ---------- 6. R2-CORE-8(a): E-Graph 嚴格節點上限與 VecElemRef 保留 ----------
+// ---------- 6. R2-CORE-8(a): E-Graph strict node cap and VecElemRef preservation ----------
 
 func TestPhaseAR2Core8aEGraphCapAndVecElemRef(t *testing.T) {
 	t.Run("egraph_strictly_enforces_maxNodes", func(t *testing.T) {
@@ -566,7 +566,7 @@ func TestPhaseAR2Core8aEGraphCapAndVecElemRef(t *testing.T) {
 			t.Fatalf("parse failed: %+v", diags)
 		}
 
-		// 直接驗證 eGraph 往返不遺失 VecElemRef
+		// Directly verify eGraph round-trip preserves VecElemRef.
 		g := newEGraph(1000)
 		rid := g.addExpr(ast.Rules[0].Requires[0].Expr)
 		g.Rebuild()
@@ -580,7 +580,7 @@ func TestPhaseAR2Core8aEGraphCapAndVecElemRef(t *testing.T) {
 			t.Fatalf("expected extracted expr to preserve (vec_lit (int 0 100) ...), got: %s", sexpr)
 		}
 
-		// CompressAndSynthesize 亦不應產出 (vec_lit bool ...) 合成原語
+		// CompressAndSynthesize must also not emit synthetic (vec_lit bool ...) primitives.
 		rep, err := CompressAndSynthesize(ast)
 		if err != nil {
 			t.Fatalf("CompressAndSynthesize: %v", err)
@@ -593,7 +593,7 @@ func TestPhaseAR2Core8aEGraphCapAndVecElemRef(t *testing.T) {
 	})
 }
 
-// ---------- 7. EMIT-16: IsoToDay / DayToIso 純整數 Howard Hinnant 與 0000-01-01 拒收 ----------
+// ---------- 7. EMIT-16: IsoToDay / DayToIso pure-integer Howard Hinnant and 0000-01-01 rejection ----------
 
 func TestPhaseAEmit16IsoToDayPureInteger(t *testing.T) {
 	if got := IsoToDay("2000-01-01"); got != 0 {
@@ -609,7 +609,7 @@ func TestPhaseAEmit16IsoToDayPureInteger(t *testing.T) {
 		t.Fatalf("DayToIso(36524) = %q, want 2099-12-31", got)
 	}
 
-	// 超過 time.Duration 290 年上限的遠未來日期必須精確計算，不可被夾死
+	// Far-future dates beyond time.Duration's 290-year limit must compute accurately without clamping.
 	diff := IsoToDay("2500-01-01") - IsoToDay("2400-01-01")
 	if diff != 36525 {
 		t.Fatalf("IsoToDay(2500-01-01) - IsoToDay(2400-01-01) = %d, want 36525", diff)
@@ -621,7 +621,7 @@ func TestPhaseAEmit16IsoToDayPureInteger(t *testing.T) {
 		t.Fatalf("expected 0001-01-01 < 1900-01-01, got %d vs %d", IsoToDay("0001-01-01"), IsoToDay("1900-01-01"))
 	}
 
-	// 閏年與無效日期（含 0000-01-01）統一檢核
+	// Uniform validation for leap years and invalid dates (including 0000-01-01).
 	if _, ok := ParseIsoDateDays("2000-02-29"); !ok {
 		t.Fatalf("expected 2000-02-29 to be valid leap day")
 	}
@@ -644,7 +644,7 @@ func TestPhaseAEmit16IsoToDayPureInteger(t *testing.T) {
 	}
 }
 
-// ---------- 8. F4: 跨檔匯入診斷攜帶精確來源檔名 Diagnostic.File ----------
+// ---------- 8. F4: Cross-file import diagnostics carry exact source filename in Diagnostic.File ----------
 
 func TestPhaseAF4ImportedDiagnosticFileField(t *testing.T) {
 	dir := t.TempDir()
@@ -653,7 +653,7 @@ func TestPhaseAF4ImportedDiagnosticFileField(t *testing.T) {
 		t.Fatalf("mkdir sub: %v", err)
 	}
 
-	// 1. 匯入檔語法錯誤
+	// 1. Syntax error in imported file
 	badParsePath := filepath.Join(subDir, "bad_parse.alang")
 	if err := os.WriteFile(badParsePath, []byte("(module \"bp\")\n(rule broken\n"), 0o600); err != nil {
 		t.Fatalf("write bad_parse: %v", err)
@@ -670,7 +670,7 @@ func TestPhaseAF4ImportedDiagnosticFileField(t *testing.T) {
 		t.Fatalf("expected imported syntax diagnostic to have File=sub/bad_parse.alang, got %+v", resParse.Diagnostics)
 	}
 
-	// 2. 匯入檔型別檢查錯誤
+	// 2. Type-check error in imported file
 	badCheckPath := filepath.Join(subDir, "bad_check.alang")
 	badCheckSrc := `(module "bc")
 (rule bad_rule
@@ -691,7 +691,7 @@ func TestPhaseAF4ImportedDiagnosticFileField(t *testing.T) {
 		t.Fatalf("expected imported checker diagnostic to have File=sub/bad_check.alang, got %+v", resCheck.Diagnostics)
 	}
 
-	// 3. 匯入檔規則驗證矛盾錯誤 + 主檔無 File (omitempty)
+	// 3. Rule contradiction in imported file + main file omits File (omitempty)
 	badVerifyPath := filepath.Join(subDir, "bad_verify.alang")
 	badVerifySrc := `(module "bv")
 (rule contra_rule

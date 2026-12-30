@@ -47,7 +47,7 @@ func TestOmegaV2CompactALBCAndRegisterVM(t *testing.T) {
 		t.Fatalf("EncodeALBC failed: %v", err)
 	}
 
-	// 1) 驗證 .albc v2 嚴格小於原始 .alang 原始碼，且不含 JSON
+	// 1) Verify .albc v2 is strictly smaller than .alang source and contains no JSON.
 	if len(albcBytes) >= len(src) {
 		t.Fatalf("expected compact .albc v2 (%d bytes) < .alang source (%d bytes)", len(albcBytes), len(src))
 	}
@@ -70,7 +70,7 @@ func TestOmegaV2CompactALBCAndRegisterVM(t *testing.T) {
 		t.Fatalf("expected zero-JSON binary ALBC payload, got prefix %q", rawPayload[:min(32, len(rawPayload))])
 	}
 
-	// 2) 無損來回反序列化驗證
+	// 2) Lossless round-trip deserialization check.
 	decoded, sum2, err := DecodeALBC(albcBytes)
 	if err != nil {
 		t.Fatalf("DecodeALBC failed: %v", err)
@@ -85,7 +85,7 @@ func TestOmegaV2CompactALBCAndRegisterVM(t *testing.T) {
 		t.Fatalf("DecodeALBC ProjectToAlang mismatch")
 	}
 
-	// 3) 1-bit 篡改必回傳 E_ALBC_INTEGRITY_MISMATCH
+	// 3) 1-bit tamper must return E_ALBC_INTEGRITY_MISMATCH.
 	tamperedPayload := slices.Clone(albcBytes)
 	tamperedPayload[len(tamperedPayload)-5] ^= 0x01
 	if _, _, err := DecodeALBC(tamperedPayload); err == nil || !strings.Contains(err.Error(), "E_ALBC_INTEGRITY_MISMATCH") {
@@ -97,7 +97,7 @@ func TestOmegaV2CompactALBCAndRegisterVM(t *testing.T) {
 		t.Fatalf("expected E_ALBC_INTEGRITY_MISMATCH on 1-bit digest flip, got %v", err)
 	}
 
-	// 4) 平面暫存器位元組碼 VM vs AST VM 100% 位元一致對齊（procurement_invariants & settle_ai_quote）
+	// 4) Flat register bytecode VM vs AST VM 100% bit-exact parity (procurement_invariants & settle_ai_quote).
 	bcMem, err := CompileBytecodeUnit(res.Ast, "procurement_invariants")
 	if err != nil {
 		t.Fatalf("CompileBytecodeUnit(procurement_invariants): %v", err)
@@ -108,19 +108,19 @@ func TestOmegaV2CompactALBCAndRegisterVM(t *testing.T) {
 	}
 
 	memInputs := []map[string]any{
-		// 正常合法
+		// Valid normal case
 		{"req": map[string]any{"sku": "SKU-001", "qty": int64(25), "unit_price": 150.00}, "cost": 120.00, "discount_bps": int64(2000)},
-		// 邊界合法：unit_price == cost, discount_bps == 3500, qty == 1
+		// Valid boundary: unit_price == cost, discount_bps == 3500, qty == 1
 		{"req": map[string]any{"sku": "ABC", "qty": int64(1), "unit_price": 100.00}, "cost": 100.00, "discount_bps": int64(3500)},
-		// 邊界合法：discount_bps == 0, qty == 10000, 最大金額
+		// Valid boundary: discount_bps == 0, qty == 10000, max amount
 		{"req": map[string]any{"sku": "SKU-MAX-BOUNDARY-12345", "qty": int64(10000), "unit_price": 100000000.00}, "cost": 0.00, "discount_bps": int64(0)},
-		// 違規：price_below_cost
+		// Violation: price_below_cost
 		{"req": map[string]any{"sku": "SKU-LOW", "qty": int64(10), "unit_price": 99.99}, "cost": 100.00, "discount_bps": int64(1000)},
-		// 違規：discount_exceeds_cap
+		// Violation: discount_exceeds_cap
 		{"req": map[string]any{"sku": "SKU-DISC", "qty": int64(10), "unit_price": 150.00}, "cost": 100.00, "discount_bps": int64(3501)},
-		// 雙重違規
+		// Both violations
 		{"req": map[string]any{"sku": "SKU-BOTH", "qty": int64(10), "unit_price": 80.00}, "cost": 120.00, "discount_bps": int64(4500)},
-		// 輸入驗證失敗（長度、範圍）
+		// Input validation failures (length, range)
 		{"req": map[string]any{"sku": "AB", "qty": int64(0), "unit_price": -1.00}, "cost": 10.00, "discount_bps": int64(6000)},
 	}
 	for i, inp := range memInputs {
@@ -145,24 +145,24 @@ func TestOmegaV2CompactALBCAndRegisterVM(t *testing.T) {
 	}
 
 	trInputs := []map[string]any{
-		// 正常合法含 .5 銀行家捨入平手（100.05 * 0.95 = 95.0475 -> 95.05; 100.03 * 0.95 = 95.0285 -> 95.03; 0.10 * 0.95 = 0.095 -> 0.10; 0.30 * 0.95 = 0.285 -> 0.28）
+		// Valid cases including .5 banker's rounding ties (100.05*0.95=95.0475->95.05; 100.03*0.95=95.0285->95.03; 0.10*0.95=0.095->0.10; 0.30*0.95=0.285->0.28)
 		{"ai_est": 100.05, "confidence": map[string]any{"b": int64(850000), "d": int64(50000), "u": int64(100000), "a": int64(500000)}},
 		{"ai_est": 100.03, "confidence": map[string]any{"b": int64(900000), "d": int64(50000), "u": int64(50000), "a": int64(500000)}},
 		{"ai_est": 0.10, "confidence": map[string]any{"b": int64(800000), "d": int64(50000), "u": int64(150000), "a": int64(500000)}},
 		{"ai_est": 0.30, "confidence": map[string]any{"b": int64(800000), "d": int64(50000), "u": int64(150000), "a": int64(500000)}},
-		// 邊界合法：ai_est = 0.01, b = 800000, u = 150000
+		// Valid boundary: ai_est = 0.01, b = 800000, u = 150000
 		{"ai_est": 0.01, "confidence": map[string]any{"b": int64(800000), "d": int64(50000), "u": int64(150000), "a": int64(500000)}},
-		// 大數邊界（測試 128-bit 定點乘除）
+		// Large-number boundary (tests 128-bit fixed-point multiply/divide)
 		{"ai_est": 99999999.99, "confidence": map[string]any{"b": int64(950000), "d": int64(25000), "u": int64(25000), "a": int64(500000)}},
-		// 違規：ai_est == 0.00
+		// Violation: ai_est == 0.00
 		{"ai_est": 0.00, "confidence": map[string]any{"b": int64(850000), "d": int64(50000), "u": int64(100000), "a": int64(500000)}},
-		// 違規：belief 差 1 (799999)
+		// Violation: belief short by 1 (799999)
 		{"ai_est": 100.00, "confidence": map[string]any{"b": int64(799999), "d": int64(50001), "u": int64(150000), "a": int64(500000)}},
-		// 違規：uncertainty 超 1 (150001)
+		// Violation: uncertainty over by 1 (150001)
 		{"ai_est": 100.00, "confidence": map[string]any{"b": int64(800000), "d": int64(49999), "u": int64(150001), "a": int64(500000)}},
-		// 違規：opinion simplex 破壞
+		// Violation: invalid opinion simplex
 		{"ai_est": 100.00, "confidence": map[string]any{"b": int64(800000), "d": int64(300000), "u": int64(100000), "a": int64(500000)}},
-		// 違規：ai_est 超出上界
+		// Violation: ai_est exceeds upper bound
 		{"ai_est": 100000000.01, "confidence": map[string]any{"b": int64(850000), "d": int64(50000), "u": int64(100000), "a": int64(500000)}},
 	}
 	for i, inp := range trInputs {
@@ -271,7 +271,7 @@ func TestOmegaV2BoundedVecQuantifiersAndImports(t *testing.T) {
   (require (forall_vec it items (>= (get it price) 20)) "all_price_ge_20"))
 `, baseHex)
 
-		// 1) 正確 SHA-256 釘選匯入 + Z3 編譯通過
+		// 1) Valid SHA-256 pinned import + Z3 compile passes
 		ast, parseDiags := ParseProgram(mainSrc)
 		if HasError(parseDiags) {
 			t.Fatalf("ParseProgram(mainSrc) failed: %+v", parseDiags)
@@ -288,7 +288,7 @@ func TestOmegaV2BoundedVecQuantifiersAndImports(t *testing.T) {
 			t.Fatalf("VerifyRules after ResolveImports failed: z3=%s proofs=%d diags=%+v", z3Status, len(proofs), verDiags)
 		}
 
-		// 2) 篡改匯入檔案 -> E_IMPORT_HASH_MISMATCH
+		// 2) Tampered imported file -> E_IMPORT_HASH_MISMATCH
 		if err := os.WriteFile(basePath, []byte(baseSrc+"; tampered\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +305,7 @@ func TestOmegaV2BoundedVecQuantifiersAndImports(t *testing.T) {
 			t.Fatalf("expected E_IMPORT_HASH_MISMATCH on tampered imported file, got %+v", tamperDiags)
 		}
 
-		// 3) 循環匯入 a.alang -> b.alang -> a.alang -> E_IMPORT_CYCLE
+		// 3) Cyclic import a.alang -> b.alang -> a.alang -> E_IMPORT_CYCLE
 		aSrc := `(module "mod_a")
 (import "b.alang")
 (type AInt (int 0 10))
@@ -341,7 +341,7 @@ func TestOmegaV2BoundedVecQuantifiersAndImports(t *testing.T) {
 
 func TestOmegaV2FarkasZeroTrustDualProof(t *testing.T) {
 	t.Run("extract_verify_and_tamper_linear_infeasible_systems", func(t *testing.T) {
-		// 非單位係數 + 負常數上界的線性不可行系統：
+		// Linearly infeasible system with non-unit coefficients and negative RHS:
 		//   (1)  2*x + 3*y <= 10
 		//   (2) -4*x - 6*y <= -25   => 2*(1) + 1*(2): 0 <= -5 < 0
 		infeasible1 := []LinearConstraint{
@@ -356,7 +356,7 @@ func TestOmegaV2FarkasZeroTrustDualProof(t *testing.T) {
 			t.Fatalf("VerifyFarkasProof(fp1) failed: %v", err)
 		}
 
-		// 三變數負界線性不可行系統：
+		// Three-variable infeasible system with negative bounds:
 		//   (1)  3*x - 2*y + z <= -4
 		//   (2) -3*x + 4*y     <= 2
 		//   (3)       -2*y - z <= 1  => 1*(1)+1*(2)+1*(3): 0 <= -1 < 0
@@ -373,7 +373,7 @@ func TestOmegaV2FarkasZeroTrustDualProof(t *testing.T) {
 			t.Fatalf("VerifyFarkasProof(fp2) failed: %v", err)
 		}
 
-		// 可行系統不應產生證明
+		// Feasible system must not produce a proof
 		feasible := []LinearConstraint{
 			{Label: "f1", Coeffs: map[string]int64{"x": 1}, RHS: 10},
 			{Label: "f2", Coeffs: map[string]int64{"x": -1}, RHS: -5},
@@ -382,7 +382,7 @@ func TestOmegaV2FarkasZeroTrustDualProof(t *testing.T) {
 			t.Fatalf("expected no Farkas proof for feasible system, got %+v", fpSat)
 		}
 
-		// 篡改單一乘子 -> E_INVALID_FARKAS_PROOF
+		// Tampering a single multiplier -> E_INVALID_FARKAS_PROOF
 		badMult := *fp1
 		badMult.Multipliers = slices.Clone(fp1.Multipliers)
 		if badMult.Multipliers[0] == "2" {
@@ -394,7 +394,7 @@ func TestOmegaV2FarkasZeroTrustDualProof(t *testing.T) {
 			t.Fatalf("expected E_INVALID_FARKAS_PROOF on tampered multiplier, got %v", err)
 		}
 
-		// 篡改 ContradictionRHS -> E_INVALID_FARKAS_PROOF
+		// Tampering ContradictionRHS -> E_INVALID_FARKAS_PROOF
 		badRHS := *fp1
 		badRHS.ContradictionRHS = "-1"
 		if err := VerifyFarkasProof(badRHS); err == nil || !strings.Contains(err.Error(), "E_INVALID_FARKAS_PROOF") {
@@ -453,7 +453,7 @@ func TestOmegaV2FarkasZeroTrustDualProof(t *testing.T) {
 			t.Fatalf("VerifyProofCertificate failed on valid cert: %v", err)
 		}
 
-		// 篡改憑證中的 Farkas 乘子（直接篡改）-> E_INVALID_PROOF_CERTIFICATE
+		// Tampering Farkas multipliers inside certificate -> E_INVALID_PROOF_CERTIFICATE
 		rawCert, _ := json.Marshal(cert)
 		var tamperedDirect ProofCertificate
 		_ = json.Unmarshal(rawCert, &tamperedDirect)
@@ -462,7 +462,7 @@ func TestOmegaV2FarkasZeroTrustDualProof(t *testing.T) {
 			t.Fatalf("expected E_INVALID_PROOF_CERTIFICATE on tampered Farkas multiplier, got %v", err)
 		}
 
-		// 即使攻擊者移除簽章並重算摘要，內建零信任 Farkas 驗證器仍須抓出假證明
+		// Even if an attacker strips the signature and recomputes the digest, the built-in zero-trust Farkas verifier must reject the forged proof.
 		var tamperedForged ProofCertificate
 		_ = json.Unmarshal(rawCert, &tamperedForged)
 		tamperedForged.PubKeyHex = ""
@@ -513,9 +513,9 @@ func canonicalV2ParityJSON(t *testing.T, v any) string {
 }
 
 func TestOmegaV2SixTargetWasmJITBitExactParity(t *testing.T) {
-	// 純數值 + record + opinion + scale_mul 規格（無 str/enum/vec），確保所有 7 目標（含原生 WASM JIT）完整匯出與執行
+	// Numeric-only + record + opinion + scale_mul spec (no str/enum/vec) so all 7 targets including native WASM JIT export and run completely.
 	spec := `(module "omega_v2_wasm_parity")
-(skill "omega-v2-wasm-parity" (when "七目標含原生 WebAssembly JIT 位元級等價驗證"))
+(skill "omega-v2-wasm-parity" (when "7-target bit-level parity test including native WebAssembly JIT"))
 
 (type NumItem (record (val (int -1000 1000)) (price (decimal -1000.00 1000.00 2))))
 
@@ -558,7 +558,7 @@ func TestOmegaV2SixTargetWasmJITBitExactParity(t *testing.T) {
 		PriceScale int64 // scaled x100 for WASM i64 ABI
 		Op         OpinionVal
 	}
-	// 涵蓋正負 .5 銀行家捨入平手（1, 3, 5, -1, -3, -5）+ 小數對應值 + 單純形違規案例
+	// Covers positive/negative .5 banker's rounding ties (1, 3, 5, -1, -3, -5), matching decimals, and simplex violations.
 	trCases := []testCase{
 		{Val: 1, Price: 0.01, PriceScale: 1, Op: OpinionVal{B: 750000, D: 100000, U: 150000, A: 500000}},
 		{Val: 3, Price: 0.03, PriceScale: 3, Op: OpinionVal{B: 800000, D: 50000, U: 150000, A: 600000}},
@@ -566,7 +566,7 @@ func TestOmegaV2SixTargetWasmJITBitExactParity(t *testing.T) {
 		{Val: -1, Price: -0.01, PriceScale: -1, Op: OpinionVal{B: 600000, D: 200000, U: 200000, A: 400000}},
 		{Val: -3, Price: -0.03, PriceScale: -3, Op: OpinionVal{B: 500000, D: 300000, U: 200000, A: 700000}},
 		{Val: -5, Price: -0.05, PriceScale: -5, Op: OpinionVal{B: 850000, D: 100000, U: 50000, A: 500000}},
-		// 非法 opinion simplex (b+d+u = 1_100_000 != 1_000_000)
+		// Invalid opinion simplex (b+d+u = 1_100_000 != 1_000_000)
 		{Val: 2, Price: 1.00, PriceScale: 100, Op: OpinionVal{B: 600000, D: 400000, U: 100000, A: 500000}},
 	}
 	expectedHalfEven := []int64{0, 2, 2, 0, -2, -2}
@@ -574,11 +574,11 @@ func TestOmegaV2SixTargetWasmJITBitExactParity(t *testing.T) {
 	expectedCeil := []int64{1, 2, 3, 0, -1, -2}
 
 	chkCases := []testCase{
-		// 合法
+		// Valid
 		{Val: 3, Price: 12.50, PriceScale: 1250, Op: OpinionVal{B: 800000, D: 100000, U: 100000, A: 500000}},
-		// 違規：belief 過低 + price 過低
+		// Violation: belief too low + price too low
 		{Val: -3, Price: -600.00, PriceScale: -60000, Op: OpinionVal{B: 300000, D: 500000, U: 200000, A: 500000}},
-		// 違規：opinion simplex 破壞
+		// Violation: invalid opinion simplex
 		{Val: 1, Price: 10.00, PriceScale: 1000, Op: OpinionVal{B: 700000, D: 400000, U: 0, A: 500000}},
 	}
 
@@ -726,7 +726,7 @@ console.log(JSON.stringify({ transforms, checks }));
 	if err := json.Unmarshal(wasmRaw, &wasmOut); err != nil {
 		t.Fatalf("unmarshal WASM output: %v\nraw=%s", err, wasmRaw)
 	}
-	// 比對 WASM 與 VM 的 ok + 每個輸出欄位（WASM 回傳 i32 ok 旗標不含錯誤訊息陣列）
+	// Compare WASM vs VM ok flag and each output field (WASM returns i32 ok without error arrays).
 	stripErrors := func(b v2ParityBundle) v2ParityBundle {
 		out := v2ParityBundle{
 			Transforms: make([]v2ParityTrOut, len(b.Transforms)),
@@ -1044,7 +1044,7 @@ func TestOmegaV2ConstrainedDecoderAndLSP(t *testing.T) {
 	t.Run("alir_prefix_automaton_type_stack_rejection_and_acceptance", func(t *testing.T) {
 		prefixHeader := "ALIR 1.0\nMODULE \"type_stack_demo\"\nUNIT rule check_guard\n  IN n int:0:100\n  IN ok bool\n  @0 var %n\n  @1 var %ok\n"
 
-		// @0 為 TyInt，@1 為 TyBool；@2 and @0 必被拒絕且 AllowedTokens 含 @1 且不含 @0
+		// @0 is TyInt, @1 is TyBool; @2 and @0 must be rejected and AllowedTokens must include @1 and exclude @0.
 		badPV := ValidateAndCompleteALIRPrefix(prefixHeader + "  @2 and @0")
 		if badPV.ValidPrefix {
 			t.Fatalf("expected `@2 and @0` to be REJECTED (TyInt passed to bool `and`), got %+v", badPV)
@@ -1053,7 +1053,7 @@ func TestOmegaV2ConstrainedDecoderAndLSP(t *testing.T) {
 			t.Fatalf("expected AllowedTokens to contain @1 and NOT @0, got %v", badPV.AllowedTokens)
 		}
 
-		// @2 and @1 合法接受
+		// @2 and @1 is accepted
 		goodPV := ValidateAndCompleteALIRPrefix(prefixHeader + "  @2 and @1")
 		if !goodPV.ValidPrefix {
 			t.Fatalf("expected `@2 and @1` to be ACCEPTED, got %+v", goodPV)
@@ -1062,7 +1062,7 @@ func TestOmegaV2ConstrainedDecoderAndLSP(t *testing.T) {
 			t.Fatalf("expected next operand AllowedTokens for `and` to contain @1 and NOT @0, got %v", goodPV.AllowedTokens)
 		}
 
-		// 完整二元 @2 and @1 @1 應為 CompleteLine == true
+		// Complete binary @2 and @1 @1 must have CompleteLine == true
 		completePV := ValidateAndCompleteALIRPrefix(prefixHeader + "  @2 and @1 @1")
 		if !completePV.ValidPrefix || !completePV.CompleteLine {
 			t.Fatalf("expected `@2 and @1 @1` to be valid & complete, got %+v", completePV)
@@ -1276,7 +1276,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("GenerateEd25519KeyPair: %v", err)
 		}
 
-		// Epoch 1: 初始結晶記憶
+		// Epoch 1: initial crystallized memory
 		memEpoch1 := `(module "cas_policy")
 (memory pricing_floor
   (epoch 1)
@@ -1292,12 +1292,12 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 		}
 		rootAtSize1 := rec1.MerkleRoot
 
-		// 驗證內容定址物件可讀回並通過完整性驗證
+		// Verify content-addressed object reads back with intact integrity
 		if albcData, err := store.GetObjectALBC(rec1.ObjectHash); err != nil || len(albcData) == 0 {
 			t.Fatalf("GetObjectALBC failed: err=%v len=%d", err, len(albcData))
 		}
 
-		// Epoch 2: 嚴格收緊（不需人類授權即通過）
+		// Epoch 2: strict tightening (succeeds without human authorization)
 		memEpoch2 := fmt.Sprintf(`(module "cas_policy")
 (memory pricing_floor
   (epoch 2)
@@ -1312,7 +1312,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("epoch 2 tighten commit failed: err=%v rec=%+v", err, rec2)
 		}
 
-		// Epoch 3a: 未授權放寬 -> E_MEMORY_ILLEGAL_RELAXATION
+		// Epoch 3a: unauthorized relaxation -> E_MEMORY_ILLEGAL_RELAXATION
 		memEpoch3Relax := fmt.Sprintf(`(module "cas_policy")
 (memory pricing_floor
   (epoch 3)
@@ -1330,7 +1330,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("expected E_MEMORY_ILLEGAL_RELAXATION on unauthorized relaxation, got %+v", rec3Deny)
 		}
 
-		// Epoch 3b: 人類授權放寬 -> Ok == true
+		// Epoch 3b: human-authorized relaxation -> Ok == true
 		rec3Allow, err := store.CommitModule(memEpoch3Relax, true, "principal:human:cfo", privHex)
 		if err != nil || !rec3Allow.Ok || rec3Allow.AuditIndex != 2 {
 			t.Fatalf("epoch 3 human-authorized relax failed: err=%v rec=%+v", err, rec3Allow)
@@ -1341,7 +1341,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("expected 3 audit leaves, got %d", len(leaves))
 		}
 
-		// 驗證每個葉節點的 RFC-6962 Inclusion Proof + 單字元篡改失敗
+		// Verify RFC-6962 Inclusion Proof for every leaf + 1-char tamper fails
 		for i := 0; i < len(leaves); i++ {
 			proof, err := store.GenerateInclusionProof(i)
 			if err != nil {
@@ -1361,7 +1361,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			}
 		}
 
-		// 驗證 RFC-6962 Consistency Proof (size 1 -> 3, 1 -> 2, 2 -> 3)
+		// Verify RFC-6962 Consistency Proof (size 1 -> 3, 1 -> 2, 2 -> 3)
 		for _, pair := range [][2]int{{1, 3}, {1, 2}, {2, 3}} {
 			cp, err := store.GenerateConsistencyProof(pair[0], pair[1])
 			if err != nil {
@@ -1442,7 +1442,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("GET /v1/cas/audit?index=0 failed: status=%d resp=%+v", auditHTTP.StatusCode, auditResp)
 		}
 
-		// 3) POST /v1/vm/run: FencingToken 單調性 + human 閘門能力權杖檢核
+		// 3) POST /v1/vm/run: FencingToken monotonicity + human gate capability token check
 		_, verPriv, _ := GenerateEd25519KeyPair()
 		_, humPriv, _ := GenerateEd25519KeyPair()
 		_, agtPriv, _ := GenerateEd25519KeyPair()
@@ -1486,7 +1486,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("vm/run verify_finance failed: status=%d resp=%+v", st, r2)
 		}
 
-		// 重放舊 FencingToken=100 必回 E_STALE_FENCING_TOKEN
+		// Replaying stale FencingToken=100 must return E_STALE_FENCING_TOKEN
 		staleHumTok, _ := SignCapabilityToken(CapabilityToken{
 			PrincipalKind:    "human",
 			PrincipalID:      "cfo-alice",
@@ -1505,7 +1505,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("expected E_STALE_FENCING_TOKEN on replay, got status=%d resp=%+v", st, r3Stale)
 		}
 
-		// Agent 冒充 human 閘門必回 E_PRINCIPAL_UNAUTHORIZED
+		// Agent impersonating human gate must return E_PRINCIPAL_UNAUTHORIZED
 		rogueAgentTok, _ := SignCapabilityToken(CapabilityToken{
 			PrincipalKind:    "agent",
 			PrincipalID:      "agent-spoof",
@@ -1524,7 +1524,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("expected E_PRINCIPAL_UNAUTHORIZED for agent on human gate, got status=%d resp=%+v", st, r3Rogue)
 		}
 
-		// 合法 human 能力權杖且單調遞增 FencingToken=101 -> cfo_approved
+		// Valid human capability token with monotonic FencingToken=101 -> cfo_approved
 		goodHumTok, _ := SignCapabilityToken(CapabilityToken{
 			PrincipalKind:    "human",
 			PrincipalID:      "cfo-alice",
@@ -1554,7 +1554,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 		}
 
 		// 4) POST /v1/a2a/session/open + /v1/a2a/session/step on buyer_seller_negotiation
-		// 保留完全相同的協定拓撲與規則，放寬 deadline_ms 至 30s 避免慢速 CI 上 Z3 求解逾時造成不穩定
+		// Keep identical protocol topology and rules, relaxing deadline_ms to 30s to avoid Z3 timeout flakes on slow CI.
 		protoSrc := strings.Replace(supplySrc, "(deadline_ms 1500)", "(deadline_ms 30000)", 1)
 		var openResp a2aSessionOpenResponse
 		if st := postJSON("/v1/a2a/session/open", map[string]any{
@@ -1564,7 +1564,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("a2a/session/open failed: status=%d resp=%+v", st, openResp)
 		}
 
-		// 錯誤角色（seller_agent 搶先發言）-> HTTP 409 + E_PROTOCOL_TURN_VIOLATION
+		// Wrong role (seller_agent speaking out of turn) -> HTTP 409 + E_PROTOCOL_TURN_VIOLATION
 		var wrongRoleResp a2aSessionStepResponse
 		if st := postJSON("/v1/a2a/session/step", map[string]any{
 			"session_id": openResp.SessionID,
@@ -1574,7 +1574,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("expected HTTP 409 + E_PROTOCOL_TURN_VIOLATION, got status=%d resp=%+v", st, wrongRoleResp)
 		}
 
-		// 建構帶簽章的 AL2A 二進位信封 + ResidualPacket（0 LLM token Z3 交集最佳化求解）
+		// Build signed AL2A binary envelope + ResidualPacket (0-token Z3 optimal intersection solving)
 		buyerPolicy := `(module "neg_buyer")
 (memory buyer_policy
   (epoch 1) (parent_hash "g") (evolution tighten)
@@ -1645,7 +1645,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("expected optimal witness unit_price=180, got %#v", step1Resp.Witness["unit_price"])
 		}
 
-		// 重放 FencingToken=1 -> HTTP 409 + E_STALE_FENCING_TOKEN
+		// Replaying FencingToken=1 -> HTTP 409 + E_STALE_FENCING_TOKEN
 		var replayResp a2aSessionStepResponse
 		if st := postJSON("/v1/a2a/session/step", map[string]any{
 			"session_id":       openResp.SessionID,
@@ -1656,7 +1656,7 @@ func TestOmegaV2CASMerkleAuditAndLiveDaemon(t *testing.T) {
 			t.Fatalf("expected HTTP 409 + E_STALE_FENCING_TOKEN on AL2A replay, got status=%d resp=%+v", st, replayResp)
 		}
 
-		// 完成 accept 分支 -> escrow_verifier s3_settle -> completed == true
+		// Complete accept branch -> escrow_verifier s3_settle -> completed == true
 		var step2Resp a2aSessionStepResponse
 		if st := postJSON("/v1/a2a/session/step", map[string]any{
 			"session_id":       openResp.SessionID,

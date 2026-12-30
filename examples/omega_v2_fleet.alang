@@ -3,7 +3,7 @@
 (import "omega_shared_types.alang")
 
 (skill "omega-v2-fleet"
-  (when "當需要驗證車隊採購明細向量、編譯純數值 WebAssembly 定價核心、維護結晶記憶政策、執行雙主體派車簽核流程或進行多方車隊協商時觸發"))
+  (when "Trigger when validating fleet procurement line-item vectors, compiling a numeric-only WebAssembly pricing core, maintaining crystallized memory policies, running dual-principal fleet dispatch approval flows, or negotiating multi-party fleet contracts"))
 
 (rule fleet_manifest_guard
   (inputs
@@ -40,10 +40,10 @@
     (lead_item LineItem)
     (cost_floor Money))
   (invariant (>= (get lead_item unit_price) cost_floor) "unit_price_below_floor"
-    (note "車隊採購單價不得低於核定成本底線")
+    (note "Fleet procurement unit price must not fall below the approved cost floor")
     (author "principal:human:fleet_director"))
   (invariant (<= (get lead_item discount_bps) 2500) "discount_cap_25pct"
-    (note "車隊合約折讓上限為 25%")
+    (note "Fleet contract discount cap is 25%")
     (author "principal:human:fleet_director")))
 
 (flow fleet_dispatch_flow

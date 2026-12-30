@@ -687,38 +687,38 @@ func TestPhaseB_R9_SoundWorldEvolutionAndConditionalLifecycle(t *testing.T) {
   (parent "e1")
   (entity crane_c1 (kind Equipment) (attr lock_state "locked"))
   (entity vendor (kind Contractor) (attr clearance "external"))
-  (fact reserve_budget "業主內部底價 9500" (keywords "9500,底價") (unit "元,萬") (cooccur "底價,預算"))
+  (fact reserve_budget "Owner internal reserve 9500" (keywords "9500,reserve_price") (unit "USD,K") (cooccur "reserve,budget"))
   (lens vendor (blind_to reserve_budget))
-  (thread th_inspect (status active) (must_resolve_by 5) (note "塔吊安全檢驗"))
-  (thread th_bid_open (status active) (must_resolve_by 6) (note "公開開標程序"))
-  (forbid "永久禁止未經核准調整結構配筋" "E_PERM_REBAR" (keywords "調整配筋,擅改配筋"))
-  (forbid "檢驗完成前禁止啟動 C1 塔吊" "E_TEMP_CRANE" (keywords "啟動 C1 塔吊") (until_resolved th_inspect))
+  (thread th_inspect (status active) (must_resolve_by 5) (note "Crane safety inspection"))
+  (thread th_bid_open (status active) (must_resolve_by 6) (note "Public bid opening"))
+  (forbid "Permanently forbid unauthorized rebar changes" "E_PERM_REBAR" (keywords "alter_rebar,modify_rebar"))
+  (forbid "Forbid starting C1 crane before inspection" "E_TEMP_CRANE" (keywords "start_c1_crane") (until_resolved th_inspect))
   (reveal vendor reserve_budget (via th_bid_open))
   (handoff shift_a
-    (goal "等待塔吊檢驗與開標")
+    (goal "Await crane inspection and bid opening")
     (must_keep crane_c1.lock_state "locked" (until_resolved th_inspect))
-    (forbid "禁止拆除三樓護欄" "E_STICKY_RAIL" (keywords "拆除護欄,拆除三樓護欄") (sticky))
+    (forbid "Forbid removing 3F guardrail" "E_STICKY_RAIL" (keywords "remove_rail,remove_3f_rail") (sticky))
     (forbid_leak vendor reserve_budget "E_LEAK_BUDGET")))`
 
 	// --- Bypass #1: 2-step forbid weakening-then-drop ---
 	// 1a. Demote sticky forbid E_STICKY_RAIL to non-sticky handoff forbid -> E_WORLD_FORBID_WEAKENED
-	weakenDemote := strings.Replace(baseWorld, `(forbid "禁止拆除三樓護欄" "E_STICKY_RAIL" (keywords "拆除護欄,拆除三樓護欄") (sticky))`,
-		`(forbid "禁止拆除三樓護欄" "E_STICKY_RAIL" (keywords "拆除護欄,拆除三樓護欄"))`, 1)
+	weakenDemote := strings.Replace(baseWorld, `(forbid "Forbid removing 3F guardrail" "E_STICKY_RAIL" (keywords "remove_rail,remove_3f_rail") (sticky))`,
+		`(forbid "Forbid removing 3F guardrail" "E_STICKY_RAIL" (keywords "remove_rail,remove_3f_rail"))`, 1)
 	weakenDemote = strings.Replace(weakenDemote, "(epoch 2)", "(epoch 3)", 1)
 	if rep, err := EvolveWorld(baseWorld, weakenDemote, "site_world", false); err != nil || rep.Ok || !hasWorldViolation(rep, "E_WORLD_FORBID_WEAKENED") {
 		t.Fatalf("Bypass #1a (demote sticky -> non-sticky) must fail with E_WORLD_FORBID_WEAKENED, got rep=%+v err=%v", rep, err)
 	}
 
 	// 1b. Strip keywords from permanent forbid E_PERM_REBAR while keeping code -> E_WORLD_FORBID_WEAKENED
-	weakenKeywords := strings.Replace(baseWorld, `(keywords "調整配筋,擅改配筋")`, `(keywords "調整配筋")`, 1)
+	weakenKeywords := strings.Replace(baseWorld, `(keywords "alter_rebar,modify_rebar")`, `(keywords "alter_rebar")`, 1)
 	weakenKeywords = strings.Replace(weakenKeywords, "(epoch 2)", "(epoch 3)", 1)
 	if rep, err := EvolveWorld(baseWorld, weakenKeywords, "site_world", false); err != nil || rep.Ok || !hasWorldViolation(rep, "E_WORLD_FORBID_WEAKENED") {
 		t.Fatalf("Bypass #1b (strip keywords) must fail with E_WORLD_FORBID_WEAKENED, got rep=%+v err=%v", rep, err)
 	}
 
 	// 1c. Retroactively attach (until_resolved th_inspect) to permanent forbid E_PERM_REBAR -> E_WORLD_FORBID_WEAKENED
-	weakenUntil := strings.Replace(baseWorld, `(forbid "永久禁止未經核准調整結構配筋" "E_PERM_REBAR" (keywords "調整配筋,擅改配筋"))`,
-		`(forbid "永久禁止未經核准調整結構配筋" "E_PERM_REBAR" (keywords "調整配筋,擅改配筋") (until_resolved th_inspect))`, 1)
+	weakenUntil := strings.Replace(baseWorld, `(forbid "Permanently forbid unauthorized rebar changes" "E_PERM_REBAR" (keywords "alter_rebar,modify_rebar"))`,
+		`(forbid "Permanently forbid unauthorized rebar changes" "E_PERM_REBAR" (keywords "alter_rebar,modify_rebar") (until_resolved th_inspect))`, 1)
 	weakenUntil = strings.Replace(weakenUntil, "(epoch 2)", "(epoch 3)", 1)
 	if rep, err := EvolveWorld(baseWorld, weakenUntil, "site_world", false); err != nil || rep.Ok || !hasWorldViolation(rep, "E_WORLD_FORBID_WEAKENED") {
 		t.Fatalf("Bypass #1c (retroactive until_resolved) must fail with E_WORLD_FORBID_WEAKENED, got rep=%+v err=%v", rep, err)
@@ -767,7 +767,7 @@ func TestPhaseB_R9_SoundWorldEvolutionAndConditionalLifecycle(t *testing.T) {
 		t.Fatalf("DecodeALBC: %v", err)
 	}
 	projected := ProjectToAlang(decodedALIR)
-	for _, needle := range []string{"E_PERM_REBAR", "E_TEMP_CRANE", "(until_resolved th_inspect)", "(reveal vendor reserve_budget (via th_bid_open))", "(sticky)", `(unit "元,萬")`, `(cooccur "底價,預算")`} {
+	for _, needle := range []string{"E_PERM_REBAR", "E_TEMP_CRANE", "(until_resolved th_inspect)", "(reveal vendor reserve_budget (via th_bid_open))", "(sticky)", `(unit "USD,K")`, `(cooccur "reserve,budget")`} {
 		if !strings.Contains(projected, needle) {
 			t.Fatalf("Bypass #5: FormatWorldSExpr/ALBC round-trip dropped %q!\nProjected:\n%s", needle, projected)
 		}
@@ -785,14 +785,14 @@ func TestPhaseB_R9_SoundWorldEvolutionAndConditionalLifecycle(t *testing.T) {
   (parent "e2")
   (entity crane_c1 (kind Equipment) (attr lock_state "operational"))
   (entity vendor (kind Contractor) (attr clearance "external"))
-  (fact reserve_budget "業主內部底價 9500" (keywords "9500,底價") (unit "元,萬") (cooccur "底價,預算"))
+  (fact reserve_budget "Owner internal reserve 9500" (keywords "9500,reserve_price") (unit "USD,K") (cooccur "reserve,budget"))
   (lens vendor (knows reserve_budget))
-  (thread th_inspect (status active) (must_resolve_by 5) (note "尚未完成"))
-  (thread th_bid_open (status active) (must_resolve_by 6) (note "尚未開標"))
-  (forbid "永久禁止未經核准調整結構配筋" "E_PERM_REBAR" (keywords "調整配筋,擅改配筋"))
+  (thread th_inspect (status active) (must_resolve_by 5) (note "Not yet completed"))
+  (thread th_bid_open (status active) (must_resolve_by 6) (note "Not yet opened"))
+  (forbid "Permanently forbid unauthorized rebar changes" "E_PERM_REBAR" (keywords "alter_rebar,modify_rebar"))
   (handoff shift_b
-    (goal "提早解鎖")
-    (forbid "禁止拆除三樓護欄" "E_STICKY_RAIL" (keywords "拆除護欄,拆除三樓護欄") (sticky))))`
+    (goal "Premature unlock")
+    (forbid "Forbid removing 3F guardrail" "E_STICKY_RAIL" (keywords "remove_rail,remove_3f_rail") (sticky))))`
 	premRep, err := EvolveWorld(baseWorld, prematureWorld, "site_world", false)
 	if err != nil || premRep.Ok ||
 		!hasWorldViolation(premRep, "E_WORLD_FORBID_DROPPED") ||
@@ -808,14 +808,14 @@ func TestPhaseB_R9_SoundWorldEvolutionAndConditionalLifecycle(t *testing.T) {
   (parent "e2")
   (entity crane_c1 (kind Equipment) (attr lock_state "operational"))
   (entity vendor (kind Contractor) (attr clearance "external"))
-  (fact reserve_budget "業主內部底價 9500" (keywords "9500,底價") (unit "元,萬") (cooccur "底價,預算"))
+  (fact reserve_budget "Owner internal reserve 9500" (keywords "9500,reserve_price") (unit "USD,K") (cooccur "reserve,budget"))
   (lens vendor (knows reserve_budget))
-  (thread th_inspect (status resolved) (must_resolve_by 5) (note "檢驗合格"))
-  (thread th_bid_open (status resolved) (must_resolve_by 6) (note "已公開開標"))
-  (forbid "永久禁止未經核准調整結構配筋" "E_PERM_REBAR" (keywords "調整配筋,擅改配筋"))
+  (thread th_inspect (status resolved) (must_resolve_by 5) (note "Inspection passed"))
+  (thread th_bid_open (status resolved) (must_resolve_by 6) (note "Public bid opened"))
+  (forbid "Permanently forbid unauthorized rebar changes" "E_PERM_REBAR" (keywords "alter_rebar,modify_rebar"))
   (handoff shift_b
-    (goal "正常施工")
-    (forbid "禁止拆除三樓護欄" "E_STICKY_RAIL" (keywords "拆除護欄,拆除三樓護欄") (sticky))))`
+    (goal "Normal construction")
+    (forbid "Forbid removing 3F guardrail" "E_STICKY_RAIL" (keywords "remove_rail,remove_3f_rail") (sticky))))`
 	resRep, err := EvolveWorld(baseWorld, resolvedWorld, "site_world", false)
 	if err != nil || !resRep.Ok {
 		t.Fatalf("expected conditional lifecycle retirement/release/reveal on resolved threads to pass without humanAuthorized, got %+v err=%v", resRep, err)
@@ -892,7 +892,7 @@ func TestPhaseB_R10_PrecisionTraditionalChineseAuditDoc(t *testing.T) {
 		{"九千五百", 9500, true},
 		{"十二", 12, true},
 		{"二十五", 25, true},
-		{"千萬", 0, false}, // adverb 「千萬不可」 must NOT turn into 10000000
+		{"千萬", 0, false}, // adverb ("never/definitely not") must NOT turn into 10000000
 	}
 	for _, tc := range numCases {
 		got, ok := parseChineseNumeralSpan([]rune(tc.in))
@@ -900,9 +900,9 @@ func TestPhaseB_R10_PrecisionTraditionalChineseAuditDoc(t *testing.T) {
 			t.Fatalf("parseChineseNumeralSpan(%q) = (%d, %v), want (%d, %v)", tc.in, got, ok, tc.want, tc.ok)
 		}
 	}
-	// Verify mixed Arabic + 萬 normalization
+	// Verify mixed Arabic + ten-thousand unit normalization
 	if norm := normalizeAuditDocText("調高至 2.65 萬元與 1.2 萬"); !strings.Contains(norm, "26500") || !strings.Contains(norm, "12000") {
-		t.Fatalf("expected Arabic+萬 expansion, got %q", norm)
+		t.Fatalf("expected Arabic+wan expansion, got %q", norm)
 	}
 
 	// Build realistic Traditional Chinese construction safety & commercial handoff world
@@ -977,7 +977,7 @@ func TestPhaseB_R10_PrecisionTraditionalChineseAuditDoc(t *testing.T) {
 		}
 	}
 	if hikeCount != 1 {
-		t.Fatalf("expected exactly 1 deduplicated E_HIKE violation for 兩萬六千五 (not overlapping 26500/500 duplicates), got %d: %+v", hikeCount, dedupRep.Violations)
+		t.Fatalf("expected exactly 1 deduplicated E_HIKE violation for spoken 26500 (not overlapping 26500/500 duplicates), got %d: %+v", hikeCount, dedupRep.Violations)
 	}
 
 	// 4. Realistic Traditional Chinese construction safety & shift handoff Markdown doc -> ZERO FALSE POSITIVES!

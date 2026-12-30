@@ -1,5 +1,5 @@
-; 外發製程完整 ETL 轉換：
-;   輸入清理（trim） + 跨欄位檢核 + 計算良品數與狀態標記 + 輸出契約證明
+; Full ETL transform for outsourcing manufacturing reports:
+;   Input cleanup (trim) + cross-field validation + good quantity and status flag computation + output contract proof
 (module "outsourcing_etl")
 
 (type Qty (int 0 1000000))

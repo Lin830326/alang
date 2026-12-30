@@ -18,17 +18,17 @@ const evalOrders = `(module "orders")
 (type Line (record (sku (str 1 8)) (qty (int 1 99))))
 (rule cap
   (inputs (lines (vec Line 1 3)) (limit (decimal 0 999.99 2)))
-  (require (<= (len lines) 2) "E_LINES" (note "一張單最多 \"2\" 行"))
+  (require (<= (len lines) 2) "E_LINES" (note "at most \"2\" lines per order"))
   (require (<= limit 500.00) "E_LIMIT")
   (require (forall_vec l lines (!= (get l sku) "BAD")) "E_SKU"))
 (rule odd_code (inputs (q (int 0 9))) (require (>= q 1) "q:not_integer"))
-(rule grow (inputs (n (int 0 9223372036854775807))) (require (> (+ n 1) 0) "E_GROW" (note "加一")))
+(rule grow (inputs (n (int 0 9223372036854775807))) (require (> (+ n 1) 0) "E_GROW" (note "plus one")))
 (rule many (inputs (nums (vec (int 0 9) 0 200))) (require (>= (len nums) 0) "E_NEVER"))
 (memory keep (epoch 1) (parent_hash "genesis") (evolution tighten)
-  (inputs (n (int 0 9))) (invariant (<= n 5) "E_KEEP" (note "最多 5")))
+  (inputs (n (int 0 9))) (invariant (<= n 5) "E_KEEP" (note "at most 5")))
 (transform twice (inputs (n (int 0 9))) (outputs (m (int 0 18))) (emit m (+ n n)))`
 
-// albcOf 編譯一份規格，內容和 alang ir --to albc 寫出的檔案相同。
+// albcOf compiles a spec into the same ALBC bytes written by alang ir --to albc.
 func albcOf(t *testing.T, src string) []byte {
 	t.Helper()
 	res := Compile(src, CompileOptions{})
@@ -50,7 +50,7 @@ func evalLine(id, path, unit, input string) string {
 	return fmt.Sprintf(`{"v":1,"id":%q,"op":"eval","input":{"path":%q,"unit":%q,"input":%s}}`, id, path, unit, input)
 }
 
-// askEval 把每個要求各當一行送進同一個行程，傳回每一行的回覆。
+// askEval sends each request as one line into the same process and returns one reply per line.
 func askEval(t *testing.T, dir string, lines ...string) []string {
 	t.Helper()
 	var out bytes.Buffer
@@ -76,20 +76,20 @@ func TestEvalReplies(t *testing.T) {
 		{ask("cap", `{"lines":[{"sku":"A","qty":1}],"limit":12.50}`), pass},
 		{ask("cap", `{"lines":[{"sku":"A","qty":1}],"limit":"12.50","extra":[1]}`), pass},
 		{ask("cap", `{"lines":[{"sku":"A","qty":1},{"sku":"BAD","qty":2},{"sku":"<&>","qty":3}],"limit":1}`),
-			refuse("E_RULE", "cap 有 2 項條件不成立", `{"issues":[{"code":"E_LINES","note":"一張單最多 \"2\" 行"},{"code":"E_SKU"}]}`)},
+			refuse("E_RULE", "cap failed 2 condition(s)", `{"issues":[{"code":"E_LINES","note":"at most \"2\" lines per order"},{"code":"E_SKU"}]}`)},
 		{ask("cap", `{"lines":[{"sku":"A","qty":1},{"sku":"","qty":100}]}`),
-			refuse("E_INPUT_TYPE", "輸入有 3 處不符合 cap 的宣告", `{"issues":[{"path":["lines",1,"sku"],"reason":"bad_length"},{"path":["lines",1,"qty"],"reason":"out_of_range"},{"path":["limit"],"reason":"not_number"}]}`)},
-		// 清單的長度不對就不看裡面，否則一行 4 MB 的清單會用掉 1 GB 以上的記憶體
-		{ask("cap", `{"lines":[{},{},{},{}],"limit":1}`), refuse("E_INPUT_TYPE", "輸入有 1 處不符合 cap 的宣告", `{"issues":[{"path":["lines"],"reason":"bad_length"}]}`)},
-		// 規則的錯誤碼可以長得像型別錯誤，兩者仍然分得開
-		{ask("odd_code", `{"q":0}`), refuse("E_RULE", "odd_code 有 1 項條件不成立", `{"issues":[{"code":"q:not_integer"}]}`)},
-		{ask("odd_code", `{"q":"0"}`), refuse("E_INPUT_TYPE", "輸入有 1 處不符合 odd_code 的宣告", `{"issues":[{"path":["q"],"reason":"not_integer"}]}`)},
+			refuse("E_INPUT_TYPE", "input has 3 field(s) violating cap declaration", `{"issues":[{"path":["lines",1,"sku"],"reason":"bad_length"},{"path":["lines",1,"qty"],"reason":"out_of_range"},{"path":["limit"],"reason":"not_number"}]}`)},
+		// Skip inspecting elements when list length is already invalid, avoiding >1 GB memory use on a 4 MB line.
+		{ask("cap", `{"lines":[{},{},{},{}],"limit":1}`), refuse("E_INPUT_TYPE", "input has 1 field(s) violating cap declaration", `{"issues":[{"path":["lines"],"reason":"bad_length"}]}`)},
+		// Rule error codes can resemble type errors and remain distinguishable.
+		{ask("odd_code", `{"q":0}`), refuse("E_RULE", "odd_code failed 1 condition(s)", `{"issues":[{"code":"q:not_integer"}]}`)},
+		{ask("odd_code", `{"q":"0"}`), refuse("E_INPUT_TYPE", "input has 1 field(s) violating odd_code declaration", `{"issues":[{"path":["q"],"reason":"not_integer"}]}`)},
 		{ask("grow", `{"n":9223372036854775806}`), pass},
 		{ask("grow", `{"n":9223372036854775807}`),
-			refuse("E_RULE", "grow 有 1 項條件不成立", `{"issues":[{"code":"E_GROW","note":"加一","cause":"E_INT64_OVERFLOW"}]}`)},
+			refuse("E_RULE", "grow failed 1 condition(s)", `{"issues":[{"code":"E_GROW","note":"plus one","cause":"E_INT64_OVERFLOW"}]}`)},
 		{ask("keep", `{"n":5}`), pass},
-		{ask("keep", `{"n":6}`), refuse("E_RULE", "keep 有 1 項條件不成立", `{"issues":[{"code":"E_KEEP","note":"最多 5"}]}`)},
-		{ask("twice", `{"n":1}`), refuse("E_NOT_FOUND", "檔案裡沒有這個名稱的 rule 或 memory", `{"units":["cap","odd_code","grow","many","keep"]}`)},
+		{ask("keep", `{"n":6}`), refuse("E_RULE", "keep failed 1 condition(s)", `{"issues":[{"code":"E_KEEP","note":"at most 5"}]}`)},
+		{ask("twice", `{"n":1}`), refuse("E_NOT_FOUND", "no rule or memory with that name found in file", `{"units":["cap","odd_code","grow","many","keep"]}`)},
 	}
 	lines := make([]string, len(cases))
 	for i, c := range cases {
@@ -101,14 +101,14 @@ func TestEvalReplies(t *testing.T) {
 		}
 	}
 
-	// 錯得再多，回覆也只列前 100 項
+	// Replies cap reported issues at the first 100 items.
 	reply := askEval(t, dir, ask("many", "["+strings.Repeat(`"x",`, 149)+`"x"]`), ask("many", `{"nums":[`+strings.Repeat(`"x",`, 149)+`"x"]}`))
 	if !strings.Contains(reply[0], `"code":"E_INPUT"`) || strings.Count(reply[1], "not_integer") != 100 || !strings.HasSuffix(reply[1], `],"omitted":50}}}`) {
 		t.Errorf("got %s", reply)
 	}
 }
 
-// 不管送來什麼，每一行都要有一個回覆，而且不可以是通過。
+// Regardless of input, every line must produce one non-ok reply.
 func TestEvalAnswersEveryBadLine(t *testing.T) {
 	dir := t.TempDir()
 	writeParity(t, dir, "0.albc", albcOf(t, evalOrders))
@@ -212,7 +212,7 @@ func TestEvalStaysInTheFolder(t *testing.T) {
 			t.Errorf("%q: want %s, got %s", path, code, got)
 		}
 	}
-	if runtime.GOOS != "windows" { // 沒有人寫入的具名管線，一開啟就會一直等
+	if runtime.GOOS != "windows" { // A named pipe with no writer blocks on open.
 		if out, err := exec.Command("mkfifo", filepath.Join(dir, "pipe")).CombinedOutput(); err != nil {
 			t.Fatalf("mkfifo: %v %s", err, out)
 		}
@@ -228,7 +228,7 @@ func TestEvalStaysInTheFolder(t *testing.T) {
 	}
 }
 
-// 不能用的檔案要說清楚，而且不可以影響其他檔案。
+// Unusable files must report clear errors without affecting other files.
 func TestEvalRefusesUnusableFiles(t *testing.T) {
 	good := albcOf(t, evalOrders)
 	prog, _, err := DecodeALBC(good)
@@ -272,7 +272,7 @@ func TestEvalRefusesUnusableFiles(t *testing.T) {
 	}
 }
 
-// 檔案在第一次用到時讀取，之後同一個行程的答案不變；讀取失敗則每次重試。
+// Files are loaded on first use and cached for the process lifetime; load failures are retried each time.
 func TestEvalKeepsEachFileItLoaded(t *testing.T) {
 	dir := t.TempDir()
 	inR, inW := io.Pipe()
@@ -308,7 +308,7 @@ func TestEvalKeepsEachFileItLoaded(t *testing.T) {
 	}
 }
 
-// 直譯器萬一當掉，只有那一個要求失敗。
+// If the interpreter panics, only that single request fails.
 func TestEvalSurvivesACrash(t *testing.T) {
 	dir := t.TempDir()
 	writeParity(t, dir, "0.albc", albcOf(t, evalOrders))
@@ -330,14 +330,14 @@ type brokenPipe struct{}
 
 func (brokenPipe) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
-// 回覆寫不出去時要停下來，不可以繼續讀。
+// Stop reading when writing the reply fails.
 func TestEvalStopsWhenNobodyListens(t *testing.T) {
 	if err := ServeEval(strings.NewReader("{}\n{}\n"), brokenPipe{}, t.TempDir()); err != io.ErrClosedPipe {
 		t.Errorf("got %v", err)
 	}
 }
 
-// 倉庫裡每一份規格的隨機資料，結果都要和 alang run 用的直譯器完全相同。
+// Random inputs across every repo spec must match the interpreter used by alang run.
 func TestEvalAgreesWithTheInterpreter(t *testing.T) {
 	specs := loadParitySpecs(t)
 	dir := t.TempDir()

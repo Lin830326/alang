@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// explainEscapeFences 跳脫 Markdown 程式碼圍欄（``` 與 ~~~），防止規格字串逃逸並注入頂層指令（EMIT-8）。
+// explainEscapeFences escapes Markdown code fences (``` and ~~~) to prevent spec strings from escaping and injecting top-level directives (EMIT-8).
 func explainEscapeFences(s string) string {
 	for strings.Contains(s, "```") {
 		s = strings.ReplaceAll(s, "```", "\\`\\`\\`")
@@ -20,7 +20,7 @@ func explainEscapeFences(s string) string {
 	return s
 }
 
-// explainSanitizeInline 淨化單行 Markdown 動態欄位，移除換行並跳脫圍欄。
+// explainSanitizeInline sanitizes single-line Markdown dynamic fields by stripping newlines and escaping code fences.
 func explainSanitizeInline(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
@@ -41,42 +41,42 @@ func explainFormatType(ty RType) string {
 	switch ty.Kind {
 	case TyInt:
 		if ty.Min <= math.MinInt64/4 && ty.Max >= math.MaxInt64/4 {
-			base = "整數"
+			base = "integer"
 		} else {
-			base = fmt.Sprintf("整數 (%d ~ %d)", ty.Min, ty.Max)
+			base = fmt.Sprintf("integer (%d .. %d)", ty.Min, ty.Max)
 		}
 	case TyDecimal:
 		div := float64(pow10(ty.Scale))
-		base = fmt.Sprintf("定點數 (%s ~ %s，小數 %d 位)",
+		base = fmt.Sprintf("decimal (%s .. %s, scale %d)",
 			strconv.FormatFloat(float64(ty.Min)/div, 'f', -1, 64),
 			strconv.FormatFloat(float64(ty.Max)/div, 'f', -1, 64),
 			ty.Scale)
 	case TyStr:
-		base = fmt.Sprintf("字串（長度 %d ~ %d）", ty.Min, ty.Max)
+		base = fmt.Sprintf("string (length %d .. %d)", ty.Min, ty.Max)
 	case TyBool:
-		base = "布林值（是 / 否）"
+		base = "boolean (true / false)"
 	case TyDate:
-		base = "日期 (YYYY-MM-DD)"
+		base = "date (YYYY-MM-DD)"
 	case TyEnum:
 		prefix := ""
 		if ty.Name != "" {
-			prefix = ty.Name + "："
+			prefix = ty.Name + ": "
 		}
-		base = prefix + "列舉（" + strings.Join(ty.Values, " / ") + "）"
+		base = prefix + "enum (" + strings.Join(ty.Values, " / ") + ")"
 	case TyStrLit:
-		base = "字串 " + jsonQ(ty.Lit)
+		base = "string " + jsonQ(ty.Lit)
 	case TyDecLit:
-		base = "小數 " + ty.Lit
+		base = "decimal " + ty.Lit
 	case TyOpinion:
-		base = "主觀邏輯意見 opinion (b, d, u, a ∈ [0..1000000], b+d+u=1000000)"
+		base = "subjective logic opinion (b, d, u, a in [0..1000000], b+d+u=1000000)"
 	case TyRecord:
 		parts := make([]string, len(ty.Fields))
 		for i, f := range ty.Fields {
 			parts[i] = f.Name + ": " + explainFormatType(f.Ty)
 		}
-		prefix := "記錄"
+		prefix := "record"
 		if ty.Name != "" {
-			prefix = "記錄 " + ty.Name
+			prefix = "record " + ty.Name
 		}
 		base = prefix + " { " + strings.Join(parts, "; ") + " }"
 	case TyVec:
@@ -84,21 +84,21 @@ func explainFormatType(ty RType) string {
 		if ty.Elem != nil {
 			elem = explainFormatType(*ty.Elem)
 		}
-		base = fmt.Sprintf("定界陣列 vec<%s>（長度 %d ~ %d）", elem, ty.Min, ty.Max)
+		base = fmt.Sprintf("bounded vector vec<%s> (length %d .. %d)", elem, ty.Min, ty.Max)
 	default:
 		base = string(ty.Kind)
 	}
 	if ty.ExplicitEpistemic {
-		base += " 〔認知等級：" + ty.Epistemic.String() + "〕"
+		base += " [epistemic: " + ty.Epistemic.String() + "]"
 	}
 	return base
 }
 
 func explainFormatTypeRef(ref TypeRef) string {
 	if ref.IsNamed {
-		res := "別名 → `" + ref.Name + "`"
+		res := "alias -> `" + ref.Name + "`"
 		if ref.ExplicitEpistemic {
-			res += " 〔認知等級：" + ref.Epistemic.String() + "〕"
+			res += " [epistemic: " + ref.Epistemic.String() + "]"
 		}
 		return res
 	}
@@ -107,9 +107,9 @@ func explainFormatTypeRef(ref TypeRef) string {
 	case TyInt:
 		return explainFormatType(RType{Kind: TyInt, Min: s.Min, Max: s.Max, Epistemic: ref.Epistemic, ExplicitEpistemic: ref.ExplicitEpistemic})
 	case TyDecimal:
-		res := fmt.Sprintf("定點數 (%s ~ %s，小數 %d 位)", s.MinRaw, s.MaxRaw, s.Scale)
+		res := fmt.Sprintf("decimal (%s .. %s, scale %d)", s.MinRaw, s.MaxRaw, s.Scale)
 		if ref.ExplicitEpistemic {
-			res += " 〔認知等級：" + ref.Epistemic.String() + "〕"
+			res += " [epistemic: " + ref.Epistemic.String() + "]"
 		}
 		return res
 	case TyStr:
@@ -121,19 +121,19 @@ func explainFormatTypeRef(ref TypeRef) string {
 	case TyOpinion:
 		return explainFormatType(RType{Kind: TyOpinion, Epistemic: ref.Epistemic, ExplicitEpistemic: ref.ExplicitEpistemic})
 	case TyEnum:
-		return "列舉（" + strings.Join(s.Values, " / ") + "）"
+		return "enum (" + strings.Join(s.Values, " / ") + ")"
 	case TyRecord:
 		parts := make([]string, len(s.Fields))
 		for i, f := range s.Fields {
 			parts[i] = f.Name + ": " + explainFormatTypeRef(f.Type)
 		}
-		return "記錄 { " + strings.Join(parts, "; ") + " }"
+		return "record { " + strings.Join(parts, "; ") + " }"
 	case TyVec:
 		elem := "any"
 		if s.Elem != nil {
 			elem = explainFormatTypeRef(*s.Elem)
 		}
-		return fmt.Sprintf("定界陣列 vec<%s>（長度 %d ~ %d）", elem, s.Min, s.Max)
+		return fmt.Sprintf("bounded vector vec<%s> (length %d .. %d)", elem, s.Min, s.Max)
 	default:
 		return string(s.Kind)
 	}
@@ -158,9 +158,9 @@ func explainFormatExpr(e *Expr, wrapComplex bool) string {
 		return jsonQ(e.Str)
 	case ExprBool:
 		if e.Bool {
-			return "是"
+			return "true"
 		}
-		return "否"
+		return "false"
 	case ExprVar:
 		return e.Name
 	case ExprCall:
@@ -168,15 +168,15 @@ func explainFormatExpr(e *Expr, wrapComplex bool) string {
 		case "=":
 			return wrap(explainFormatExpr(e.Args[0], false) + " = " + explainFormatExpr(e.Args[1], false))
 		case "!=":
-			return wrap(explainFormatExpr(e.Args[0], false) + " ≠ " + explainFormatExpr(e.Args[1], false))
+			return wrap(explainFormatExpr(e.Args[0], false) + " != " + explainFormatExpr(e.Args[1], false))
 		case "<":
 			return wrap(explainFormatExpr(e.Args[0], false) + " < " + explainFormatExpr(e.Args[1], false))
 		case "<=":
-			return wrap(explainFormatExpr(e.Args[0], false) + " ≤ " + explainFormatExpr(e.Args[1], false))
+			return wrap(explainFormatExpr(e.Args[0], false) + " <= " + explainFormatExpr(e.Args[1], false))
 		case ">":
 			return wrap(explainFormatExpr(e.Args[0], false) + " > " + explainFormatExpr(e.Args[1], false))
 		case ">=":
-			return wrap(explainFormatExpr(e.Args[0], false) + " ≥ " + explainFormatExpr(e.Args[1], false))
+			return wrap(explainFormatExpr(e.Args[0], false) + " >= " + explainFormatExpr(e.Args[1], false))
 		case "+":
 			parts := make([]string, len(e.Args))
 			for i, a := range e.Args {
@@ -186,54 +186,54 @@ func explainFormatExpr(e *Expr, wrapComplex bool) string {
 		case "-":
 			return wrap(explainFormatExpr(e.Args[0], true) + " - " + explainFormatExpr(e.Args[1], true))
 		case "mul_bounded":
-			return wrap(explainFormatExpr(e.Args[0], true) + " × " + explainFormatExpr(e.Args[1], true))
+			return wrap(explainFormatExpr(e.Args[0], true) + " * " + explainFormatExpr(e.Args[1], true))
 		case "let":
-			return fmt.Sprintf("設 %s = %s，則 %s", e.Name, explainFormatExpr(e.Args[0], false), explainFormatExpr(e.Args[1], false))
+			return fmt.Sprintf("let %s = %s in %s", e.Name, explainFormatExpr(e.Args[0], false), explainFormatExpr(e.Args[1], false))
 		case "and":
 			parts := make([]string, len(e.Args))
 			for i, a := range e.Args {
 				parts[i] = explainFormatExpr(a, true)
 			}
-			return wrap(strings.Join(parts, " 且 "))
+			return wrap(strings.Join(parts, " AND "))
 		case "or":
 			parts := make([]string, len(e.Args))
 			for i, a := range e.Args {
 				parts[i] = explainFormatExpr(a, true)
 			}
-			return wrap(strings.Join(parts, " 或 "))
+			return wrap(strings.Join(parts, " OR "))
 		case "not":
-			return "非 " + explainFormatExpr(e.Args[0], true)
+			return "NOT " + explainFormatExpr(e.Args[0], true)
 		case "implies":
-			return wrap("若 " + explainFormatExpr(e.Args[0], true) + " 則 " + explainFormatExpr(e.Args[1], true))
+			return wrap("if " + explainFormatExpr(e.Args[0], true) + " then " + explainFormatExpr(e.Args[1], true))
 		case "if":
-			return wrap("若 " + explainFormatExpr(e.Args[0], false) + " 則 " + explainFormatExpr(e.Args[1], false) + "，否則 " + explainFormatExpr(e.Args[2], false))
+			return wrap("if " + explainFormatExpr(e.Args[0], false) + " then " + explainFormatExpr(e.Args[1], false) + " else " + explainFormatExpr(e.Args[2], false))
 		case "len":
-			return "長度(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "len(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "trim":
-			return "去空白(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "trim(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "upper":
-			return "轉大寫(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "upper(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "lower":
-			return "轉小寫(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "lower(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "date":
 			if e.Args[0].Kind == ExprStr {
 				return e.Args[0].Str
 			}
-			return "日期(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "date(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "date_diff":
-			return "日期差(" + explainFormatExpr(e.Args[0], false) + ", " + explainFormatExpr(e.Args[1], false) + ")"
+			return "date_diff(" + explainFormatExpr(e.Args[0], false) + ", " + explainFormatExpr(e.Args[1], false) + ")"
 		case "in":
 			items := make([]string, len(e.Args)-1)
 			for i := 1; i < len(e.Args); i++ {
 				items[i-1] = explainFormatExpr(e.Args[i], false)
 			}
-			return wrap(explainFormatExpr(e.Args[0], false) + " 屬於 {" + strings.Join(items, ", ") + "}")
+			return wrap(explainFormatExpr(e.Args[0], false) + " in {" + strings.Join(items, ", ") + "}")
 		case "min":
-			return "較小值(" + explainFormatExpr(e.Args[0], false) + ", " + explainFormatExpr(e.Args[1], false) + ")"
+			return "min(" + explainFormatExpr(e.Args[0], false) + ", " + explainFormatExpr(e.Args[1], false) + ")"
 		case "max":
-			return "較大值(" + explainFormatExpr(e.Args[0], false) + ", " + explainFormatExpr(e.Args[1], false) + ")"
+			return "max(" + explainFormatExpr(e.Args[0], false) + ", " + explainFormatExpr(e.Args[1], false) + ")"
 		case "abs":
-			return "絕對值(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "abs(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "get":
 			return explainFormatExpr(e.Args[0], false) + "." + e.Name
 		case "record_lit":
@@ -243,37 +243,37 @@ func explainFormatExpr(e *Expr, wrapComplex bool) string {
 			}
 			return e.Name + "{" + strings.Join(parts, ", ") + "}"
 		case "scale_mul":
-			return fmt.Sprintf("定點比例乘(%s × %s / %s, %s)",
+			return fmt.Sprintf("scale_mul(%s * %s / %s, %s)",
 				explainFormatExpr(e.Args[0], false),
 				explainFormatExpr(e.Args[1], false),
 				explainFormatExpr(e.Args[2], false),
 				e.RoundMode)
 		case "opinion":
-			return fmt.Sprintf("主觀意見(b=%s, d=%s, u=%s, a=%s)",
+			return fmt.Sprintf("opinion(b=%s, d=%s, u=%s, a=%s)",
 				explainFormatExpr(e.Args[0], false),
 				explainFormatExpr(e.Args[1], false),
 				explainFormatExpr(e.Args[2], false),
 				explainFormatExpr(e.Args[3], false))
 		case "belief":
-			return "信任度(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "belief(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "disbelief":
-			return "不信任度(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "disbelief(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "uncertainty":
-			return "無知度(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "uncertainty(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "expected_prob":
-			return "期望機率(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "expected_prob(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "decay":
-			return "信任衰減(" + explainFormatExpr(e.Args[0], false) + ", " + explainFormatExpr(e.Args[1], false) + ")"
+			return "decay(" + explainFormatExpr(e.Args[0], false) + ", " + explainFormatExpr(e.Args[1], false) + ")"
 		case "consensus":
-			return "共識融合(" + explainFormatExpr(e.Args[0], false) + " ⊕ " + explainFormatExpr(e.Args[1], false) + ")"
+			return "consensus(" + explainFormatExpr(e.Args[0], false) + " (+) " + explainFormatExpr(e.Args[1], false) + ")"
 		case "promote_quorum":
-			return fmt.Sprintf("共識晉升(%s; 意見=%s, b≥%s, u≤%s)",
+			return fmt.Sprintf("promote_quorum(%s; opinion=%s, b>=%s, u<=%s)",
 				explainFormatExpr(e.Args[0], false),
 				explainFormatExpr(e.Args[1], false),
 				explainFormatExpr(e.Args[2], false),
 				explainFormatExpr(e.Args[3], false))
 		case "promote_verified":
-			return fmt.Sprintf("驗證晉升(%s; 條件=%s)",
+			return fmt.Sprintf("promote_verified(%s; cond=%s)",
 				explainFormatExpr(e.Args[0], false),
 				explainFormatExpr(e.Args[1], false))
 		case "vec_lit":
@@ -285,13 +285,13 @@ func explainFormatExpr(e *Expr, wrapComplex bool) string {
 		case "at":
 			return explainFormatExpr(e.Args[0], true) + "[" + explainFormatExpr(e.Args[1], false) + "]"
 		case "vec_sum":
-			return "總和(" + explainFormatExpr(e.Args[0], false) + ")"
+			return "sum(" + explainFormatExpr(e.Args[0], false) + ")"
 		case "vec_map_sum":
-			return "欄位總和(" + explainFormatExpr(e.Args[0], false) + "." + e.Name + ")"
+			return "sum(" + explainFormatExpr(e.Args[0], false) + "." + e.Name + ")"
 		case "forall_vec":
-			return wrap("對所有 " + e.Name + " ∈ " + explainFormatExpr(e.Args[0], false) + " 皆滿足 " + explainFormatExpr(e.Args[1], true))
+			return wrap("forall " + e.Name + " in " + explainFormatExpr(e.Args[0], false) + ": " + explainFormatExpr(e.Args[1], true))
 		case "exists_vec":
-			return wrap("存在 " + e.Name + " ∈ " + explainFormatExpr(e.Args[0], false) + " 滿足 " + explainFormatExpr(e.Args[1], true))
+			return wrap("exists " + e.Name + " in " + explainFormatExpr(e.Args[0], false) + ": " + explainFormatExpr(e.Args[1], true))
 		}
 	}
 	return ""
@@ -299,10 +299,10 @@ func explainFormatExpr(e *Expr, wrapComplex bool) string {
 
 func explainFormatInputs(vals map[string]any) string {
 	if vals == nil {
-		return "（無）"
+		return "(none)"
 	}
 	if len(vals) == 0 {
-		return "（無輸入）"
+		return "(no inputs)"
 	}
 	keys := make([]string, 0, len(vals))
 	for k := range vals {
@@ -319,36 +319,36 @@ func explainFormatInputs(vals map[string]any) string {
 
 func explainFormatProperty(p string) string {
 	if p == "all_requires_satisfiable" {
-		return "所有規則條件可同時滿足（無互相矛盾）"
+		return "All rule conditions are jointly satisfiable (no contradiction)"
 	}
 	if p == "no_dead_requires" {
-		return "無死規則或冗餘條件（每條皆有獨立把關作用）"
+		return "No dead or redundant conditions (every clause enforces an independent constraint)"
 	}
 	if strings.HasPrefix(p, "output_within_bounds:") {
 		field := strings.TrimPrefix(p, "output_within_bounds:")
-		return "輸出欄位 `" + field + "` 經數學證明永遠不超出宣告範圍"
+		return "Output field `" + field + "` is mathematically proven to stay within its declared bounds"
 	}
 	if strings.HasPrefix(p, "postcondition_proven:") || strings.HasPrefix(p, "postcondition_verified:") {
 		code := strings.TrimPrefix(strings.TrimPrefix(p, "postcondition_proven:"), "postcondition_verified:")
-		return "後置條件 `" + code + "` 經數學證明對所有合法輸入皆成立"
+		return "Postcondition `" + code + "` is mathematically proven for all valid inputs"
 	}
 	if strings.HasPrefix(p, "epistemic_promotion_proven:") || strings.HasPrefix(p, "promotion_verified:") {
 		kind := strings.TrimPrefix(strings.TrimPrefix(p, "epistemic_promotion_proven:"), "promotion_verified:")
-		return "認知晉升閘門（`" + kind + "`）經 Z3 形式化證明必然滿足"
+		return "Epistemic promotion gate (`" + kind + "`) is formally proven by Z3"
 	}
 	if p == "index_in_bounds" || strings.HasPrefix(p, "index_in_bounds:") {
-		return "所有向量索引存取 (at ...) 經 Z3 數學證明永遠不越界（0 ≤ idx < len(vec)）"
+		return "All vector index accesses (at ...) are mathematically proven in-bounds (0 <= idx < len(vec)) by Z3"
 	}
 	return p
 }
 
 func explainClauseLine(req RequireClause) string {
-	line := "- " + explainSanitizeInline(explainFormatExpr(req.Expr, false)) + "（違反時回報 `" + explainSanitizeInline(req.Code) + "`）"
+	line := "- " + explainSanitizeInline(explainFormatExpr(req.Expr, false)) + " (on violation: `" + explainSanitizeInline(req.Code) + "`)"
 	if req.Note != "" {
 		line += " — " + explainSanitizeInline(req.Note)
 	}
 	if req.Author != "" {
-		line += "〔溯源授權：`" + explainSanitizeInline(req.Author) + "`〕"
+		line += " [authorized by: `" + explainSanitizeInline(req.Author) + "`]"
 	}
 	return line
 }
@@ -358,7 +358,7 @@ func explainProofBlock(requires []RequireClause, proof *RuleProof, out *[]string
 		return
 	}
 	if len(proof.ProvenProperties) > 0 {
-		*out = append(*out, "**數學證明結果（Z3）**", "")
+		*out = append(*out, "**Formal Verification Results (Z3)**", "")
 		for _, prop := range proof.ProvenProperties {
 			*out = append(*out, "- ✅ "+explainFormatProperty(prop))
 		}
@@ -372,13 +372,13 @@ func explainProofBlock(requires []RequireClause, proof *RuleProof, out *[]string
 		}
 	}
 	if proof.Witness != nil || hasCex {
-		*out = append(*out, "**Z3 實例驗收表（拿來給業務／PM 核對）**", "", "| 情境 | 預期結果 | 具體輸入範例 |", "| --- | --- | --- |")
+		*out = append(*out, "**Z3 Verification Examples (for Business / PM Review)**", "", "| Scenario | Expected Outcome | Concrete Input Example |", "| --- | --- | --- |")
 		if proof.Witness != nil {
-			*out = append(*out, "| 正常案例（符合所有規則） | ✅ 應通過 | "+explainFormatInputs(proof.Witness)+" |")
+			*out = append(*out, "| Valid case (satisfies all rules) | ✅ Should pass | "+explainFormatInputs(proof.Witness)+" |")
 		}
 		for _, req := range requires {
 			if cex, ok := proof.RequireCounterexamples[req.Code]; ok {
-				*out = append(*out, "| 違反 `"+explainEscCell(req.Code)+"` | ❌ 應擋下（`"+explainEscCell(req.Code)+"`） | "+explainFormatInputs(cex)+" |")
+				*out = append(*out, "| Violates `"+explainEscCell(req.Code)+"` | ❌ Should reject (`"+explainEscCell(req.Code)+"`) | "+explainFormatInputs(cex)+" |")
 			}
 		}
 		*out = append(*out, "")
@@ -395,18 +395,18 @@ func explainUnitSection(
 	proof *RuleProof,
 	out *[]string,
 ) {
-	*out = append(*out, "### "+kindLabel+" `"+name+"`", "", "**輸入欄位**", "")
+	*out = append(*out, "### "+kindLabel+" `"+name+"`", "", "**Input Fields**", "")
 	if len(inputs) == 0 {
-		*out = append(*out, "- （無輸入欄位）")
+		*out = append(*out, "- (no input fields)")
 	} else {
-		*out = append(*out, "| 欄位 | 型別與合法範圍 |", "| --- | --- |")
+		*out = append(*out, "| Field | Type & Valid Range |", "| --- | --- |")
 		for _, f := range inputs {
 			*out = append(*out, "| `"+explainEscCell(f.Name)+"` | "+explainEscCell(explainFormatType(f.Ty))+" |")
 		}
 	}
-	*out = append(*out, "", "**必須滿足的業務規則**", "")
+	*out = append(*out, "", "**Required Business Rules**", "")
 	if len(requires) == 0 {
-		*out = append(*out, "- （無額外前置條件）")
+		*out = append(*out, "- (no additional preconditions)")
 	} else {
 		for _, req := range requires {
 			*out = append(*out, explainClauseLine(req))
@@ -419,7 +419,7 @@ func explainUnitSection(
 		for _, em := range emits {
 			emitByField[em.Field] = em.Expr
 		}
-		*out = append(*out, "**輸出欄位與計算公式**", "", "| 輸出欄位 | 型別與合法範圍 | 計算／決策邏輯 |", "| --- | --- | --- |")
+		*out = append(*out, "**Output Fields & Formulas**", "", "| Output Field | Type & Valid Range | Formula / Decision Logic |", "| --- | --- | --- |")
 		for _, f := range outputs {
 			formula := "—"
 			if ex, ok := emitByField[f.Name]; ok {
@@ -431,7 +431,7 @@ func explainUnitSection(
 	}
 
 	if len(ensures) > 0 {
-		*out = append(*out, "**輸出後置保證（Ensures）**", "")
+		*out = append(*out, "**Output Postconditions (Ensures)**", "")
 		for _, ens := range ensures {
 			*out = append(*out, explainClauseLine(ens))
 		}
@@ -443,24 +443,24 @@ func explainUnitSection(
 
 func explainMemorySection(mem MemoryDecl, proof *RuleProof, out *[]string) {
 	*out = append(*out,
-		"### 記憶 `"+explainSanitizeInline(mem.Name)+"`", "",
-		fmt.Sprintf("- **紀元（epoch）**：`%d`", mem.Epoch),
-		"- **父層雜湊（parent_hash）**：`"+explainSanitizeInline(mem.ParentHash)+"`",
-		"- **演化策略（evolution）**：`"+explainSanitizeInline(mem.Evolution)+"`",
+		"### Memory `"+explainSanitizeInline(mem.Name)+"`", "",
+		fmt.Sprintf("- **Epoch**: `%d`", mem.Epoch),
+		"- **Parent Hash**: `"+explainSanitizeInline(mem.ParentHash)+"`",
+		"- **Evolution Policy**: `"+explainSanitizeInline(mem.Evolution)+"`",
 		"",
-		"**輸入欄位**", "",
+		"**Input Fields**", "",
 	)
 	if len(mem.Resolved) == 0 {
-		*out = append(*out, "- （無輸入欄位）")
+		*out = append(*out, "- (no input fields)")
 	} else {
-		*out = append(*out, "| 欄位 | 型別與合法範圍 |", "| --- | --- |")
+		*out = append(*out, "| Field | Type & Valid Range |", "| --- | --- |")
 		for _, f := range mem.Resolved {
 			*out = append(*out, "| `"+explainEscCell(f.Name)+"` | "+explainEscCell(explainFormatType(f.Ty))+" |")
 		}
 	}
-	*out = append(*out, "", "**結晶不變量（Invariants 與溯源紀錄）**", "")
+	*out = append(*out, "", "**Crystallized Invariants (and Provenance)**", "")
 	if len(mem.Invariants) == 0 {
-		*out = append(*out, "- （無不變量）")
+		*out = append(*out, "- (no invariants)")
 	} else {
 		for _, inv := range mem.Invariants {
 			*out = append(*out, explainClauseLine(inv))
@@ -479,45 +479,45 @@ func explainFlowSection(flow FlowDecl, out *[]string) {
 		for i, item := range items {
 			parts[i] = "`" + item + "`"
 		}
-		return strings.Join(parts, "、")
+		return strings.Join(parts, ", ")
 	}
 
 	formatGates := func(gates []string, principals map[string]string) string {
 		if len(gates) == 0 {
-			return "（無）"
+			return "(none)"
 		}
 		parts := make([]string, len(gates))
 		for i, g := range gates {
 			pr := principals[g]
 			if pr != "" && pr != "any" {
-				parts[i] = "`" + g + "`（主體：`"+pr+"`）"
+				parts[i] = "`" + g + "` (principal: `" + pr + "`)"
 			} else {
 				parts[i] = "`" + g + "`"
 			}
 		}
-		return strings.Join(parts, "、")
+		return strings.Join(parts, ", ")
 	}
 
 	*out = append(*out,
-		"### 流程 `"+flow.Name+"`", "",
-		"- **起始狀態**：`"+flow.Start+"`",
-		"- **終止狀態**："+wrapList(flow.Ends, "（無）"),
-		"- **宣告副作用**："+wrapList(flow.Effects, "（無）"),
-		"- **人工／安全閘門**："+formatGates(flow.Gates, flow.GatePrincipals),
+		"### Flow `"+flow.Name+"`", "",
+		"- **Start State**: `"+flow.Start+"`",
+		"- **End States**: "+wrapList(flow.Ends, "(none)"),
+		"- **Declared Effects**: "+wrapList(flow.Effects, "(none)"),
+		"- **Human / Safety Gates**: "+formatGates(flow.Gates, flow.GatePrincipals),
 		"",
-		"**安全鐵律（靜態圖論證明）**", "",
-		"- ✅ 所有狀態皆從起點可達且無死胡同／孤兒狀態，所有循環路徑皆已設定最大次數上限。",
+		"**Safety Guarantees (Static Graph Proof)**", "",
+		"- ✅ All states are reachable from the start state with no dead-ends or orphan states, and every cycle has a bounded loop limit.",
 	)
 
 	var boundGates []string
 	for _, g := range flow.Gates {
 		pr := flow.GatePrincipals[g]
 		if pr != "" && pr != "any" {
-			boundGates = append(boundGates, "`"+g+"` → `"+pr+"`")
+			boundGates = append(boundGates, "`"+g+"` -> `"+pr+"`")
 		}
 	}
 	if len(boundGates) > 0 {
-		*out = append(*out, "- 🔐 主體綁定閘門（Principal-Bound Gates）："+strings.Join(boundGates, "、")+"（僅對應授權主體可簽署放行）。")
+		*out = append(*out, "- 🔐 Principal-Bound Gates: "+strings.Join(boundGates, ", ")+" (only the authorized principal may sign to pass).")
 	}
 
 	gatesByEffect := map[string][]string{}
@@ -541,16 +541,16 @@ func explainFlowSection(flow FlowDecl, out *[]string) {
 	for _, eff := range guardedOrder {
 		var parts []string
 		if gs := gatesByEffect[eff]; len(gs) > 0 {
-			parts = append(parts, "閘門 "+formatGates(gs, flow.GatePrincipals))
+			parts = append(parts, "gates "+formatGates(gs, flow.GatePrincipals))
 		}
 		if rs := rulesByEffect[eff]; len(rs) > 0 {
-			parts = append(parts, "規則 "+wrapList(rs, ""))
+			parts = append(parts, "rules "+wrapList(rs, ""))
 		}
-		*out = append(*out, "- 🛡️ 觸發副作用 `"+eff+"` 前，所有執行路徑皆必經："+strings.Join(parts, " 且 ")+"。")
+		*out = append(*out, "- 🛡️ Before triggering effect `"+eff+"`, every execution path must satisfy: "+strings.Join(parts, " AND ")+".")
 	}
 
-	*out = append(*out, "", "**狀態轉移一覽表**", "",
-		"| 來源狀態 | 動作 | 目標狀態 | 檢核規則 | 通過閘門 | 觸發副作用 | 迴圈上限 |",
+	*out = append(*out, "", "**State Transition Table**", "",
+		"| Source State | Action | Target State | Required Rules | Passed Gates | Effects | Loop Limit / Modifiers |",
 		"| --- | --- | --- | --- | --- | --- | --- |")
 	fmtCellList := func(items []string) string {
 		if len(items) == 0 {
@@ -580,20 +580,20 @@ func explainFlowSection(flow FlowDecl, out *[]string) {
 	for _, e := range flow.Edges {
 		var maxParts []string
 		if e.MaxLoops != nil {
-			maxParts = append(maxParts, fmt.Sprintf("%d 次", *e.MaxLoops))
+			maxParts = append(maxParts, fmt.Sprintf("%d times", *e.MaxLoops))
 		}
 		if len(e.UsesBudgets) > 0 {
-			maxParts = append(maxParts, "預算 "+fmtCellList(e.UsesBudgets))
+			maxParts = append(maxParts, "budget "+fmtCellList(e.UsesBudgets))
 		}
 		if len(e.ClearsGates) > 0 {
-			maxParts = append(maxParts, "清除閘門 "+fmtCellList(e.ClearsGates))
+			maxParts = append(maxParts, "clears gates "+fmtCellList(e.ClearsGates))
 		}
 		if len(e.ClearsRules) > 0 {
-			maxParts = append(maxParts, "清除規則 "+fmtCellList(e.ClearsRules))
+			maxParts = append(maxParts, "clears rules "+fmtCellList(e.ClearsRules))
 		}
 		maxL := "—"
 		if len(maxParts) > 0 {
-			maxL = strings.Join(maxParts, "；")
+			maxL = strings.Join(maxParts, "; ")
 		}
 		*out = append(*out, fmt.Sprintf("| `%s` | `%s` | `%s` | %s | %s | %s | %s |",
 			explainEscCell(e.From), explainEscCell(e.Action), explainEscCell(e.To),
@@ -607,7 +607,7 @@ func explainFlowSection(flow FlowDecl, out *[]string) {
 	}
 }
 
-// EmitProtocolMermaid 將多方會話協定（ProtocolDecl）轉為 Mermaid sequenceDiagram。
+// EmitProtocolMermaid renders a multi-party session protocol (ProtocolDecl) as a Mermaid sequenceDiagram.
 func EmitProtocolMermaid(proto ProtocolDecl) string {
 	var out []string
 	out = append(out, "sequenceDiagram")
@@ -647,7 +647,7 @@ func EmitProtocolMermaid(proto ProtocolDecl) string {
 				budgets := strings.Join(n.UsesBudgets, ", ")
 				out = append(out, fmt.Sprintf("%sloop back to %s [budget: %s]", indent, n.LoopTarget, budgets))
 				if firstRole != "" && lastRole != "" {
-					out = append(out, fmt.Sprintf("%s  Note over %s,%s: 回到步驟 %s（預算：%s）", indent, firstRole, lastRole, n.LoopTarget, budgets))
+					out = append(out, fmt.Sprintf("%s  Note over %s,%s: Loop back to step %s (budget: %s)", indent, firstRole, lastRole, n.LoopTarget, budgets))
 				}
 				out = append(out, indent+"end")
 			}
@@ -663,21 +663,21 @@ func explainProtocolSection(proto ProtocolDecl, out *[]string) {
 		roleParts[i] = "`" + r + "`"
 	}
 	*out = append(*out,
-		"### 協定 `"+proto.Name+"`", "",
-		"- **參與角色**："+strings.Join(roleParts, "、"),
+		"### Protocol `"+proto.Name+"`", "",
+		"- **Roles**: "+strings.Join(roleParts, ", "),
 	)
 	if len(proto.Budgets) > 0 {
 		bParts := make([]string, len(proto.Budgets))
 		for i, b := range proto.Budgets {
-			bParts[i] = fmt.Sprintf("`%s`（上限 %d 次）", b.Name, b.Limit)
+			bParts[i] = fmt.Sprintf("`%s` (limit %d)", b.Name, b.Limit)
 		}
-		*out = append(*out, "- **協商預算**："+strings.Join(bParts, "、"))
+		*out = append(*out, "- **Negotiation Budgets**: "+strings.Join(bParts, ", "))
 	}
 	if proto.DeadlineMs > 0 {
-		*out = append(*out, fmt.Sprintf("- **逾時限制（deadline_ms）**：`%d ms`", proto.DeadlineMs))
+		*out = append(*out, fmt.Sprintf("- **Timeout (deadline_ms)**: `%d ms`", proto.DeadlineMs))
 	}
 	*out = append(*out,
-		"- **安全保證**：✅ 已通過 MPST 因果可實現性檢查（無分散式死鎖）與有界迴圈驗證。",
+		"- **Safety Guarantee**: ✅ Passed MPST causal realizability check (deadlock-free) and bounded-loop verification.",
 		"",
 		"```mermaid",
 		explainEscapeFences(EmitProtocolMermaid(proto)),
@@ -686,7 +686,7 @@ func explainProtocolSection(proto ProtocolDecl, out *[]string) {
 	)
 }
 
-// EmitExplain 把通過編譯驗證的 AST 與 Z3 證明轉譯為人類可讀的 Markdown 驗收說明書。
+// EmitExplain translates a verified AST and its Z3 proofs into a human-readable Markdown acceptance specification.
 func EmitExplain(res CompileResult, sourceName string) string {
 	ast := res.Ast
 	safeSource := explainSanitizeInline(sourceName)
@@ -701,46 +701,46 @@ func EmitExplain(res CompileResult, sourceName string) string {
 		proofMap[p.Unit] = p
 	}
 
-	z3Badge := "⚪ 靜態與圖論檢查通過（加上 `--z3` 可產生實例驗收表）"
+	z3Badge := "⚪ Static and graph checks passed (add `--z3` to generate concrete verification examples)"
 	if res.Summary.Z3 == "ok" {
-		z3Badge = "✅ 已通過 Z3 數學驗證（含自動實例表）"
+		z3Badge = "✅ Passed Z3 formal verification (with generated example table)"
 	}
 	modNote := ""
 	if safeModule != "" {
-		modNote = "（模組 `" + safeModule + "`）"
+		modNote = " (module `" + safeModule + "`)"
 	}
 
-	stats := fmt.Sprintf("%d 條檢核規則、%d 條資料轉換、%d 條狀態流程", len(ast.Rules), len(ast.Transforms), len(ast.Flows))
+	stats := fmt.Sprintf("%d rules, %d transforms, %d flows", len(ast.Rules), len(ast.Transforms), len(ast.Flows))
 	if len(ast.Memories) > 0 {
-		stats += fmt.Sprintf("、%d 條結晶記憶", len(ast.Memories))
+		stats += fmt.Sprintf(", %d memories", len(ast.Memories))
 	}
 	if len(ast.Protocols) > 0 {
-		stats += fmt.Sprintf("、%d 條多方協定", len(ast.Protocols))
+		stats += fmt.Sprintf(", %d protocols", len(ast.Protocols))
 	}
 
 	out := []string{
-		"# 規格驗收說明：" + title, "",
-		"- **規格來源**：`" + safeSource + "`" + modNote,
-		"- **單元統計**：" + stats,
-		"- **驗證狀態**：" + z3Badge,
+		"# Specification Acceptance Guide: " + title, "",
+		"- **Source**: `" + safeSource + "`" + modNote,
+		"- **Units**: " + stats,
+		"- **Verification Status**: " + z3Badge,
 	}
 	if len(ast.Imports) > 0 {
 		impParts := make([]string, len(ast.Imports))
 		for i, imp := range ast.Imports {
 			safeImpPath := explainSanitizeInline(imp.Path)
 			if imp.PinSHA256 != "" {
-				impParts[i] = fmt.Sprintf("`%s`（SHA-256: `%s…`）", safeImpPath, explainSanitizeInline(imp.PinSHA256[:min(12, len(imp.PinSHA256))]))
+				impParts[i] = fmt.Sprintf("`%s` (SHA-256: `%s...`)", safeImpPath, explainSanitizeInline(imp.PinSHA256[:min(12, len(imp.PinSHA256))]))
 			} else {
 				impParts[i] = "`" + safeImpPath + "`"
 			}
 		}
-		out = append(out, "- **匯入模組**："+strings.Join(impParts, "、"))
+		out = append(out, "- **Imported Modules**: "+strings.Join(impParts, ", "))
 	}
 	out = append(out, "")
 
 	secIdx := 1
 	if len(ast.Types) > 0 {
-		out = append(out, fmt.Sprintf("## %d. 共用型別與值域定義", secIdx), "", "| 型別名稱 | 定義與合法範圍 |", "| --- | --- |")
+		out = append(out, fmt.Sprintf("## %d. Shared Types & Domain Definitions", secIdx), "", "| Type Name | Definition & Valid Range |", "| --- | --- |")
 		secIdx++
 		for _, t := range ast.Types {
 			out = append(out, "| `"+explainEscCell(t.Name)+"` | "+explainEscCell(explainFormatTypeRef(t.Ref))+" |")
@@ -749,18 +749,18 @@ func EmitExplain(res CompileResult, sourceName string) string {
 	}
 
 	if len(ast.Rules) > 0 || len(ast.Transforms) > 0 {
-		out = append(out, fmt.Sprintf("## %d. 商業規則與資料轉換", secIdx), "")
+		out = append(out, fmt.Sprintf("## %d. Business Rules & Transforms", secIdx), "")
 		secIdx++
 		for _, r := range ast.Rules {
-			explainUnitSection(r.Name, "檢核規則", r.Resolved, r.Requires, nil, nil, nil, proofMap[r.Name], &out)
+			explainUnitSection(r.Name, "Rule", r.Resolved, r.Requires, nil, nil, nil, proofMap[r.Name], &out)
 		}
 		for _, tr := range ast.Transforms {
-			explainUnitSection(tr.Name, "資料轉換", tr.ResolvedInputs, tr.Requires, tr.ResolvedOutputs, tr.Emits, tr.Ensures, proofMap[tr.Name], &out)
+			explainUnitSection(tr.Name, "Transform", tr.ResolvedInputs, tr.Requires, tr.ResolvedOutputs, tr.Emits, tr.Ensures, proofMap[tr.Name], &out)
 		}
 	}
 
 	if len(ast.Memories) > 0 {
-		out = append(out, fmt.Sprintf("## %d. 結晶記憶帳本（Memories）", secIdx), "")
+		out = append(out, fmt.Sprintf("## %d. Crystallized Memories", secIdx), "")
 		secIdx++
 		for _, m := range ast.Memories {
 			explainMemorySection(m, proofMap[m.Name], &out)
@@ -768,7 +768,7 @@ func EmitExplain(res CompileResult, sourceName string) string {
 	}
 
 	if len(ast.Flows) > 0 {
-		out = append(out, fmt.Sprintf("## %d. 狀態流程與安全保證", secIdx), "")
+		out = append(out, fmt.Sprintf("## %d. State Flows & Safety Guarantees", secIdx), "")
 		secIdx++
 		for _, f := range ast.Flows {
 			explainFlowSection(f, &out)
@@ -776,7 +776,7 @@ func EmitExplain(res CompileResult, sourceName string) string {
 	}
 
 	if len(ast.Protocols) > 0 {
-		out = append(out, fmt.Sprintf("## %d. 多方會話協定（Protocols）", secIdx), "")
+		out = append(out, fmt.Sprintf("## %d. Multi-Party Session Protocols", secIdx), "")
 		for _, p := range ast.Protocols {
 			explainProtocolSection(p, &out)
 		}

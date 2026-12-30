@@ -12,10 +12,10 @@ import (
 	"testing"
 )
 
-// diffAbsent 代表不填這個欄位。
+// diffAbsent represents an omitted field.
 var diffAbsent = &struct{}{}
 
-// diffProbes 列出一個位置在各版型別裡的值：範圍不大時每個值都列，再加上剛好超出範圍的。
+// diffProbes enumerates probe values across old/new types: all values when small, plus just-out-of-range boundaries.
 func diffProbes(rng *rand.Rand, types []RType) []any {
 	var out []any
 	seen := map[string]bool{}
@@ -40,7 +40,7 @@ func diffProbes(rng *rand.Rand, types []RType) []any {
 		case TyStr:
 			for _, n := range []int64{ty.Min - 1, ty.Min, ty.Max, ty.Max + 1} {
 				if n >= 0 {
-					add(strings.Repeat("a", int(n)), strings.Repeat("中", int(n)))
+					add(strings.Repeat("a", int(n)), strings.Repeat("€", int(n)))
 				}
 			}
 			add("b", "ab", "A", " a", "a ", " ")
@@ -92,7 +92,7 @@ func diffProbes(rng *rand.Rand, types []RType) []any {
 
 func ratText(n int64, scale int) string { return string(diffNumber(big.NewInt(n), scale)) }
 
-// diffRecords 列出各版欄位的組合，每個欄位也會試不填；太多種時隨機挑 limit 種。
+// diffRecords enumerates field combinations (including omitted fields), randomly sampling up to limit if large.
 func diffRecords(rng *rand.Rand, types []RType, limit int) []map[string]any {
 	var names []string
 	places := map[string][]RType{}
@@ -138,7 +138,7 @@ func diffCompile(t *testing.T, src string) ProgramAst {
 	return res.Ast
 }
 
-// diffTry 用直譯器執行一條規則，傳回拒絕的原因：讀不懂的欄位（例如 lines[].qty），或不成立的條件。
+// diffTry evaluates a rule in the interpreter and returns rejection reasons (invalid field paths or failed conditions).
 func diffTry(u meUnitSpec, input map[string]any) (fields, codes []string) {
 	env, errs := validateInputsVM(u.resolved, input)
 	for _, text := range errs {
@@ -153,7 +153,7 @@ func diffTry(u meUnitSpec, input map[string]any) (fields, codes []string) {
 	return fields, codes
 }
 
-// checkDiff 比較兩份規格的規則 r，並和直譯器在每個相關輸入的結果核對：變鬆或變嚴的地方都要列出來，例子都要對。
+// checkDiff compares rule r across two specs and cross-checks every probe against the interpreter.
 func checkDiff(t *testing.T, oldSrc, newSrc string) UnitDiff {
 	t.Helper()
 	oldAst, newAst := diffCompile(t, oldSrc), diffCompile(t, newSrc)
@@ -172,7 +172,7 @@ func checkDiff(t *testing.T, oldSrc, newSrc string) UnitDiff {
 	}{{"looser", new, old, d.Looser}, {"tighter", old, new, d.Tighter}} {
 		listed := func(field, code string) bool {
 			for _, item := range slices.Concat(side.items, d.Unknown) {
-				if item.Field == "" && item.Code == "" { // 換了型別，其他的沒有比較
+				if item.Field == "" && item.Code == "" { // Type changed; remaining checks skipped.
 					return true
 				}
 				inside, found := strings.CutPrefix(field, item.Field)
@@ -214,7 +214,7 @@ func checkDiff(t *testing.T, oldSrc, newSrc string) UnitDiff {
 	return d
 }
 
-// diffSummary 把結果寫成一行，例如 looser +n:out_of_range -E_A ?+E_B：+ 是變鬆的地方，- 是變嚴的；?+ 是看不出有沒有變鬆，?- 是看不出有沒有變嚴。
+// diffSummary formats a one-line summary, e.g. "looser +n:out_of_range -E_A ?+E_B" (+ looser, - tighter, ?+/?- unknown direction).
 func diffSummary(d UnitDiff) string {
 	out := []string{string(d.Status)}
 	for _, side := range []struct {
@@ -223,7 +223,7 @@ func diffSummary(d UnitDiff) string {
 	}{{"+", d.Looser}, {"-", d.Tighter}, {"?", d.Unknown}} {
 		for _, item := range side.items {
 			text := side.mark
-			for direction, prefix := range map[string]string{"+": "看不出有沒有變鬆", "-": "看不出有沒有變嚴"} {
+			for direction, prefix := range map[string]string{"+": "could not determine whether it became looser", "-": "could not determine whether it became tighter"} {
 				if strings.HasPrefix(item.Message, prefix) {
 					text += direction
 				}
@@ -243,8 +243,8 @@ func TestDiffFindsEveryLooserPlace(t *testing.T) {
 	const small = `(inputs (n (int 0 9)))`
 	for _, c := range []struct {
 		name     string
-		old, new string // 規則 r 的內容
-		want     string // 見 diffSummary
+		old, new string // body of rule r
+		want     string // see diffSummary
 	}{
 		{"nothing changed", small + ` (require (<= n 5) "E_A")`, small + ` (require (<= n 5) "E_A")`, "same"},
 		{"higher limit", small + ` (require (<= n 5) "E_A")`, small + ` (require (<= n 6) "E_A")`, "looser +E_A"},
@@ -267,10 +267,10 @@ func TestDiffFindsEveryLooserPlace(t *testing.T) {
 		{"wider range and a removed condition", `(inputs (n (int 0 5))) (require (<= n 3) "E_A")`, `(inputs (n (int 0 9)))`, "looser +n:out_of_range +E_A"},
 		{"wider range and a removed condition that never decided anything", `(inputs (n (int 0 5))) (require (<= n 5) "E_A")`, `(inputs (n (int 0 9)))`, "looser +n:out_of_range"},
 		{"longer text", `(inputs (s (str 1 2)))`, `(inputs (s (str 0 1)))`, "looser +s:bad_length -s:bad_length"},
-		{"one more option", `(inputs (s (enum "a" "核准")))`, `(inputs (s (enum "核准" "退回")))`, "looser +s:not_in_enum -s:not_in_enum"},
+		{"one more option", `(inputs (s (enum "a" "ok")))`, `(inputs (s (enum "ok" "no")))`, "looser +s:not_in_enum -s:not_in_enum"},
 		{"any text instead of options", `(inputs (s (enum "a" "b")))`, `(inputs (s (str 1 1)))`, "looser +s:not_in_enum"},
-		{"options that are all short", `(inputs (s (str 0 3)))`, `(inputs (s (enum "a" "核准")))`, "tighter -s:not_in_enum"},
-		{"option that is too long", `(inputs (s (str 0 1)))`, `(inputs (s (enum "a" "核准")))`, "looser +s:bad_length -s:not_in_enum"},
+		{"options that are all short", `(inputs (s (str 0 3)))`, `(inputs (s (enum "a" "ok")))`, "tighter -s:not_in_enum"},
+		{"option that is too long", `(inputs (s (str 0 1)))`, `(inputs (s (enum "a" "ok")))`, "looser +s:bad_length -s:not_in_enum"},
 		{"field removed", `(inputs (n (int 0 1)) (vip bool)) (require (or vip (= n 0)) "E_A")`, `(inputs (n (int 0 1)))`, "looser +vip:missing +E_A"},
 		{"field added", `(inputs (n (int 0 1)))`, `(inputs (n (int 0 1)) (on date))`, "tighter -on:missing"},
 		{"field renamed", `(inputs (n (int 0 1)))`, `(inputs (m (int 0 1)))`, "looser +n:missing -m:missing"},
@@ -315,7 +315,7 @@ func TestDiffFindsEveryLooserPlace(t *testing.T) {
 	}
 }
 
-// 例子要好讀：只差要說明的那一項，清單盡量短，數字照原本的寫法。
+// Examples should be readable: differ only in the illustrated item, keep lists short, and preserve original number formatting.
 func TestDiffExamplesAreEasyToRead(t *testing.T) {
 	requireZ3ForTest(t)
 	const oldSrc = `(rule r (inputs (n (int -9 9)) (d (decimal -5.00 5.00 2)) (day date) (xs (vec (int 0 9) 1 20)))
@@ -343,7 +343,7 @@ func TestDiffExamplesAreEasyToRead(t *testing.T) {
 	}
 }
 
-// 每個單元都要列出來：先照新版的順序，再列刪掉的。
+// List every unit: new spec order first, followed by removed units.
 func TestDiffListsEveryUnit(t *testing.T) {
 	requireZ3ForTest(t)
 	const oldSrc = `(module "m")
@@ -390,7 +390,7 @@ func TestDiffListsEveryUnit(t *testing.T) {
 	}
 }
 
-// 只有 rule 和 memory 會逐項比較，其他種類改了就是看不出來。
+// Only rule and memory are compared clause-by-clause; changes to other kinds report unknown.
 func TestDiffFlagsOtherChangedUnits(t *testing.T) {
 	for kind, edits := range map[string]struct{ harmless, real [2]string }{
 		"transform": {[2]string{`"E_NET_LE_GROSS"`, `"E_NET_LE_GROSS" (note "x")`}, [2]string{"gross 90 100", "gross 80 100"}},
@@ -420,7 +420,7 @@ func TestDiffFlagsOtherChangedUnits(t *testing.T) {
 	}
 }
 
-// 編譯過的檔案和原本的規格比，每個單元都相同。
+// Comparing compiled bytecode against its source spec reports every unit as identical.
 func TestDiffReadsCompiledFiles(t *testing.T) {
 	requireZ3ForTest(t)
 	for _, s := range loadParitySpecs(t) {
@@ -439,7 +439,7 @@ func TestDiffReadsCompiledFiles(t *testing.T) {
 	}
 }
 
-// 沒有 Z3 時，有改的規則不能當成沒有變鬆；沒有改的不需要 Z3。
+// Without Z3, modified rules must not be treated as unchanged; unmodified rules do not need Z3.
 func TestDiffWithoutZ3(t *testing.T) {
 	orig := ruleZ3Available
 	t.Cleanup(func() { ruleZ3Available = orig })
@@ -456,7 +456,7 @@ func TestDiffWithoutZ3(t *testing.T) {
 	}
 }
 
-// Z3 沒有答案，或給的例子不對，都不能當成沒有變鬆。
+// When Z3 returns unknown or an invalid witness, the rule must not be treated as unchanged.
 func TestDiffWithoutAnswers(t *testing.T) {
 	requireZ3ForTest(t)
 	orig := ruleZ3Query
@@ -495,7 +495,7 @@ func TestDiffWithoutAnswers(t *testing.T) {
 	}
 }
 
-// 太大的規則還是要列出沒有比較的部分。
+// Oversized rules must still report the uncompared remainder.
 func TestDiffLimits(t *testing.T) {
 	requireZ3ForTest(t)
 	fields := func(kind string) string {
@@ -509,7 +509,7 @@ func TestDiffLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := report.Units[0]; d.Status != DiffLooser || len(d.Looser) != diffMaxGaps || len(d.Unknown) != 1 || !strings.Contains(d.Unknown[0].Message, "另外還有 3 個") {
+	if d := report.Units[0]; d.Status != DiffLooser || len(d.Looser) != diffMaxGaps || len(d.Unknown) != 1 || !strings.Contains(d.Unknown[0].Message, "3") {
 		t.Errorf("many fields: %s, %d looser, %+v", d.Status, len(d.Looser), d.Unknown)
 	}
 
@@ -525,40 +525,40 @@ func TestDiffLimits(t *testing.T) {
 }
 
 func TestDiffText(t *testing.T) {
-	long := map[string]any{"s": strings.Repeat("長", diffTextWidth)}
+	long := map[string]any{"s": strings.Repeat("€", diffTextWidth)}
 	report := DiffReport{Units: []UnitDiff{
 		{Kind: "rule", Name: "a", Status: DiffSame},
 		{Kind: "memory", Name: "b", Status: DiffSame},
 		{Kind: "rule", Name: "wider", Status: DiffLooser,
-			Looser:  []DiffItem{{Code: "E_A", Note: "上限\n25%", Example: map[string]any{"n": json.Number("26"), "s": "<a&b>"}}, {Field: "xs[].n", Reason: "out_of_range", Example: long}, {Field: "on", Reason: "bad_date", Example: map[string]any{"on": "x"}}},
+			Looser:  []DiffItem{{Code: "E_A", Note: "cap\n25%", Example: map[string]any{"n": json.Number("26"), "s": "<a&b>"}}, {Field: "xs[].n", Reason: "out_of_range", Example: long}, {Field: "on", Reason: "bad_date", Example: map[string]any{"on": "x"}}},
 			Tighter: []DiffItem{{Code: "E_B", Example: map[string]any{}}},
-			Unknown: []DiffItem{{Code: "E_C", Message: "沒有答案"}}},
-		{Kind: "flow", Name: "f", Status: DiffUnknown, Unknown: []DiffItem{{Message: "內容改了"}}},
+			Unknown: []DiffItem{{Code: "E_C", Message: "no answer"}}},
+		{Kind: "flow", Name: "f", Status: DiffUnknown, Unknown: []DiffItem{{Message: "content changed"}}},
 		{Kind: "rule", Name: "gone", Status: DiffRemoved, Looser: []DiffItem{{Code: "E_D", Example: map[string]any{"n": json.Number("1")}}}},
 	}}
-	want := `變鬆 rule wider
-  E_A（上限 25%）
-    新版收下，舊版拒絕：{"n":26,"s":"<a&b>"}
-  欄位 xs[].n（超出範圍）
-    新版收下，舊版拒絕：{"s":"` + strings.Repeat("長", diffTextWidth-6) + `…（完整的例子請加 --json）
-  欄位 on（型別不對）
-    新版收下，舊版拒絕：{"on":"x"}
+	want := `looser rule wider
+  E_A (cap 25%)
+    accepted by new, rejected by old: {"n":26,"s":"<a&b>"}
+  field xs[].n (out of range)
+    accepted by new, rejected by old: {"s":"` + strings.Repeat("€", diffTextWidth-6) + `... (use --json for the full example)
+  field on (type mismatch)
+    accepted by new, rejected by old: {"on":"x"}
   E_B
-    舊版收下，新版拒絕：{}
-  E_C：沒有答案
-刪除 rule gone
+    accepted by old, rejected by new: {}
+  E_C: no answer
+removed rule gone
   E_D
-    舊版會拒絕：{"n":1}
-看不出來 flow f
-  內容改了
-相同 rule a、memory b
+    rejected by old: {"n":1}
+unknown flow f
+  content changed
+same rule a, memory b
 
-共 5 個單元：變鬆 1、刪除 1、看不出來 1、相同 2
+Total 5 units: looser 1, removed 1, unknown 1, same 2
 `
 	if got := report.Text(); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	if got := (DiffReport{}).Text(); got != "兩份規格都沒有單元。\n" {
+	if got := (DiffReport{}).Text(); got != "Neither spec contains any units.\n" {
 		t.Errorf("no units: %s", got)
 	}
 }

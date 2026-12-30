@@ -54,13 +54,13 @@ var ops = map[string]aritySpec{
 	"and": {2, math.MaxInt}, "or": {2, math.MaxInt}, "date": {1, 1},
 	"trim": {1, 1}, "upper": {1, 1}, "lower": {1, 1}, "if": {3, 3},
 	"date_diff": {2, 2}, "in": {2, math.MaxInt}, "min": {2, 2}, "max": {2, 2}, "abs": {1, 1},
-	// A-Lang Ω 擴充算子
+	// A-Lang Ω extension operators
 	"get": {2, 2}, "record_lit": {2, math.MaxInt}, "scale_mul": {4, 4},
 	"let": {2, 3}, "mul_bounded": {2, 2},
 	"opinion": {4, 4}, "belief": {1, 1}, "disbelief": {1, 1}, "uncertainty": {1, 1},
 	"expected_prob": {1, 1}, "consensus": {2, 2}, "decay": {2, 2},
 	"promote_quorum": {4, 4}, "promote_verified": {2, 2},
-	// A-Lang Ω v2 向量代數與有界量詞算子
+	// A-Lang Ω v2 vector algebra and bounded quantifier operators
 	"vec_lit": {1, math.MaxInt}, "at": {2, 2}, "vec_sum": {1, 1},
 	"vec_map_sum": {2, 2}, "forall_vec": {3, 3}, "exists_vec": {3, 3},
 }
@@ -72,7 +72,7 @@ func isSep(b byte) bool {
 }
 
 func tokenize(source string, diags *[]Diagnostic) []token {
-	// 容忍 Windows PowerShell Set-Content -Encoding UTF8 預設附帶的 UTF-8 BOM
+	// Tolerate UTF-8 BOM added by Windows PowerShell Set-Content -Encoding UTF8
 	source = strings.TrimPrefix(source, "\uFEFF")
 	var tokens []token
 	i := 0
@@ -116,8 +116,8 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 			adv()
 			*diags = append(*diags, makeDiag(
 				"E_MACRO_FORBIDDEN", "top", span,
-				"禁止使用 quote / quasiquote 符號 "+string(c)+"（本語言沒有巨集與程式碼即資料）",
-				"刪除該符號；所有值都必須明確寫出", "error", nil,
+				"quote / quasiquote token "+string(c)+" is forbidden (this language has no macros or code-as-data)",
+				"remove this token; all values must be written explicitly", "error", nil,
 			))
 			continue
 		}
@@ -125,8 +125,8 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 			adv()
 			*diags = append(*diags, makeDiag(
 				"E_SYNTAX", "top", span,
-				"原始碼禁止包含控制字元 Ctrl-Z (0x1a)",
-				"移除不可見的控制字元 0x1a", "error", nil,
+				"source code must not contain control character Ctrl-Z (0x1a)",
+				"remove the invisible control character 0x1a", "error", nil,
 			))
 			continue
 		}
@@ -143,8 +143,8 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 				if ch == 0x1a {
 					*diags = append(*diags, makeDiag(
 						"E_SYNTAX", "top", span,
-						"字串字面量禁止包含控制字元 Ctrl-Z (0x1a)",
-						"移除字串中的控制字元 0x1a", "error", nil,
+						"string literal must not contain control character Ctrl-Z (0x1a)",
+						"remove the control character 0x1a from the string", "error", nil,
 					))
 					continue
 				}
@@ -161,7 +161,7 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 					case '"', '\\':
 						sb.WriteByte(e)
 					default:
-						*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "字串內不支援的跳脫序列 \\"+string(e), `只支援 \n \t \" \\`, "error", nil))
+						*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "unsupported escape sequence \\"+string(e)+" in string", `only \n \t \" \\ are supported`, "error", nil))
 						sb.WriteByte(e)
 					}
 					continue
@@ -169,7 +169,7 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 				sb.WriteByte(ch)
 			}
 			if !closed {
-				*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "字串沒有結尾的雙引號", `補上結尾的 "`, "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "unterminated string literal", `add a closing "`, "error", nil))
 			}
 			tokens = append(tokens, token{k: tokStr, v: sb.String(), line: span.Line, col: span.Col})
 			continue
@@ -183,7 +183,7 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 		if reInt.MatchString(text) {
 			n, err := strconv.ParseInt(text, 10, 64)
 			if err != nil {
-				*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "整數超出安全範圍："+text, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "integer out of safe 64-bit range: "+text, "", "error", nil))
 			}
 			tokens = append(tokens, token{k: tokNum, v: text, n: n, line: span.Line, col: span.Col})
 		} else if reDecimal.MatchString(text) {
@@ -196,7 +196,7 @@ func tokenize(source string, diags *[]Diagnostic) []token {
 }
 
 const (
-	// MaxParseNestingDepth 為 S-expression 括號最大巢狀深度上限，防止惡意深度括號造成堆疊溢位（CORE-10）。
+	// MaxParseNestingDepth caps S-expression parenthesis nesting depth to prevent stack overflow on malicious inputs (CORE-10).
 	MaxParseNestingDepth = 512
 )
 
@@ -218,7 +218,7 @@ func parseSExprs(tokens []token, diags *[]Diagnostic) []SExpr {
 		case tokDec:
 			return SExpr{Kind: SDec, Str: tok.v, Span: span}, true
 		case tokRP:
-			*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "多餘的右括號 )", "刪除多餘的 )", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "unexpected closing parenthesis )", "remove the extra )", "error", nil))
 			return SExpr{}, false
 		default:
 			nextDepth := depth + 1
@@ -226,11 +226,11 @@ func parseSExprs(tokens []token, diags *[]Diagnostic) []SExpr {
 				if !depthExceeded {
 					depthExceeded = true
 					*diags = append(*diags, makeDiag("E_PARSE_DEPTH_EXCEEDED", "top", span,
-						fmt.Sprintf("S-expression 括號巢狀深度超過上限 %d", MaxParseNestingDepth),
-						"簡化過深之巢狀運算式或將規格拆分為多個較小單元", "error",
+						fmt.Sprintf("S-expression parenthesis nesting depth exceeds limit %d", MaxParseNestingDepth),
+						"simplify deeply nested expressions or split the spec into smaller units", "error",
 						map[string]any{"max_depth": MaxParseNestingDepth}))
 				}
-				// 以純迭代跳過過深括號區塊（零遞迴堆疊消耗）
+				// Skip overly deep parenthesized blocks iteratively (zero recursive stack usage)
 				bal := 1
 				for pos < len(tokens) && bal > 0 {
 					if tokens[pos].k == tokLP {
@@ -248,13 +248,13 @@ func parseSExprs(tokens []token, diags *[]Diagnostic) []SExpr {
 					items = append(items, it)
 				}
 				if depthExceeded {
-					// 跳出剩餘未解析內容避免產生連鎖誤報
+					// Skip remaining unparsed tokens to avoid cascading false positives
 					pos = len(tokens)
 					return SExpr{}, false
 				}
 			}
 			if pos >= len(tokens) {
-				*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "這個左括號沒有對應的右括號", "補上缺少的 )", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", "top", span, "unclosed opening parenthesis (", "add the missing )", "error", nil))
 			} else {
 				pos++
 			}
@@ -291,7 +291,7 @@ func atomList(items []SExpr, unit, what string, diags *[]Diagnostic) []struct {
 	}
 	for _, it := range items {
 		if it.Kind != SAtom {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, it.Span, "("+what+" ...) 內只能放名稱（不加引號的識別字）", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, it.Span, "("+what+" ...) may only contain unquoted identifier names", "", "error", nil))
 			continue
 		}
 		out = append(out, struct {
@@ -312,18 +312,18 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 		case "opinion":
 			return TypeRef{Spec: TypeSpec{Kind: TyOpinion}, Epistemic: EpGrounded, Span: sx.Span}, true
 		case "int", "str", "decimal", "vec", "record":
-			hint := "寫成 (str 最小長度 最大長度)"
+			hint := "write as (str min_len max_len)"
 			switch sx.Str {
 			case "int":
-				hint = "寫成 (int 最小值 最大值)"
+				hint = "write as (int min max)"
 			case "decimal":
-				hint = "寫成 (decimal 最小值 最大值 小數位數)"
+				hint = "write as (decimal min max scale)"
 			case "vec":
-				hint = "寫成 (vec 元素型別 最小長度 最大長度)"
+				hint = "write as (vec elem_type min_len max_len)"
 			case "record":
-				hint = "寫成 (record (欄位1 型別1) ...)"
+				hint = "write as (record (field1 type1) ...)"
 			}
-			*diags = append(*diags, makeDiag("E_TYPE_RANGE_REQUIRED", unit, sx.Span, sx.Str+" 必須明確寫出範圍或欄位", hint, "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_RANGE_REQUIRED", unit, sx.Span, sx.Str+" must specify explicit bounds or fields", hint, "error", nil))
 			return TypeRef{}, false
 		default:
 			return TypeRef{IsNamed: true, Name: sx.Str, Epistemic: EpGrounded, Span: sx.Span}, true
@@ -332,10 +332,10 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 	if sx.Kind == SList {
 		h, ok := headOf(sx)
 		if ok {
-			// 認知等級包裝型別語法：(claim T) / (untrusted T) / (verified T) / (grounded T) / (axiom T)
+			// Epistemic wrapper type syntax: (claim T) / (untrusted T) / (verified T) / (grounded T) / (axiom T)
 			if ep, isEp := ParseEpistemicLevel(h); isEp {
 				if len(sx.Items) != 2 {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "("+h+" <型別>) 需要剛好一個內部型別", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "("+h+" <type>) requires exactly one inner type", "", "error", nil))
 					return TypeRef{}, false
 				}
 				inner, okIn := parseTypeRef(sx.Items[1], unit, diags)
@@ -349,7 +349,7 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 		}
 		if ok && (h == "int" || h == "str") {
 			if len(sx.Items) != 3 || sx.Items[1].Kind != SNum || sx.Items[2].Kind != SNum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "("+h+" 最小 最大) 需要兩個整數", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "("+h+" min max) requires two integers", "", "error", nil))
 				return TypeRef{}, false
 			}
 			k := TyInt
@@ -369,13 +369,13 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 				return "", false
 			}
 			if len(sx.Items) != 4 || sx.Items[3].Kind != SNum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(decimal 最小 最大 小數位數) 需要兩個數值與一個整數小數位數", "例如：(decimal 0.00 10000.00 2)", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(decimal min max scale) requires two numeric bounds and an integer scale", "e.g., (decimal 0.00 10000.00 2)", "error", nil))
 				return TypeRef{}, false
 			}
 			minRaw, okMin := numRaw(sx.Items[1])
 			maxRaw, okMax := numRaw(sx.Items[2])
 			if !okMin || !okMax {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(decimal 最小 最大 小數位數) 需要兩個數值與一個整數小數位數", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(decimal min max scale) requires two numeric bounds and an integer scale", "", "error", nil))
 				return TypeRef{}, false
 			}
 			return TypeRef{Spec: TypeSpec{Kind: TyDecimal, MinRaw: minRaw, MaxRaw: maxRaw, Scale: int(sx.Items[3].Num)}, Epistemic: EpGrounded, Span: sx.Span}, true
@@ -384,7 +384,7 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 			var values []string
 			for _, it := range sx.Items[1:] {
 				if it.Kind != SStr {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, it.Span, "enum 的成員必須是雙引號字串", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, it.Span, "enum members must be double-quoted strings", "", "error", nil))
 					return TypeRef{}, false
 				}
 				values = append(values, it.Str)
@@ -393,13 +393,13 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 		}
 		if ok && h == "record" {
 			if len(sx.Items) < 2 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(record (欄位 型別) ...) 至少需要一個欄位", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(record (field type) ...) requires at least one field", "", "error", nil))
 				return TypeRef{}, false
 			}
 			var fields []RecordFieldSpec
 			for _, f := range sx.Items[1:] {
 				if f.Kind != SList || len(f.Items) != 2 || f.Items[0].Kind != SAtom {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, f.Span, "record 內每項必須是 (欄位名 型別)", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, f.Span, "each record entry must be (field_name type)", "", "error", nil))
 					return TypeRef{}, false
 				}
 				ft, okF := parseTypeRef(f.Items[1], unit, diags)
@@ -412,7 +412,7 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 		}
 		if ok && h == "vec" {
 			if len(sx.Items) != 4 || sx.Items[2].Kind != SNum || sx.Items[3].Kind != SNum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(vec 元素型別 最小長 最大長) 需要一個元素型別與兩個整數長度界限", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "(vec elem_type min_len max_len) requires an element type and two integer length bounds", "", "error", nil))
 				return TypeRef{}, false
 			}
 			elemRef, okE := parseTypeRef(sx.Items[1], unit, diags)
@@ -422,7 +422,7 @@ func parseTypeRef(sx SExpr, unit string, diags *[]Diagnostic) (TypeRef, bool) {
 			return TypeRef{Spec: TypeSpec{Kind: TyVec, Elem: &elemRef, Min: sx.Items[2].Num, Max: sx.Items[3].Num}, Epistemic: EpGrounded, Span: sx.Span}, true
 		}
 	}
-	*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "無法辨識的型別寫法", `可用：bool、date、opinion、(int 最小 最大)、(decimal 最小 最大 小數位)、(str 最小長 最大長)、(enum "a" "b")、(record ...)、(vec ...)、或已宣告的型別名`, "error", nil))
+	*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "unrecognized type syntax", `valid types: bool, date, opinion, (int min max), (decimal min max scale), (str min_len max_len), (enum "a" "b"), (record ...), (vec ...), or a declared type name`, "error", nil))
 	return TypeRef{}, false
 }
 
@@ -445,43 +445,43 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 	case SList:
 		h, ok := headOf(sx)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "運算式必須是 (運算子 參數...)", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, sx.Span, "expression must be (operator args...)", "", "error", nil))
 			return nil
 		}
 		if macroHeads[h] {
-			*diags = append(*diags, makeDiag("E_MACRO_FORBIDDEN", unit, sx.Span, "禁止巨集："+h, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_MACRO_FORBIDDEN", unit, sx.Span, "macros are forbidden: "+h, "", "error", nil))
 			return nil
 		}
 		arity, exists := ops[h]
 		if !exists {
-			hint := "可用運算子：= != < <= > >= + - mul_bounded let len trim upper lower if and or not implies date date_diff in min max abs get record_lit scale_mul opinion belief disbelief uncertainty expected_prob consensus decay promote_quorum promote_verified vec_lit at vec_sum vec_map_sum forall_vec exists_vec"
+			hint := "available operators: = != < <= > >= + - mul_bounded let len trim upper lower if and or not implies date date_diff in min max abs get record_lit scale_mul opinion belief disbelief uncertainty expected_prob consensus decay promote_quorum promote_verified vec_lit at vec_sum vec_map_sum forall_vec exists_vec"
 			if h == "*" {
-				hint = "不支援無界乘法 (* a b)；有界變數相乘請改寫為 (mul_bounded a b)，變數乘常數比例請改寫為 (scale_mul 變數 分子 分母 round_half_even)"
+				hint = "unbounded multiplication (* a b) is not supported; use (mul_bounded a b) for bounded variables or (scale_mul var num den round_half_even) for constant ratios"
 			}
-			*diags = append(*diags, makeDiag("E_UNKNOWN_OPERATOR", unit, sx.Span, "未知的運算子 "+h, hint, "error", nil))
+			*diags = append(*diags, makeDiag("E_UNKNOWN_OPERATOR", unit, sx.Span, "unknown operator "+h, hint, "error", nil))
 			return nil
 		}
 		rawArgs := sx.Items[1:]
 		if len(rawArgs) < arity.min || len(rawArgs) > arity.max {
 			var hint string
 			if h == "-" && len(rawArgs) > 2 {
-				hint = fmt.Sprintf("本語言的 %s 嚴格為二元，請改用巢狀寫法，例如 (%s a (%s b c))", h, h, h)
+				hint = fmt.Sprintf("%s is strictly binary in this language; nest calls instead, e.g., (%s a (%s b c))", h, h, h)
 			} else if h == "scale_mul" {
-				hint = "寫成 (scale_mul 數值 分子整數 分母整數 round_floor|round_ceil|round_half_even)"
+				hint = "write as (scale_mul value num_int den_int round_floor|round_ceil|round_half_even)"
 			} else if h == "let" {
-				hint = "寫成 (let ((x 運算式1) (y 運算式2)) 主體運算式)"
+				hint = "write as (let ((x expr1) (y expr2)) body_expr)"
 			} else if h == "mul_bounded" {
-				hint = "寫成 (mul_bounded 左運算元 右運算元)"
+				hint = "write as (mul_bounded lhs rhs)"
 			}
 			exp := strconv.Itoa(arity.min)
 			if arity.min != arity.max {
-				exp = fmt.Sprintf("%d 個以上", arity.min)
+				exp = fmt.Sprintf("at least %d", arity.min)
 			}
-			*diags = append(*diags, makeDiag("E_ARITY", unit, sx.Span, fmt.Sprintf("%s 需要 %s 個參數，實際 %d 個", h, exp, len(rawArgs)), hint, "error", nil))
+			*diags = append(*diags, makeDiag("E_ARITY", unit, sx.Span, fmt.Sprintf("%s expects %s arguments, got %d", h, exp, len(rawArgs)), hint, "error", nil))
 			return nil
 		}
 
-		// 特殊語法結構算子
+		// Special syntactic forms
 		switch h {
 		case "let":
 			type letPair struct {
@@ -493,7 +493,7 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 			var bodySx SExpr
 			if len(rawArgs) == 3 {
 				if rawArgs[0].Kind != SAtom {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[0].Span, "(let <變數名> <值> <主體>) 第 1 個參數必須是變數名稱識別字", "或使用標準寫法 (let ((x 值)) 主體)", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[0].Span, "(let <var> <val> <body>) first argument must be a variable identifier", "or use standard form (let ((x val)) body)", "error", nil))
 					return nil
 				}
 				ve := parseExpr(rawArgs[1], unit, diags)
@@ -506,7 +506,7 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 				bindList := rawArgs[0]
 				bodySx = rawArgs[1]
 				if bindList.Kind != SList || len(bindList.Items) == 0 {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, bindList.Span, "(let ((變數 值) ...) 主體) 至少需要一個區域綁定", "例如：(let ((subtotal (+ a b))) (> subtotal 0))", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, bindList.Span, "(let ((var val) ...) body) requires at least one local binding", "e.g., (let ((subtotal (+ a b))) (> subtotal 0))", "error", nil))
 					return nil
 				}
 				if len(bindList.Items) == 2 && bindList.Items[0].Kind == SAtom {
@@ -520,13 +520,13 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 					bad := false
 					for _, item := range bindList.Items {
 						if item.Kind != SList || len(item.Items) != 2 || item.Items[0].Kind != SAtom {
-							*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "let 每個綁定必須是 (變數名 運算式)", "例如：(let ((x (+ a b)) (y (+ x 1))) (> y 0))", "error", nil))
+							*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "each let binding must be (var_name expr)", "e.g., (let ((x (+ a b)) (y (+ x 1))) (> y 0))", "error", nil))
 							bad = true
 							continue
 						}
 						vname := item.Items[0].Str
 						if seen[vname] {
-							*diags = append(*diags, makeDiag("E_DUPLICATE", unit, item.Span, "let 同一綁定區塊內重複定義變數 "+vname, "為每個綁定使用不同變數名稱，或改用巢狀 (let ...)", "error", nil))
+							*diags = append(*diags, makeDiag("E_DUPLICATE", unit, item.Span, "duplicate variable "+vname+" in the same let binding block", "use distinct variable names or nested (let ...) blocks", "error", nil))
 							bad = true
 							continue
 						}
@@ -563,14 +563,14 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 				return nil
 			}
 			if rawArgs[1].Kind != SAtom {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[1].Span, "(get <record> <欄位名>) 第 2 個參數必須是欄位名稱識別字", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[1].Span, "(get <record> <field>) second argument must be a field identifier", "", "error", nil))
 				return nil
 			}
 			return &Expr{Kind: ExprCall, Op: "get", Name: rawArgs[1].Str, Args: []*Expr{recExpr}, Span: sx.Span}
 
 		case "record_lit":
 			if rawArgs[0].Kind != SAtom {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[0].Span, "(record_lit <型別名> (欄位 值)...) 第 1 個參數必須是型別名稱", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[0].Span, "(record_lit <type_name> (field val)...) first argument must be a type name", "", "error", nil))
 				return nil
 			}
 			var fnames []string
@@ -578,7 +578,7 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 			bad := false
 			for _, pair := range rawArgs[1:] {
 				if pair.Kind != SList || len(pair.Items) != 2 || pair.Items[0].Kind != SAtom {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, pair.Span, "record_lit 每個欄位必須是 (欄位名 運算式)", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, pair.Span, "each record_lit field must be (field_name expr)", "", "error", nil))
 					bad = true
 					continue
 				}
@@ -603,12 +603,12 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 				return nil
 			}
 			if rawArgs[3].Kind != SAtom {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[3].Span, "scale_mul 第 4 參數必須是捨入模式（round_floor | round_ceil | round_half_even）", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[3].Span, "scale_mul 4th argument must be a rounding mode (round_floor | round_ceil | round_half_even)", "", "error", nil))
 				return nil
 			}
 			mode := rawArgs[3].Str
 			if mode != "round_floor" && mode != "round_ceil" && mode != "round_half_even" {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[3].Span, "不支援的捨入模式 "+mode, "僅允許 round_floor、round_ceil 或 round_half_even", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[3].Span, "unsupported rounding mode "+mode, "only round_floor, round_ceil, or round_half_even are allowed", "error", nil))
 				return nil
 			}
 			return &Expr{Kind: ExprCall, Op: "scale_mul", Args: []*Expr{v0, v1, v2}, RoundMode: mode, Span: sx.Span}
@@ -638,14 +638,14 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 				return nil
 			}
 			if rawArgs[1].Kind != SAtom {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[1].Span, "(vec_map_sum <vec> <欄位名>) 第 2 個參數必須是欄位名稱識別字", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[1].Span, "(vec_map_sum <vec> <field>) second argument must be a field identifier", "", "error", nil))
 				return nil
 			}
 			return &Expr{Kind: ExprCall, Op: "vec_map_sum", Name: rawArgs[1].Str, Args: []*Expr{vecExpr}, Span: sx.Span}
 
 		case "forall_vec", "exists_vec":
 			if rawArgs[0].Kind != SAtom {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[0].Span, "("+h+" <變數名> <vec> <布林條件>) 第 1 個參數必須是變數名稱識別字", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, rawArgs[0].Span, "("+h+" <var> <vec> <bool_cond>) first argument must be a variable identifier", "", "error", nil))
 				return nil
 			}
 			vecExpr := parseExpr(rawArgs[1], unit, diags)
@@ -670,11 +670,11 @@ func parseExpr(sx SExpr, unit string, diags *[]Diagnostic) *Expr {
 		}
 		if h == "date" {
 			if args[0].Kind != ExprStr {
-				*diags = append(*diags, makeDiag("E_BAD_DATE_LITERAL", unit, sx.Span, `(date "YYYY-MM-DD") 需要 ISO 日期字串字面量`, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_BAD_DATE_LITERAL", unit, sx.Span, `(date "YYYY-MM-DD") requires an ISO date string literal`, "", "error", nil))
 				return nil
 			}
 			if _, ok := ParseIsoDateDays(args[0].Str); !ok {
-				*diags = append(*diags, makeDiag("E_BAD_DATE_LITERAL", unit, sx.Span, `(date "YYYY-MM-DD") 需要合法的 ISO 西曆日期（年份 0001..9999 且為真實存在之月日）`, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_BAD_DATE_LITERAL", unit, sx.Span, `(date "YYYY-MM-DD") requires a valid ISO Gregorian date (year 0001..9999 and valid month/day)`, "", "error", nil))
 				return nil
 			}
 		}
@@ -687,7 +687,7 @@ func parseFieldDecls(item SExpr, what, unit string, diags *[]Diagnostic) []Input
 	var out []InputDecl
 	for _, entry := range item.Items[1:] {
 		if entry.Kind != SList || (len(entry.Items) != 2 && len(entry.Items) != 3) || entry.Items[0].Kind != SAtom {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, entry.Span, what+" 內每項必須是 (名稱 型別) 或 (名稱 型別 (epistemic 等級))", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, entry.Span, "each entry in "+what+" must be (name type) or (name type (epistemic level))", "", "error", nil))
 			continue
 		}
 		ref, ok := parseTypeRef(entry.Items[1], unit, diags)
@@ -700,12 +700,12 @@ func parseFieldDecls(item SExpr, what, unit string, diags *[]Diagnostic) []Input
 			meta := entry.Items[2]
 			mh, okM := headOf(meta)
 			if !okM || mh != "epistemic" || len(meta.Items) != 2 || meta.Items[1].Kind != SAtom {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, meta.Span, "欄位修飾子只允許 (epistemic axiom|verified|grounded|claim|untrusted)", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, meta.Span, "field modifier must be (epistemic axiom|verified|grounded|claim|untrusted)", "", "error", nil))
 				continue
 			}
 			parsedEp, validEp := ParseEpistemicLevel(meta.Items[1].Str)
 			if !validEp {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, meta.Items[1].Span, "未知的 epistemic 等級 "+meta.Items[1].Str, "僅允許 axiom、verified、grounded、claim、untrusted", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, meta.Items[1].Span, "unknown epistemic level "+meta.Items[1].Str, "only axiom, verified, grounded, claim, or untrusted are allowed", "error", nil))
 				continue
 			}
 			ep = parsedEp
@@ -740,7 +740,7 @@ func sanitizeAutoCodeIdent(s string) string {
 
 func parseRequireClause(item SExpr, keyword, unit string, autoSeq int, diags *[]Diagnostic) (RequireClause, bool) {
 	if len(item.Items) < 2 {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, fmt.Sprintf(`(%s <條件> ["<錯誤碼>"] [(note "...")] [(author "...")]) 格式錯誤`, keyword), fmt.Sprintf(`正確寫法：(%s (<= x 100) "E_CAP" (note "說明"))`, keyword), "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, fmt.Sprintf(`invalid (%s <cond> ["<code>"] [(note "...")] [(author "...")]) syntax`, keyword), fmt.Sprintf(`correct form: (%s (<= x 100) "E_CAP" (note "reason"))`, keyword), "error", nil))
 		return RequireClause{}, false
 	}
 	expr := parseExpr(item.Items[1], unit, diags)
@@ -753,18 +753,18 @@ func parseRequireClause(item SExpr, keyword, unit string, autoSeq int, diags *[]
 		code = item.Items[2].Str
 		extraStart = 3
 	} else if len(item.Items) == 2 || (len(item.Items) >= 3 && item.Items[2].Kind == SList) {
-		// 零摩擦推導：省略錯誤碼字串時自動產生確定性錯誤碼，減少 AI 語法摸索輪次
+		// Zero-friction derivation: auto-generate a deterministic error code when omitted
 		code = fmt.Sprintf("E_%s_%d", sanitizeAutoCodeIdent(unit), autoSeq)
 		extraStart = 2
 	} else {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, fmt.Sprintf(`(%s <條件> "<錯誤碼>" [(note "...")] [(author "...")]) 錯誤碼必須是雙引號字串`, keyword), fmt.Sprintf(`請加上雙引號錯誤碼，例如：(%s (<條件>) "E_RULE_%d")`, keyword, autoSeq), "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, fmt.Sprintf(`(%s <cond> "<code>" [(note "...")] [(author "...")]) error code must be a double-quoted string`, keyword), fmt.Sprintf(`add a quoted error code, e.g., (%s (<cond>) "E_RULE_%d")`, keyword, autoSeq), "error", nil))
 		return RequireClause{}, false
 	}
 	req := RequireClause{Expr: expr, Code: code, Span: item.Span}
 	for _, extra := range item.Items[extraStart:] {
 		eh, okE := headOf(extra)
 		if !okE || len(extra.Items) != 2 || extra.Items[1].Kind != SStr {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, keyword+" 附加中繼資訊只允許 (note \"...\") 或 (author \"...\")", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, keyword+" metadata only allows (note \"...\") or (author \"...\")", "", "error", nil))
 			continue
 		}
 		switch eh {
@@ -773,7 +773,7 @@ func parseRequireClause(item SExpr, keyword, unit string, autoSeq int, diags *[]
 		case "author":
 			req.Author = extra.Items[1].Str
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, "不認得的附加欄位 "+eh, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, extra.Span, "unrecognized metadata clause "+eh, "", "error", nil))
 		}
 	}
 	return req, true
@@ -781,7 +781,7 @@ func parseRequireClause(item SExpr, keyword, unit string, autoSeq int, diags *[]
 
 func parseRule(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	if len(form.Items) < 2 || form.Items[1].Kind != SAtom {
-		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(rule <名稱> ...) 缺少名稱", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(rule <name> ...) is missing a name", "", "error", nil))
 		return
 	}
 	unit := form.Items[1].Str
@@ -790,13 +790,13 @@ func parseRule(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	for _, item := range form.Items[2:] {
 		h, ok := headOf(item)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "rule 內只允許 (inputs ...) 與 (require ...)", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "rule only allows (inputs ...) and (require ...)", "", "error", nil))
 			continue
 		}
 		switch h {
 		case "inputs", "in":
 			if sawInputs {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "rule 只能有一個 (inputs ...)", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "rule may only have one (inputs ...) block", "", "error", nil))
 			}
 			sawInputs = true
 			rule.Inputs = append(rule.Inputs, parseFieldDecls(item, "inputs", unit, diags)...)
@@ -805,18 +805,18 @@ func parseRule(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 				rule.Requires = append(rule.Requires, req)
 			}
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "rule 內只允許 (inputs ...) 與 (require ...)，不認得 "+h, `可用子句：(inputs (x (int 0 100))) 與 (require (<= x 50) "E_CAP")`, "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "rule only allows (inputs ...) and (require ...); unrecognized "+h, `valid clauses: (inputs (x (int 0 100))) and (require (<= x 50) "E_CAP")`, "error", nil))
 		}
 	}
 	if !sawInputs {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "rule 必須宣告 (inputs ...)（沒有輸入也要寫 (inputs)）", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "rule must declare (inputs ...) (write (inputs) if there are no inputs)", "", "error", nil))
 	}
 	ast.Rules = append(ast.Rules, rule)
 }
 
 func parseTransform(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	if len(form.Items) < 2 || form.Items[1].Kind != SAtom {
-		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(transform <名稱> ...) 缺少名稱", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(transform <name> ...) is missing a name", "", "error", nil))
 		return
 	}
 	unit := form.Items[1].Str
@@ -825,19 +825,19 @@ func parseTransform(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	for _, item := range form.Items[2:] {
 		h, ok := headOf(item)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "transform 內只允許 (inputs ...) (outputs ...) (require ...) (emit ...) (ensures ...)", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "transform only allows (inputs ...) (outputs ...) (require ...) (emit ...) (ensures ...)", "", "error", nil))
 			continue
 		}
 		switch h {
 		case "inputs", "in":
 			if sawInputs {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "transform 只能有一個 (inputs ...)", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "transform may only have one (inputs ...) block", "", "error", nil))
 			}
 			sawInputs = true
 			tr.Inputs = append(tr.Inputs, parseFieldDecls(item, "inputs", unit, diags)...)
 		case "outputs", "out":
 			if sawOutputs {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "transform 只能有一個 (outputs ...)", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "transform may only have one (outputs ...) block", "", "error", nil))
 			}
 			sawOutputs = true
 			tr.Outputs = append(tr.Outputs, parseFieldDecls(item, "outputs", unit, diags)...)
@@ -851,28 +851,28 @@ func parseTransform(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 			}
 		case "emit":
 			if len(item.Items) != 3 || item.Items[1].Kind != SAtom {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(emit <欄位> <運算式>) 需要一個輸出欄位名與一個運算式", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(emit <field> <expr>) requires an output field name and an expression", "", "error", nil))
 				continue
 			}
 			if expr := parseExpr(item.Items[2], unit, diags); expr != nil {
 				tr.Emits = append(tr.Emits, EmitClause{Field: item.Items[1].Str, Expr: expr, Span: item.Span})
 			}
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "transform 內不認得 "+h, "可用子句：inputs / outputs / require / emit / ensures", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "unrecognized clause in transform: "+h, "valid clauses: inputs / outputs / require / emit / ensures", "error", nil))
 		}
 	}
 	if !sawInputs {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "transform 必須宣告 (inputs ...)", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "transform must declare (inputs ...)", "", "error", nil))
 	}
 	if !sawOutputs {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "transform 必須宣告 (outputs ...)", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "transform must declare (outputs ...)", "", "error", nil))
 	}
 	ast.Transforms = append(ast.Transforms, tr)
 }
 
 func parseMemory(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	if len(form.Items) < 2 || form.Items[1].Kind != SAtom {
-		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(memory <名稱> ...) 缺少名稱", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(memory <name> ...) is missing a name", "", "error", nil))
 		return
 	}
 	unit := form.Items[1].Str
@@ -881,31 +881,31 @@ func parseMemory(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	for _, item := range form.Items[2:] {
 		h, ok := headOf(item)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "memory 內每個子句必須是 (關鍵字 ...)", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "each clause in memory must be (keyword ...)", "", "error", nil))
 			continue
 		}
 		switch h {
 		case "epoch":
 			if len(item.Items) != 2 || item.Items[1].Kind != SNum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(epoch <非負整數>) 格式錯誤", `例如：(epoch 1)`, "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "invalid (epoch <non_negative_int>) syntax", `e.g., (epoch 1)`, "error", nil))
 			} else {
 				mem.Epoch = item.Items[1].Num
 			}
 		case "parent_hash", "parent":
 			if len(item.Items) != 2 || item.Items[1].Kind != SStr {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `(parent_hash "<雜湊字串>") 格式錯誤`, `例如：(parent_hash "genesis")`, "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, `invalid (parent_hash "<hash>") syntax`, `e.g., (parent_hash "genesis")`, "error", nil))
 			} else {
 				mem.ParentHash = item.Items[1].Str
 			}
 		case "evolution", "evo":
 			if len(item.Items) != 2 || item.Items[1].Kind != SAtom {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "(evolution tighten|relax|invariant) 格式錯誤", `例如：(evolution tighten)`, "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "invalid (evolution tighten|relax|invariant) syntax", `e.g., (evolution tighten)`, "error", nil))
 			} else {
 				mem.Evolution = item.Items[1].Str
 			}
 		case "inputs", "in":
 			if sawInputs {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "memory 只能有一個 (inputs ...)", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "memory may only have one (inputs ...) block", "", "error", nil))
 			}
 			sawInputs = true
 			mem.Inputs = append(mem.Inputs, parseFieldDecls(item, "inputs", unit, diags)...)
@@ -914,18 +914,18 @@ func parseMemory(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 				mem.Invariants = append(mem.Invariants, inv)
 			}
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "memory 內不認得 "+h, `可用子句：(epoch 1) (parent_hash "genesis") (evolution tighten) (inputs ...) (invariant <條件> "<錯誤碼>")`, "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, item.Span, "unrecognized clause in memory: "+h, `valid clauses: (epoch 1) (parent_hash "genesis") (evolution tighten) (inputs ...) (invariant <cond> "<code>")`, "error", nil))
 		}
 	}
 	if !sawInputs {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "memory 必須宣告 (inputs ...)", `例如：(inputs (cap (int 0 100000)))`, "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "memory must declare (inputs ...)", `e.g., (inputs (cap (int 0 100000)))`, "error", nil))
 	}
 	ast.Memories = append(ast.Memories, mem)
 }
 
 func parseEdge(clause SExpr, unit string, diags *[]Diagnostic) (EdgeDecl, bool) {
 	if len(clause.Items) < 3 || clause.Items[1].Kind != SAtom || clause.Items[2].Kind != SAtom {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(edge <來源狀態> <目標狀態> ...) 前兩項必須是狀態名", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(edge <from_state> <to_state> ...) first two items must be state names", "", "error", nil))
 		return EdgeDecl{}, false
 	}
 	edge := EdgeDecl{From: clause.Items[1].Str, To: clause.Items[2].Str, Span: clause.Span}
@@ -933,15 +933,15 @@ func parseEdge(clause SExpr, unit string, diags *[]Diagnostic) (EdgeDecl, bool) 
 	for _, c := range clause.Items[3:] {
 		h, ok := headOf(c)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "edge 內只允許 (action ...) (passes ...) (clears_gates ...) (clears_rules ...) (clears_memories ...) (effects ...) (requires_rule ...) (requires_memory ...) (uses_budget ...) (max_loops N)", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "edge only allows (action ...) (passes ...) (clears_gates ...) (clears_rules ...) (clears_memories ...) (effects ...) (requires_rule ...) (requires_memory ...) (uses_budget ...) (max_loops N)", "", "error", nil))
 			continue
 		}
 		switch h {
 		case "action":
 			if len(c.Items) != 2 || c.Items[1].Kind != SStr {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, `(action "<名稱>") 需要一個字串`, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, `(action "<name>") requires a string`, "", "error", nil))
 			} else if strings.TrimSpace(c.Items[1].Str) == "" {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, `(action "<名稱>") 動作名稱不可為空字串`, "提供非空的動作名稱，例如 (action \"submit\")", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, `(action "<name>") action name must not be empty`, `provide a non-empty action name, e.g., (action "submit")`, "error", nil))
 			} else {
 				edge.Action = c.Items[1].Str
 				hasAction = true
@@ -972,24 +972,24 @@ func parseEdge(clause SExpr, unit string, diags *[]Diagnostic) (EdgeDecl, bool) 
 			}
 		case "max_loops":
 			if len(c.Items) != 2 || c.Items[1].Kind != SNum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "(max_loops N) 需要一個整數", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "(max_loops N) requires an integer", "", "error", nil))
 			} else {
 				v := c.Items[1].Num
 				edge.MaxLoops = &v
 			}
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "edge 內不認得 "+h, `可用子句：(action "<動作>") (passes gate) (clears_gates ...) (clears_rules ...) (effects ...) (requires_rule ...) (requires_memory ...) (uses_budget ...) (max_loops N)`, "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, c.Span, "unrecognized clause in edge: "+h, `valid clauses: (action "<act>") (passes gate) (clears_gates ...) (clears_rules ...) (effects ...) (requires_rule ...) (requires_memory ...) (uses_budget ...) (max_loops N)`, "error", nil))
 		}
 	}
 	if !hasAction {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, `edge 必須有 (action "<名稱>")`, `注意動作名稱須加雙引號，例如：(action "submit")`, "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, `edge must declare (action "<name>")`, `note that action name must be double-quoted, e.g., (action "submit")`, "error", nil))
 	}
 	return edge, true
 }
 
 func parseFlow(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	if len(form.Items) < 2 || form.Items[1].Kind != SAtom {
-		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(flow <名稱> ...) 缺少名稱", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(flow <name> ...) is missing a name", "", "error", nil))
 		return
 	}
 	unit := form.Items[1].Str
@@ -998,12 +998,12 @@ func parseFlow(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	for _, clause := range form.Items[2:] {
 		h, ok := headOf(clause)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "flow 內每個子句必須是 (關鍵字 ...)", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "each clause in flow must be (keyword ...)", "", "error", nil))
 			continue
 		}
 		if h == "states" || h == "ends" || h == "effects" || h == "gates" || h == "start" {
 			if seen[h] {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "("+h+" ...) 只能出現一次", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "("+h+" ...) may only appear once", "", "error", nil))
 			}
 			seen[h] = true
 		}
@@ -1030,39 +1030,39 @@ func parseFlow(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 				} else if it.Kind == SList && len(it.Items) == 2 && it.Items[0].Kind == SAtom && it.Items[1].Kind == SAtom {
 					gName, principal := it.Items[0].Str, it.Items[1].Str
 					if principal != "any" && principal != "human" && principal != "verifier" && principal != "agent" {
-						*diags = append(*diags, makeDiag("E_SYNTAX", unit, it.Items[1].Span, "不合法的 gate principal："+principal, "僅允許 any、human、verifier 或 agent", "error", nil))
+						*diags = append(*diags, makeDiag("E_SYNTAX", unit, it.Items[1].Span, "invalid gate principal: "+principal, "only any, human, verifier, or agent are allowed", "error", nil))
 						continue
 					}
 					flow.Gates = append(flow.Gates, gName)
 					flow.GatePrincipals[gName] = principal
 				} else {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, it.Span, "(gates ...) 項目必須是閘門名或 (閘門名 human|verifier|agent|any)", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, it.Span, "(gates ...) entries must be gate_name or (gate_name human|verifier|agent|any)", "", "error", nil))
 				}
 			}
 		case "budget":
 			if len(clause.Items) != 3 || clause.Items[1].Kind != SAtom || clause.Items[2].Kind != SNum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(budget <名稱> <次數>) 需要一個名稱與一個整數", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(budget <name> <limit>) requires a name and an integer", "", "error", nil))
 			} else {
 				flow.Budgets = append(flow.Budgets, BudgetDecl{Name: clause.Items[1].Str, Limit: clause.Items[2].Num, Span: clause.Span})
 			}
 		case "start":
 			names := atomList(args, unit, "start", diags)
 			if len(names) != 1 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(start <狀態>) 需要剛好一個狀態", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(start <state>) requires exactly one state", "", "error", nil))
 			} else {
 				flow.Start = names[0].name
 			}
 		case "require_gate":
 			names := atomList(args, unit, "require_gate", diags)
 			if len(names) != 2 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(require_gate <副作用> <閘門>) 需要兩個名稱", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(require_gate <effect> <gate>) requires two names", "", "error", nil))
 			} else {
 				flow.RequireGates = append(flow.RequireGates, RequireGate{Effect: names[0].name, Gate: names[1].name, Span: clause.Span})
 			}
 		case "require_rule", "require_memory":
 			names := atomList(args, unit, h, diags)
 			if len(names) != 2 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "("+h+" <副作用> <規則或記憶>) 需要兩個名稱", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "("+h+" <effect> <rule_or_memory>) requires two names", "", "error", nil))
 			} else {
 				flow.RequireRules = append(flow.RequireRules, RequireRule{Effect: names[0].name, Rule: names[1].name, Span: clause.Span})
 			}
@@ -1071,17 +1071,17 @@ func parseFlow(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 				flow.Edges = append(flow.Edges, edge)
 			}
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "flow 內不認得 "+h, "可用子句：states / start / ends / effects / gates / budget / require_gate / require_rule / require_memory / edge", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "unrecognized clause in flow: "+h, "valid clauses: states / start / ends / effects / gates / budget / require_gate / require_rule / require_memory / edge", "error", nil))
 		}
 	}
 	if !seen["states"] {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow 缺少 (states ...)", "例如：(states draft submitted approved)", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow is missing (states ...)", "e.g., (states draft submitted approved)", "error", nil))
 	}
 	if !seen["start"] {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow 缺少 (start ...)", "例如：(start draft)（注意使用 start 而非 initial）", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow is missing (start ...)", "e.g., (start draft) (use start, not initial)", "error", nil))
 	}
 	if !seen["ends"] {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow 缺少 (ends ...)", "例如：(ends approved rejected)（注意使用 ends 而非 terminal）", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, form.Span, "flow is missing (ends ...)", "e.g., (ends approved rejected) (use ends, not terminal)", "error", nil))
 	}
 	ast.Flows = append(ast.Flows, flow)
 }
@@ -1089,20 +1089,20 @@ func parseFlow(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 func parseProtoNode(clause SExpr, unit string, diags *[]Diagnostic) (ProtoNode, bool) {
 	h, ok := headOf(clause)
 	if !ok {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "protocol 內步驟必須是 (step ...) / (choice ...) / (loop_to ...)", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "protocol nodes must be (step ...) / (choice ...) / (loop_to ...)", "", "error", nil))
 		return ProtoNode{}, false
 	}
 	switch h {
 	case "step":
 		if len(clause.Items) < 4 || clause.Items[1].Kind != SAtom {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(step <id> (from R1) (to R2) (msg 名 型別) ...) 格式錯誤", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "invalid (step <id> (from R1) (to R2) (msg Name Type) ...) syntax", "", "error", nil))
 			return ProtoNode{}, false
 		}
 		node := ProtoNode{Kind: "step", ID: clause.Items[1].Str, Span: clause.Span}
 		for _, sub := range clause.Items[2:] {
 			sh, okS := headOf(sub)
 			if !okS {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "step 內子句格式錯誤", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "invalid subclause inside step", "", "error", nil))
 				continue
 			}
 			switch sh {
@@ -1110,17 +1110,17 @@ func parseProtoNode(clause SExpr, unit string, diags *[]Diagnostic) (ProtoNode, 
 				if len(sub.Items) == 2 && sub.Items[1].Kind == SAtom {
 					node.From = sub.Items[1].Str
 				} else {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(from <角色>) 需要一個角色名", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(from <role>) requires a role name", "", "error", nil))
 				}
 			case "to":
 				if len(sub.Items) == 2 && sub.Items[1].Kind == SAtom {
 					node.To = sub.Items[1].Str
 				} else {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(to <角色>) 需要一個角色名", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(to <role>) requires a role name", "", "error", nil))
 				}
 			case "msg":
 				if len(sub.Items) != 3 || sub.Items[1].Kind != SAtom {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(msg <訊息名> <型別>) 格式錯誤", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "invalid (msg <name> <type>) syntax", "", "error", nil))
 				} else if ref, okT := parseTypeRef(sub.Items[2], unit, diags); okT {
 					node.MsgName = sub.Items[1].Str
 					node.PayloadType = ref
@@ -1130,7 +1130,7 @@ func parseProtoNode(clause SExpr, unit string, diags *[]Diagnostic) (ProtoNode, 
 					node.RequiresRules = append(node.RequiresRules, it.name)
 				}
 			default:
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "step 內不認得 "+sh, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "unrecognized clause in step: "+sh, "", "error", nil))
 			}
 		}
 		return node, true
@@ -1140,7 +1140,7 @@ func parseProtoNode(clause SExpr, unit string, diags *[]Diagnostic) (ProtoNode, 
 		for _, sub := range clause.Items[1:] {
 			sh, okS := headOf(sub)
 			if !okS {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "choice 內只允許 (at <角色>) 與 (branch <名> ...)", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "choice only allows (at <role>) and (branch <name> ...)", "", "error", nil))
 				continue
 			}
 			switch sh {
@@ -1148,11 +1148,11 @@ func parseProtoNode(clause SExpr, unit string, diags *[]Diagnostic) (ProtoNode, 
 				if len(sub.Items) == 2 && sub.Items[1].Kind == SAtom {
 					node.AtRole = sub.Items[1].Str
 				} else {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(at <角色>) 需要一個角色名", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(at <role>) requires a role name", "", "error", nil))
 				}
 			case "branch":
 				if len(sub.Items) < 3 || sub.Items[1].Kind != SAtom {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(branch <分支名> <步驟>...) 至少需要一個步驟", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "(branch <name> <step>...) requires at least one step", "", "error", nil))
 					continue
 				}
 				br := ProtoBranch{Name: sub.Items[1].Str, Span: sub.Span}
@@ -1163,14 +1163,14 @@ func parseProtoNode(clause SExpr, unit string, diags *[]Diagnostic) (ProtoNode, 
 				}
 				node.Branches = append(node.Branches, br)
 			default:
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "choice 內不認得 "+sh, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "unrecognized clause in choice: "+sh, "", "error", nil))
 			}
 		}
 		return node, true
 
 	case "loop_to":
 		if len(clause.Items) < 2 || clause.Items[1].Kind != SAtom {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(loop_to <step_id> (uses_budget <預算>)) 格式錯誤", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "invalid (loop_to <step_id> (uses_budget <budget>)) syntax", "", "error", nil))
 			return ProtoNode{}, false
 		}
 		node := ProtoNode{Kind: "loop_to", LoopTarget: clause.Items[1].Str, Span: clause.Span}
@@ -1181,20 +1181,20 @@ func parseProtoNode(clause SExpr, unit string, diags *[]Diagnostic) (ProtoNode, 
 					node.UsesBudgets = append(node.UsesBudgets, it.name)
 				}
 			} else {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "loop_to 只允許 (uses_budget <名稱>)", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, sub.Span, "loop_to only allows (uses_budget <name>)", "", "error", nil))
 			}
 		}
 		return node, true
 
 	default:
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "protocol 內不認得 "+h, "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "unrecognized clause in protocol: "+h, "", "error", nil))
 		return ProtoNode{}, false
 	}
 }
 
 func parseProtocol(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	if len(form.Items) < 2 || form.Items[1].Kind != SAtom {
-		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(protocol <名稱> ...) 缺少名稱", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, "(protocol <name> ...) is missing a name", "", "error", nil))
 		return
 	}
 	unit := form.Items[1].Str
@@ -1202,7 +1202,7 @@ func parseProtocol(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	for _, clause := range form.Items[2:] {
 		h, ok := headOf(clause)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "protocol 內每個子句必須是 (關鍵字 ...)", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "each clause in protocol must be (keyword ...)", "", "error", nil))
 			continue
 		}
 		switch h {
@@ -1212,13 +1212,13 @@ func parseProtocol(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 			}
 		case "budget":
 			if len(clause.Items) != 3 || clause.Items[1].Kind != SAtom || clause.Items[2].Kind != SNum {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(budget <名稱> <次數>) 需要一個名稱與一個整數", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(budget <name> <limit>) requires a name and an integer", "", "error", nil))
 			} else {
 				proto.Budgets = append(proto.Budgets, BudgetDecl{Name: clause.Items[1].Str, Limit: clause.Items[2].Num, Span: clause.Span})
 			}
 		case "deadline_ms":
 			if len(clause.Items) != 2 || clause.Items[1].Kind != SNum || clause.Items[1].Num <= 0 {
-				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "(deadline_ms <正整數>) 格式錯誤", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "invalid (deadline_ms <positive_int>) syntax", "", "error", nil))
 			} else {
 				proto.DeadlineMs = clause.Items[1].Num
 			}
@@ -1227,7 +1227,7 @@ func parseProtocol(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 				proto.Nodes = append(proto.Nodes, pn)
 			}
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "protocol 內不認得 "+h, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, clause.Span, "unrecognized clause in protocol: "+h, "", "error", nil))
 		}
 	}
 	ast.Protocols = append(ast.Protocols, proto)
@@ -1235,7 +1235,7 @@ func parseProtocol(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 
 func parseSkill(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	if len(form.Items) < 2 || (form.Items[1].Kind != SStr && form.Items[1].Kind != SAtom) {
-		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, `(skill "名稱" (when "觸發條件")) 缺少名稱`, "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", "top", form.Span, `(skill "name" (when "trigger")) is missing a name`, "", "error", nil))
 		return
 	}
 	sk := &SkillDecl{Name: form.Items[1].Str, Span: form.Span}
@@ -1244,7 +1244,7 @@ func parseSkill(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 		if ok && sh == "when" && len(sub.Items) == 2 && sub.Items[1].Kind == SStr {
 			sk.When = sub.Items[1].Str
 		} else {
-			*diags = append(*diags, makeDiag("E_SYNTAX", "skill", sub.Span, `skill 內只允許 (when "觸發說明")`, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", "skill", sub.Span, `skill only allows (when "description")`, "", "error", nil))
 		}
 	}
 	ast.Skill = sk
@@ -1268,7 +1268,7 @@ func isValidImportAlias(alias string) bool {
 
 func parseImport(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	if len(form.Items) < 2 || len(form.Items) > 4 || form.Items[1].Kind != SStr || strings.TrimSpace(form.Items[1].Str) == "" {
-		*diags = append(*diags, makeDiag("E_SYNTAX", "import", form.Span, `(import "<路徑>" [(sha256 "<64字元hex>")] [(as <別名>)]) 格式錯誤`, "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", "import", form.Span, `invalid (import "<path>" [(sha256 "<64-hex>")] [(as <alias>)]) syntax`, "", "error", nil))
 		return
 	}
 	imp := ImportDecl{Path: form.Items[1].Str, Span: form.Span}
@@ -1277,38 +1277,38 @@ func parseImport(form SExpr, ast *ProgramAst, diags *[]Diagnostic) {
 	for _, sub := range form.Items[2:] {
 		sh, ok := headOf(sub)
 		if !ok {
-			*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import 選項只允許 (sha256 "<64字元hex>") 或 (as <別名>)`, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import options only allow (sha256 "<64-hex>") or (as <alias>)`, "", "error", nil))
 			return
 		}
 		switch sh {
 		case "sha256":
 			if hasPin || len(sub.Items) != 2 || sub.Items[1].Kind != SStr {
-				*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import 選項 (sha256 "<64字元hex>") 格式錯誤或重複`, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `invalid or duplicate (sha256 "<64-hex>") import option`, "", "error", nil))
 				return
 			}
 			pin := strings.TrimSpace(sub.Items[1].Str)
 			if !reSha256.MatchString(pin) {
-				*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Items[1].Span, "sha256 釘選值必須為 64 字元的十六進位字串", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Items[1].Span, "sha256 pin must be a 64-character hexadecimal string", "", "error", nil))
 				return
 			}
 			imp.PinSHA256 = strings.ToLower(pin)
 			hasPin = true
 		case "as":
 			if hasAlias || len(sub.Items) != 2 || sub.Items[1].Kind != SAtom {
-				*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import 選項 (as <小寫別名>) 格式錯誤或重複`, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `invalid or duplicate (as <lowercase_alias>) import option`, "", "error", nil))
 				return
 			}
 			alias := strings.TrimSpace(sub.Items[1].Str)
 			if !isValidImportAlias(alias) {
 				*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", "import", sub.Items[1].Span,
-					fmt.Sprintf("命名空間別名 %q 不合法（必須為小寫英數底線且不可為保留字）", alias),
-					"改用小寫英數底線識別字，例如 (as finance)", "error", nil))
+					fmt.Sprintf("invalid namespace alias %q (must be lowercase alphanumeric/underscore and not a reserved word)", alias),
+					"use a lowercase identifier, e.g., (as finance)", "error", nil))
 				return
 			}
 			imp.Alias = alias
 			hasAlias = true
 		default:
-			*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import 選項只允許 (sha256 "<64字元hex>") 或 (as <別名>)`, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", "import", sub.Span, `import options only allow (sha256 "<64-hex>") or (as <alias>)`, "", "error", nil))
 			return
 		}
 	}
@@ -1323,21 +1323,21 @@ func ParseProgram(source string) (ProgramAst, []Diagnostic) {
 	for _, form := range forms {
 		h, ok := headOf(form)
 		if !ok {
-			diags = append(diags, makeDiag("E_UNKNOWN_TOPLEVEL", "top", form.Span, "頂層只能是 (module ...) (import ...) (skill ...) (type ...) (rule ...) (transform ...) (memory ...) (flow ...) (protocol ...)", "", "error", nil))
+			diags = append(diags, makeDiag("E_UNKNOWN_TOPLEVEL", "top", form.Span, "top-level forms must be (module ...) (import ...) (skill ...) (type ...) (rule ...) (transform ...) (memory ...) (flow ...) (protocol ...)", "", "error", nil))
 			continue
 		}
 		if macroHeads[h] {
-			diags = append(diags, makeDiag("E_MACRO_FORBIDDEN", "top", form.Span, "禁止巨集："+h, "改成明確寫出每一條 rule / transform / memory / flow / protocol，不要用程式碼產生程式碼", "error", nil))
+			diags = append(diags, makeDiag("E_MACRO_FORBIDDEN", "top", form.Span, "macros are forbidden: "+h, "write out each rule / transform / memory / flow / protocol explicitly instead of generating code", "error", nil))
 			continue
 		}
 		if globalHeads[h] {
-			diags = append(diags, makeDiag("E_GLOBAL_STATE_FORBIDDEN", "top", form.Span, "禁止全域可變狀態："+h, "把值改成 rule / transform / memory 的 (inputs ...) 參數，或 flow 的狀態", "error", nil))
+			diags = append(diags, makeDiag("E_GLOBAL_STATE_FORBIDDEN", "top", form.Span, "global mutable state is forbidden: "+h, "pass values via rule / transform / memory (inputs ...) or flow states instead", "error", nil))
 			continue
 		}
 		switch h {
 		case "module":
 			if len(form.Items) != 2 || (form.Items[1].Kind != SStr && form.Items[1].Kind != SAtom) {
-				diags = append(diags, makeDiag("E_SYNTAX", "top", form.Span, `(module "名稱") 需要一個名稱`, "", "error", nil))
+				diags = append(diags, makeDiag("E_SYNTAX", "top", form.Span, `(module "name") requires a name`, "", "error", nil))
 			} else {
 				ast.Module = form.Items[1].Str
 			}
@@ -1347,7 +1347,7 @@ func ParseProgram(source string) (ProgramAst, []Diagnostic) {
 			parseSkill(form, &ast, &diags)
 		case "type":
 			if len(form.Items) != 3 || form.Items[1].Kind != SAtom {
-				diags = append(diags, makeDiag("E_SYNTAX", "top", form.Span, "(type <名稱> <型別>) 格式錯誤", "", "error", nil))
+				diags = append(diags, makeDiag("E_SYNTAX", "top", form.Span, "invalid (type <name> <type>) syntax", "", "error", nil))
 				continue
 			}
 			if ref, ok := parseTypeRef(form.Items[2], form.Items[1].Str, &diags); ok {
@@ -1366,7 +1366,7 @@ func ParseProgram(source string) (ProgramAst, []Diagnostic) {
 		case "world":
 			parseWorld(form, &ast, &diags)
 		default:
-			diags = append(diags, makeDiag("E_UNKNOWN_TOPLEVEL", "top", form.Span, "未知的頂層形式 "+h, "頂層只能是 module / import / skill / type / rule / transform / memory / flow / protocol / world", "error", nil))
+			diags = append(diags, makeDiag("E_UNKNOWN_TOPLEVEL", "top", form.Span, "unknown top-level form "+h, "valid top-level forms: module / import / skill / type / rule / transform / memory / flow / protocol / world", "error", nil))
 		}
 	}
 	return ast, diags

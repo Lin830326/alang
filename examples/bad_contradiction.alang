@@ -1,5 +1,5 @@
-; 反例 2：條件互相矛盾
-;   defect <= inspected <= output，卻又要求 output < defect → 數學上不可能同時成立
+; Counterexample 2: Mutually contradictory conditions
+;   defect <= inspected <= output, yet requires output < defect -> mathematically unsatisfiable
 (module "bad_contradiction")
 
 (type Qty (int 0 1000000))

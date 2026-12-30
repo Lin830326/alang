@@ -17,13 +17,13 @@ import (
 
 const (
 	maxEvalLineBytes = 4 << 20
-	maxEvalListed    = 100 // 一個回覆最多列出幾項，其餘只給數量
+	maxEvalListed    = 100 // Maximum items listed per reply; excess is reported by count only
 )
 
-// evalReply 是一行回覆，格式寫在 docs/INTEGRATION.md。只有符合規則時 Ok 才是 true。
+// evalReply is one line of response in the format documented in docs/INTEGRATION.md. Ok is true only when all rules pass.
 type evalReply struct {
 	V      int        `json:"v"`
-	ID     *string    `json:"id"` // 讀不到時是 null
+	ID     *string    `json:"id"` // null when unreadable
 	Ok     bool       `json:"ok"`
 	Result *struct{}  `json:"result,omitempty"`
 	Error  *evalError `json:"error,omitempty"`
@@ -42,19 +42,19 @@ type evalDetails struct {
 	Omitted int         `json:"omitted,omitempty"`
 }
 
-// evalIssue 是一條不成立的條件（Code、Note、Cause），或一個不符合宣告的輸入（Path、Reason）。
+// evalIssue describes either a failed condition (Code, Note, Cause) or a malformed input (Path, Reason).
 type evalIssue struct {
 	Code   string `json:"code,omitempty"`
 	Note   string `json:"note,omitempty"`
-	Cause  string `json:"cause,omitempty"` // 條件算不出結果的原因，例如整數溢位
+	Cause  string `json:"cause,omitempty"` // Reason the condition could not be evaluated, e.g. integer overflow
 	Path   []any  `json:"path,omitempty"`
 	Reason string `json:"reason,omitempty"`
 }
 
 func newEvalError(code, message string) *evalError {
-	retry := "no" // 同樣的要求再送一次，結果也一樣
+	retry := "no" // Resending the same request yields the same result
 	if code == "E_FILE" || code == "E_INTERNAL" {
-		retry = "human" // 要有人修檔案或 alang
+		retry = "human" // Requires human intervention to fix the file or alang
 	}
 	return &evalError{Code: code, Message: message, Retry: retry}
 }
@@ -64,8 +64,8 @@ type evalServer struct {
 	specs map[string]*ProgramAst
 }
 
-// ServeEval 逐行讀取要求，用 dir 裡編譯好的 rule 或 memory 檢查一筆輸入，每行各回一行，直到 in 結束。
-// 不使用 Z3 和網路，也不讀 dir 以外的檔案。
+// ServeEval reads requests line by line, evaluates each input against a compiled rule or memory in dir, and writes one reply per line until in ends.
+// Uses no Z3 or network, and never reads files outside dir.
 func ServeEval(in io.Reader, out io.Writer, dir string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -82,7 +82,7 @@ func ServeEval(in io.Reader, out io.Writer, dir string) error {
 		if err == nil || line != "" || tooLong {
 			reply := evalReply{V: 1}
 			if tooLong {
-				reply.Error = newEvalError("E_LIMIT", fmt.Sprintf("一行不可以超過 %d 位元組", maxEvalLineBytes))
+				reply.Error = newEvalError("E_LIMIT", fmt.Sprintf("line must not exceed %d bytes", maxEvalLineBytes))
 			} else {
 				reply = s.answer(line)
 			}
@@ -100,16 +100,16 @@ func (s *evalServer) answer(line string) (reply evalReply) {
 	reply.V = 1
 	defer func() {
 		if r := recover(); r != nil {
-			reply.Error = newEvalError("E_INTERNAL", fmt.Sprintf("alang 內部錯誤：%v", r))
+			reply.Error = newEvalError("E_INTERNAL", fmt.Sprintf("alang internal error: %v", r))
 		}
 	}()
 
-	// 其他欄位寫錯時，回覆也要帶著 id，所以先單獨讀它。
+	// Replies must still include id when other fields are malformed, so extract it separately first.
 	var head struct {
 		ID jsontext.Value `json:"id"`
 	}
 	if err := jsonv2.Unmarshal([]byte(line), &head); err != nil {
-		reply.Error = newEvalError("E_INPUT", "這一行不是正確的 JSON 物件："+err.Error())
+		reply.Error = newEvalError("E_INPUT", "line is not a valid JSON object: "+err.Error())
 		return reply
 	}
 	var id string
@@ -126,11 +126,11 @@ func (s *evalServer) answer(line string) (reply evalReply) {
 	err := jsonv2.Unmarshal([]byte(line), &req, jsonv2.RejectUnknownMembers(true))
 	switch {
 	case err != nil:
-		reply.Error = newEvalError("E_INPUT", "要求的格式不對："+err.Error())
+		reply.Error = newEvalError("E_INPUT", "invalid request format: "+err.Error())
 	case req.V != 1 || reply.ID == nil || req.Op == "":
-		reply.Error = newEvalError("E_INPUT", "v 必須是 1，id 必須是 1 到 128 個字的文字，op 必須填")
+		reply.Error = newEvalError("E_INPUT", "v must be 1, id must be a string of 1 to 128 characters, and op is required")
 	case req.Op != "eval":
-		reply.Error = newEvalError("E_UNSUPPORTED", "op 只能是 eval")
+		reply.Error = newEvalError("E_UNSUPPORTED", "op must be eval")
 	default:
 		reply.Error = s.eval(req.Input)
 	}
@@ -140,7 +140,7 @@ func (s *evalServer) answer(line string) (reply evalReply) {
 	return reply
 }
 
-// eval 傳回 nil 代表符合規則。
+// eval returns nil when the input satisfies the rule.
 func (s *evalServer) eval(raw jsontext.Value) *evalError {
 	var in struct {
 		Path  string         `json:"path"`
@@ -148,19 +148,19 @@ func (s *evalServer) eval(raw jsontext.Value) *evalError {
 		Input jsontext.Value `json:"input"`
 	}
 	if err := jsonv2.Unmarshal(raw, &in, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return newEvalError("E_INPUT", "input 的格式不對："+err.Error())
+		return newEvalError("E_INPUT", "invalid input format: "+err.Error())
 	}
 	var values map[string]any
 	if in.Unit == "" || mcpDecodeNumberJSON(in.Input, &values) != nil || values == nil {
-		return newEvalError("E_INPUT", "input 要有 path、unit 和 input，最後一項是物件")
+		return newEvalError("E_INPUT", "input must contain path, unit, and input (an object)")
 	}
 	name := filepath.FromSlash(in.Path)
 	if !filepath.IsLocal(name) {
-		return newEvalError("E_INPUT", "path 必須是 --allow-root 資料夾裡的相對路徑")
+		return newEvalError("E_INPUT", "path must be a relative path inside --allow-root")
 	}
 	spec, err := s.load(filepath.Clean(name))
 	if errors.Is(err, fs.ErrNotExist) {
-		return newEvalError("E_NOT_FOUND", "找不到這個檔案")
+		return newEvalError("E_NOT_FOUND", "file not found")
 	}
 	if err != nil {
 		return newEvalError("E_FILE", err.Error())
@@ -180,22 +180,22 @@ func (s *evalServer) eval(raw jsontext.Value) *evalError {
 		units = append(units, m.Name)
 	}
 	listed := units[:min(len(units), maxEvalListed)]
-	missing := newEvalError("E_NOT_FOUND", "檔案裡沒有這個名稱的 rule 或 memory")
+	missing := newEvalError("E_NOT_FOUND", "no rule or memory with that name found in file")
 	missing.Details = &evalDetails{Units: listed, Omitted: len(units) - len(listed)}
 	return missing
 }
 
-// load 讀取並編譯一份 .albc。成功後就固定，檔案之後改了也不重讀；失敗的下次再試。
+// load reads and compiles an .albc file. Once loaded it is cached permanently even if modified on disk; failed loads are retried next time.
 func (s *evalServer) load(name string) (*ProgramAst, error) {
 	if spec, ok := s.specs[name]; ok {
 		return spec, nil
 	}
-	info, err := s.root.Stat(name) // 先看是不是一般檔案，開啟具名管線會一直等下去
+	info, err := s.root.Stat(name) // Check for regular file first; opening a named pipe would block indefinitely
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > albcMaxDecompSize {
-		return nil, fmt.Errorf("不是一般檔案，或超過 %d 位元組", albcMaxDecompSize)
+		return nil, fmt.Errorf("not a regular file, or exceeds %d bytes", albcMaxDecompSize)
 	}
 	data, err := s.root.ReadFile(name)
 	if err != nil {
@@ -203,13 +203,13 @@ func (s *evalServer) load(name string) (*ProgramAst, error) {
 	}
 	prog, _, err := DecodeALBC(data)
 	if err != nil {
-		return nil, fmt.Errorf("不是完好的 .albc，請用 alang ir FILE --to albc --out FILE.albc 產生：%w", err)
+		return nil, fmt.Errorf("invalid .albc file; generate it with alang ir FILE --to albc --out FILE.albc: %w", err)
 	}
-	// .albc 不含 import，但改造過的名稱可以夾帶一個，所以限制它也只能讀同一個資料夾。
+	// .albc does not contain imports, but a crafted name could smuggle one, so restrict it to the same directory.
 	res := Compile(ProjectToAlang(prog), CompileOptions{SourceName: name, BaseDir: s.root.Name(), ProjectRoot: s.root.Name()})
 	for _, d := range res.Diagnostics {
 		if d.Severity == "error" {
-			return nil, fmt.Errorf("規格沒有通過檢查：%s %s", d.Code, d.Message)
+			return nil, fmt.Errorf("spec failed validation: %s %s", d.Code, d.Message)
 		}
 	}
 	s.specs[name] = &res.Ast
@@ -219,7 +219,7 @@ func (s *evalServer) load(name string) (*ProgramAst, error) {
 func evalUnit(name string, fields []ResolvedField, clauses []RequireClause, values map[string]any) *evalError {
 	env, wrong := validateInputsVM(fields, values)
 	if len(wrong) > 0 {
-		fail := newEvalError("E_INPUT_TYPE", fmt.Sprintf("輸入有 %d 處不符合 %s 的宣告", len(wrong), name))
+		fail := newEvalError("E_INPUT_TYPE", fmt.Sprintf("input has %d field(s) violating %s declaration", len(wrong), name))
 		listed := wrong[:min(len(wrong), maxEvalListed)]
 		fail.Details = &evalDetails{Omitted: len(wrong) - len(listed)}
 		for _, text := range listed {
@@ -231,7 +231,7 @@ func evalUnit(name string, fields []ResolvedField, clauses []RequireClause, valu
 	if len(failed) == 0 {
 		return nil
 	}
-	fail := newEvalError("E_RULE", fmt.Sprintf("%s 有 %d 項條件不成立", name, len(failed)))
+	fail := newEvalError("E_RULE", fmt.Sprintf("%s failed %d condition(s)", name, len(failed)))
 	listed := failed[:min(len(failed), maxEvalListed)]
 	fail.Details = &evalDetails{Omitted: len(failed) - len(listed)}
 	for _, f := range listed {
@@ -244,7 +244,7 @@ func evalUnit(name string, fields []ResolvedField, clauses []RequireClause, valu
 	return fail
 }
 
-// evalInputIssue 把 lines[2].qty:out_of_range 拆成路徑和原因。欄位名稱只有小寫字母、數字和底線，不會拆錯。
+// evalInputIssue splits "lines[2].qty:out_of_range" into path and reason. Field names contain only lowercase letters, digits, and underscores, so splitting is unambiguous.
 func evalInputIssue(text string) evalIssue {
 	where, reason, _ := strings.Cut(text, ":")
 	issue := evalIssue{Reason: reason}

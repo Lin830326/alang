@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	// DefaultZ3Rlimit 為確定性 SMT 求解步數上限（取代易受 CPU 抖動影響的 wall-clock timeout）。
+	// DefaultZ3Rlimit is the deterministic SMT solver step limit (replacing wall-clock timeouts sensitive to CPU jitter).
 	DefaultZ3Rlimit = 500000
-	// DefaultZ3CacheMaxEntries 為 Z3 證明 LRU 快取上限，防止長駐進程（Daemon / MCP / LSP）記憶體無限膨脹。
+	// DefaultZ3CacheMaxEntries caps the Z3 proof LRU cache to prevent unbounded memory growth in long-lived processes (Daemon / MCP / LSP).
 	DefaultZ3CacheMaxEntries = 4096
 	z3Sentinel               = "__ALANG_OMEGA_DONE__"
 )
@@ -65,7 +65,7 @@ func spawnZ3Worker(z3Path string) (*z3Worker, error) {
 func (w *z3Worker) close() {
 	w.closeOnce.Do(func() {
 		w.alive = false
-		// 嚴禁在此對可能已滿載的 stdin 管線寫入 (exit)，否則在 Windows 4KB 緩衝區下會永久死鎖
+		// Never write (exit) to a potentially full stdin pipe here, or it will deadlock on Windows 4KB pipe buffers
 		_ = w.stdin.Close()
 		if w.cmd != nil && w.cmd.Process != nil {
 			_ = w.cmd.Process.Kill()
@@ -83,7 +83,7 @@ func (w *z3Worker) query(script string, timeout time.Duration) (string, error) {
 	writeErrCh := make(chan error, 1)
 	readCh := make(chan readRes, 1)
 
-	// 獨立 writer goroutine：與 stdout reader 並行，徹底避免 Windows 4KB 雙向匿名管線緩衝區死鎖
+	// Dedicated writer goroutine running concurrently with the stdout reader to prevent Windows 4KB bidirectional pipe buffer deadlocks
 	go func() {
 		_, err := io.WriteString(w.stdin, full)
 		writeErrCh <- err
@@ -142,7 +142,7 @@ type z3CacheEntry struct {
 	val string
 }
 
-// Z3SolverPool 管理常駐記憶體內互動 Z3 進程池與 SHA-256 內容定址有界 LRU 證明快取。
+// Z3SolverPool manages a pool of persistent interactive Z3 processes and a SHA-256 content-addressed bounded LRU proof cache.
 type Z3SolverPool struct {
 	once       sync.Once
 	z3Path     string
@@ -211,8 +211,8 @@ func (p *Z3SolverPool) cacheLen() int {
 	return len(p.cacheMap)
 }
 
-// ResolveZ3Executable 依照環境變數 ALANG_Z3_PATH（必須為本機絕對路徑）、PATH、執行檔同目錄與 ~/.local/bin 順序尋找 Z3 執行檔，
-// 確保由 GUI / IDE 啟動的 MCP Server 即使在精簡 PATH 下也能穩定找到 z3，並防止相對路徑劫持。
+// ResolveZ3Executable searches for the Z3 binary in order: ALANG_Z3_PATH (must be an absolute local path), PATH, the executable's directory, and ~/.local/bin,
+// ensuring GUI/IDE-launched MCP servers can reliably locate z3 even under a minimal PATH while preventing relative-path hijacking.
 func ResolveZ3Executable() (string, error) {
 	if envPath := strings.TrimSpace(os.Getenv("ALANG_Z3_PATH")); envPath != "" {
 		if !filepath.IsAbs(envPath) || (runtime.GOOS == "windows" && (strings.HasPrefix(envPath, `\\`) || strings.HasPrefix(envPath, `//`))) {
@@ -270,7 +270,7 @@ func (p *Z3SolverPool) init() {
 		}
 		p.workers = make(chan *z3Worker, n)
 		for range n {
-			// 惰性建立：先放 nil 槽位，實際查詢時才啟動進程，確保無 --z3 時冷啟動零開銷
+			// Lazy initialization: start with nil slots and spawn processes on demand so cold startup has zero overhead without --z3
 			p.workers <- nil
 		}
 	})
@@ -281,12 +281,12 @@ func (p *Z3SolverPool) Available() bool {
 	return p.available
 }
 
-// Query 透過常駐 Z3 求解池執行 SMT-LIB2 腳本，並自動套用 SHA-256 有界 LRU 證明快取。
+// Query executes an SMT-LIB2 script through the persistent Z3 solver pool with automatic SHA-256 bounded LRU proof caching.
 func (p *Z3SolverPool) Query(script string) (string, bool, error) {
 	return p.query(script, true)
 }
 
-// query 的 retryTimeout 為 false 時，逾時直接回 errZ3Timeout，由呼叫端拆成較小的查詢再問。
+// When retryTimeout is false, query returns errZ3Timeout immediately on timeout so the caller can split the query into smaller pieces.
 func (p *Z3SolverPool) query(script string, retryTimeout bool) (string, bool, error) {
 	if strings.IndexByte(script, 0x1a) >= 0 {
 		return "", false, errors.New("z3 script contains forbidden Ctrl-Z (0x1a) control byte")
@@ -318,7 +318,7 @@ func (p *Z3SolverPool) query(script string, retryTimeout bool) (string, bool, er
 			p.workers <- nil
 			return "", false, qErr
 		}
-		// 嘗試一次乾淨重啟重跑
+		// Attempt one clean restart and retry
 		w2, sErr := spawnZ3Worker(p.z3Path)
 		if sErr != nil {
 			p.workers <- nil
@@ -337,7 +337,7 @@ func (p *Z3SolverPool) query(script string, retryTimeout bool) (string, bool, er
 	return out, false, nil
 }
 
-// ResetCache 執行緒安全地清空記憶體證明快取（供測試或基準壓測使用）。
+// ResetCache clears the in-memory proof cache in a thread-safe manner (for tests or benchmarks).
 func (p *Z3SolverPool) ResetCache() {
 	p.cacheMu.Lock()
 	defer p.cacheMu.Unlock()

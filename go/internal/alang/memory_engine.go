@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 )
 
-// MemoryEvolutionStatus 描述記憶／規則在語意空間上的演化狀態。
+// MemoryEvolutionStatus describes the semantic evolution status of a memory or rule.
 type MemoryEvolutionStatus string
 
 const (
@@ -25,7 +25,7 @@ const (
 	MemEvoTypeIncompatible MemoryEvolutionStatus = "TYPE_INCOMPATIBLE"
 )
 
-// MemoryEvolutionReport 為 EvolveMemory 的結構化語意演化驗證報告。
+// MemoryEvolutionReport is the structured semantic evolution verification report returned by EvolveMemory.
 type MemoryEvolutionReport struct {
 	Ok                  bool                  `json:"ok"`
 	Unit                string                `json:"unit"`
@@ -38,7 +38,7 @@ type MemoryEvolutionReport struct {
 	Message             string                `json:"message,omitempty"`
 }
 
-// SemilatticeMergeReport 為雙分支結晶記憶語意半格合併（Φ_A ∧ Φ_B）結果。
+// SemilatticeMergeReport holds the result of a two-branch crystallized memory semilattice merge (Phi_A && Phi_B).
 type SemilatticeMergeReport struct {
 	Ok                bool     `json:"ok"`
 	Unit              string   `json:"unit"`
@@ -49,7 +49,7 @@ type SemilatticeMergeReport struct {
 	ConflictUnsatCore []string `json:"conflict_unsat_core,omitempty"`
 }
 
-// meUnitSpec 統一封裝 MemoryDecl 或 RuleDecl 供記憶引擎與 A2A 引擎共用。
+// meUnitSpec unifies MemoryDecl and RuleDecl for use by the memory engine and A2A engine.
 type meUnitSpec struct {
 	name       string
 	isMemory   bool
@@ -137,14 +137,14 @@ func meFindUnit(ast ProgramAst, unitName string) (meUnitSpec, bool) {
 	return meUnitSpec{}, false
 }
 
-// ---------- R1 無碰撞 SMT 符號與 R6 數值精度安全縮放引擎 ----------
+// ---------- R1 Collision-Free SMT Symbols & R6 Safe Numeric Precision Scaling Engine ----------
 
 type meLeafVar struct {
-	key       string // 結構化無碰撞鍵（u:<name> / f:<parent>.<field> / ...）
-	smtSym    string // SMT-LIB2 引號符號（|u:<name>|）
-	ty        RType  // 原生單元型別
-	declScale int    // Z3 宣告所採用的共同小數精度
-	isArray   bool   // 大型向量元素函式（declare-fun f (Int) T），不可當作純量變數探測
+	key       string // structured collision-free key (u:<name> / f:<parent>.<field> / ...)
+	smtSym    string // SMT-LIB2 quoted symbol (|u:<name>|)
+	ty        RType  // native unit type
+	declScale int    // common decimal scale used for Z3 declaration
+	isArray   bool   // large vector element function (declare-fun f (Int) T), cannot be probed as a scalar variable
 }
 
 func meSmtDeclLine(sym, sortSpec string) string {
@@ -160,7 +160,7 @@ type meBoundExpr struct {
 	bounds *meBoundsCache
 }
 
-// meBoundsCache 記住綁定值的值域；一個名稱用很多次時不必每次重算。
+// meBoundsCache caches value ranges of bound variables so repeated uses do not recompute bounds.
 type meBoundsCache struct{ lo, hi *big.Int }
 
 func (b meBoundExpr) intBounds(depth int) (lo, hi *big.Int) {
@@ -170,15 +170,15 @@ func (b meBoundExpr) intBounds(depth int) (lo, hi *big.Int) {
 	return b.bounds.lo, b.bounds.hi
 }
 
-// meInputRef 指向一份輸入資料：key 是它的結構化鍵，ty 是它宣告的型別。
-// 清單有幾個元素、怎麼宣告都要看 ty。運算式的型別可能比較寬：(if c a b) 是兩邊合起來的，a 不一定有那麼多元素。
-// idx 不是空白時，它在一份長清單的第 idx 個元素裡：長清單的每個欄位是以索引為參數的函數，要套用到 idx 上。
+// meInputRef points to an input value: key is its structured key and ty is its declared type.
+// Element count and encoding depend on ty. Expression types may be wider: (if c a b) merges both branches, so a may have fewer elements.
+// When idx is non-empty, this ref refers to element idx of a long list whose fields are index-parameterized functions applied to idx.
 type meInputRef struct {
 	key, idx string
 	ty       *RType
 }
 
-// leaf 回傳同一個位置底下另一個鍵的 SMT 寫法。
+// leaf returns the SMT expression for another key at the same position.
 func (r meInputRef) leaf(key string) string {
 	if r.idx == "" {
 		return meSmtSym(key)
@@ -190,7 +190,7 @@ func (r meInputRef) field(name string) meInputRef {
 	return meInputRef{key: structuredFieldKey(r.key, name), idx: r.idx, ty: meFieldType(r.ty, name)}
 }
 
-// elem 回傳清單的第 i 個元素。
+// elem returns the i-th element of a list.
 func (r meInputRef) elem(i int64) (meInputRef, bool) {
 	switch {
 	case r.ty == nil || i < 0 || i >= r.ty.Max:
@@ -207,17 +207,17 @@ func (r meInputRef) isArray() bool {
 	return r.idx == "" && r.ty != nil && meIsArrayEncoded(r.ty)
 }
 
-// arrayElem 回傳長清單的第 idx 個元素，idx 是 SMT 的寫法。
+// arrayElem returns the idx-th element of a long list, where idx is an SMT expression.
 func (r meInputRef) arrayElem(idx string) meInputRef {
 	return meInputRef{key: structuredArrKey(r.key), idx: idx, ty: r.ty.Elem}
 }
 
-// meIsArrayEncoded：太長而不逐一展開的清單。
+// meIsArrayEncoded reports whether a list is too long to unroll element-by-element.
 func meIsArrayEncoded(vecTy *RType) bool {
 	return vecTy.Max > maxVecUnroll && vecTy.Elem != nil && !typeHasLargeVec(vecTy.Elem)
 }
 
-// meUnrolledElems 回傳逐一宣告的元素個數。元素裡還有長清單的長清單只宣告第一個，用來比較元素的型別。
+// meUnrolledElems returns the number of individually declared elements. A long list containing long lists only declares the first element for element-type comparison.
 func meUnrolledElems(vecTy *RType) int64 {
 	switch {
 	case vecTy.Max <= maxVecUnroll:
@@ -230,7 +230,7 @@ func meUnrolledElems(vecTy *RType) int64 {
 
 type meSmtEnv struct {
 	commonScales map[string]int
-	finerInputs  bool // 輸入的小數位數比這份規格寫的多，見 meSmtScaleMul
+	finerInputs  bool // inputs have more decimal places than this spec declares; see meSmtScaleMul
 	input        map[string]meInputRef
 	expr         map[string]meBoundExpr
 }
@@ -266,8 +266,8 @@ func (env *meSmtEnv) clone() *meSmtEnv {
 	return ne
 }
 
-// rebind 回傳一份環境，name 的舊綁定全部移除，由呼叫端接著設定新的。
-// let、量詞和暫時變數都可以重複使用外層的名稱；留著舊綁定，運算式就會讀到外層的值。
+// rebind returns a copy of the environment with all prior bindings for name removed, ready for the caller to set a new one.
+// let, quantifiers, and temporaries can shadow outer names; keeping stale bindings would read the outer value.
 func (env *meSmtEnv) rebind(name string) *meSmtEnv {
 	ne := env.clone()
 	delete(ne.input, name)
@@ -275,7 +275,7 @@ func (env *meSmtEnv) rebind(name string) *meSmtEnv {
 	return ne
 }
 
-// withInput 把 name 綁定到一份輸入資料。
+// withInput binds name to an input reference.
 func (env *meSmtEnv) withInput(name string, ref meInputRef) *meSmtEnv {
 	ne := env.rebind(name)
 	ne.input[name] = ref
@@ -286,15 +286,15 @@ func (env *meSmtEnv) withBoundExpr(name string, val *Expr) *meSmtEnv {
 	return env.withValue(name, val, env)
 }
 
-// withValue 把 name 綁定到 val；val 裡的名稱用 valEnv 解析。
+// withValue binds name to val, whose free names are resolved in valEnv.
 func (env *meSmtEnv) withValue(name string, val *Expr, valEnv *meSmtEnv) *meSmtEnv {
 	ne := env.rebind(name)
 	ne.expr[name] = meBoundExpr{e: val, env: valEnv, bounds: &meBoundsCache{}}
 	return ne
 }
 
-// lookupInput 回傳變數指向的輸入資料；沒有綁定過就是同名的輸入欄位。
-// 變數也可能綁定到運算式，要先看 lookupExpr。
+// lookupInput returns the input reference bound to a variable, or the same-named input field if unbound.
+// A variable may also be bound to an expression; check lookupExpr first.
 func (env *meSmtEnv) lookupInput(v *Expr) meInputRef {
 	if env != nil {
 		if ref, ok := env.input[v.Name]; ok {
@@ -325,7 +325,7 @@ func (env *meSmtEnv) declScaleOf(key string, ty *RType) int {
 	return orig
 }
 
-// maxScale 是這次比較裡最多的小數位數。用得比需要的多不影響結果，兩邊會乘上同樣的倍數。
+// maxScale is the maximum decimal scale in this comparison. Using a larger scale does not change results since both sides are scaled identically.
 func (env *meSmtEnv) maxScale() int {
 	best := 0
 	for _, scale := range env.commonScales {
@@ -375,9 +375,9 @@ func meSmtBigInt(v *big.Int) string {
 	return v.String()
 }
 
-// meCheckAndPlanTypes 嚴格檢查新舊單元同名欄位之型別域相容性（R6 / CRYPTO-1）：
-// - 嚴格拒絕跨領域型別轉換（date <-> int/decimal、bool/enum <-> numeric、str <-> 任何非 str 型別等）
-// - 針對合法數值精度轉換（decimal scale s1 -> s2 或 int <-> decimal），計算共同精度 max(s1, s2)。
+// meCheckAndPlanTypes strictly checks type-domain compatibility of shared fields between old and new units (R6 / CRYPTO-1):
+// - Rejects cross-domain conversions (date <-> int/decimal, bool/enum <-> numeric, str <-> any non-str type, etc.)
+// - For valid numeric precision changes (decimal scale s1 -> s2 or int <-> decimal), computes the common scale max(s1, s2).
 func meCheckAndPlanTypes(key string, oldTy, newTy RType, commonScales map[string]int) error {
 	if meIsNumericKind(oldTy.Kind) && meIsNumericKind(newTy.Kind) {
 		cs := max(meTypeScale(oldTy), meTypeScale(newTy))
@@ -402,7 +402,7 @@ func meCheckAndPlanTypes(key string, oldTy, newTy RType, commonScales map[string
 		}
 	case TyVec:
 		if oldTy.Elem != nil && newTy.Elem != nil {
-			// 兩版宣告元素的方式可能不同，每一種都要排進來；漏掉的話，同一個符號在兩版會是不同的小數位數
+			// Both versions may declare elements differently; schedule every representation so the same symbol never has mismatched scales across versions
 			var keys []string
 			if meIsArrayEncoded(&oldTy) || meIsArrayEncoded(&newTy) {
 				keys = append(keys, structuredArrKey(key))
@@ -436,8 +436,8 @@ func meComputeScalePlan(oldUnit, newUnit meUnitSpec) (map[string]int, error) {
 	return commonScales, nil
 }
 
-// meCollectDeclsAndDomain 以結構化無碰撞鍵（|u:<name>| / |f:<parent>.<field>|）宣告純變數與值域約束，
-// 並依 commonScales 將數值上下界自動縮放至共同精度 max(s1, s2)；當 enforceGridDivisibility 為 true 且新版精度較粗時附加整除網格約束（R1 + R6）。
+// meCollectDeclsAndDomain declares pure variables and domain constraints using collision-free keys (|u:<name>| / |f:<parent>.<field>|),
+// scaling numeric bounds to commonScales max(s1, s2); when enforceGridDivisibility is true and the new scale is coarser, adds grid divisibility constraints (R1 + R6).
 func meCollectDeclsAndDomain(key string, ty RType, commonScales map[string]int, enforceGridDivisibility bool, declMap map[string]string, domConds *[]string, leaves *[]meLeafVar) error {
 	regDecl := func(leafKey, sort string, leafTy RType, declScale int) (string, error) {
 		sym := meSmtSym(leafKey)
@@ -681,8 +681,8 @@ func meCollectArrayDeclsAndDomain(arrKey, lenSym string, ty RType, commonScales 
 	return nil
 }
 
-// meResolveVecExpr 去掉 let、綁定的名稱和晉升，回傳真正的運算式。
-// 結果是清單時只會是 vec_lit、if，或 meInputPath 找得到的輸入資料。
+// meResolveVecExpr strips let bindings, bound variable names, and promotions to return the underlying expression.
+// When the result is a list, it is always a vec_lit, an if, or an input reachable via meInputPath.
 func meResolveVecExpr(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	if e != nil && e.Ty != nil && e.Ty.Kind == TyVec {
 		return meResolveSource(e, env, depth)
@@ -690,7 +690,7 @@ func meResolveVecExpr(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	return meStripBindings(e, env, depth)
 }
 
-// meResolveSource 和 meResolveVecExpr 一樣，但 record 也會解析到底：record_lit、if 或輸入資料。
+// meResolveSource is like meResolveVecExpr, but also resolves records down to record_lit, if, or an input.
 func meResolveSource(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	e, env = meStripBindings(e, env, depth)
 	if e != nil && e.Kind == ExprCall && (e.Op == "get" || e.Op == "at") {
@@ -722,8 +722,8 @@ func meStripBindings(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	return e, env
 }
 
-// meSpreadAccess 處理從別的資料取出來的清單，例如 (at m i) 或 (get (if c a b) tags)。
-// 來源要執行時才知道，就拆成 if，每一支各讀一個固定的來源，由呼叫端逐支編碼。
+// meSpreadAccess handles lists extracted from other values, such as (at m i) or (get (if c a b) tags).
+// When the source is only known at runtime, it splits into an if where each branch reads a fixed source for the caller to encode.
 func meSpreadAccess(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	if _, ok := meInputPath(e, env); ok {
 		return e, env
@@ -740,7 +740,7 @@ func meSpreadAccess(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	}
 	args := slices.Clone(e.Args)
 	if e.Op == "at" && e.Args[1].Kind != ExprInt {
-		// 索引要在原本的環境裡算，綁到一個沒人用的名稱再帶過去
+		// Evaluate the index in the original environment and bind it to an unused name before forwarding
 		name := fromEnv.unusedName()
 		args[1] = &Expr{Kind: ExprVar, Name: name, Ty: e.Args[1].Ty}
 		fromEnv = fromEnv.withValue(name, e.Args[1], env)
@@ -777,7 +777,7 @@ func meSpreadAccess(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 			count = ref.ty.Max
 		}
 	}
-	// 索引超出範圍的輸入另外由 meSmtIndexInRange 擋下，這裡選到哪一個元素都可以
+	// Out-of-bounds indices are rejected separately by meSmtIndexInRange, so any fallback element here is safe
 	var choose func(lo, hi int64) *Expr
 	choose = func(lo, hi int64) *Expr {
 		if hi-lo == 1 {
@@ -792,14 +792,14 @@ func meSpreadAccess(e *Expr, env *meSmtEnv, depth int) (*Expr, *meSmtEnv) {
 	return meResolveSource(choose(0, count), fromEnv, depth+1)
 }
 
-// meTrySpreadAccess 給只想知道資料來源的呼叫端用；找不到來源（例如空清單）時回傳 error，不放棄整條規則。
+// meTrySpreadAccess is for callers that only need the data source; returns an error if no source exists (e.g., empty list) without aborting the whole rule.
 func meTrySpreadAccess(e *Expr, env *meSmtEnv, depth int) (src *Expr, srcEnv *meSmtEnv, err error) {
 	defer catchSmtGiveUp(&err, "")
 	src, srcEnv = meSpreadAccess(e, env, depth)
 	return src, srcEnv, nil
 }
 
-// unusedName 回傳這份環境裡沒人用的名稱；@ 不能出現在規格的名稱裡，不會和輸入欄位相同。
+// unusedName returns a fresh name not present in this environment; '@' cannot appear in spec identifiers so it never collides with input fields.
 func (env *meSmtEnv) unusedName() string {
 	for i := 0; ; i++ {
 		name := fmt.Sprintf("@%d", i)
@@ -811,12 +811,12 @@ func (env *meSmtEnv) unusedName() string {
 	}
 }
 
-// meInputPath 找出 e 直接讀的是哪一份輸入資料。e 是算出來的、或索引要執行時才知道，就回傳 false。
+// meInputPath finds which input value e directly reads. Returns false if e is computed or uses a dynamic index.
 func meInputPath(e *Expr, env *meSmtEnv) (meInputRef, bool) {
 	return meInputPathAt(e, env, false)
 }
 
-// meInputList 回傳 v 直接讀的是哪一份輸入清單；v 已經解析過，不是 vec_lit 也不是 if。
+// meInputList returns the input list directly read by v, where v is already resolved (neither vec_lit nor if).
 func meInputList(v *Expr, venv *meSmtEnv) meInputRef {
 	ref, ok := meInputPath(v, venv)
 	if !ok || ref.ty == nil || ref.ty.Kind != TyVec {
@@ -825,7 +825,7 @@ func meInputList(v *Expr, venv *meSmtEnv) meInputRef {
 	return ref
 }
 
-// meScaleKey 回傳查「比較時用幾位小數」的鍵。同一份清單的元素位數都一樣，索引是多少不影響。
+// meScaleKey returns the lookup key for a value's comparison decimal scale. All elements of a list share the same scale regardless of index.
 func meScaleKey(e *Expr, env *meSmtEnv) (string, bool) {
 	ref, ok := meInputPathAt(e, env, true)
 	return ref.key, ok
@@ -836,7 +836,7 @@ func meInputPathAt(e *Expr, env *meSmtEnv, anyIndex bool) (meInputRef, bool) {
 		return meInputRef{}, false
 	}
 	if e.Kind == ExprVar {
-		// let 或量詞綁定的名稱可以和輸入欄位同名，要先看綁定，不可以直接當成輸入欄位
+		// let or quantifier bindings may shadow input field names; check bindings before treating as an input field
 		if be, ok := env.lookupExpr(e.Name); ok {
 			return meInputPathAt(be.e, be.env, anyIndex)
 		}
@@ -893,7 +893,7 @@ func meMaxScaleInExpr(e *Expr, env *meSmtEnv, depth int) int {
 		switch e.Op {
 		case "let":
 			return max(best, meMaxScaleInExpr(e.Args[1], env.withBoundExpr(e.Name, e.Args[0]), depth+1))
-		case "if": // 條件裡的小數位數和結果無關
+		case "if": // condition scale does not affect result scale
 			return max(best, meMaxScaleInExpr(e.Args[1], env, depth+1), meMaxScaleInExpr(e.Args[2], env, depth+1))
 		case "get", "at":
 			if key, ok := meScaleKey(e, env); ok {
@@ -917,7 +917,7 @@ func meMaxScaleInExpr(e *Expr, env *meSmtEnv, depth int) int {
 	return best
 }
 
-// meElemScale 回傳清單元素的小數位數；field 不是空白就看元素的那個欄位。
+// meElemScale returns the decimal scale of list elements (or of a specific field on each element if field is non-empty).
 func meElemScale(vecExpr *Expr, field string, ty *RType, env *meSmtEnv, depth int) int {
 	if depth >= maxSmtDepth {
 		smtTooDeep()
@@ -1045,7 +1045,7 @@ func meSmtAtFieldAccess(vecExpr *Expr, idxSmt string, fields []string, resTy *RT
 	return smtBuildAtIte(idxSmt, elems, resTy)
 }
 
-// meSmtInputField 編碼一份輸入資料底下的欄位；targetScale 小於 0 表示不換算小數位數。
+// meSmtInputField encodes a field under an input reference; targetScale < 0 disables decimal rescaling.
 func meSmtInputField(ref meInputRef, fields []string, resTy *RType, targetScale int, env *meSmtEnv) string {
 	key := meApplyFieldsToKey(ref.key, fields)
 	if targetScale < 0 {
@@ -1204,7 +1204,7 @@ func meSmtVecSum(vecExpr *Expr, field string, targetScale int, env *meSmtEnv, de
 	}
 }
 
-// meVecSumTerms 列出要相加的每一項，不存在的元素是 0；v 已經解析過，不是 let 也不是 if。
+// meVecSumTerms lists each summand of a vector sum, with absent elements as 0; v is already resolved (not let or if).
 func meVecSumTerms(v *Expr, venv *meSmtEnv, field string, targetScale int, depth int) []string {
 	if v.Kind == ExprCall && v.Op == "vec_lit" {
 		terms := make([]string, len(v.Args))
@@ -1239,14 +1239,14 @@ func meVecSumTerms(v *Expr, venv *meSmtEnv, field string, targetScale int, depth
 	return terms
 }
 
-// meQuantElem 是量詞要檢查的一個元素。present 是元素存在的條件，空白表示一定存在。
+// meQuantElem is one element checked by a quantifier. present is its existence condition (empty means always present).
 type meQuantElem struct {
 	present string
 	env     *meSmtEnv
 }
 
-// meQuantElems 列出量詞依序檢查的元素；v 已經解析過，不是 let 也不是 if。
-// 元素太多時不展開，只回傳一個代表，anySym 是它的索引，由呼叫端加上 forall 或 exists。
+// meQuantElems lists the elements checked by a quantifier; v is already resolved (not let or if).
+// When there are too many elements to unroll, returns a single representative with anySym as its index for the caller to wrap in forall/exists.
 func meQuantElems(tag, varName string, v *Expr, venv, bodyEnv *meSmtEnv, depth int) (elems []meQuantElem, anySym string) {
 	if v.Kind == ExprCall && v.Op == "vec_lit" {
 		for _, arg := range v.Args {
@@ -1274,7 +1274,7 @@ func meQuantElems(tag, varName string, v *Expr, venv, bodyEnv *meSmtEnv, depth i
 	return elems, ""
 }
 
-// meSmtVecQuant 用 encode 編碼每一個元素的條件：meSmtExprD 只看值，meSmtAccepts 連算不算得出來一起看。
+// meSmtVecQuant encodes each element's condition using encode: meSmtExprD checks values only, while meSmtAccepts also checks definedness.
 func meSmtVecQuant(isForall bool, varName string, vecExpr *Expr, vecEnv *meSmtEnv, bodyExpr *Expr, bodyEnv *meSmtEnv, depth int, encode func(*Expr, *meSmtEnv, int) string) string {
 	if depth >= maxSmtDepth {
 		return smtTooDeep()
@@ -1316,15 +1316,15 @@ func meSmtVecQuant(isForall bool, varName string, vecExpr *Expr, vecEnv *meSmtEn
 	}
 }
 
-// meSmtScaleMul 用這份規格自己的小數位數捨入，再換算到比較用的位數。
-// 直接用比較用的位數捨入會得到別的結果：1.01 的三分之一取兩位是 0.33，取三位是 0.336。
-// 輸入的位數比規格寫的多時，規格自己的位數裝不下，同一個比較裡的數值（包括寫死的小數）都改用比較用的位數。
+// meSmtScaleMul rounds at this spec's own decimal scale, then rescales to the comparison scale.
+// Rounding directly at the comparison scale would yield different results: 1.01/3 at scale 2 is 0.33, vs 0.336 at scale 3.
+// When inputs have more decimal places than this spec declares, the spec's own scale cannot hold them, so all numbers in that comparison use the comparison scale.
 func meSmtScaleMul(e *Expr, targetScale int, env *meSmtEnv, depth int) string {
 	value, denom, pad := meScaleMulParts(e, targetScale, env, depth)
 	return meScaleSmtIntExpr(smtScaleMul(value, e.Args[1].Int, denom, e.RoundMode), pad)
 }
 
-// meScaleMulParts 回傳 scale_mul 的被乘數、分母，以及捨入以後還要補幾位小數。
+// meScaleMulParts returns the dividend, denominator, and post-rounding decimal padding for scale_mul.
 func meScaleMulParts(e *Expr, targetScale int, env *meSmtEnv, depth int) (value string, denom int64, pad int) {
 	ownScale := meTypeScale(*e.Args[0].Ty)
 	argScale := max(ownScale, meMaxScaleInExpr(e.Args[0], env, depth+1))
@@ -1342,7 +1342,7 @@ func meScaleMulParts(e *Expr, targetScale int, env *meSmtEnv, depth int) (value 
 	return meEmitNumericAtScale(e.Args[0], argScale, env, depth+1), denom, targetScale - ownScale
 }
 
-// meSmtCompare 編碼兩個數值的比較，op 是 =、<、<=、> 或 >=。兩邊先換算到同樣的小數位數。
+// meSmtCompare encodes a numeric comparison (=, <, <=, >, >=) after rescaling both sides to a common decimal scale.
 func meSmtCompare(op string, l, r *Expr, lenv, renv *meSmtEnv, depth int) string {
 	scale := max(meMaxScaleInExpr(l, lenv, depth+1), meMaxScaleInExpr(r, renv, depth+1))
 	isScaleMul := func(e *Expr) bool { return e != nil && e.Kind == ExprCall && e.Op == "scale_mul" }
@@ -1356,11 +1356,11 @@ func meSmtCompare(op string, l, r *Expr, lenv, renv *meSmtEnv, depth int) string
 	return "(" + op + " " + meEmitNumericAtScale(l, scale, lenv, depth+1) + " " + meEmitNumericAtScale(r, scale, renv, depth+1) + ")"
 }
 
-// meSmtRoundedCompare 編碼 scale_mul 的結果和 other 的比較，other 已經換算到 scale 位小數。
-// 捨入寫成沒有除法的不等式，意思相同；除法太多時 Z3 會用完步數，比不出結果。
+// meSmtRoundedCompare encodes a comparison between a scale_mul result and other (already scaled to scale).
+// Rounding is expressed as division-free inequalities with identical semantics; too many divisions cause Z3 to exhaust its step limit.
 func meSmtRoundedCompare(op string, e *Expr, env *meSmtEnv, other string, scale, depth int) string {
 	value, denom, pad := meScaleMulParts(e, scale, env, depth)
-	// 被除數是 x。捨入後的整數補上 pad 位小數再和 y 比，等於直接和 y / 10^pad 的整數部分比
+	// Dividend is x. Padding the rounded integer by pad decimal places and comparing to y is equivalent to comparing against the integer part of y / 10^pad
 	hi, lo := "__y", "__y"
 	if pad != 0 {
 		unit := meScaleSmtIntExpr("1", pad)
@@ -1372,7 +1372,7 @@ func meSmtRoundedCompare(op string, e *Expr, env *meSmtEnv, other string, scale,
 	case "round_ceil":
 		atMost = fmt.Sprintf("(<= __x (* %s %s))", d, hi)
 		atLeast = fmt.Sprintf("(> __x (* %s (- %s 1)))", d, lo)
-	case "round_half_even": // 剛好一半時取偶數
+	case "round_half_even": // ties round to even
 		atMost = fmt.Sprintf("(<= (* 2 __x) (- (* %s (+ (* 2 %s) 1)) (mod %s 2)))", d, hi, hi)
 		atLeast = fmt.Sprintf("(>= (* 2 __x) (+ (* %s (- (* 2 %s) 1)) (mod %s 2)))", d, lo, lo)
 	default:
@@ -1389,7 +1389,7 @@ func meSmtRoundedCompare(op string, e *Expr, env *meSmtEnv, other string, scale,
 	return fmt.Sprintf("(let ((__x (* %s %s)) (__y %s)) %s)", value, smtInt(e.Args[1].Int), other, cond)
 }
 
-// meSmtIntValue 編碼索引、意見分量這類整數運算式；結果不可以乘上比較小數時用的倍數。
+// meSmtIntValue encodes integer expressions like indices and opinion components; results must not be multiplied by decimal comparison scales.
 func meSmtIntValue(e *Expr, env *meSmtEnv, depth int) string {
 	return meEmitNumericAtScale(e, 0, env, depth)
 }
@@ -1434,7 +1434,7 @@ func meEmitNumericAtScale(e *Expr, targetScale int, env *meSmtEnv, depth int) st
 		case "-":
 			return "(- " + meEmitNumericAtScale(e.Args[0], targetScale, env, depth+1) + " " + meEmitNumericAtScale(e.Args[1], targetScale, env, depth+1) + ")"
 		case "mul_bounded":
-			// 有小數的那個因數乘上倍數，另一個維持整數；整數欄位在另一版改成小數時也算有小數
+			// Scale the decimal factor while keeping the other integer; an int field promoted to decimal in the other version counts as decimal
 			scale0, scale1 := targetScale, 0
 			if meMaxScaleInExpr(e.Args[1], env, depth+1) > 0 {
 				scale0, scale1 = 0, targetScale
@@ -1468,7 +1468,7 @@ func meEmitNumericAtScale(e *Expr, targetScale int, env *meSmtEnv, depth int) st
 		case "date":
 			return smtInt(IsoToDay(e.Args[0].Str))
 		default:
-			// 無因次整數運算（len / date_diff / belief / ...），若與已升精度整數變數比較則同乘 10^targetScale
+			// Dimensionless integer ops (len / date_diff / belief / ...) are scaled by 10^targetScale when compared with promoted-scale integer variables
 			return meScaleSmtIntExpr(meSmtExprD(e, env, depth+1), targetScale)
 		}
 	}
@@ -1612,7 +1612,7 @@ func meSmtEq(l, r *Expr, lenv, renv *meSmtEnv, depth int) string {
 	return "(= " + meSmtExprD(l, lenv, depth+1) + " " + meSmtExprD(r, renv, depth+1) + ")"
 }
 
-// meSmtClause 編碼「直譯器會收下這條條件」；做不到時回傳原因，呼叫端不可以略過這條條件繼續比對。
+// meSmtClause encodes "the interpreter accepts this clause"; returns an error if unsupported so callers never silently skip it.
 func meSmtClause(e *Expr, env *meSmtEnv) (string, error) {
 	if !canSmt(e) {
 		return "", errors.New("it uses an operator or a vector that Z3 cannot take")
@@ -1620,7 +1620,7 @@ func meSmtClause(e *Expr, env *meSmtEnv) (string, error) {
 	return tryEncodeSmt(func() string { return meSmtAccepts(e, env, 0) })
 }
 
-// meCanCompare 判斷比對新舊版時能不能精確編碼這條條件；不能的話，這份記憶之後就沒辦法改版。
+// meCanCompare checks whether a clause can be accurately encoded when comparing versions; if not, this memory cannot be evolved later.
 func meCanCompare(e *Expr) bool {
 	_, err := meSmtClause(e, newMeSmtEnv(nil))
 	return err == nil
@@ -1666,7 +1666,7 @@ func meSmtExprD(e *Expr, env *meSmtEnv, depth int) string {
 			idxSmt := meSmtIntValue(e.Args[1], env, depth+1)
 			return meSmtAtFieldAccess(e.Args[0], idxSmt, nil, e.Ty, -1, env, depth+1)
 		case "vec_sum", "vec_map_sum", "scale_mul", "+", "-", "mul_bounded", "min", "max", "abs":
-			// 小數的比較都經過 meEmitNumericAtScale，會走到這裡的只有整數
+			// Decimal comparisons all go through meEmitNumericAtScale; only integers reach here
 			return meSmtIntValue(e, env, depth+1)
 		case "forall_vec":
 			return meSmtVecQuant(true, e.Name, e.Args[0], env, e.Args[1], env, depth+1, meSmtExprD)
@@ -1933,16 +1933,16 @@ func meCheckUnitSat(u meUnitSpec) (bool, []string, error) {
 	return true, nil, nil
 }
 
-// EvolveMemory 透過 Z3 形式化驗證新舊記憶（或規則）之間的邏輯蘊含關係：
-// 1) SAT(new) 檢查自洽性（失敗回報 SELF_UNSAT + unsat_core）
-// 2) SAT(new ∧ ¬old) 與 SAT(old ∧ ¬new) 判定 EQUIVALENT_NOOP / STRICT_TIGHTENING / CONTROLLED_RELAXATION
-// 3) 嚴格收緊時估算領域存活率，崩塌超過 95%（存活率 < 0.05）附加 W_OVERCONSTRAINED_COLLAPSE
-// 4) 放寬時檢查 evolution == "relax" 且 humanAuthorized == true，否則阻擋並回報 E_MEMORY_ILLEGAL_RELAXATION。
+// EvolveMemory formally verifies the logical entailment between old and new memories (or rules) via Z3:
+// 1) SAT(new) checks self-consistency (reports SELF_UNSAT + unsat_core on failure)
+// 2) SAT(new && !old) and SAT(old && !new) classify EQUIVALENT_NOOP / STRICT_TIGHTENING / CONTROLLED_RELAXATION
+// 3) On strict tightening, estimates domain survival ratio and emits W_OVERCONSTRAINED_COLLAPSE if collapse > 95% (ratio < 0.05)
+// 4) On relaxation, requires evolution == "relax" and humanAuthorized == true, otherwise rejects with E_MEMORY_ILLEGAL_RELAXATION.
 func EvolveMemory(oldSrc, newSrc, unitName string, humanAuthorized bool) (MemoryEvolutionReport, error) {
 	return EvolveMemoryWithBaseDir(oldSrc, "", newSrc, "", unitName, humanAuthorized)
 }
 
-// EvolveMemoryWithBaseDir 與 EvolveMemory 相同，並支援對含 (import ...) 之新舊規格傳入各自的 baseDir。
+// EvolveMemoryWithBaseDir is like EvolveMemory, accepting separate baseDir paths for old and new specs containing (import ...).
 func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName string, humanAuthorized bool) (report MemoryEvolutionReport, err error) {
 	defer catchSmtGiveUp(&err, "E_MEMORY_SMT_UNSUPPORTED: ")
 	oldAst, err := meParseAndCheckWithBaseDir(oldSrc, oldBaseDir)
@@ -1974,7 +1974,7 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 		return MemoryEvolutionReport{}, ErrZ3Unavailable
 	}
 
-	// (a0) R6 / CRYPTO-1：先執行跨領域型別相容性檢查並建立共同數值精度縮放表 max(s1, s2)
+	// (a0) R6 / CRYPTO-1: check cross-domain type compatibility and build common numeric scale table max(s1, s2)
 	commonScales, typeErr := meComputeScalePlan(oldUnit, newUnit)
 	if typeErr != nil {
 		return MemoryEvolutionReport{
@@ -1986,7 +1986,7 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 		}, nil
 	}
 
-	// (a) 檢查 SAT(new)
+	// (a) Check SAT(new)
 	newSat, unsatCore, err := meCheckUnitSat(newUnit)
 	if err != nil {
 		return MemoryEvolutionReport{}, err
@@ -2002,7 +2002,7 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 		}, nil
 	}
 
-	// (b) SAT(new ∧ ¬old) 與 (c) SAT(old ∧ ¬new)（使用無碰撞結構化符號與共同精度縮放）
+	// (b) SAT(new && !old) and (c) SAT(old && !new) using collision-free structured symbols and common precision scaling
 	declMap := map[string]string{}
 	var oldDom, oldReadable, newDom []string
 	var newLeaves []meLeafVar
@@ -2011,8 +2011,8 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 		newInputSet[f.Name] = true
 	}
 	for _, f := range oldUnit.resolved {
-		// 若舊欄位已從新版移除且從未被任何舊不變量引用（純冗餘遺留欄位），則予以投影略過避免誤判放寬；
-		// 凡被舊不變量引用或零不變量單元之欄位，仍嚴格保留其舊值域約束以防偷刪受約欄位。
+		// If an old field was removed in the new version and was never referenced by any old invariant (pure unused legacy field),
+		// project it out to avoid false relaxation; any field referenced by old invariants or in a zero-invariant unit keeps its old domain bounds.
 		if !newInputSet[f.Name] && len(oldUnit.clauses) > 0 && !meClausesUseVar(oldUnit.clauses, f.Name) {
 			continue
 		}
@@ -2102,7 +2102,7 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 	relaxAns := firstWord(sec["__Q_relax__"])
 	tightAns := firstWord(sec["__Q_tight__"])
 
-	// Case 1: 等價無變更
+	// Case 1: Equivalent no-op
 	if relaxAns == "unsat" && tightAns == "unsat" {
 		return MemoryEvolutionReport{
 			Ok:                  true,
@@ -2113,7 +2113,7 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 		}, nil
 	}
 
-	// Case 2: 嚴格收緊
+	// Case 2: Strict tightening
 	if relaxAns == "unsat" && tightAns == "sat" {
 		ratio := meEstimateDomainSurvivalRatio(oldUnit, newUnit)
 		var warnings []string
@@ -2130,7 +2130,7 @@ func EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, unitName st
 		}, nil
 	}
 
-	// Case 3: 語意放寬
+	// Case 3: Semantic relaxation
 	if relaxAns == "sat" {
 		witness := map[string]any{}
 		if len(varNames) > 0 {
@@ -2175,9 +2175,10 @@ func meSmtRules(version string, u meUnitSpec, env *meSmtEnv) ([]string, error) {
 	return rules, nil
 }
 
-// meOldRules 編碼舊版的條件。舊版讀得懂的輸入，結果和直譯器相同；小數位數比舊版多的輸入，
-// 看同一段文字用兩版中較多的位數算出什麼，這樣只加位數不算放寬，同時提高上限就算。
-// readable 是輸入在舊版範圍內、小數位數也沒有超過舊版的條件，domain 只有範圍。
+// meOldRules encodes the old version's clauses. For inputs readable by the old version, results match the interpreter;
+// for inputs with finer decimal precision than the old version, evaluates the same spec at the finer scale so adding precision alone
+// does not count as relaxation while raising a cap does.
+// readable means the input is within old bounds and old decimal precision; domain checks bounds only.
 func meOldRules(u meUnitSpec, commonScales map[string]int, domain, readable []string) ([]string, error) {
 	rules, err := meSmtRules("old", u, newMeSmtEnv(commonScales))
 	if err != nil {
@@ -2187,7 +2188,7 @@ func meOldRules(u meUnitSpec, commonScales map[string]int, domain, readable []st
 	env.finerInputs = true
 	finer, err := meSmtRules("old", u, env)
 	if err != nil {
-		finer = []string{"false"} // 用新的位數算不出來就當成舊版不收，不會漏掉放寬
+		finer = []string{"false"} // if unencodable at finer scale, treat as rejected by old so no relaxation is missed
 	}
 	if slices.Equal(rules, finer) {
 		return rules, nil
@@ -2200,9 +2201,9 @@ func meOldRules(u meUnitSpec, commonScales map[string]int, domain, readable []st
 	return []string{fmt.Sprintf("(ite %s %s %s)", meAndExpr(readable), meAndExpr(rules), meAndExpr(finer))}, nil
 }
 
-// meZ3OptimizeLeaf 使用確定性二分搜尋在 Z3 互動模式下求單一有界整數葉變數的精確最大或最小值。
-// 範圍可以比 int64 的一半還寬，所以距離用 uint64 計算，否則會溢位而一直找不完。
-// Z3 有一次答不出來就回傳 false：那不等於無解，當成無解往下找會得到錯的邊界，而且每一次都要用完步數上限。
+// meZ3OptimizeLeaf finds the exact min or max of a single bounded integer leaf variable via deterministic binary search in interactive Z3.
+// Ranges can exceed half of int64, so distances are computed in uint64 to avoid overflow loops.
+// Returns false if Z3 fails to answer any query: unknown is not UNSAT, and treating it as UNSAT would yield wrong bounds and exhaust the step budget repeatedly.
 func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximize bool) (int64, bool) {
 	if lo > hi {
 		return 0, false
@@ -2213,7 +2214,7 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 	}
 	found := false
 
-	// 輔助查詢函數；known 是 false 表示 Z3 答不出來
+	// Helper query function; known is false when Z3 returns unknown
 	probe := func(cond string) (val int64, sat, known bool) {
 		script := strings.Join(baseLines, "\n") + "\n(assert " + cond + ")\n(echo \"__Q__\")\n(check-sat)\n(echo \"__V__\")\n(get-value (" + leafName + "))\n"
 		out, _, err := defaultZ3Pool.Query(script)
@@ -2244,7 +2245,7 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 		return 0, false, false
 	}
 
-	// 大部分欄位沒有被規則縮小，先試型別的邊界，通常一次就有答案
+	// Most fields are not narrowed by rules; probe the type boundary first to answer in one shot
 	atEdge := fmt.Sprintf("(= %s %s)", leafName, smtInt(lo))
 	if maximize {
 		atEdge = fmt.Sprintf("(= %s %s)", leafName, smtInt(hi))
@@ -2253,7 +2254,7 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 		return val, sat
 	}
 
-	// 先抓任意可行解縮小搜尋區間
+	// Grab any feasible solution first to narrow the search interval
 	initVal, okInit, _ := probe("true")
 	if !okInit {
 		return 0, false
@@ -2304,7 +2305,7 @@ func meZ3OptimizeLeaf(baseLines []string, leafName string, lo, hi int64, maximiz
 	return best, found
 }
 
-// meBuildUnitBaseLines 建構單元之無碰撞 Z3 基礎宣告與所有可 SMT 化子句斷言（R1）。
+// meBuildUnitBaseLines builds collision-free Z3 base declarations and all SMT-encodable clause assertions for a unit (R1).
 func meBuildUnitBaseLines(u meUnitSpec) ([]string, []meLeafVar) {
 	declMap := map[string]string{}
 	var domConds []string
@@ -2332,7 +2333,7 @@ func meBuildUnitBaseLines(u meUnitSpec) ([]string, []meLeafVar) {
 	return lines, leaves
 }
 
-// meLeafRange 回傳數值或日期欄位在 [lo, hi] 裡能填的最小與最大值。
+// meLeafRange returns the minimum and maximum feasible values of a numeric or date leaf within [lo, hi].
 func meLeafRange(lines []string, lf meLeafVar, lo, hi int64) (least, most int64, ok bool) {
 	if least, ok = meZ3OptimizeLeaf(lines, lf.smtSym, lo, hi, false); ok {
 		most, ok = meZ3OptimizeLeaf(lines, lf.smtSym, lo, hi, true)
@@ -2340,7 +2341,7 @@ func meLeafRange(lines []string, lf meLeafVar, lo, hi int64) (least, most int64,
 	return least, most, ok
 }
 
-// meLeafChoices 列出選項或是非欄位每一個值的條件。
+// meLeafChoices lists the SMT condition for each possible value of an enum or bool field.
 func meLeafChoices(lf meLeafVar) []string {
 	if lf.ty.Kind == TyBool {
 		return []string{lf.smtSym, "(not " + lf.smtSym + ")"}
@@ -2352,7 +2353,7 @@ func meLeafChoices(lf meLeafVar) []string {
 	return conds
 }
 
-// meShortestLists 把每一個清單固定成型別允許的最短長度。
+// meShortestLists fixes every list to its minimum declared length.
 func meShortestLists(leaves []meLeafVar) []string {
 	var lines []string
 	for _, lf := range leaves {
@@ -2412,12 +2413,12 @@ func meConvertSampleEnvScale(val any, oldTy, newTy RType) any {
 	return val
 }
 
-// 估算存活率時日期通常只看 2000 到 2099 年：用一萬年當分母，任何正常的期限都會被說成收緊過度。
-// 只影響存活率，放寬或收緊的判定不使用這兩個值。
+// When estimating survival ratio, dates normally use the 2000..2099 window: using a 10,000-year denominator would make any normal deadline look over-constrained.
+// This affects only the survival ratio, not relaxation or tightening decisions.
 var meRatioDayMin, meRatioDayMax = IsoToDay("2000-01-01"), IsoToDay("2099-12-31")
 
-// meDateWindow 決定估算時看哪一段日期。規則沒有限制的那一端只算到 2000 或 2099 年；
-// 規則寫到更早或更晚的日期時，範圍往外延伸，並多留一百年，收緊一天才不會看起來像全部消失。
+// meDateWindow chooses the date range for survival estimation. Unconstrained ends default to 2000 or 2099;
+// when rules mention earlier or later dates, the window expands with a 100-year buffer so tightening by one day does not appear to erase the domain.
 func meDateWindow(ranges ...[2]int64) (lo, hi int64) {
 	const century = 36525
 	lo, hi = meRatioDayMin, meRatioDayMax
@@ -2439,7 +2440,8 @@ func meDateWindow(ranges ...[2]int64) (lo, hi int64) {
 	return lo, hi
 }
 
-// meEstimateDomainSurvivalRatio 透過「Z3 緊界二分探測 + 確定性有界抽樣」估算新版本相對於舊版本的合法輸入空間存活率。
+// meEstimateDomainSurvivalRatio estimates the fraction of the old valid input space surviving in the new version
+// using Z3 tight-bound binary search plus deterministic bounded sampling.
 func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 	oldLines, oldLeaves := meBuildUnitBaseLines(oldUnit)
 	newLines, newLeaves := meBuildUnitBaseLines(newUnit)
@@ -2452,9 +2454,9 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 	var probed []meNumBound
 	boxRatio := 1.0
 
-	// 表格可能有幾百格，每一格都要問 Z3 好幾次，所以數值格最多看 8 格，選項和是非格最多看 32 格。
-	// 有清單時先用較少的步數問整張表格，答不出來就把清單固定成最短再問，後面的格子也這樣問：
-	// 清單越長條件越多，最短時能填的範圍通常就是答案。這樣還答不出來的格子不算進存活率，有 3 格就不再問。
+	// Large structures may have hundreds of leaves, each requiring multiple Z3 queries, so cap numeric leaves at 8 and enum/bool leaves at 32.
+	// When lists are present, probe with a smaller step budget first; on timeout, fix lists to their shortest lengths and retry for this and subsequent leaves:
+	// longer lists add more constraints, so shortest lists usually give the true feasible range. Leaves that still fail are excluded; stop after 3 failures.
 	const maxNumbers, maxChoices, maxMisses = 8, 32, 3
 	oldAsk, newAsk := oldLines, newLines
 	oldShort, newShort := meShortestLists(oldLeaves), meShortestLists(newLeaves)
@@ -2482,7 +2484,7 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 		return false
 	}
 
-	// 1. 針對數值／日期葉變數以 Z3 二分搜尋求精確緊界 [min, max]
+	// 1. Find exact tight bounds [min, max] for numeric/date leaf variables via Z3 binary search
 	for _, olf := range oldLeaves {
 		if olf.isArray {
 			continue
@@ -2520,7 +2522,7 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 				})
 				oldSpan := float64(uint64(oldMax-oldMin)) + 1.0
 				newSpan := float64(uint64(newMax-newMin)) + 1.0
-				// 若數值精度改變（如 decimal 2 -> 4 或 int -> decimal），換算至真實尺度比較區間長度
+				// If numeric scale changed (e.g., decimal 2 -> 4 or int -> decimal), convert to real scale to compare interval lengths
 				if meIsNumericKind(olf.ty.Kind) && meIsNumericKind(nlf.ty.Kind) {
 					s1 := meTypeScale(olf.ty)
 					s2 := meTypeScale(nlf.ty)
@@ -2555,7 +2557,7 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 		}
 	}
 
-	// 1b. 對新版新增的輸入欄位，以宣告值域為分母、新版 Z3 緊界為分子計入 boxRatio（避免漏算或假 0 崩塌）
+	// 1b. For newly added input fields in the new version, factor (new Z3 tight bound / declared domain) into boxRatio to avoid omission or false 0 collapse
 	oldLeafSet := make(map[string]bool, len(oldLeaves))
 	for _, olf := range oldLeaves {
 		oldLeafSet[olf.key] = true
@@ -2583,7 +2585,7 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 				newMin, newMax = max(newMin, nLo), min(newMax, nHi)
 			}
 			if ok && nHi >= nLo && newMax >= newMin {
-				// 對新欄位在抽樣盒使用完整宣告區間 [nLo, nHi]，以真實反映新約束篩除比例
+				// Use the full declared interval [nLo, nHi] for new fields in the sampling box to accurately reflect filtering by new constraints
 				probed = append(probed, meNumBound{
 					name: nlf.key, oldMin: nLo, oldMax: nHi, newMin: newMin, newMax: newMax,
 				})
@@ -2613,7 +2615,7 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 		}
 	}
 
-	// 2. 在舊版緊界包圍盒內執行確定性抽樣，捕捉對角線或耦合約束崩塌（例如 x = y）
+	// 2. Run deterministic sampling inside the old tight bounding box to detect diagonal or coupled constraint collapse (e.g., x = y)
 	boundByName := make(map[string]meNumBound, len(probed))
 	for _, pb := range probed {
 		boundByName[pb.name] = pb
@@ -2635,7 +2637,7 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 	const sampleCount = 256
 	seed := uint64(0xA1A4601E5EED1234)
 	nextRand := func() uint64 {
-		// 確定性 SplitMix64
+		// Deterministic SplitMix64
 		seed += 0x9e3779b97f4a7c15
 		z := seed
 		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
@@ -2645,7 +2647,7 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 
 	oldSat := 0
 	bothSat := 0
-	// 若只有單一數值變數（且無新增欄位），採用均勻格點覆蓋整個 [oldMin, oldMax]
+	// For a single numeric variable (with no added fields), cover [oldMin, oldMax] with a uniform grid
 	singleNumeric := len(oldUnit.resolved) == 1 && len(newOnlyFields) == 0 && len(probed) == 1
 	for i := 0; i < sampleCount; i++ {
 		oldEnv := make(map[string]any, len(oldUnit.resolved)+len(newOnlyFields))
@@ -2654,7 +2656,7 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 			var v any
 			if singleNumeric {
 				pb := probed[0]
-				// 第 i 個格點，乘積用 128 位元算
+				// i-th grid point using 128-bit product to avoid overflow
 				hi, lo := bits.Mul64(uint64(pb.oldMax-pb.oldMin), uint64(i))
 				step, _ := bits.Div64(hi, lo, sampleCount-1)
 				v = meScalarFromInt(f.Ty, pb.oldMin+int64(step))
@@ -2697,8 +2699,8 @@ func meEstimateDomainSurvivalRatio(oldUnit, newUnit meUnitSpec) float64 {
 	return math.Round(ratio*10000) / 10000
 }
 
-// meCountFeasible 數一數有幾個條件還能成立。Z3 有一個答不出來就回傳 false；兩版規則都有解，
-// 所以一個都不成立時也回傳 false，那表示清單固定成最短後已經無解，不能拿來估算。
+// meCountFeasible counts how many conditions remain satisfiable. Returns false if any Z3 query returns unknown;
+// since both versions are satisfiable, a count of 0 also returns false (meaning fixing lists to shortest lengths became UNSAT and cannot be used for estimation).
 func meCountFeasible(baseLines, conds []string) (int, bool) {
 	lines := slices.Clone(baseLines)
 	for i, cond := range conds {
@@ -2792,7 +2794,7 @@ func meSampleFieldVal(prefix string, ty RType, bounds map[string]meNumBound, nex
 }
 
 func meEvalAllClauses(u meUnitSpec, env map[string]any) bool {
-	// 先確認輸入值域是否滿足 u.resolved
+	// First verify that input values satisfy u.resolved bounds
 	for _, f := range u.resolved {
 		v, ok := env[f.Name]
 		if !ok {
@@ -2866,7 +2868,7 @@ func meSampleValInRType(v any, ty RType) bool {
 	return true
 }
 
-// meEvalExpr 以純 Go 確定性直譯 AST 運算式（數值／定點 decimal 皆以 scaled int64 運算，與 Z3 100% 一致）。
+// meEvalExpr deterministically interprets an AST expression in pure Go (numeric/decimal ops use scaled int64, 100% consistent with Z3).
 func meEvalExpr(e *Expr, env map[string]any) (any, bool) {
 	if e == nil {
 		return false, false
@@ -3268,7 +3270,7 @@ func meToOrdInt(v any, ty *RType) (int64, bool) {
 	return 0, false
 }
 
-// ---------- 型別交集與雙分支記憶半格合併 ----------
+// ---------- Type Intersection & Two-Branch Memory Semilattice Merge ----------
 
 func meFormatScaledDecimal(val int64, scale int) string {
 	neg := val < 0
@@ -3467,7 +3469,7 @@ func meMergeInputs(a, b meUnitSpec) ([]InputDecl, []ResolvedField, []string) {
 				Epistemic:         inter.Epistemic,
 				ExplicitEpistemic: inter.ExplicitEpistemic,
 			}
-			// 僅在交集與雙側所有內部值域／欄位／列舉完全一致時才沿用具名 TypeRef，防止遺失具名 Record 收緊後的欄位界限
+			// Preserve a named TypeRef only when the intersection matches both sides' inner domains/fields/enums identically, avoiding loss of tightened record field bounds
 			if orig, has := declA[rfa.Name]; has && orig.Type.IsNamed && meRTypeIdentical(rfa.Ty, inter) && meRTypeIdentical(tyb, inter) {
 				inDecl.Type = orig.Type
 			}
@@ -3495,16 +3497,16 @@ func meMergeInputs(a, b meUnitSpec) ([]InputDecl, []ResolvedField, []string) {
 	return mergedDecls, mergedRes, conflicts
 }
 
-// MergeMemoriesSemilattice 以半格語意交集 Φ_A ∧ Φ_B 合併雙分支記憶：
-// 1) 聯集並去重不變量，對同欄位輸入型別取範圍／列舉交集
-// 2) 以 Z3 驗證可滿足性，衝突時回報 Ok: false + ConflictUnsatCore
-// 3) 可滿足時逐條偵測蘊含冗餘（subsumption），剪除被其餘不變量吸收的條件並回填 PrunedRedundant
-// 4) 產出合併後的 .alang 與 .alir。
+// MergeMemoriesSemilattice merges two memory branches via semilattice semantic meet Phi_A && Phi_B:
+// 1) Unions and deduplicates invariants, taking range/enum intersections on shared input fields
+// 2) Checks satisfiability via Z3, reporting Ok: false + ConflictUnsatCore on conflict
+// 3) When satisfiable, detects subsumed redundant clauses and records them in PrunedRedundant
+// 4) Emits the merged .alang and .alir specs.
 func MergeMemoriesSemilattice(branchASrc, branchBSrc, unitName string) (SemilatticeMergeReport, error) {
 	return MergeMemoriesSemilatticeWithBaseDir(branchASrc, "", branchBSrc, "", unitName)
 }
 
-// MergeMemoriesSemilatticeWithBaseDir 與 MergeMemoriesSemilattice 相同，並支援對含 (import ...) 之分支傳入 baseDir。
+// MergeMemoriesSemilatticeWithBaseDir is like MergeMemoriesSemilattice, accepting baseDir paths for branches containing (import ...).
 func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc, branchBBaseDir, unitName string) (report SemilatticeMergeReport, err error) {
 	defer catchSmtGiveUp(&err, "E_MEMORY_SMT_UNSUPPORTED: ")
 	astA, err := meParseAndCheckWithBaseDir(branchASrc, branchABaseDir)
@@ -3545,7 +3547,7 @@ func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc,
 		}, nil
 	}
 
-	// 收集並去重完全相同的條件；若式子相同但錯誤碼不同，將後者視為冗餘剪除
+	// Collect and deduplicate identical conditions; if expressions match with different error codes, prune the later one as redundant
 	var combined []RequireClause
 	var pruned []string
 	seenExpr := map[string]string{} // sexpr -> first code
@@ -3565,7 +3567,7 @@ func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc,
 	addClauses(unitA.clauses)
 	addClauses(unitB.clauses)
 
-	// 1. 以無碰撞結構化符號在 Z3 檢查 Φ_A ∧ Φ_B 可滿足性與最小衝突核心（R1）
+	// 1. Check satisfiability of Phi_A && Phi_B and extract minimal conflict core in Z3 using collision-free structured symbols (R1)
 	declMap := map[string]string{}
 	var domConds []string
 	for _, f := range mergedResolved {
@@ -3612,7 +3614,7 @@ func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc,
 	}
 	checkLines = append(checkLines, `(echo "__Q_sat__")`, "(check-sat-assuming "+assumeAll+")", `(echo "__C_sat__")`, "(get-unsat-core)")
 
-	// 同時在同一次 Z3 呼叫中初篩每條子句是否可能被其餘子句吸收
+	// In the same Z3 call, pre-screen each clause for potential subsumption by the remaining clauses
 	for _, cs := range smtClauses {
 		assump := make([]string, len(allSyms))
 		for j, s := range allSyms {
@@ -3660,7 +3662,7 @@ func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc,
 		return SemilatticeMergeReport{}, fmt.Errorf("z3 merge satisfiability returned %q", satAns)
 	}
 
-	// 2. 找出所有候選冗餘子句，並以順序消除確保等價子句對不會兩者同時被誤刪
+	// 2. Identify candidate redundant clauses and prune sequentially so equivalent pairs are not both deleted
 	var candidates []clauseSym
 	for _, cs := range smtClauses {
 		if firstWord(sec[fmt.Sprintf("__Q_sub_%d__", cs.idx)]) == "unsat" {
@@ -3704,7 +3706,7 @@ func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc,
 		}
 	}
 
-	// 3. 整理保留之不變量並確保錯誤碼唯一
+	// 3. Collect retained invariants and ensure error codes are unique
 	var keptClauses []RequireClause
 	var keptCodes []string
 	usedCode := map[string]int{}
@@ -3721,7 +3723,7 @@ func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc,
 		keptCodes = append(keptCodes, c.Code)
 	}
 
-	// 4. 合併具名型別並組裝目標 ProgramAst
+	// 4. Merge named types and assemble the target ProgramAst
 	var mergedTypes []TypeDecl
 	seenType := map[string]bool{}
 	for _, td := range unitA.types {
@@ -3785,16 +3787,16 @@ func MergeMemoriesSemilatticeWithBaseDir(branchASrc, branchABaseDir, branchBSrc,
 	}, nil
 }
 
-// ---------- MemoryIndex：宣告輸入領域多維度索引 ----------
+// ---------- MemoryIndex: Multi-Dimensional Declared Input Domain Index ----------
 
 type indexedUnit struct {
 	name      string
 	fields    map[string]RType
-	flatPaths map[string]RType // 支援 record 欄位展開查詢（如 "order.amount"）
+	flatPaths map[string]RType // supports flattened record field lookups (e.g., "order.amount")
 }
 
-// MemoryIndex 針對 ProgramAst 中所有 Memory 與 Rule 建立輸入值域索引（整數／小數區間、列舉集合、字串長度、record 欄位），
-// 提供 O(k) 決定性適用單元查詢。
+// MemoryIndex indexes declared input domains (int/decimal intervals, enum sets, string lengths, record fields)
+// across all Memories and Rules in a ProgramAst for O(k) deterministic applicability queries.
 type MemoryIndex struct {
 	units       []indexedUnit
 	byFieldName map[string][]int // field/path -> unit indices
@@ -3813,9 +3815,9 @@ func indexFlattenRecord(prefix string, ty RType, out map[string]RType) {
 	}
 }
 
-// BuildMemoryIndex 為 ProgramAst 內所有 Memories 與 Rules 建立輸入領域索引。
+// BuildMemoryIndex builds an input domain index for all Memories and Rules in ProgramAst.
 func BuildMemoryIndex(ast ProgramAst) *MemoryIndex {
-	// 若尚未經 CheckProgram 解析型別，對淺層複本補跑型別解析以確保 Resolved 完整
+	// If types have not been resolved by CheckProgram yet, run type resolution on a shallow copy so Resolved is populated
 	needCheck := false
 	for _, m := range ast.Memories {
 		if len(m.Inputs) > 0 && len(m.Resolved) == 0 {
@@ -4032,7 +4034,8 @@ func meValueInRType(v any, ty RType) bool {
 	return false
 }
 
-// QueryApplicable 回傳所有宣告輸入領域（區間／列舉／字串長度／record 欄位）完整包含 obs 中每個觀察欄位的單元名稱（字典序排序）。
+// QueryApplicable returns all unit names (sorted lexicographically) whose declared input domains
+// (intervals / enums / string lengths / record fields) contain every observed field in obs.
 func (idx *MemoryIndex) QueryApplicable(obs map[string]any) []string {
 	if idx == nil || len(idx.units) == 0 {
 		return []string{}
@@ -4046,7 +4049,7 @@ func (idx *MemoryIndex) QueryApplicable(obs map[string]any) []string {
 		return all
 	}
 
-	// 取 obs 中候選數最少的欄位作為索引交集起點，避免全掃描
+	// Start intersection from the obs field with the fewest candidate units to avoid full scans
 	var candidates []int
 	first := true
 	for k := range obs {

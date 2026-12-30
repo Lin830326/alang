@@ -1,5 +1,5 @@
 /**
- * 管線：parse → check → verify（rule / transform / flow）→ emit（ts / py）+ auto-tests。
+ * Pipeline: parse -> check -> verify (rule / transform / flow) -> emit (ts / py) + auto-tests.
  */
 
 import { hasError } from './diag.ts';

@@ -1,7 +1,7 @@
-; AI 會議摘要的草稿 → 主管核准 → 寄信 流程
-; 對應 akashic-works/backend/works/modules/defects/ai/state.py
-;   idle → running → awaiting_approval → approved → sent
-;   寄信（mail_send）前，必定經過「數字核對」與「主管核准」兩道閘門
+; AI meeting summary workflow: draft -> manager approval -> send email
+; Corresponds to akashic-works/backend/works/modules/defects/ai/state.py
+;   idle -> running -> awaiting_approval -> approved -> sent
+;   Before sending email (mail_send), both grounding_check and human_approve gates must be passed
 (module "defects_ai")
 
 (flow ai_meeting_summary

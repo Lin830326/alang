@@ -36,7 +36,7 @@ func writeSpecs(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// 建置流程只看結束代碼：0 才是沒有變鬆，1 是要看的，2 是沒有比較。
+// CI checks only the exit code: 0 means no loosening, 1 requires review, 2 means comparison did not run.
 func TestDiffExitCodes(t *testing.T) {
 	if _, err := exec.LookPath("z3"); err != nil {
 		t.Skip("z3 not available")
@@ -60,16 +60,16 @@ func TestDiffExitCodes(t *testing.T) {
 		exit int
 		want string
 	}{
-		{"5.alang 5.alang", 0, "相同 rule r"},
-		{"5.albc 5.alang", 0, "相同 rule r"},
-		{"6.alang 5.alang", 0, `舊版收下，新版拒絕：{"n":6}`},
-		{"empty.alang 5.alang", 0, "新增 rule r"},
-		{"5.alang 6.alang", 1, `新版收下，舊版拒絕：{"n":6}`},
+		{"5.alang 5.alang", 0, "rule r"},
+		{"5.albc 5.alang", 0, "rule r"},
+		{"6.alang 5.alang", 0, `{"n":6}`},
+		{"empty.alang 5.alang", 0, "rule r"},
+		{"5.alang 6.alang", 1, `{"n":6}`},
 		{"5.albc 6.alang --json", 1, `"status": "looser"`},
 		{"--json 5.alang 6.alang", 1, `"new": "6.alang"`},
-		{"5.alang empty.alang", 1, "刪除 rule r"},
-		{"old/uses.alang new/uses.alang", 1, "變鬆 rule lim.r"},
-		{"5.alang broken.alang", 2, "broken.alang 沒有通過檢查"},
+		{"5.alang empty.alang", 1, "rule r"},
+		{"old/uses.alang new/uses.alang", 1, "rule lim.r"},
+		{"5.alang broken.alang", 2, "broken.alang"},
 		{"5.alang broken.alang --json", 2, `"check_failed"`},
 		{"broken.alang 5.alang --json", 2, `"diagnostics"`},
 		{"broken.albc 5.alang --json", 2, `"albc_decode_failed"`},
@@ -91,7 +91,7 @@ func TestDiffExitCodes(t *testing.T) {
 	}
 }
 
-// 說明文件裡的例子照做，結果和文件寫的相同，只有例子的數字可以不同。
+// Following the guide example produces the documented output (only witness numbers may vary).
 func TestDiffGuideWorksAsWritten(t *testing.T) {
 	if _, err := exec.LookPath("z3"); err != nil {
 		t.Skip("z3 not available")

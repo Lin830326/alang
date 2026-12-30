@@ -10,12 +10,12 @@ import (
 )
 
 const (
-	// EGraphMaxNodes 為有界 E-Graph 飽和演算法的節點上限，確保多項式時間與記憶體安全。
+	// EGraphMaxNodes caps nodes in bounded E-Graph saturation to guarantee polynomial time and memory safety.
 	EGraphMaxNodes = 50000
 	egraphMaxIters = 12
 )
 
-// SynthesizedPrimitive 代表經由跨單元反合一（Anti-Unification）與子 DAG MDL 壓縮挖掘出的高頻可重用原語。
+// SynthesizedPrimitive represents a high-frequency reusable primitive mined via cross-unit Anti-Unification and sub-DAG MDL compression.
 type SynthesizedPrimitive struct {
 	Name         string `json:"name"`
 	PatternSExpr string `json:"pattern_sexpr"`
@@ -23,7 +23,7 @@ type SynthesizedPrimitive struct {
 	SavedTokens  int    `json:"saved_tokens"`
 }
 
-// SynthesisReport 為 CompressAndSynthesize 的 E-Graph 等價飽和與 MDL 原語合成報告。
+// SynthesisReport is the E-Graph equality saturation and MDL primitive synthesis report returned by CompressAndSynthesize.
 type SynthesisReport struct {
 	EClasses         int                    `json:"eclasses"`
 	ENodes           int                    `json:"enodes"`
@@ -32,15 +32,15 @@ type SynthesisReport struct {
 	Primitives       []SynthesizedPrimitive `json:"primitives"`
 }
 
-// ---------- 有界 E-Graph（Union-Find + Hashcons + Congruence Closure） ----------
+// ---------- Bounded E-Graph (Union-Find + Hashcons + Congruence Closure) ----------
 
 type egNode struct {
 	op         string // "int"|"dec"|"str"|"bool"|"var"|call op
-	extra      string // 常數值、變數名、欄位名或 record_lit 型別名
-	roundMode  string // scale_mul 捨入模式
+	extra      string // Constant value, variable name, field name, or record_lit type name
+	roundMode  string // scale_mul rounding mode
 	fieldNames []string
-	vecElemRef *TypeRef // vec_lit 的元素型別參考
-	args       []int    // 子 e-class canonical ID
+	vecElemRef *TypeRef // Element type reference for vec_lit
+	args       []int    // Child e-class canonical IDs
 }
 
 func egCloneTypeRef(ref *TypeRef) *TypeRef {
@@ -176,7 +176,7 @@ func (g *eGraph) add(n egNode) int {
 		return g.find(id)
 	}
 	if g.totalNodes >= g.maxNodes {
-		// 嚴格遵守 maxNodes 上限：絕不再擴張 g.uf 或 g.classes，標記 capped 並回傳安全既有點
+		// Strictly enforce maxNodes cap: never grow g.uf or g.classes, mark capped, and return a safe existing node
 		g.capped = true
 		if len(g.uf) > 0 {
 			return g.find(0)
@@ -190,7 +190,7 @@ func (g *eGraph) add(n egNode) int {
 	g.hashcons[k] = id
 	g.totalNodes++
 
-	// 註冊父邊供 Congruence Closure 傳播
+	// Register parent edges for Congruence Closure propagation
 	seenChild := map[int]bool{}
 	for _, c := range n.args {
 		rc := g.find(c)
@@ -221,7 +221,7 @@ func (g *eGraph) union(a, b int) int {
 		g.uf[rb] = ra
 		return ra
 	}
-	// 小集合併入大集合
+	// Union smaller set into larger set
 	if len(ca.parents) < len(cb.parents) {
 		ra, rb = rb, ra
 		ca, cb = cb, ca
@@ -234,7 +234,7 @@ func (g *eGraph) union(a, b int) int {
 	return ra
 }
 
-// Rebuild 執行 Congruence Closure（全等閉包修復）：更新 hashcons 並合併所有子等價類變為相同的父節點。
+// Rebuild runs Congruence Closure repair: updates hashcons and merges parent nodes whose child e-classes became identical.
 func (g *eGraph) Rebuild() {
 	for len(g.worklist) > 0 {
 		todo := g.worklist
@@ -249,7 +249,7 @@ func (g *eGraph) Rebuild() {
 			g.repair(rid)
 		}
 	}
-	// 最後一次正規化並去重每個存活 e-class 內的節點列表
+	// Final pass to canonicalize and deduplicate node lists in every surviving e-class
 	for _, cls := range g.classes {
 		uniq := make([]egNode, 0, len(cls.nodes))
 		seenKey := make(map[string]bool, len(cls.nodes))
@@ -286,7 +286,7 @@ func (g *eGraph) repair(id int) {
 		}
 		newParents[ck] = egParent{node: cn, classID: g.find(target)}
 	}
-	// 若 repair 過程中發生合併，將去重後的父邊回寫至最新 canonical e-class
+	// If merges occurred during repair, write deduplicated parent edges back to the latest canonical e-class
 	curID := g.find(id)
 	if curCls, exists := g.classes[curID]; exists {
 		out := make([]egParent, 0, len(newParents))
@@ -396,7 +396,7 @@ func (g *eGraph) classContainsBool(id int, want bool) bool {
 	return false
 }
 
-// saturate 套用健全代數重寫規則直到不動點或達迭代／節點上限。
+// saturate applies sound algebraic rewrite rules until a fixed point or iteration/node limit is reached.
 func (g *eGraph) saturate() {
 	type unionPair struct {
 		a int
@@ -418,7 +418,7 @@ func (g *eGraph) saturate() {
 			for _, n := range cls.nodes {
 				switch n.op {
 				case "+":
-					// (+ x 0) -> x 與 (+ 0 x) -> x
+					// (+ x 0) -> x and (+ 0 x) -> x
 					if len(n.args) == 2 {
 						a0, a1 := g.find(n.args[0]), g.find(n.args[1])
 						if g.classContainsZero(a1) && g.find(cid) != a0 {
@@ -500,7 +500,7 @@ func (g *eGraph) saturate() {
 	}
 }
 
-// extractBestMap 透過由底向上的成本不動點演算法，為每個 e-class 選出 token 成本最低的無環代表節點。
+// extractBestMap selects the lowest-token-cost acyclic representative node for each e-class via bottom-up fixed-point cost analysis.
 func (g *eGraph) extractBestMap() map[int]egNode {
 	bestCost := make(map[int]int, len(g.classes))
 	bestNode := make(map[int]egNode, len(g.classes))
@@ -597,7 +597,7 @@ func (g *eGraph) extractExpr(id int, bestNode map[int]egNode, visiting map[int]b
 	}
 }
 
-// ---------- 跨單元 Anti-Unification / 子 DAG MDL 原語挖掘 ----------
+// ---------- Cross-Unit Anti-Unification / Sub-DAG MDL Primitive Mining ----------
 
 func egExprTokenSize(e *Expr) int {
 	if e == nil {
@@ -679,7 +679,7 @@ func egPatternStats(e *Expr) (opCount int, holeSet map[string]bool) {
 	return opCount, holeSet
 }
 
-// egAntiUnify 計算兩棵運算式樹的最小一般化（Plotkin Anti-Unification），對相同差異對共用同一個佔位洞 ?k。
+// egAntiUnify computes the least general generalization (Plotkin Anti-Unification) of two expression trees, sharing the same hole ?k for identical differing pairs.
 func egAntiUnify(a, b *Expr) *Expr {
 	pairToHole := map[string]string{}
 	nextHole := 0
@@ -762,8 +762,8 @@ func egMatchPattern(pat, target *Expr, bindings map[string]string) bool {
 	return false
 }
 
-// CompressAndSynthesize 對 ProgramAst 內所有 Rules、Transforms 與 Memories 執行有界 E-Graph 等價飽和
-// 並進行跨單元 Anti-Unification 與 Sub-DAG MDL 壓縮挖掘，回傳依 SavedTokens 降冪排序的合成原語報告。
+// CompressAndSynthesize runs bounded E-Graph equality saturation across all Rules, Transforms, and Memories in ProgramAst,
+// followed by cross-unit Anti-Unification and Sub-DAG MDL compression mining, returning synthesized primitives sorted by SavedTokens descending.
 func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 	g := newEGraph(EGraphMaxNodes)
 	type rootRef struct {
@@ -803,13 +803,13 @@ func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 	g.Rebuild()
 	g.saturate()
 
-	// 計算最終存活 e-class 與 e-node 數量
+	// Count final surviving e-classes and e-nodes
 	totalENodes := 0
 	for _, cls := range g.classes {
 		totalENodes += len(cls.nodes)
 	}
 
-	// 抽出等價飽和後的最精簡運算式樹（達節點上限之根節點安全保留原樹，不以截斷節點置換）
+	// Extract the most compact expression trees after saturation (roots that hit the node cap safely retain their original tree instead of a truncated node)
 	bestNode := g.extractBestMap()
 	simplifiedRoots := make([]*Expr, len(roots))
 	for i, rr := range roots {
@@ -820,7 +820,7 @@ func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 		}
 	}
 
-	// 收集所有複合子運算式
+	// Collect all composite subexpressions
 	type subEntry struct {
 		expr    *Expr
 		sexpr   string
@@ -855,7 +855,7 @@ func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 	}
 	candByPattern := map[string]candPrim{}
 
-	// 1. 精確重複子 DAG（occurrences >= 2, token size >= 4）
+	// 1. Exact duplicate sub-DAGs (occurrences >= 2, token size >= 4)
 	for sexpr, occ := range exactOcc {
 		ts := exactTok[sexpr]
 		if occ >= 2 && ts >= 4 {
@@ -864,7 +864,7 @@ func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 		}
 	}
 
-	// 2. 跨運算式反合一（Anti-Unification）挖掘參數化樣板
+	// 2. Cross-expression Anti-Unification mining for parameterized templates
 	byShape := map[string][]subEntry{}
 	seenUnique := map[string]bool{}
 	for _, se := range allSubs {
@@ -892,7 +892,7 @@ func CompressAndSynthesize(ast ProgramAst) (SynthesisReport, error) {
 					continue
 				}
 				opCnt, holes := egPatternStats(pat)
-				// 需含至少 1 個參數洞且為多算子複合結構（避免將內建單算子如 (>= ?0 ?1) 誤當原語）
+				// Must contain at least 1 parameter hole and be a multi-operator composite structure (avoid treating built-in single operators like (>= ?0 ?1) as primitives)
 				if len(holes) == 0 || opCnt < 2 {
 					continue
 				}

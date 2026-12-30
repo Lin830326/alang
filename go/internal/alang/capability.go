@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// CapabilityToken 表示經 Ed25519 簽章的主體綁定能力憑證（Principal-Bound Capability Token），
-// 用於授權特定主體（human / verifier / agent）在狀態機中通過指定閘門，並以單調遞增 FencingToken 與一次性 TokenID 防止重放與分裂腦。
+// CapabilityToken represents an Ed25519-signed Principal-Bound Capability Token
+// authorizing a specific principal (human / verifier / agent) to pass designated gates in a flow, using monotonic FencingToken and one-time TokenID to prevent replay and split-brain.
 type CapabilityToken struct {
 	Version          int      `json:"version"`
 	TokenID          string   `json:"token_id,omitempty"`
@@ -92,7 +92,7 @@ var (
 	ed25519FieldExp  = new(big.Int).Rsh(new(big.Int).Sub(ed25519FieldP, big.NewInt(1)), 1)
 	ed25519CurveD, _ = new(big.Int).SetString("37095705934669439343138083508754565189542113879843219016388785533085940283555", 10)
 	ed25519SmallPts  = [][]byte{
-		// 全零與小階（order 1/2/4/8）Edwards25519 弱點，避免冒充或驗章邊界繞過
+		// Reject all-zero and small-order (order 1/2/4/8) Edwards25519 weak points to prevent spoofing or signature verification bypasses
 		mustDecodeHex32("0000000000000000000000000000000000000000000000000000000000000000"),
 		mustDecodeHex32("0000000000000000000000000000000000000000000000000000000000000080"),
 		mustDecodeHex32("0100000000000000000000000000000000000000000000000000000000000000"),
@@ -111,7 +111,7 @@ func mustDecodeHex32(s string) []byte {
 	return b
 }
 
-// validateEd25519PublicKeyBytes 驗證 32-byte 編碼為合法、規範且非小階（非全零／非單位元）的 Edwards25519 曲線點（R11 / R7）。
+// validateEd25519PublicKeyBytes verifies that a 32-byte encoding is a valid, canonical, non-small-order (non-zero / non-identity) Edwards25519 curve point (R11 / R7).
 func validateEd25519PublicKeyBytes(raw []byte) error {
 	if len(raw) != ed25519.PublicKeySize {
 		return fmt.Errorf("invalid Ed25519 public key size %d", len(raw))
@@ -121,7 +121,7 @@ func validateEd25519PublicKeyBytes(raw []byte) error {
 			return fmt.Errorf("rejected all-zero or low-order Ed25519 public key")
 		}
 	}
-	// RFC 8032：little-endian 255-bit y 座標必須嚴格小於 p = 2^255 - 19
+	// RFC 8032: little-endian 255-bit y coordinate must be strictly less than p = 2^255 - 19
 	var yBE [32]byte
 	for i := 0; i < 32; i++ {
 		yBE[31-i] = raw[i]
@@ -131,7 +131,7 @@ func validateEd25519PublicKeyBytes(raw []byte) error {
 	if y.Cmp(ed25519FieldP) >= 0 {
 		return fmt.Errorf("non-canonical Ed25519 public key (y >= p)")
 	}
-	// 驗證曲線方程式 -x^2 + y^2 = 1 + d*x^2*y^2 在 F_p 有非零解：u = y^2 - 1, v = d*y^2 + 1, (u*v)^((p-1)/2) == 1 (mod p)
+	// Verify curve equation -x^2 + y^2 = 1 + d*x^2*y^2 has a non-zero solution in F_p: u = y^2 - 1, v = d*y^2 + 1, (u*v)^((p-1)/2) == 1 (mod p)
 	y2 := new(big.Int).Mul(y, y)
 	y2.Mod(y2, ed25519FieldP)
 
@@ -169,7 +169,7 @@ func parseEd25519PublicKey(pubHex string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(raw), nil
 }
 
-// GenerateEd25519KeyPair 產生一組全新的 Ed25519 公私鑰（十六進位編碼）。
+// GenerateEd25519KeyPair generates a fresh Ed25519 public/private keypair (hex-encoded).
 func GenerateEd25519KeyPair() (pubHex, privHex string, err error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -178,7 +178,7 @@ func GenerateEd25519KeyPair() (pubHex, privHex string, err error) {
 	return hex.EncodeToString(pub), hex.EncodeToString(priv), nil
 }
 
-// SignCapabilityToken 以 Ed25519 私鑰對能力憑證進行簽章，並自動填入對應公鑰與版本號。
+// SignCapabilityToken signs a capability token with an Ed25519 private key and populates its public key and version.
 func SignCapabilityToken(tok CapabilityToken, privHex string) (CapabilityToken, error) {
 	priv, err := parseEd25519PrivateKey(privHex)
 	if err != nil {
@@ -207,8 +207,8 @@ func SignCapabilityToken(tok CapabilityToken, privHex string) (CapabilityToken, 
 	return signed, nil
 }
 
-// SignRelaxationCapToken 簽發一次性、具目標規格雜湊（SpecHash）綁定與有限有效期（ttlSec > 0）之人類放寬授權憑證（R7），
-// 供 `alang cas authorize-relax` 與受控放寬流程使用。
+// SignRelaxationCapToken issues a one-time human relaxation authorization token bound to a target SpecHash with finite TTL (ttlSec > 0) (R7),
+// for use with `alang cas authorize-relax` and controlled relaxation workflows.
 func SignRelaxationCapToken(priv ed25519.PrivateKey, id, specHash string, gates []string, ttlSec int64) (CapabilityToken, error) {
 	if len(priv) != ed25519.PrivateKeySize {
 		return CapabilityToken{}, fmt.Errorf("E_INVALID_CAPABILITY_SIG: invalid Ed25519 private key size %d", len(priv))
@@ -251,7 +251,7 @@ func SignRelaxationCapToken(priv ed25519.PrivateKey, id, specHash string, gates 
 	return SignCapabilityToken(tok, hex.EncodeToString(priv))
 }
 
-// VerifyCapabilityToken 驗證能力憑證的 Ed25519 簽章、有效期、規格雜湊、主體身分與閘門授權。
+// VerifyCapabilityToken verifies a capability token's Ed25519 signature, expiration, spec hash, principal identity, and gate authorization.
 func VerifyCapabilityToken(tok CapabilityToken, requiredPrincipal, requiredGate, expectedSpecHash string) error {
 	pub, err := parseEd25519PublicKey(tok.PubKeyHex)
 	if err != nil {
@@ -301,7 +301,7 @@ func VerifyCapabilityToken(tok CapabilityToken, requiredPrincipal, requiredGate,
 	return nil
 }
 
-// AttenuateCapabilityToken 將父能力憑證縮限至更窄的閘門子集合並重新簽章（嚴禁提權）。
+// AttenuateCapabilityToken narrows a parent capability token to a smaller subset of gates and re-signs it (privilege escalation is strictly forbidden).
 func AttenuateCapabilityToken(parent CapabilityToken, narrowerGates []string, privHex string) (CapabilityToken, error) {
 	if err := VerifyCapabilityToken(parent, "", "", ""); err != nil {
 		return CapabilityToken{}, err
@@ -329,20 +329,20 @@ func AttenuateCapabilityToken(parent CapabilityToken, narrowerGates []string, pr
 	return SignCapabilityToken(child, privHex)
 }
 
-// FencingTracker 以執行緒安全方式追蹤各會話／流程的單調遞增隔離權杖（Fencing Token），防止重放與過期指令寫入。
+// FencingTracker tracks monotonically increasing fencing tokens per session/flow in a thread-safe manner to prevent replay and stale writes.
 type FencingTracker struct {
 	mu   sync.Mutex
 	last map[string]uint64
 }
 
-// NewFencingTracker 建立全新的 FencingTracker 實例。
+// NewFencingTracker creates a new FencingTracker instance.
 func NewFencingTracker() *FencingTracker {
 	return &FencingTracker{
 		last: make(map[string]uint64),
 	}
 }
 
-// checkStale 以唯讀方式檢核權杖是否過期（供狀態機在提交轉換前提前拒絕過期權杖而不汙染狀態）。
+// checkStale checks read-only whether a token is stale (so state machines can reject stale tokens before mutating state).
 func (f *FencingTracker) checkStale(sessionID string, token uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -353,7 +353,7 @@ func (f *FencingTracker) checkStale(sessionID string, token uint64) error {
 	return nil
 }
 
-// ValidateAndAdvance 檢查 token 是否嚴格大於該 sessionID 最近一次見過的權杖；若否則回傳 E_STALE_FENCING_TOKEN。
+// ValidateAndAdvance verifies that token is strictly greater than the last seen token for sessionID; otherwise returns E_STALE_FENCING_TOKEN.
 func (f *FencingTracker) ValidateAndAdvance(sessionID string, token uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -368,7 +368,7 @@ func (f *FencingTracker) ValidateAndAdvance(sessionID string, token uint64) erro
 	return nil
 }
 
-// lastSeen 回傳指定作用域目前最新見過的隔離權杖值（唯讀，供 inbox 提示 next_fencing_by_role）。
+// lastSeen returns the highest fencing token seen so far for the given scope (read-only, used by inbox to hint next_fencing_by_role).
 func (f *FencingTracker) lastSeen(scope string) uint64 {
 	if f == nil {
 		return 0
@@ -378,7 +378,7 @@ func (f *FencingTracker) lastSeen(scope string) uint64 {
 	return f.last[scope]
 }
 
-// rollbackSessionToken 在持久化失敗時回退單一作用域的隔離權杖至先前記錄值，防止狀態與持久化分裂。
+// rollbackSessionToken reverts a single scope's fencing token to its previous value on persistence failure, preventing memory/disk split-brain.
 func (f *FencingTracker) rollbackSessionToken(scope string, prev uint64, hadPrev bool) {
 	if f == nil {
 		return
@@ -395,7 +395,7 @@ func (f *FencingTracker) rollbackSessionToken(scope string, prev uint64, hadPrev
 	}
 }
 
-// exportSessionTokens 匯出指定 sessionID（含 "<sessionID>:<role>" 子作用域）的隔離權杖快照，供持久化會話落盤。
+// exportSessionTokens exports a snapshot of fencing tokens for sessionID (including "<sessionID>:<role>" sub-scopes) for session persistence.
 func (f *FencingTracker) exportSessionTokens(sessionID string) map[string]uint64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -409,7 +409,7 @@ func (f *FencingTracker) exportSessionTokens(sessionID string) map[string]uint64
 	return out
 }
 
-// importTokens 還原持久化的隔離權杖（取最大值單調遞增，防止重放）。
+// importTokens restores persisted fencing tokens (taking the max to stay monotonic and prevent replay).
 func (f *FencingTracker) importTokens(tokens map[string]uint64) {
 	if len(tokens) == 0 {
 		return

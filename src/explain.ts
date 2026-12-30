@@ -1,6 +1,6 @@
 /**
- * 人類可讀驗收說明書生成器（零 LLM、純確定性 AST + Z3 證明轉譯）。
- * 讓非工程人員或審查者不看括號也能確認業務規則、邊界案例與流程安全鐵律。
+ * Human-readable acceptance spec generator (zero-LLM, deterministic AST + Z3 proof translation).
+ * Lets non-engineers and reviewers verify business rules, boundary cases, and flow safety invariants without reading S-expressions.
  */
 
 import { emitMermaid } from './emitter_ts.ts';
@@ -14,22 +14,22 @@ function escCell(s: string): string {
 function formatRType(ty: RType): string {
   switch (ty.kind) {
     case 'int':
-      if (ty.min <= Number.MIN_SAFE_INTEGER / 2 && ty.max >= Number.MAX_SAFE_INTEGER / 2) return '整數';
-      return '整數 (' + ty.min + ' ~ ' + ty.max + ')';
+      if (ty.min <= Number.MIN_SAFE_INTEGER / 2 && ty.max >= Number.MAX_SAFE_INTEGER / 2) return 'int';
+      return 'int (' + ty.min + ' .. ' + ty.max + ')';
     case 'decimal':
-      return '定點數 (' + ty.min / 10 ** ty.scale + ' ~ ' + ty.max / 10 ** ty.scale + '，小數 ' + ty.scale + ' 位)';
+      return 'decimal (' + ty.min / 10 ** ty.scale + ' .. ' + ty.max / 10 ** ty.scale + ', scale ' + ty.scale + ')';
     case 'str':
-      return '字串（長度 ' + ty.min + ' ~ ' + ty.max + '）';
+      return 'str (length ' + ty.min + ' .. ' + ty.max + ')';
     case 'bool':
-      return '布林值（是 / 否）';
+      return 'bool (true / false)';
     case 'date':
-      return '日期 (YYYY-MM-DD)';
+      return 'date (YYYY-MM-DD)';
     case 'enum':
-      return (ty.name ? ty.name + '：' : '') + '列舉（' + ty.values.join(' / ') + '）';
+      return (ty.name ? ty.name + ': ' : '') + 'enum (' + ty.values.join(' / ') + ')';
     case 'strlit':
-      return '字串 ' + JSON.stringify(ty.value);
+      return 'string ' + JSON.stringify(ty.value);
     case 'declit':
-      return '小數 ' + ty.raw;
+      return 'decimal ' + ty.raw;
   }
 }
 
@@ -43,7 +43,7 @@ function formatExpr(e: Expr, wrapComplex = false): string {
     case 'str':
       return JSON.stringify(e.value);
     case 'bool':
-      return e.value ? '是' : '否';
+      return e.value ? 'true' : 'false';
     case 'var':
       return e.name;
     case 'call': {
@@ -64,44 +64,44 @@ function formatExpr(e: Expr, wrapComplex = false): string {
         case '-':
           return wrap(formatExpr(e.args[0] as Expr, true) + ' ' + e.op + ' ' + formatExpr(e.args[1] as Expr, true));
         case 'and':
-          return wrap(e.args.map((a) => formatExpr(a, true)).join(' 且 '));
+          return wrap(e.args.map((a) => formatExpr(a, true)).join(' AND '));
         case 'or':
-          return wrap(e.args.map((a) => formatExpr(a, true)).join(' 或 '));
+          return wrap(e.args.map((a) => formatExpr(a, true)).join(' OR '));
         case 'not':
-          return '非 ' + formatExpr(e.args[0] as Expr, true);
+          return 'NOT ' + formatExpr(e.args[0] as Expr, true);
         case 'implies':
-          return wrap('若 ' + formatExpr(e.args[0] as Expr, true) + ' 則 ' + formatExpr(e.args[1] as Expr, true));
+          return wrap('if ' + formatExpr(e.args[0] as Expr, true) + ' then ' + formatExpr(e.args[1] as Expr, true));
         case 'if':
           return wrap(
-            '若 ' +
+            'if ' +
               formatExpr(e.args[0] as Expr) +
-              ' 則 ' +
+              ' then ' +
               formatExpr(e.args[1] as Expr) +
-              '，否則 ' +
+              ' else ' +
               formatExpr(e.args[2] as Expr),
           );
         case 'len':
-          return '長度(' + formatExpr(e.args[0] as Expr) + ')';
+          return 'len(' + formatExpr(e.args[0] as Expr) + ')';
         case 'trim':
-          return '去空白(' + formatExpr(e.args[0] as Expr) + ')';
+          return 'trim(' + formatExpr(e.args[0] as Expr) + ')';
         case 'upper':
-          return '轉大寫(' + formatExpr(e.args[0] as Expr) + ')';
+          return 'upper(' + formatExpr(e.args[0] as Expr) + ')';
         case 'lower':
-          return '轉小寫(' + formatExpr(e.args[0] as Expr) + ')';
+          return 'lower(' + formatExpr(e.args[0] as Expr) + ')';
         case 'date': {
           const arg = e.args[0] as Expr;
-          return arg.kind === 'str' ? arg.value : '日期(' + formatExpr(arg) + ')';
+          return arg.kind === 'str' ? arg.value : 'date(' + formatExpr(arg) + ')';
         }
         case 'date_diff':
-          return '日期差(' + formatExpr(e.args[0] as Expr) + ', ' + formatExpr(e.args[1] as Expr) + ')';
+          return 'date_diff(' + formatExpr(e.args[0] as Expr) + ', ' + formatExpr(e.args[1] as Expr) + ')';
         case 'in':
-          return wrap(formatExpr(e.args[0] as Expr) + ' 屬於 {' + e.args.slice(1).map((x) => formatExpr(x)).join(', ') + '}');
+          return wrap(formatExpr(e.args[0] as Expr) + ' in {' + e.args.slice(1).map((x) => formatExpr(x)).join(', ') + '}');
         case 'min':
-          return '較小值(' + formatExpr(e.args[0] as Expr) + ', ' + formatExpr(e.args[1] as Expr) + ')';
+          return 'min(' + formatExpr(e.args[0] as Expr) + ', ' + formatExpr(e.args[1] as Expr) + ')';
         case 'max':
-          return '較大值(' + formatExpr(e.args[0] as Expr) + ', ' + formatExpr(e.args[1] as Expr) + ')';
+          return 'max(' + formatExpr(e.args[0] as Expr) + ', ' + formatExpr(e.args[1] as Expr) + ')';
         case 'abs':
-          return '絕對值(' + formatExpr(e.args[0] as Expr) + ')';
+          return 'abs(' + formatExpr(e.args[0] as Expr) + ')';
       }
     }
   }
@@ -109,18 +109,18 @@ function formatExpr(e: Expr, wrapComplex = false): string {
 }
 
 function formatInputs(vals: Record<string, unknown> | undefined): string {
-  if (!vals) return '（無）';
+  if (!vals) return '(none)';
   const keys = Object.keys(vals).sort((a, b) => a.localeCompare(b));
-  if (keys.length === 0) return '（無輸入）';
+  if (keys.length === 0) return '(no inputs)';
   return keys.map((k) => '`' + escCell(k + '=' + JSON.stringify(vals[k])) + '`').join(', ');
 }
 
 function formatProperty(p: string): string {
-  if (p === 'all_requires_satisfiable') return '所有規則條件可同時滿足（無互相矛盾）';
-  if (p === 'no_dead_requires') return '無死規則或冗餘條件（每條皆有獨立把關作用）';
+  if (p === 'all_requires_satisfiable') return 'All require conditions are jointly satisfiable (no contradiction)';
+  if (p === 'no_dead_requires') return 'No dead or redundant requires (each clause independently guards an invalid case)';
   if (p.startsWith('output_within_bounds:')) {
     const field = p.slice('output_within_bounds:'.length);
-    return '輸出欄位 `' + field + '` 經數學證明永遠不超出宣告範圍';
+    return 'Output field `' + field + '` is mathematically proven to stay within its declared bounds';
   }
   return p;
 }
@@ -137,12 +137,12 @@ function emitUnitSection(
 ): void {
   out.push('### ' + kindLabel + ' `' + name + '`');
   out.push('');
-  out.push('**輸入欄位**');
+  out.push('**Input Fields**');
   out.push('');
   if (inputs.length === 0) {
-    out.push('- （無輸入欄位）');
+    out.push('- (no input fields)');
   } else {
-    out.push('| 欄位 | 型別與合法範圍 |');
+    out.push('| Field | Type & Valid Range |');
     out.push('| --- | --- |');
     for (const f of inputs) {
       out.push('| `' + escCell(f.name) + '` | ' + escCell(formatRType(f.ty)) + ' |');
@@ -150,26 +150,26 @@ function emitUnitSection(
   }
   out.push('');
 
-  out.push('**必須滿足的業務規則**');
+  out.push('**Required Business Rules**');
   out.push('');
   if (requires.length === 0) {
-    out.push('- （無額外前置條件）');
+    out.push('- (no additional preconditions)');
   } else {
     for (const req of requires) {
-      out.push('- ' + formatExpr(req.expr) + '（違反時回報 `' + req.code + '`）');
+      out.push('- ' + formatExpr(req.expr) + ' (on violation: `' + req.code + '`)');
     }
   }
   out.push('');
 
   if (outputs.length > 0) {
     const emitByField = new Map(emits.map((e) => [e.field, e.expr]));
-    out.push('**輸出欄位與計算公式**');
+    out.push('**Output Fields & Computation**');
     out.push('');
-    out.push('| 輸出欄位 | 型別與合法範圍 | 計算／決策邏輯 |');
+    out.push('| Output Field | Type & Valid Range | Formula / Logic |');
     out.push('| --- | --- | --- |');
     for (const f of outputs) {
       const emExpr = emitByField.get(f.name);
-      const formula = emExpr ? formatExpr(emExpr) : '—';
+      const formula = emExpr ? formatExpr(emExpr) : '--';
       out.push('| `' + escCell(f.name) + '` | ' + escCell(formatRType(f.ty)) + ' | ' + escCell(formula) + ' |');
     }
     out.push('');
@@ -177,7 +177,7 @@ function emitUnitSection(
 
   if (proof) {
     if (proof.proven_properties.length > 0) {
-      out.push('**數學證明結果（Z3）**');
+      out.push('**Formal Proof Results (Z3)**');
       out.push('');
       for (const prop of proof.proven_properties) {
         out.push('- ✅ ' + formatProperty(prop));
@@ -186,17 +186,17 @@ function emitUnitSection(
     }
     const hasRows = proof.witness !== undefined || requires.some((r) => proof.require_counterexamples[r.code] !== undefined);
     if (hasRows) {
-      out.push('**Z3 實例驗收表（拿來給業務／PM 核對）**');
+      out.push('**Z3 Example Acceptance Table**');
       out.push('');
-      out.push('| 情境 | 預期結果 | 具體輸入範例 |');
+      out.push('| Scenario | Expected Result | Concrete Input Example |');
       out.push('| --- | --- | --- |');
       if (proof.witness !== undefined) {
-        out.push('| 正常案例（符合所有規則） | ✅ 應通過 | ' + formatInputs(proof.witness) + ' |');
+        out.push('| Valid case (satisfies all rules) | ✅ Pass | ' + formatInputs(proof.witness) + ' |');
       }
       for (const req of requires) {
         const cex = proof.require_counterexamples[req.code];
         if (cex !== undefined) {
-          out.push('| 違反 `' + escCell(req.code) + '` | ❌ 應擋下（`' + escCell(req.code) + '`） | ' + formatInputs(cex) + ' |');
+          out.push('| Violates `' + escCell(req.code) + '` | ❌ Reject (`' + escCell(req.code) + '`) | ' + formatInputs(cex) + ' |');
         }
       }
       out.push('');
@@ -205,20 +205,20 @@ function emitUnitSection(
 }
 
 function emitFlowSection(flow: FlowDecl, out: string[]): void {
-  out.push('### 流程 `' + flow.name + '`');
+  out.push('### Flow `' + flow.name + '`');
   out.push('');
-  out.push('- **起始狀態**：`' + flow.start + '`');
-  out.push('- **終止狀態**：' + flow.ends.map((s) => '`' + s + '`').join('、'));
-  out.push('- **宣告副作用**：' + (flow.effects.length > 0 ? flow.effects.map((e) => '`' + e + '`').join('、') : '（無）'));
-  out.push('- **人工／安全閘門**：' + (flow.gates.length > 0 ? flow.gates.map((g) => '`' + g + '`').join('、') : '（無）'));
+  out.push('- **Start state**: `' + flow.start + '`');
+  out.push('- **End states**: ' + flow.ends.map((s) => '`' + s + '`').join(', '));
+  out.push('- **Declared effects**: ' + (flow.effects.length > 0 ? flow.effects.map((e) => '`' + e + '`').join(', ') : '(none)'));
+  out.push('- **Human / safety gates**: ' + (flow.gates.length > 0 ? flow.gates.map((g) => '`' + g + '`').join(', ') : '(none)'));
   if (flow.budgets.length > 0) {
-    out.push('- **共享迴圈預算**：' + flow.budgets.map((b) => '`' + b.name + '`（最多 ' + b.limit + ' 次）').join('、'));
+    out.push('- **Shared loop budgets**: ' + flow.budgets.map((b) => '`' + b.name + '` (max ' + b.limit + ')').join(', '));
   }
   out.push('');
 
-  out.push('**安全鐵律（靜態圖論證明）**');
+  out.push('**Safety Invariants (Static Graph Proof)**');
   out.push('');
-  out.push('- ✅ 所有狀態皆從起點可達且無死胡同／孤兒狀態，所有循環路徑皆已設定最大次數上限。');
+  out.push('- ✅ All states are reachable from start with no dead-end or orphan states, and every cycle is bounded.');
   const gatesByEffect = new Map<string, string[]>();
   for (const rg of flow.requireGates) {
     const arr = gatesByEffect.get(rg.effect) ?? [];
@@ -236,26 +236,26 @@ function emitFlowSection(flow: FlowDecl, out: string[]): void {
     const parts: string[] = [];
     const gs = gatesByEffect.get(eff);
     const rs = rulesByEffect.get(eff);
-    if (gs && gs.length > 0) parts.push('閘門 ' + gs.map((g) => '`' + g + '`').join('、'));
-    if (rs && rs.length > 0) parts.push('規則 ' + rs.map((r) => '`' + r + '`').join('、'));
-    out.push('- 🛡️ 觸發副作用 `' + eff + '` 前，所有執行路徑皆必經：' + parts.join(' 且 ') + '。');
+    if (gs && gs.length > 0) parts.push('gates ' + gs.map((g) => '`' + g + '`').join(', '));
+    if (rs && rs.length > 0) parts.push('rules ' + rs.map((r) => '`' + r + '`').join(', '));
+    out.push('- 🛡️ Every execution path triggering effect `' + eff + '` must pass: ' + parts.join(' and ') + '.');
   }
   out.push('');
 
-  out.push('**狀態轉移一覽表**');
+  out.push('**State Transitions**');
   out.push('');
-  out.push('| 來源狀態 | 動作 | 目標狀態 | 檢核規則 | 通過閘門 | 觸發副作用 | 迴圈上限 |');
+  out.push('| From | Action | To | Rules | Passes Gates | Effects | Loop / Clear |');
   out.push('| --- | --- | --- | --- | --- | --- | --- |');
   for (const e of flow.edges) {
-    const rules = e.requiresRules.length > 0 ? e.requiresRules.map((r) => '`' + escCell(r) + '`').join(', ') : '—';
-    const passes = e.passes.length > 0 ? e.passes.map((g) => '`' + escCell(g) + '`').join(', ') : '—';
-    const effects = e.effects.length > 0 ? e.effects.map((x) => '`' + escCell(x) + '`').join(', ') : '—';
+    const rules = e.requiresRules.length > 0 ? e.requiresRules.map((r) => '`' + escCell(r) + '`').join(', ') : '--';
+    const passes = e.passes.length > 0 ? e.passes.map((g) => '`' + escCell(g) + '`').join(', ') : '--';
+    const effects = e.effects.length > 0 ? e.effects.map((x) => '`' + escCell(x) + '`').join(', ') : '--';
     const maxParts: string[] = [];
-    if (e.maxLoops !== null) maxParts.push(String(e.maxLoops) + ' 次');
-    if (e.usesBudgets.length > 0) maxParts.push('預算 ' + e.usesBudgets.map((b) => '`' + escCell(b) + '`').join(', '));
-    if (e.clearsGates.length > 0) maxParts.push('清除閘門 ' + e.clearsGates.map((g) => '`' + escCell(g) + '`').join(', '));
-    if (e.clearsRules.length > 0) maxParts.push('清除規則 ' + e.clearsRules.map((r) => '`' + escCell(r) + '`').join(', '));
-    const maxL = maxParts.length > 0 ? maxParts.join('；') : '—';
+    if (e.maxLoops !== null) maxParts.push('max ' + String(e.maxLoops));
+    if (e.usesBudgets.length > 0) maxParts.push('budget ' + e.usesBudgets.map((b) => '`' + escCell(b) + '`').join(', '));
+    if (e.clearsGates.length > 0) maxParts.push('clears gates ' + e.clearsGates.map((g) => '`' + escCell(g) + '`').join(', '));
+    if (e.clearsRules.length > 0) maxParts.push('clears rules ' + e.clearsRules.map((r) => '`' + escCell(r) + '`').join(', '));
+    const maxL = maxParts.length > 0 ? maxParts.join('; ') : '--';
     out.push(
       '| `' +
         escCell(e.from) +
@@ -292,31 +292,31 @@ export function emitExplain(res: CompileResult, sourceName: string): string {
   const out: string[] = [];
   const proofMap = new Map<string, RuleProof>(res.proofs.map((p) => [p.unit, p]));
 
-  out.push('# 規格驗收說明：' + title);
+  out.push('# Acceptance Specification: ' + title);
   out.push('');
-  const z3Badge = res.summary.z3 === 'ok' ? '✅ 已通過 Z3 數學驗證（含自動實例表）' : '⚪ 靜態與圖論檢查通過（加上 `--z3` 可產生實例驗收表）';
-  out.push('- **規格來源**：`' + sourceName + '`' + (ast.module ? '（模組 `' + ast.module + '`）' : ''));
+  const z3Badge = res.summary.z3 === 'ok' ? '✅ Verified with Z3 (including auto-generated example table)' : '⚪ Static and graph checks passed (pass `--z3` to generate example acceptance table)';
+  out.push('- **Source**: `' + sourceName + '`' + (ast.module ? ' (module `' + ast.module + '`)' : ''));
   out.push(
-    '- **單元統計**：' +
+    '- **Units**: ' +
       ast.rules.length +
-      ' 條檢核規則、' +
+      ' rule(s), ' +
       ast.transforms.length +
-      ' 條資料轉換、' +
+      ' transform(s), ' +
       ast.flows.length +
-      ' 條狀態流程',
+      ' flow(s)',
   );
-  out.push('- **驗證狀態**：' + z3Badge);
+  out.push('- **Verification status**: ' + z3Badge);
   out.push('');
 
   if (ast.types.length > 0) {
-    out.push('## 1. 共用型別與值域定義');
+    out.push('## 1. Shared Types & Domains');
     out.push('');
-    out.push('| 型別名稱 | 定義與合法範圍 |');
+    out.push('| Type | Definition & Valid Range |');
     out.push('| --- | --- |');
     for (const t of ast.types) {
       let desc = '';
       if (t.ref.kind === 'named') {
-        desc = '別名 → `' + t.ref.name + '`';
+        desc = 'alias -> `' + t.ref.name + '`';
       } else {
         const s = t.ref.spec;
         switch (s.kind) {
@@ -324,7 +324,7 @@ export function emitExplain(res: CompileResult, sourceName: string): string {
             desc = formatRType({ kind: 'int', min: s.min, max: s.max });
             break;
           case 'decimal':
-            desc = '定點數 (' + s.minRaw + ' ~ ' + s.maxRaw + '，小數 ' + s.scale + ' 位)';
+            desc = 'decimal (' + s.minRaw + ' .. ' + s.maxRaw + ', scale ' + s.scale + ')';
             break;
           case 'str':
             desc = formatRType({ kind: 'str', min: s.min, max: s.max });
@@ -336,7 +336,7 @@ export function emitExplain(res: CompileResult, sourceName: string): string {
             desc = formatRType({ kind: 'date' });
             break;
           case 'enum':
-            desc = '列舉（' + s.values.join(' / ') + '）';
+            desc = 'enum (' + s.values.join(' / ') + ')';
             break;
         }
       }
@@ -347,16 +347,16 @@ export function emitExplain(res: CompileResult, sourceName: string): string {
 
   let secIdx = ast.types.length > 0 ? 2 : 1;
   if (ast.rules.length > 0 || ast.transforms.length > 0) {
-    out.push('## ' + secIdx + '. 商業規則與資料轉換');
+    out.push('## ' + secIdx + '. Business Rules & Transforms');
     out.push('');
     secIdx++;
     for (const r of ast.rules as RuleDecl[]) {
-      emitUnitSection(r.name, '檢核規則', r.resolved ?? [], r.requires, [], [], proofMap.get(r.name), out);
+      emitUnitSection(r.name, 'Rule', r.resolved ?? [], r.requires, [], [], proofMap.get(r.name), out);
     }
     for (const tr of ast.transforms as TransformDecl[]) {
       emitUnitSection(
         tr.name,
-        '資料轉換',
+        'Transform',
         tr.resolvedInputs ?? [],
         tr.requires,
         tr.resolvedOutputs ?? [],
@@ -368,7 +368,7 @@ export function emitExplain(res: CompileResult, sourceName: string): string {
   }
 
   if (ast.flows.length > 0) {
-    out.push('## ' + secIdx + '. 狀態流程與安全保證');
+    out.push('## ' + secIdx + '. State Flows & Safety Guarantees');
     out.push('');
     for (const f of ast.flows) {
       emitFlowSection(f, out);

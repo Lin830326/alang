@@ -1,5 +1,5 @@
-; 外發製程回報：單列檢核規則
-; 對應 akashic-works/backend/src/outsourcing/rules.ts 的 check()
+; Outsourcing manufacturing report: single-row validation rules
+; Corresponds to check() in akashic-works/backend/src/outsourcing/rules.ts
 (module "outsourcing")
 
 (type Qty (int 0 1000000))

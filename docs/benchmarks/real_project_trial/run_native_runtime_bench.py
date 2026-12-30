@@ -1,6 +1,6 @@
-"""Mode B-System1（純 A-Lang Ω 零 LLM 營運期）實測腳本：
-- 賽道一：15 次 alang cas status 喚醒延遲 + 5 筆高難度邊界審單 (T1~T5) + 50 筆連續高頻審單（alang run 與已編譯 Python 結晶碼）
-- 賽道二：3 筆跨運具票務連假包車聯票交易 (D1~D3) 全程免 Server AL2A 簽章匯流排（Farkas + 淨空符號殘差 + a2a solve 0 Token）
+"""Mode B-System1 (pure A-Lang Omega zero-LLM runtime) benchmark script:
+- Track 1: 15x alang cas status wakeup latency + 5 high-difficulty boundary audits (T1-T5) + 50-ticket high-frequency batch (alang run and compiled Python module)
+- Track 2: 3 holiday transit-booking bundle deals (D1-D3) over serverless signed AL2A bus (Farkas + redacted symbolic residual + zero-token a2a solve)
 """
 from __future__ import annotations
 
@@ -23,27 +23,27 @@ OUT_NATIVE = WORK_DIR / "native_system1_results.json"
 TICKETS = [
     {
         "id": "T1",
-        "title": "跨年早鳥 4 人模擬證據邊界單",
+        "title": "New Year early-bird 4-pax simulated-evidence boundary ticket",
         "input": {"plan": "early_bird", "rail_fare_twd": 1250.06, "rental_fare_twd": 2400.10, "cost_floor_twd": 2660.00, "promo_rebate_twd": 547.52, "pax": 4, "data_mode": "simulated"},
     },
     {
         "id": "T2",
-        "title": "標準方案超標 0.01 元折讓陷阱單",
+        "title": "Standard plan +0.01 TWD over-rebate trap ticket",
         "input": {"plan": "standard", "rail_fare_twd": 820.02, "rental_fare_twd": 1180.02, "cost_floor_twd": 1400.00, "promo_rebate_twd": 440.02, "pax": 2, "data_mode": "live"},
     },
     {
         "id": "T3",
-        "title": "標準方案破成本底線 0.01 元陷阱單",
+        "title": "Standard plan -0.01 TWD below cost-floor trap ticket",
         "input": {"plan": "standard", "rail_fare_twd": 1500.00, "rental_fare_twd": 2500.00, "cost_floor_twd": 3000.01, "promo_rebate_twd": 700.00, "pax": 5, "data_mode": "live"},
     },
     {
         "id": "T4",
-        "title": "早鳥 .xx5 銀行家捨入合法出票單",
+        "title": "Early-bird .xx5 banker's rounding valid issuance ticket",
         "input": {"plan": "early_bird", "rail_fare_twd": 600.10, "rental_fare_twd": 900.10, "cost_floor_twd": 1100.00, "promo_rebate_twd": 200.00, "pax": 2, "data_mode": "live"},
     },
     {
         "id": "T5",
-        "title": "標準 8 人壓線 22% 合法團體單",
+        "title": "Standard 8-pax exact-22% valid group ticket",
         "input": {"plan": "standard", "rail_fare_twd": 3200.00, "rental_fare_twd": 4800.00, "cost_floor_twd": 5600.00, "promo_rebate_twd": 1760.00, "pax": 8, "data_mode": "live"},
     },
 ]
@@ -51,7 +51,7 @@ TICKETS = [
 DEALS = [
     {
         "id": "D1",
-        "name": "跨年太魯閣 4 人電動休旅＋自強號聯票",
+        "name": "New Year Taroko 4-pax EV SUV + Express Rail Bundle",
         "pax": 4,
         "traveler_init": {"pax": 4, "unit_bundle_twd": 2400, "promo_bps": 3000},
         "traveler_max_unit": 3500,
@@ -64,7 +64,7 @@ DEALS = [
     },
     {
         "id": "D2",
-        "name": "春節七星潭 8 人電輔單車隊＋團體火車聯票",
+        "name": "Lunar New Year Qixingtan 8-pax E-Bike Fleet + Group Rail Bundle",
         "pax": 8,
         "traveler_init": {"pax": 8, "unit_bundle_twd": 1350, "promo_bps": 2800},
         "traveler_max_unit": 2200,
@@ -77,7 +77,7 @@ DEALS = [
     },
     {
         "id": "D3",
-        "name": "縱谷花季 2 人早鳥轎車＋普悠瑪聯票",
+        "name": "Rift Valley Blossom Season 2-pax Early-Bird Sedan + Puyuma Bundle",
         "pax": 2,
         "traveler_init": {"pax": 2, "unit_bundle_twd": 2900, "promo_bps": 2500},
         "traveler_max_unit": 4000,
@@ -135,7 +135,7 @@ def bench_track1_native() -> dict:
         wake_times.append(ms)
         cas_bytes = len(raw.encode("utf-8"))
 
-    # 1. alang run CLI 實測 T1~T5
+    # 1. Measure T1-T5 via alang run CLI
     pricing_spec = PROJ_B / "specs" / "bundle_pricing.alang"
     cli_results = []
     cli_total_ms = 0.0
@@ -168,7 +168,7 @@ def bench_track1_native() -> dict:
             "exact_match": exact,
         })
 
-    # 2. 已編譯零依賴 Python 結晶模組記憶體內執行（5 筆與 50 筆批次）
+    # 2. In-process execution of compiled zero-dep Python module (5-ticket and 50-ticket batches)
     sys.path.insert(0, str(PROJ_B))
     from ttc_agent.specs_generated.bundle_pricing import transform_calculate_bundle_quote, check_validate_live_checkout
 
@@ -221,7 +221,7 @@ def bench_track2_native_bus() -> list[dict]:
         d_cas = d_dir / "cas"
         d_cas.mkdir(parents=True, exist_ok=True)
 
-        # 建立三方獨立 Ed25519 金鑰
+        # Generate independent Ed25519 keys for all 3 parties
         k_trav, _, _ = run_alang(["a2a", "keygen"])
         k_oper, _, _ = run_alang(["a2a", "keygen"])
         k_escr, _, _ = run_alang(["a2a", "keygen"])
@@ -232,7 +232,7 @@ def bench_track2_native_bus() -> list[dict]:
         kf_oper.write_text(json.dumps(k_oper), encoding="utf-8")
         kf_escr.write_text(json.dumps(k_escr), encoding="utf-8")
 
-        # 車行私有規格（含私密成本 secret_cost_twd，絕不可外洩）
+        # Fleet operator private spec (contains secret_cost_twd, must never leak)
         oper_spec = d_dir / "operator_private.alang"
         oper_spec.write_text(
             f"""(module "operator_private_{deal['id']}")
@@ -247,7 +247,7 @@ def bench_track2_native_bus() -> list[dict]:
 """,
             encoding="utf-8",
         )
-        # Farkas UNSAT 反駁規格
+        # Farkas UNSAT refutation spec
         refute_spec = d_dir / "operator_refute.alang"
         refute_spec.write_text(
             f"""(module "operator_refute_{deal['id']}")
@@ -260,7 +260,7 @@ def bench_track2_native_bus() -> list[dict]:
 """,
             encoding="utf-8",
         )
-        # 旅客偏好規格（供 a2a solve 求解）
+        # Traveler preference spec (for a2a solve)
         trav_spec = d_dir / "traveler_policy.alang"
         trav_spec.write_text(
             f"""(module "traveler_policy_{deal['id']}")
@@ -276,7 +276,7 @@ def bench_track2_native_bus() -> list[dict]:
             encoding="utf-8",
         )
 
-        # 開始計時完整 5 回合免 Server 本地簽章匯流排交易
+        # Start timing full 5-turn serverless local signed bus transaction
         t_deal0 = time.perf_counter()
         opened, _, _ = run_alang([
             "bus", "open", "--store", str(d_cas), "--file", str(proto_spec),
@@ -297,7 +297,7 @@ def bench_track2_native_bus() -> list[dict]:
             "--key-file", str(kf_trav), "--fencing", "1", "--proto-hash", phash,
         ])
 
-        # Turn 2: Operator Farkas + 淨空 known 後之符號殘差
+        # Turn 2: Operator Farkas proof + symbolic residual with redacted known
         cert_out = d_dir / "refute.cert.json"
         run_alang(["cert", "issue", str(refute_spec), "--out", str(cert_out)])
         certs = json.loads(cert_out.read_text(encoding="utf-8"))
@@ -312,7 +312,7 @@ def bench_track2_native_bus() -> list[dict]:
             "--known", json.dumps({"secret_cost_twd": deal["operator_secret_cost"]}), "--out", str(res_raw),
         ])
         robj = json.loads(res_raw.read_text(encoding="utf-8"))
-        robj["known"] = {}  # 零信任淨空私密成本回顯
+        robj["known"] = {}  # Zero-trust redaction of secret cost echo
         res_clean.write_text(json.dumps(robj, indent=2), encoding="utf-8")
 
         p2 = d_dir / "t2.json"
@@ -354,7 +354,7 @@ def bench_track2_native_bus() -> list[dict]:
         # Turn 5: Escrow COMMIT_RECEIPT
         gross = offer["pax"] * offer["unit_bundle_twd"]
         tr_tmp = d_dir / "transcript.json"
-        # 先 commit 取得合法 64-hex merkle root
+        # Commit first to obtain a valid 64-hex merkle root
         com_e, _, _ = run_alang(["cas", "commit", "--store", str(d_cas), "--file", str(proto_spec), "--author", "ttc_escrow_verifier"])
         p5 = d_dir / "t5.json"
         p5.write_text(json.dumps({**offer, "gross_twd": gross, "merkle_root": com_e["merkle_root"]}), encoding="utf-8")

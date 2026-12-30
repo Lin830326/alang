@@ -18,10 +18,10 @@ const (
 	albcFlagCompressed = uint16(0x0001)
 	albcFlagHasWorlds  = uint16(0x0002)
 	albcHeaderSize     = 44
-	albcMaxDecompSize  = 64 << 20 // 64 MiB 安全上限，防範解壓縮炸彈
+	albcMaxDecompSize  = 64 << 20 // 64 MiB safety cap to prevent decompression bombs
 )
 
-// TypeKind 緊湊單一位元組編號表。
+// Compact single-byte tag table for TypeKind.
 const (
 	albcTyCustom  uint8 = 0
 	albcTyInt     uint8 = 1
@@ -37,7 +37,7 @@ const (
 	albcTyOpinion uint8 = 11
 )
 
-// AlirUnit.Kind 與 ProtoNode.Kind 單一位元組編號表。
+// Single-byte tag tables for AlirUnit.Kind and ProtoNode.Kind.
 const (
 	albcUnitRule      uint8 = 0
 	albcUnitTransform uint8 = 1
@@ -108,7 +108,7 @@ func byteToTypeKind(b uint8) (TypeKind, bool) {
 	}
 }
 
-// ---------- 零 JSON 確定性二進位編碼器 ----------
+// ---------- Zero-JSON Deterministic Binary Encoder ----------
 
 type albcEncoder struct {
 	pool   []string
@@ -118,7 +118,7 @@ type albcEncoder struct {
 }
 
 func newAlbcEncoder() *albcEncoder {
-	// 索引 0 固定保留給空字串 ""，省略重複寫入
+	// Index 0 is permanently reserved for the empty string "", avoiding duplicate writes
 	return &albcEncoder{
 		pool:   []string{""},
 		strMap: map[string]uint32{"": 0},
@@ -186,7 +186,7 @@ func (e *albcEncoder) writeTypeRef(ref TypeRef) {
 		e.writeStr(s.MaxRaw)
 		e.writeUvarint(uint64(s.Scale))
 	case albcTyBool, albcTyDate, albcTyOpinion, albcTyStrLit, albcTyDecLit:
-		// 無額外欄位
+		// No extra fields
 	case albcTyEnum:
 		e.writeStrSlice(s.Values)
 	case albcTyVec:
@@ -257,7 +257,7 @@ func (e *albcEncoder) writeUnit(u AlirUnit) {
 	e.writeInputDecls(u.Inputs)
 	e.writeInputDecls(u.Outputs)
 
-	// 常數與輔助索引池
+	// Constant and auxiliary index pools
 	e.writeUvarint(uint64(len(u.IntPool)))
 	for _, v := range u.IntPool {
 		e.writeVarint(v)
@@ -269,7 +269,7 @@ func (e *albcEncoder) writeUnit(u AlirUnit) {
 		e.writeUvarint(uint64(a))
 	}
 
-	// 16-byte 定寬 AlirNode 二進位區段
+	// 16-byte fixed-width AlirNode binary section
 	e.writeUvarint(uint64(len(u.Nodes)))
 	var nodeBuf [16]byte
 	for _, n := range u.Nodes {
@@ -307,7 +307,7 @@ func (e *albcEncoder) writeFlow(fl FlowDecl) {
 	e.writeStrSlice(fl.Effects)
 	e.writeStrSlice(fl.Gates)
 
-	// 依 Gates 順序寫入主體綁定，並以排序後鍵補寫額外映射確保完全無損且位元確定
+	// Write principal bindings in Gates order, then append any extra sorted keys for lossless bit-exact determinism
 	inGates := make(map[string]bool, len(fl.Gates))
 	for _, g := range fl.Gates {
 		inGates[g] = true
@@ -429,7 +429,7 @@ func (e *albcEncoder) writeProtocol(pr ProtocolDecl) {
 }
 
 func (e *albcEncoder) encodeProgram(p *AlirProgram) []byte {
-	// 先寫入所有區段（期間自動蒐集全域去重字串池）
+	// Write all sections first (automatically collecting the global deduplicated string pool)
 	e.writeStr(p.Module)
 	if p.Skill != nil {
 		e.writeByte(1)
@@ -460,7 +460,7 @@ func (e *albcEncoder) encodeProgram(p *AlirProgram) []byte {
 		e.writeProtocol(pr)
 	}
 
-	// 嚴格向後相容：僅當模組含 (world ...) 時才於尾端附加 Worlds 區段並設定 albcFlagHasWorlds
+	// Strict backward compatibility: append Worlds section and set albcFlagHasWorlds only when module contains (world ...)
 	if len(p.Worlds) > 0 {
 		if rawWorlds, err := json.Marshal(p.Worlds); err == nil {
 			e.writeStr(string(rawWorlds))
@@ -469,10 +469,10 @@ func (e *albcEncoder) encodeProgram(p *AlirProgram) []byte {
 		}
 	}
 
-	// 組裝：[全域字串池][各二進位區段主體]
+	// Assemble: [global string pool][binary section bodies]
 	var raw bytes.Buffer
 	var tmp [binary.MaxVarintLen64]byte
-	// pool[0] 固定為 ""，只寫入 pool[1:]
+	// pool[0] is fixed to ""; only write pool[1:]
 	n := binary.PutUvarint(tmp[:], uint64(len(e.pool)-1))
 	_, _ = raw.Write(tmp[:n])
 	for _, s := range e.pool[1:] {
@@ -484,10 +484,10 @@ func (e *albcEncoder) encodeProgram(p *AlirProgram) []byte {
 	return raw.Bytes()
 }
 
-// ---------- 零 JSON 確定性二進位解碼器 ----------
+// ---------- Zero-JSON Deterministic Binary Decoder ----------
 
 const (
-	// albcMaxTotalAllocBytes 限制單次 DecodeALBC 預配置總記憶體上限，阻斷小型惡意 .albc 引發數十 GB OOM。
+	// albcMaxTotalAllocBytes caps total pre-allocated memory in a single DecodeALBC call, preventing small malicious .albc files from causing multi-GB OOM.
 	albcMaxTotalAllocBytes int64 = 128 * 1024 * 1024
 	albcMaxSectionCount    int   = 1_000_000
 )
@@ -699,7 +699,7 @@ func (d *albcDecoder) readTypeRef(depth int) (TypeRef, error) {
 		ref.Spec.MaxRaw = maxRaw
 		ref.Spec.Scale = int(sc)
 	case albcTyBool, albcTyDate, albcTyOpinion, albcTyStrLit, albcTyDecLit:
-		// 無額外欄位
+		// No extra fields
 	case albcTyEnum:
 		vals, err := d.readStrSlice()
 		if err != nil {
@@ -905,7 +905,7 @@ func (d *albcDecoder) readUnit() (AlirUnit, error) {
 		}
 	}
 
-	// 16-byte 定寬 AlirNode 二進位區段
+	// 16-byte fixed-width AlirNode binary section
 	nodeCnt, err := d.readCountBounded(16, 24)
 	if err != nil {
 		return u, err
@@ -954,7 +954,7 @@ func (d *albcDecoder) readUnit() (AlirUnit, error) {
 		return u, err
 	}
 
-	// 必須在呼叫 formatALIRUnit 前完整驗證所有節點／池索引／ExtraArgs／算子邊界，防止惡意 .albc 引發越界 panic 或 OOM
+	// Must validate all node/pool indices, ExtraArgs, and opcode bounds before calling formatALIRUnit to prevent out-of-bounds panics or OOM on malicious .albc inputs
 	if err := validateAlirUnitBounds(u); err != nil {
 		return u, fmt.Errorf("corrupt ALBC unit %q: %w", u.Name, err)
 	}
@@ -1347,11 +1347,11 @@ func (d *albcDecoder) decodeProgram(hasWorlds bool) (*AlirProgram, error) {
 	return prog, nil
 }
 
-// ---------- 公開 API ----------
+// ---------- Public API ----------
 
-// EncodeALBC 將 AlirProgram 編碼為零 JSON 緊湊二進位格式 v2（.albc）：
+// EncodeALBC encodes an AlirProgram into zero-JSON compact binary format v2 (.albc):
 // Header (44 bytes): Magic "ALBC"(4) | Version uint16(2) | Flags uint16(0x0001) | PayloadLen uint32 | SHA256(32)
-// Payload: 全域字串池 + 二進位 TypeRef/AlirUnit(含 16-byte 定寬 AlirNode)/Flow/Protocol 區段，經 flate(BestCompression) 確定性壓縮。
+// Payload: global string pool + binary TypeRef/AlirUnit (with 16-byte fixed-width AlirNode)/Flow/Protocol sections, deterministically compressed with flate(BestCompression).
 func EncodeALBC(p *AlirProgram) ([]byte, [32]byte, error) {
 	if p == nil {
 		return nil, [32]byte{}, errors.New("nil AlirProgram")
@@ -1390,8 +1390,8 @@ func EncodeALBC(p *AlirProgram) ([]byte, [32]byte, error) {
 	return out, sum, nil
 }
 
-// DecodeALBC 驗證 .albc v2 檔案完整性（Header + SHA-256 雜湊比對）並純二進位反序列化為 AlirProgram。
-// 任何 1-bit 篡改、錯誤 Magic、不支援版本、旗標毀損或截斷都會回傳含 E_ALBC_INTEGRITY_MISMATCH 的錯誤。
+// DecodeALBC verifies .albc v2 file integrity (Header + SHA-256 hash check) and deserializes it into an AlirProgram.
+// Any 1-bit tampering, bad Magic, unsupported version, corrupted flags, or truncation returns an error containing E_ALBC_INTEGRITY_MISMATCH.
 func DecodeALBC(data []byte) (*AlirProgram, [32]byte, error) {
 	if len(data) < albcHeaderSize {
 		return nil, [32]byte{}, errors.New("E_ALBC_INTEGRITY_MISMATCH: truncated ALBC header")

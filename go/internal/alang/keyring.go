@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-// KeyringKeyInfo 為 MCP 鑰匙圈對外公開的唯讀中繼資訊（絕不包含私鑰位元組）。
+// KeyringKeyInfo is the read-only public metadata exposed by the MCP keyring (never includes private key bytes).
 type KeyringKeyInfo struct {
 	KeyRef    string `json:"key_ref"`
 	PubKeyHex string `json:"pub_key"`
@@ -26,7 +26,7 @@ type KeyringKeyInfo struct {
 type mcpKeyringEntry struct {
 	Ref       string
 	PubKeyHex string
-	PrivKey   ed25519.PrivateKey // 僅留存記憶體，絕不直接序列化至任何工具回傳
+	PrivKey   ed25519.PrivateKey // Kept in memory only; never serialized directly into any tool response
 	Label     string
 	Source    string
 }
@@ -69,7 +69,7 @@ func parseEd25519PrivKeyHex(privHex, expectedPubHex string) (string, ed25519.Pri
 	return derivedPub, priv, nil
 }
 
-// loadKeyringFileEntries 從受控本機鑰匙圈 JSON 檔案唯讀載入 Ed25519 簽章金鑰對（拒絕符號連結及非 Windows 過寬權限）。
+// loadKeyringFileEntries loads Ed25519 signing keypairs read-only from a controlled local keyring JSON file (rejects symlinks and overly permissive non-Windows file modes).
 func loadKeyringFileEntries(path string) (map[string]mcpKeyringEntry, error) {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
@@ -127,7 +127,7 @@ func loadKeyringFileEntries(path string) (map[string]mcpKeyringEntry, error) {
 		return nil
 	}
 
-	// 格式 A：{ "keys": { "<ref>": { "priv_key": "...", "pub_key": "...", "label": "..." } | "<128-hex>" } }
+	// Format A: { "keys": { "<ref>": { "priv_key": "...", "pub_key": "...", "label": "..." } | "<128-hex>" } }
 	if keysRaw, hasKeys := doc["keys"]; hasKeys {
 		var keyed map[string]json.RawMessage
 		if err := json.Unmarshal(keysRaw, &keyed); err != nil {
@@ -162,7 +162,7 @@ func loadKeyringFileEntries(path string) (map[string]mcpKeyringEntry, error) {
 		return entries, nil
 	}
 
-	// 格式 B：與 `alang a2a keygen --out <file.json>` 相容的單一金鑰檔 { "pub_key": "...", "priv_key": "..." }
+	// Format B: single key file compatible with `alang a2a keygen --out <file.json>`: { "pub_key": "...", "priv_key": "..." }
 	if _, hasPriv := doc["priv_key"]; hasPriv || doc["priv_key_hex"] != nil || doc["priv_hex"] != nil {
 		var single struct {
 			KeyRef     string `json:"key_ref"`
@@ -194,7 +194,7 @@ func loadKeyringFileEntries(path string) (map[string]mcpKeyringEntry, error) {
 		return entries, nil
 	}
 
-	// 格式 C：直接鍵值對映 { "<ref>": "<128-hex>" | { "priv_key": "..." } }
+	// Format C: direct key-value mapping { "<ref>": "<128-hex>" | { "priv_key": "..." } }
 	for refName, itemRaw := range doc {
 		var asStr string
 		if err := json.Unmarshal(itemRaw, &asStr); err == nil {
@@ -401,7 +401,7 @@ func (s *mcpServer) deleteKeyringKey(ref string) error {
 	return nil
 }
 
-// resolveEffectivePrivHex 同時支援傳統明文私鑰與 MCP key_ref 鑰匙圈引用；若兩者同時提供則拒絕避免來源模糊。
+// resolveEffectivePrivHex supports both legacy plaintext private keys and MCP key_ref keyring references; rejects when both are provided to avoid ambiguity.
 func (s *mcpServer) resolveEffectivePrivHex(rawPrivHex, keyRef string) (string, error) {
 	rawTrim := strings.TrimSpace(rawPrivHex)
 	refTrim := strings.TrimSpace(keyRef)

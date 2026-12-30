@@ -7,7 +7,7 @@ import (
 	"unicode"
 )
 
-// Node 版編譯器（src/*.ts）的對應表是抄過去的文字。Go 更新 Unicode 版本後，這裡會指出要一起更新。
+// The Node compiler (src/*.ts) mirrors this table; this test flags updates when Go upgrades its Unicode version.
 func TestCaseTableMatchesTypeScriptCompiler(t *testing.T) {
 	src := readParityFile(t, filepath.Join("..", "..", "..", "src", "case_table.ts"))
 	for name, want := range map[string]string{

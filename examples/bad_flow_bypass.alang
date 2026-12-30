@@ -1,7 +1,7 @@
-; 反例 3：流程安全性問題
-;   - shortcut 這條邊跳過 human_approve 直接寄信
-;   - rejected → running 的重試沒有 max_loops（無窮迴圈）
-;   - orphan 狀態沒有任何邊通往它
+; Counterexample 3: Flow safety violations
+;   - The shortcut edge bypasses human_approve and sends email directly
+;   - The rejected -> running retry has no max_loops (unbounded loop)
+;   - The orphan state has no incoming edges
 (module "bad_flow_bypass")
 
 (flow review_flow

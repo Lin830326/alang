@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// TestEmitRustStringEquality 用 rustc 編譯並執行字串、列舉、日期的比較，再和 VM 的判定比對。
-// 這些型別在 Rust 發射器走借用快路徑，"=" 曾被原樣輸出成指定運算子，產生的程式碼無法編譯。
+// TestEmitRustStringEquality compiles and runs string, enum, and date equality checks with rustc and compares them against the VM.
+// These types use the borrowed fast path in the Rust emitter, where "=" was previously emitted verbatim as assignment.
 func TestEmitRustStringEquality(t *testing.T) {
 	spec := `
 (module "rust_string_equality")

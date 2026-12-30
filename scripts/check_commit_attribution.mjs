@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * 檢核提交作者、提交者與 Commit / PR 尾註（Co-Authored-By 等），
- * 防止 Claude / Anthropic 署名進入 Git 歷史與 GitHub Contributors 清單。
- * 僅攔截作者／提交者身分與署名 trailer，不誤殺正文中提及工具名稱的正常說明。
+ * Checks commit authors, committers, and commit/PR trailers (Co-Authored-By, etc.)
+ * to prevent Claude/Anthropic attribution from entering Git history and GitHub Contributors.
+ * Only blocks author/committer identities and attribution trailers; normal mentions in body text are allowed.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -18,7 +18,7 @@ const FORBIDDEN_TRAILER_RE =
 const ZERO_SHA_RE = /^0+$/;
 
 /**
- * 驗證單筆 commit 的作者／提交者欄位與訊息尾註，回傳違規清單。
+ * Inspects a single commit's author/committer fields and message trailers, returning any violations.
  */
 export function inspectCommitRecord({ sha, authorName, authorEmail, committerName, committerEmail, message }) {
   const violations = [];
@@ -42,7 +42,7 @@ export function inspectCommitRecord({ sha, authorName, authorEmail, committerNam
 }
 
 /**
- * 驗證 PR 說明內文是否夾帶禁止的署名 trailer（避免 Squash Merge 時被帶入 commit 訊息）。
+ * Inspects a PR description body for forbidden attribution trailers (to prevent them from entering squash-merge commits).
  */
 export function inspectPullRequestBody(body) {
   const violations = [];

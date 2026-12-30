@@ -47,7 +47,7 @@ var reservedWords = map[string]bool{
 }
 
 const (
-	// MaxTypeSmtLeaves 為單一型別或單元輸入展平為 SMT 葉節點之上限，阻斷 Billion Laughs（T0..T25）與 32^5 巢狀 vec DoS，同時輕鬆容納百欄 ERP（R2-CORE-6 / CORE-10）。
+	// MaxTypeSmtLeaves caps the flattened SMT leaf count of a single type or unit input, blocking Billion Laughs (T0..T25) and 32^5 nested vec DoS while easily handling 100-field ERP schemas (R2-CORE-6 / CORE-10).
 	MaxTypeSmtLeaves int64 = 8192
 )
 
@@ -59,7 +59,7 @@ type typeCtx struct {
 	diags         *[]Diagnostic
 }
 
-// letFrame 是目前位置看得到的區域名稱：let 有值；量詞的迴圈變數沒有單一的值，val 是 nil。
+// letFrame represents a local name visible at the current position: let bindings have a value; quantifier loop variables have no single value (val is nil).
 type letFrame struct {
 	name string
 	val  *Expr
@@ -81,16 +81,16 @@ type checkEnv struct {
 	pathGuards        []PathGuard
 }
 
-// withFrame 記下一個新的區域名稱。
+// withFrame records a new local name binding.
 func (e *checkEnv) withFrame(fr letFrame) []letFrame {
 	return append(slices.Clone(e.letFrames), fr)
 }
 
-// quantifierElemName 不是合法的識別字，不會和任何輸入欄位同名。
+// quantifierElemName is not a valid identifier and will never collide with any input field name.
 func quantifierElemName(name string) string { return name + "[*]" }
 
-// wrapLetFrames 讓 target 離開原本的位置後仍然是同一個意思：let 的名稱包回它的值；
-// 量詞的迴圈變數改成獨特的名稱，不可以被當成同名的輸入欄位拿去證明。
+// wrapLetFrames preserves the meaning of target outside its original scope: let names are wrapped back around their values;
+// quantifier loop variables are renamed to unique names so they cannot be mistaken for same-named input fields during proof.
 func (e *checkEnv) wrapLetFrames(target *Expr) *Expr {
 	if target == nil || e == nil || len(e.letFrames) == 0 {
 		return target
@@ -115,7 +115,7 @@ func (e *checkEnv) wrapLetFrames(target *Expr) *Expr {
 	return cur
 }
 
-// renameFreeVar 回傳把自由變數 name 改名後的運算式；沒有用到時回傳原本的節點。
+// renameFreeVar returns the expression with free variable name renamed; returns the original node if unused.
 func renameFreeVar(e *Expr, name, newName string) *Expr {
 	if e == nil {
 		return nil
@@ -132,7 +132,7 @@ func renameFreeVar(e *Expr, name, newName string) *Expr {
 	var args []*Expr
 	for i, arg := range e.Args {
 		if rebinds && i == 1 {
-			continue // 裡面的 name 是另一個變數
+			continue // inner name is a different shadowed variable
 		}
 		if renamed := renameFreeVar(arg, name, newName); renamed != arg {
 			if args == nil {
@@ -209,9 +209,9 @@ func typeLabel(t RType) string {
 	case TyOpinion:
 		return "opinion"
 	case TyStrLit:
-		return `字串字面量 "` + t.Lit + `"`
+		return `string literal "` + t.Lit + `"`
 	case TyDecLit:
-		return "小數字面量 " + t.Lit
+		return "decimal literal " + t.Lit
 	default:
 		return string(t.Kind)
 	}
@@ -257,13 +257,13 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 	switch spec.Kind {
 	case TyInt:
 		if spec.Min > spec.Max {
-			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(int %d %d) 最小值大於最大值", spec.Min, spec.Max), "", "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(int %d %d) min is greater than max", spec.Min, spec.Max), "", "error", nil))
 			return nil
 		}
 		return &RType{Kind: TyInt, Min: spec.Min, Max: spec.Max, Epistemic: EpGrounded, smtLeaves: 1}
 	case TyDecimal:
 		if spec.Scale < 1 || spec.Scale > 6 {
-			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, "(decimal ...) 小數位數 scale 必須是 1 到 6 的整數", "整數請改用 (int 最小值 最大值)；decimal 的小數位數 scale 必須為 1..6", "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, "(decimal ...) scale must be an integer between 1 and 6", "Use (int min max) for integers; decimal scale must be in 1..6", "error", nil))
 			return nil
 		}
 		minVal, minErr := scaleDecimalRaw(spec.MinRaw, spec.Scale)
@@ -271,22 +271,22 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 		if minErr != "" || maxErr != "" {
 			badPrec := minErr == "precision" || maxErr == "precision"
 			code := "E_TYPE_RANGE"
-			msg := "(decimal ...) 上下界換算後超出安全範圍（±10^10）"
+			msg := "(decimal ...) scaled bounds exceed safe range (+/-10^10)"
 			if badPrec {
 				code = "E_DECIMAL_PRECISION"
-				msg = fmt.Sprintf("(decimal ...) 上下界的小數位數超過 scale %d", spec.Scale)
+				msg = fmt.Sprintf("(decimal ...) bound fractional digits exceed scale %d", spec.Scale)
 			}
 			*diags = append(*diags, makeDiag(code, unit, span, msg, "", "error", nil))
 			return nil
 		}
 		if minVal > maxVal {
-			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(decimal %s %s %d) 最小值大於最大值", spec.MinRaw, spec.MaxRaw, spec.Scale), "", "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(decimal %s %s %d) min is greater than max", spec.MinRaw, spec.MaxRaw, spec.Scale), "", "error", nil))
 			return nil
 		}
 		return &RType{Kind: TyDecimal, Min: minVal, Max: maxVal, Scale: spec.Scale, Epistemic: EpGrounded, smtLeaves: 1}
 	case TyStr:
 		if spec.Min < 0 || spec.Min > spec.Max {
-			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(str %d %d) 長度範圍不合法（需 0 <= 最小 <= 最大）", spec.Min, spec.Max), "", "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(str %d %d) invalid length range (requires 0 <= min <= max)", spec.Min, spec.Max), "", "error", nil))
 			return nil
 		}
 		return &RType{Kind: TyStr, Min: spec.Min, Max: spec.Max, Epistemic: EpGrounded, smtLeaves: 1}
@@ -298,13 +298,13 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 		return &RType{Kind: TyOpinion, Epistemic: EpGrounded, smtLeaves: 4}
 	case TyEnum:
 		if len(spec.Values) == 0 {
-			*diags = append(*diags, makeDiag("E_TYPE_ENUM", unit, span, "enum 不能是空的", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_ENUM", unit, span, "enum cannot be empty", "", "error", nil))
 			return nil
 		}
 		seen := map[string]bool{}
 		for _, v := range spec.Values {
 			if seen[v] {
-				*diags = append(*diags, makeDiag("E_TYPE_ENUM", unit, span, "enum 成員不可重複", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_TYPE_ENUM", unit, span, "duplicate enum member", "", "error", nil))
 				return nil
 			}
 			seen[v] = true
@@ -312,7 +312,7 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 		return &RType{Kind: TyEnum, Values: spec.Values, Name: name, Epistemic: EpGrounded, smtLeaves: 1}
 	case TyRecord:
 		if len(spec.Fields) == 0 {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, span, "record 不可沒有欄位", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, span, "record must have at least one field", "", "error", nil))
 			return nil
 		}
 		seen := map[string]bool{}
@@ -320,11 +320,11 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 		var totalLeaves int64
 		for _, f := range spec.Fields {
 			if !reIdent.MatchString(f.Name) {
-				*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, f.Span, "record 欄位名 "+f.Name+" 不合法（小寫英數底線）", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, f.Span, "invalid record field name "+f.Name+" (must be lowercase alphanumeric/underscore)", "", "error", nil))
 				continue
 			}
 			if seen[f.Name] {
-				*diags = append(*diags, makeDiag("E_DUPLICATE", unit, f.Span, "record 欄位名重複："+f.Name, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_DUPLICATE", unit, f.Span, "duplicate record field name: "+f.Name, "", "error", nil))
 				continue
 			}
 			seen[f.Name] = true
@@ -335,8 +335,8 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 			fl := typeLeafCount(*ft)
 			if fl > MaxTypeSmtLeaves || totalLeaves+fl > MaxTypeSmtLeaves {
 				*diags = append(*diags, makeDiag("E_TYPE_EXPANSION_LIMIT", unit, span,
-					fmt.Sprintf("record 型別展平後 SMT 葉節點數超過上限 %d（防止型別 DAG 指數爆炸）", MaxTypeSmtLeaves),
-					"減少深層巢狀 record/vec 重複展開或拆分為較小單元", "error",
+					fmt.Sprintf("flattened record type SMT leaf count exceeds limit %d (prevents exponential type DAG blowup)", MaxTypeSmtLeaves),
+					"Reduce deeply nested record/vec expansions or split into smaller units", "error",
 					map[string]any{"max_leaves": MaxTypeSmtLeaves}))
 				return nil
 			}
@@ -346,11 +346,11 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 		return &RType{Kind: TyRecord, Name: name, Fields: resolved, Epistemic: EpGrounded, smtLeaves: totalLeaves}
 	case TyVec:
 		if spec.Min < 0 || spec.Min > spec.Max || spec.Max > 1024 {
-			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(vec ...) 長度範圍不合法（需 0 <= 最小 <= 最大 <= 1024），實際 %d..%d", spec.Min, spec.Max), "", "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span, fmt.Sprintf("(vec ...) invalid length range (requires 0 <= min <= max <= 1024), got %d..%d", spec.Min, spec.Max), "", "error", nil))
 			return nil
 		}
 		if spec.Elem == nil {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, span, "vec 缺少元素型別", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, span, "vec is missing element type", "", "error", nil))
 			return nil
 		}
 		elemTy := resolveRef(*spec.Elem, "", unit, ctx)
@@ -360,17 +360,17 @@ func resolveSpec(spec TypeSpec, name string, span Span, unit string, ctx *typeCt
 		elemLeaves := typeLeafCount(*elemTy)
 		if elemLeaves > MaxTypeSmtLeaves {
 			*diags = append(*diags, makeDiag("E_TYPE_EXPANSION_LIMIT", unit, span,
-				fmt.Sprintf("vec 元素型別展平後 SMT 葉節點數超過上限 %d", MaxTypeSmtLeaves),
-				"簡化巢狀元素型別結構", "error",
+				fmt.Sprintf("flattened vec element type SMT leaf count exceeds limit %d", MaxTypeSmtLeaves),
+				"Simplify nested element type structure", "error",
 				map[string]any{"max_leaves": MaxTypeSmtLeaves}))
 			return nil
 		}
-		vecLeaves := int64(1) // vec.len 本身佔 1 個 SMT 葉節點
+		vecLeaves := int64(1) // vec.len itself accounts for 1 SMT leaf node
 		if spec.Max <= maxVecUnroll {
 			if spec.Max > 0 && (elemLeaves > MaxTypeSmtLeaves || 1+spec.Max*elemLeaves > MaxTypeSmtLeaves) {
 				*diags = append(*diags, makeDiag("E_TYPE_EXPANSION_LIMIT", unit, span,
-					fmt.Sprintf("巢狀 vec 展平後 SMT 葉節點數（1 + %d * %d）超過上限 %d（防止指數展開攻擊）", spec.Max, elemLeaves, MaxTypeSmtLeaves),
-					"降低巢狀 vec 層數或縮小每層最大長度", "error",
+					fmt.Sprintf("flattened nested vec SMT leaf count (1 + %d * %d) exceeds limit %d (prevents exponential expansion attack)", spec.Max, elemLeaves, MaxTypeSmtLeaves),
+					"Reduce vec nesting depth or lower max length per level", "error",
 					map[string]any{"max_leaves": MaxTypeSmtLeaves, "vec_max": spec.Max, "elem_leaves": elemLeaves}))
 				return nil
 			}
@@ -393,15 +393,15 @@ func resolveNamed(name string, span Span, unit string, ctx *typeCtx) *RType {
 	if !ok {
 		if dot := strings.IndexByte(name, '.'); dot > 0 && ctx.importAliases[name[:dot]] {
 			*ctx.diags = append(*ctx.diags, makeDiag("E_IMPORT_SYMBOL_NOT_FOUND", unit, span,
-				fmt.Sprintf("命名空間 %q 中找不到型別 %q", name[:dot], name[dot+1:]),
-				"確認目標模組有宣告該型別且拼寫正確", "error", nil))
+				fmt.Sprintf("type %q not found in namespace %q", name[dot+1:], name[:dot]),
+				"Verify the target module declares this type and check spelling", "error", nil))
 			return nil
 		}
-		*ctx.diags = append(*ctx.diags, makeDiag("E_UNKNOWN_TYPE", unit, span, "未宣告的型別 "+name, "先用 (type "+name+" ...) 宣告，或直接寫內嵌型別", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_UNKNOWN_TYPE", unit, span, "undeclared type "+name, "Declare with (type "+name+" ...) first, or write an inline type", "error", nil))
 		return nil
 	}
 	if ctx.visiting[name] {
-		*ctx.diags = append(*ctx.diags, makeDiag("E_TYPE_CYCLE", unit, decl.Span, "型別 "+name+" 循環引用（禁止無界遞迴型別以維持可判定性）", "", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_TYPE_CYCLE", unit, decl.Span, "cyclic type reference in "+name+" (unbounded recursive types are forbidden to preserve decidability)", "", "error", nil))
 		return nil
 	}
 	ctx.visiting[name] = true
@@ -455,7 +455,7 @@ func typeLeafCount(t RType) int64 {
 	}
 }
 
-// deepEpistemic 遞迴計算複合型別（record / vec）及其所有內部欄位／元素的最高（最不可信）認知污點等級。
+// deepEpistemic recursively computes the highest (least trusted) epistemic taint level of a composite type (record / vec) and all its inner fields/elements.
 func deepEpistemic(t RType) EpistemicLevel {
 	ep := t.Epistemic
 	switch t.Kind {
@@ -471,7 +471,7 @@ func deepEpistemic(t RType) EpistemicLevel {
 	return ep
 }
 
-// cloneRTypeDeep 深拷貝 RType（避免改寫快取的 Fields / Elem 指標）。
+// cloneRTypeDeep deep-copies an RType to avoid mutating cached Fields/Elem pointers.
 func cloneRTypeDeep(t RType) RType {
 	cp := t
 	if len(t.Fields) > 0 {
@@ -487,7 +487,7 @@ func cloneRTypeDeep(t RType) RType {
 	return cp
 }
 
-// taintRTypeDownward 將外層較不可信的認知污點向下單調傳播至複合型別內部（不降低既有更不可信之欄位）。
+// taintRTypeDownward monotonically propagates a less-trusted outer epistemic taint downward into composite types without lowering existing less-trusted fields.
 func taintRTypeDownward(t RType, outer EpistemicLevel) RType {
 	cp := cloneRTypeDeep(t)
 	cp.Epistemic = EpistemicJoin(cp.Epistemic, outer)
@@ -505,7 +505,7 @@ func taintRTypeDownward(t RType, outer EpistemicLevel) RType {
 	return cp
 }
 
-// promoteRTypeEpistemic 在通過 promote_quorum / promote_verified 閘門後，將型別（含內部欄位／元素）晉升至不低於 targetLevel。
+// promoteRTypeEpistemic promotes a type (including inner fields/elements) to at least targetLevel after passing a promote_quorum / promote_verified gate.
 func promoteRTypeEpistemic(t RType, targetLevel EpistemicLevel) RType {
 	cp := cloneRTypeDeep(t)
 	if cp.Epistemic > targetLevel {
@@ -525,7 +525,7 @@ func promoteRTypeEpistemic(t RType, targetLevel EpistemicLevel) RType {
 	return cp
 }
 
-// joinRTypeEpistemic 遞迴合併 if 兩個分支的型別與所有內部 record 欄位 / vec 元素認知等級（確保兩分支污點皆不遺失）。
+// joinRTypeEpistemic recursively merges the types and inner record field / vec element epistemic levels of both if-branches so no taint is lost.
 func joinRTypeEpistemic(a, b RType, condEp EpistemicLevel) RType {
 	outEp := EpistemicJoin(condEp, EpistemicJoin(a.Epistemic, b.Epistemic))
 	switch a.Kind {
@@ -703,12 +703,12 @@ func stampDecLit(expr *Expr, scale int, unit string, diags *[]Diagnostic) *RType
 	val, reason := scaleDecimalRaw(expr.Str, scale)
 	if reason != "" {
 		code := "E_TYPE_RANGE"
-		msg := "小數字面量 " + expr.Str + " 超出安全範圍"
+		msg := "decimal literal " + expr.Str + " exceeds safe range"
 		hint := ""
 		if reason == "precision" {
 			code = "E_DECIMAL_PRECISION"
-			msg = fmt.Sprintf("小數字面量 %s 超過目標 decimal 的小數位數 %d", expr.Str, scale)
-			hint = "減少小數位數或調大 decimal 的 scale"
+			msg = fmt.Sprintf("decimal literal %s exceeds target decimal scale %d", expr.Str, scale)
+			hint = "Reduce fractional digits or increase the decimal scale"
 		}
 		*diags = append(*diags, makeDiag(code, unit, expr.Span, msg, hint, "error", nil))
 		return nil
@@ -724,22 +724,22 @@ func isDecKind(t RType) bool {
 
 func unifyDecimalPair(e0 *Expr, t0 RType, e1 *Expr, t1 RType, unit string, span Span, diags *[]Diagnostic) (*RType, *RType, bool) {
 	if !isDecKind(t0) || !isDecKind(t1) {
-		hint := "兩邊必須同為 int 或同為相同 scale 的 decimal"
+		hint := "Both operands must be int or decimal with the same scale"
 		if e0 != nil && e0.Kind == ExprInt && isDecKind(t1) {
-			hint = fmt.Sprintf("不可將整數字面量與 decimal 混用，請補上小數點（例如將 %d 改寫為 %d.00）", e0.Int, e0.Int)
+			hint = fmt.Sprintf("Cannot mix integer literal with decimal; add a decimal point (e.g. write %d.00 instead of %d)", e0.Int, e0.Int)
 		} else if e1 != nil && e1.Kind == ExprInt && isDecKind(t0) {
-			hint = fmt.Sprintf("不可將整數字面量與 decimal 混用，請補上小數點（例如將 %d 改寫為 %d.00）", e1.Int, e1.Int)
+			hint = fmt.Sprintf("Cannot mix integer literal with decimal; add a decimal point (e.g. write %d.00 instead of %d)", e1.Int, e1.Int)
 		}
 		*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span,
-			"無法混用 "+typeLabel(t0)+" 與 "+typeLabel(t1)+"（禁止隱式轉換）",
+			"cannot mix "+typeLabel(t0)+" and "+typeLabel(t1)+" (implicit casts are forbidden)",
 			hint, "error", nil))
 		return nil, nil, false
 	}
 	if t0.Kind == TyDecimal && t1.Kind == TyDecimal {
 		if t0.Scale != t1.Scale {
 			*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span,
-				fmt.Sprintf("兩個 decimal 的小數位數不同（scale %d vs %d，禁止隱式轉換）", t0.Scale, t1.Scale),
-				"讓兩邊使用相同的 decimal scale", "error", nil))
+				fmt.Sprintf("decimal scale mismatch (scale %d vs %d; implicit casts are forbidden)", t0.Scale, t1.Scale),
+				"Use the same decimal scale on both sides", "error", nil))
 			return nil, nil, false
 		}
 		return &t0, &t1, true
@@ -936,8 +936,8 @@ func containsLiteralOpinionEnv(e *Expr, litVars map[string]bool) bool {
 	return false
 }
 
-// checkVerifiedGuardReason 檢查 promote_verified 的布林守衛是否為偽造／無效守衛，
-// 回傳空字串代表合法；非空字串為拒絕原因代碼。
+// checkVerifiedGuardReason checks whether the boolean guard of promote_verified is forged or invalid,
+// returning an empty string if valid or a rejection reason code otherwise.
 func checkVerifiedGuardReason(g *Expr) string {
 	if g == nil {
 		return "empty_guard"
@@ -987,7 +987,7 @@ func checkVerifiedGuardReason(g *Expr) string {
 		case "forall_vec", "exists_vec", "let":
 			return checkVerifiedGuardReason(g.Args[1])
 		case "=", "!=", "in":
-			// 禁止對 untrusted/claim 布林值做 (= u_bool true) / (!= u_bool false) 變形偽造守衛
+			// Forbid forging guards via (= u_bool true) / (!= u_bool false) on untrusted/claim booleans.
 			if g.Args[0].Ty != nil && g.Args[0].Ty.Kind == TyBool {
 				for _, arg := range g.Args {
 					if arg.Epistemic > EpGrounded {
@@ -1020,7 +1020,7 @@ func checkVerifiedGuardReason(g *Expr) string {
 	return "constant_guard"
 }
 
-// canonicalSourcePaths 追蹤任意巢狀 var / get / at / record_lit / vec_lit / if / decay / consensus / forall_vec 之主觀邏輯證據來源路徑。
+// canonicalSourcePaths tracks subjective logic evidence source paths across arbitrarily nested var / get / at / record_lit / vec_lit / if / decay / consensus / forall_vec expressions.
 func canonicalSourcePaths(e *Expr, env *checkEnv) []string {
 	if e == nil {
 		return nil
@@ -1159,12 +1159,12 @@ func canonicalSourcePaths(e *Expr, env *checkEnv) []string {
 }
 
 func emitTaintDiag(field string, actualEp, targetEp EpistemicLevel, span Span, unit string, diags *[]Diagnostic) {
-	taintHint := "先使用 (promote_quorum 值 意見 最小信任 最大無知) 或 (promote_verified 值 條件) 晉升，或將輸出標記為 (epistemic claim)"
+	taintHint := "Promote first using (promote_quorum val opinion min_belief max_uncertainty) or (promote_verified val cond), or mark the output as (epistemic claim)"
 	if actualEp == EpGrounded {
-		taintHint = fmt.Sprintf("promote_quorum 僅能將資料晉升至 grounded（低於輸出欄位要求的 %s）；請將輸出欄位標記改為 (epistemic grounded)，或改用 (promote_verified 值 條件) 晉升至 verified", targetEp.String())
+		taintHint = fmt.Sprintf("promote_quorum can only promote data to grounded (lower than required output level %s); mark the output as (epistemic grounded) or use (promote_verified val cond) to promote to verified", targetEp.String())
 	}
 	*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, span,
-		fmt.Sprintf("emit %s 的認知等級為 %s，違反目標輸出欄位要求（上限 %s）", field, actualEp.String(), targetEp.String()),
+		fmt.Sprintf("emit %s has epistemic level %s, violating target output requirement (max %s)", field, actualEp.String(), targetEp.String()),
 		taintHint, "error",
 		map[string]any{"field": field, "actual_epistemic": actualEp.String(), "allowed_max": targetEp.String()}))
 }
@@ -1179,8 +1179,8 @@ func effectiveTargetFieldEpistemic(parentTarget, childTarget RType) EpistemicLev
 	return parentTarget.Epistemic
 }
 
-// checkStructuralEpistemic 遞迴檢核實際運算式／複合型別（record / vec）之所有層級認知等級不得超過目標欄位宣告上限，
-// 徹底封堵透過 record / vec 包裝夾帶未晉升 untrusted / claim 欄位之洗白路徑（CORE-4）。
+// checkStructuralEpistemic recursively verifies that all levels of an expression/composite type (record / vec) do not exceed the target field's declared epistemic ceiling,
+// closing laundering paths that smuggle unpromoted untrusted/claim fields inside record/vec wrappers (CORE-4).
 func checkStructuralEpistemic(actualEp EpistemicLevel, actual, target RType, span Span, field, unit string, diags *[]Diagnostic) {
 	effActual := EpistemicJoin(actualEp, actual.Epistemic)
 	switch target.Kind {
@@ -1274,14 +1274,14 @@ func infer(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType {
 			return set(&cp)
 		}
 		if !env.bad[e.Name] {
-			hint := "在 (inputs ...) 加上 (" + e.Name + " <型別>)，不要依賴外部變數"
+			hint := "Add (" + e.Name + " <type>) to (inputs ...); do not reference external variables"
 			if parts := strings.SplitN(e.Name, ".", 2); len(parts) == 2 {
 				if recTy, ok := env.types[parts[0]]; ok && recTy.Kind == TyRecord {
-					hint = fmt.Sprintf("record 欄位不可使用點號，請改用 (get %s %s)", parts[0], parts[1])
+					hint = fmt.Sprintf("Dot notation is not allowed for record fields; use (get %s %s) instead", parts[0], parts[1])
 				}
 			}
 			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, e.Span,
-				"變數 "+e.Name+" 不在此區塊的 (inputs ...) 內；每個區塊只能存取自己宣告的輸入",
+				"variable "+e.Name+" is not in this unit's (inputs ...); each unit may only access its own declared inputs",
 				hint, "error", nil))
 		}
 		return nil
@@ -1297,10 +1297,10 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		return nil
 	}
 
-	// 區域綁定 (let ((x val)) body)：先推導 val，再於擴展環境中綁定 x 推導 body
+	// Local binding (let ((x val)) body): infer val first, then infer body with x bound in an extended environment.
 	if e.Op == "let" {
 		if !reIdent.MatchString(e.Name) || reservedWords[e.Name] {
-			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, e.Span, "let 區域變數名稱 "+e.Name+" 不合法（小寫英數底線、不可是保留字）", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, e.Span, "invalid let local variable name "+e.Name+" (must be lowercase alphanumeric/underscore and not a reserved word)", "", "error", nil))
 			return nil
 		}
 		valExpr := e.Args[0]
@@ -1367,7 +1367,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if bodyTy == nil {
 			return nil
 		}
-		// 若區域綁定為未與具體 decimal 統一之小數字面量（且主體未直接回傳該 TyDecLit 供外層統一），預設以其自身精度定型，確保各目標語言產生器取得明確定點整數值
+		// If a local binding is an un-unified decimal literal (and the body does not return TyDecLit directly for outer unification), default to its own precision so target emitters get a concrete fixed-point integer value.
 		if valExpr.Ty != nil && valExpr.Ty.Kind == TyDecLit && bodyTy.Kind != TyDecLit {
 			defScale := max(fracLength(valTy.Lit), 1)
 			stampDecLit(valExpr, defScale, unit, diags)
@@ -1382,10 +1382,10 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		return &cp
 	}
 
-	// 有界向量量詞需先推導 vec 運算式，再以擴展環境綁定迭代變數推導布林主體
+	// Bounded vector quantifiers infer the vec expression first, then infer the boolean body with the loop variable bound in an extended environment.
 	if e.Op == "forall_vec" || e.Op == "exists_vec" {
 		if !reIdent.MatchString(e.Name) || reservedWords[e.Name] {
-			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, e.Span, e.Op+" 迭代變數名稱 "+e.Name+" 不合法（小寫英數底線、不可是保留字）", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, e.Span, "invalid "+e.Op+" loop variable name "+e.Name+" (must be lowercase alphanumeric/underscore and not a reserved word)", "", "error", nil))
 			return nil
 		}
 		vecExpr := e.Args[0]
@@ -1394,7 +1394,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			return nil
 		}
 		if vecTy.Kind != TyVec || vecTy.Elem == nil {
-			return castErr(e.Op+" 第 2 參數必須是 vec，但這是 "+typeLabel(*vecTy), "")
+			return castErr(e.Op+" argument 2 must be vec, got "+typeLabel(*vecTy), "")
 		}
 		innerTypes := make(map[string]RType, len(env.types)+1)
 		for k, v := range env.types {
@@ -1457,7 +1457,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			return nil
 		}
 		if bodyTy.Kind != TyBool {
-			return castErr(e.Op+" 第 3 參數（條件）必須是 bool，但這是 "+typeLabel(*bodyTy), "寫成明確的布林比較式")
+			return castErr(e.Op+" argument 3 (condition) must be bool, got "+typeLabel(*bodyTy), "Write an explicit boolean comparison")
 		}
 		joinedEp := EpistemicJoin(vecExpr.Epistemic, bodyExpr.Epistemic)
 		e.Epistemic = joinedEp
@@ -1520,7 +1520,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			return nil
 		}
 		if len(e.Args) > 1024 {
-			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, e.Span, fmt.Sprintf("vec_lit 元素個數 %d 超出上限 1024", len(e.Args)), "", "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, e.Span, fmt.Sprintf("vec_lit element count %d exceeds limit 1024", len(e.Args)), "", "error", nil))
 			return nil
 		}
 		actualElemTy := cloneRTypeDeep(*elemTy)
@@ -1537,7 +1537,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				actualElemTy = joinRTypeEpistemic(actualElemTy, taintRTypeDownward(*tys[i], arg.Epistemic), EpAxiom)
 			}
 		}
-		// 保留元素宣告型別（供 strlit/declit 正規化後保持一致），但將實際最高元素污點回寫至 Elem
+		// Preserve declared element type (for consistency after strlit/declit normalization), but write the highest actual element taint back to Elem.
 		outElem := cloneRTypeDeep(*elemTy)
 		if len(e.Args) > 0 {
 			if actualElemTy.Kind == outElem.Kind {
@@ -1561,7 +1561,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		}
 		recTy := resolveNamed(e.Name, e.Span, unit, env.ctx)
 		if recTy == nil || recTy.Kind != TyRecord {
-			*diags = append(*diags, makeDiag("E_UNKNOWN_TYPE", unit, e.Span, "record_lit 的型別 "+e.Name+" 必須是已宣告的 record 型別", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_UNKNOWN_TYPE", unit, e.Span, "record_lit type "+e.Name+" must be a declared record type", "", "error", nil))
 			return nil
 		}
 		fieldMap := map[string]RType{}
@@ -1573,11 +1573,11 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		for i, fn := range e.FieldNames {
 			target, ok := fieldMap[fn]
 			if !ok {
-				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, e.Args[i].Span, "record "+e.Name+" 沒有欄位 "+fn, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, e.Args[i].Span, "record "+e.Name+" has no field "+fn, "", "error", nil))
 				return nil
 			}
 			if seen[fn] {
-				*diags = append(*diags, makeDiag("E_DUPLICATE", unit, e.Args[i].Span, "record_lit 重複指定欄位 "+fn, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_DUPLICATE", unit, e.Args[i].Span, "record_lit duplicate field "+fn, "", "error", nil))
 				return nil
 			}
 			seen[fn] = true
@@ -1596,7 +1596,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		}
 		for _, rf := range recTy.Fields {
 			if !seen[rf.Name] {
-				*diags = append(*diags, makeDiag("E_MISSING_OUTPUT", unit, e.Span, "record_lit "+e.Name+" 缺少欄位 "+rf.Name, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_MISSING_OUTPUT", unit, e.Span, "record_lit "+e.Name+" is missing field "+rf.Name, "", "error", nil))
 				return nil
 			}
 		}
@@ -1606,7 +1606,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				cp.Fields[i].Ty = af
 			}
 		}
-		// 若 record 型別本身允許較寬鬆欄位（Mixed），外層維持 Grounded 並由各欄位精確攜帶各自污點；否則整體繼承 joinedEp
+		// If the record type itself permits looser fields (Mixed), keep outer Grounded and let each field carry its own exact taint; otherwise inherit joinedEp.
 		if recordHasLooserExplicitField(*recTy) {
 			cp.Epistemic = EpGrounded
 			e.Epistemic = EpGrounded
@@ -1626,10 +1626,10 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 	switch e.Op {
 	case "at":
 		if a.Kind != TyVec || a.Elem == nil {
-			return castErr("at 第 1 參數必須是 vec，但這是 "+typeLabel(a), "")
+			return castErr("at argument 1 must be vec, got "+typeLabel(a), "")
 		}
 		if b.Kind != TyInt {
-			return castErr("at 第 2 參數（索引）必須是 int，但這是 "+typeLabel(b), "")
+			return castErr("at argument 2 (index) must be int, got "+typeLabel(b), "")
 		}
 		if env.indexBounds != nil {
 			*env.indexBounds = append(*env.indexBounds, IndexBoundObligation{
@@ -1650,7 +1650,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 
 	case "vec_sum":
 		if a.Kind != TyVec || a.Elem == nil {
-			return castErr("vec_sum 只能用在 vec，但這是 "+typeLabel(a), "")
+			return castErr("vec_sum can only be applied to vec, got "+typeLabel(a), "")
 		}
 		ep := EpistemicJoin(joinedEp, deepEpistemic(a))
 		e.Epistemic = ep
@@ -1662,11 +1662,11 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if a.Elem.Kind == TyDecimal {
 			return &RType{Kind: TyDecimal, Min: -10_000_000_000, Max: 10_000_000_000, Scale: a.Elem.Scale, Epistemic: ep}
 		}
-		return castErr("vec_sum 的元素型別必須是 int 或 decimal，但這是 "+typeLabel(*a.Elem), "")
+		return castErr("vec_sum element type must be int or decimal, got "+typeLabel(*a.Elem), "")
 
 	case "vec_map_sum":
 		if a.Kind != TyVec || a.Elem == nil || a.Elem.Kind != TyRecord {
-			return castErr("vec_map_sum 第 1 參數必須是 record 元素的 vec，但這是 "+typeLabel(a), "")
+			return castErr("vec_map_sum argument 1 must be a vec of records, got "+typeLabel(a), "")
 		}
 		for _, f := range a.Elem.Fields {
 			if f.Name == e.Name {
@@ -1680,15 +1680,15 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				if f.Ty.Kind == TyDecimal {
 					return &RType{Kind: TyDecimal, Min: -10_000_000_000, Max: 10_000_000_000, Scale: f.Ty.Scale, Epistemic: ep}
 				}
-				return castErr("vec_map_sum 的目標欄位 "+e.Name+" 必須是 int 或 decimal，但這是 "+typeLabel(f.Ty), "")
+				return castErr("vec_map_sum target field "+e.Name+" must be int or decimal, got "+typeLabel(f.Ty), "")
 			}
 		}
-		*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, e.Span, "record "+a.Elem.Name+" 不存在欄位 "+e.Name, "", "error", nil))
+		*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, e.Span, "record "+a.Elem.Name+" has no field "+e.Name, "", "error", nil))
 		return nil
 
 	case "get":
 		if a.Kind != TyRecord {
-			return castErr("get 只能用在 record 型別，但這是 "+typeLabel(a), "確保第一個參數為 record 型別變數或表達式")
+			return castErr("get can only be applied to record types, got "+typeLabel(a), "Ensure the first argument is a record variable or expression")
 		}
 		for _, f := range a.Fields {
 			if f.Name == e.Name {
@@ -1700,21 +1700,21 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				return &cp
 			}
 		}
-		*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, e.Span, "record "+a.Name+" 不存在欄位 "+e.Name, "", "error", nil))
+		*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, e.Span, "record "+a.Name+" has no field "+e.Name, "", "error", nil))
 		return nil
 
 	case "scale_mul":
 		if a.Kind != TyInt && a.Kind != TyDecimal {
-			return castErr("scale_mul 第 1 參數必須是 int 或 decimal，但這是 "+typeLabel(a), "")
+			return castErr("scale_mul argument 1 must be int or decimal, got "+typeLabel(a), "")
 		}
 		if e.Args[1].Kind != ExprInt || e.Args[2].Kind != ExprInt {
 			*diags = append(*diags, makeDiag("E_NONLINEAR_ARITH_FORBIDDEN", unit, e.Span,
-				"scale_mul 的分子與分母必須為編譯期整數字面量（禁止變數×變數非線性算術，以維持 QF_LIA 可判定性）",
-				"將第 2、3 個參數改為整數常數，例如 (scale_mul price 9500 10000 round_half_even)", "error", nil))
+				"scale_mul numerator and denominator must be compile-time integer literals (nonlinear variable*variable arithmetic is forbidden to preserve QF_LIA decidability)",
+				"Use integer constants for arguments 2 and 3, e.g. (scale_mul price 9500 10000 round_half_even)", "error", nil))
 			return nil
 		}
 		if e.Args[2].Int <= 0 {
-			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, e.Args[2].Span, "scale_mul 分母必須是正整數 (> 0)", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, e.Args[2].Span, "scale_mul denominator must be a positive integer (> 0)", "", "error", nil))
 			return nil
 		}
 		lo, errLo := ScaleMulExactChecked(a.Min, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
@@ -1722,11 +1722,11 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if errLo != nil || errHi != nil {
 			if a.Min == a.Max {
 				*diags = append(*diags, makeDiag("E_INT64_OVERFLOW", unit, e.Span,
-					fmt.Sprintf("scale_mul 常數計算結果超出 64 位元整數範圍（%d * %d / %d）", a.Min, e.Args[1].Int, e.Args[2].Int),
-					"縮小乘數或調整輸入範圍避免 64 位元溢位", "error", nil))
+					fmt.Sprintf("scale_mul constant result overflows 64-bit integer range (%d * %d / %d)", a.Min, e.Args[1].Int, e.Args[2].Int),
+					"Reduce the multiplier or adjust input bounds to avoid 64-bit overflow", "error", nil))
 				return nil
 			}
-			// 符號運算式若端點可能溢位 int64，先以飽和界限繼續推導並登記 Z3 溢位證明義務（於前置條件下精確驗證）
+			// If symbolic endpoints may overflow int64, continue inference with saturated bounds and register a Z3 overflow proof obligation under preconditions.
 			lo = ScaleMulExact(a.Min, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
 			hi = ScaleMulExact(a.Max, e.Args[1].Int, e.Args[2].Int, e.RoundMode)
 			if env.scaleMulOverflows != nil {
@@ -1780,11 +1780,11 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			resKind = TyDecimal
 			resScale = r1.Scale
 		default:
-			hint := "mul_bounded 支援 (int, int)、(decimal, int) 或 (int, decimal)"
+			hint := "mul_bounded supports (int, int), (decimal, int), or (int, decimal)"
 			if isDecKind(a) && isDecKind(b) {
-				hint = "兩個 decimal 相乘涉及小數位數捨入，請將其一改為整數比例並搭配 (scale_mul 數值 分子 分母 round_half_even)"
+				hint = "Multiplying two decimals involves fractional rounding; convert one to an integer ratio and use (scale_mul value num denom round_half_even)"
 			}
-			return castErr("mul_bounded 只能用在 (int, int)、(decimal, int) 或 (int, decimal)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", hint)
+			return castErr("mul_bounded only supports (int, int), (decimal, int), or (int, decimal), got ("+typeLabel(a)+", "+typeLabel(b)+")", hint)
 		}
 		corners := [4]*big.Int{
 			new(big.Int).Mul(big.NewInt(r0.Min), big.NewInt(r1.Min)),
@@ -1804,8 +1804,8 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if !loBig.IsInt64() || !hiBig.IsInt64() {
 			if r0.Min == r0.Max && r1.Min == r1.Max {
 				*diags = append(*diags, makeDiag("E_INT64_OVERFLOW", unit, e.Span,
-					fmt.Sprintf("mul_bounded 常數計算結果超出 64 位元整數範圍（%d * %d）", r0.Min, r1.Min),
-					"縮小乘數或調整輸入範圍避免 64 位元溢位", "error", nil))
+					fmt.Sprintf("mul_bounded constant result overflows 64-bit integer range (%d * %d)", r0.Min, r1.Min),
+					"Reduce the multiplier or adjust input bounds to avoid 64-bit overflow", "error", nil))
 				return nil
 			}
 			if env.scaleMulOverflows != nil {
@@ -1827,16 +1827,16 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 	case "opinion":
 		for i, t := range tys {
 			if t.Kind != TyInt {
-				return castErr(fmt.Sprintf("opinion 第 %d 個參數必須是 int (0..1000000)，但這是 %s", i+1, typeLabel(*t)),
-					"opinion 四個參數皆須為 0..1000000 的 ppm 整數且 b+d+u=1000000（例如 0.7/0.2/0.1/0.5 請改寫為 (opinion 700000 200000 100000 500000)）")
+				return castErr(fmt.Sprintf("opinion argument %d must be int (0..1000000), got %s", i+1, typeLabel(*t)),
+					"All four opinion arguments must be ppm integers in 0..1000000 with b+d+u=1000000 (e.g. write 0.7/0.2/0.1/0.5 as (opinion 700000 200000 100000 500000))")
 			}
 		}
 		if e.Args[0].Kind == ExprInt && e.Args[1].Kind == ExprInt && e.Args[2].Kind == ExprInt && e.Args[3].Kind == ExprInt {
 			ov := OpinionVal{B: e.Args[0].Int, D: e.Args[1].Int, U: e.Args[2].Int, A: e.Args[3].Int}
 			if !ov.Valid() {
 				*diags = append(*diags, makeDiag("E_OPINION_SIMPLEX", unit, e.Span,
-					fmt.Sprintf("opinion(%d, %d, %d, %d) 違反主觀邏輯單純形公理（各分量須在 0..1000000 且 b + d + u = 1000000）", ov.B, ov.D, ov.U, ov.A),
-					"調整 b、d、u 使三者總和等於 1000000", "error", nil))
+					fmt.Sprintf("opinion(%d, %d, %d, %d) violates subjective logic simplex axioms (each component must be in 0..1000000 and b + d + u = 1000000)", ov.B, ov.D, ov.U, ov.A),
+					"Adjust b, d, u so their sum equals 1000000", "error", nil))
 				return nil
 			}
 		}
@@ -1845,13 +1845,13 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 
 	case "belief", "disbelief", "uncertainty", "expected_prob":
 		if a.Kind != TyOpinion {
-			return castErr(e.Op+" 只能用在 opinion 型別，但這是 "+typeLabel(a), "")
+			return castErr(e.Op+" can only be applied to opinion, got "+typeLabel(a), "")
 		}
 		return &RType{Kind: TyInt, Min: 0, Max: OpinionScale, Epistemic: joinedEp}
 
 	case "consensus":
 		if a.Kind != TyOpinion || b.Kind != TyOpinion {
-			return castErr("consensus 只能融合兩個 opinion，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "")
+			return castErr("consensus can only fuse two opinions, got ("+typeLabel(a)+", "+typeLabel(b)+")", "")
 		}
 		src0 := e.Args[0].OpinionSources
 		if len(src0) == 0 {
@@ -1864,8 +1864,8 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		overlap := sourcesOverlap(src0, src1)
 		if len(overlap) > 0 {
 			*diags = append(*diags, makeDiag("E_EPISTEMIC_ECHO_CHAMBER", unit, e.Span,
-				"禁止對具備共同證據祖先的主觀意見做累積共識融合（防女巫回音室效應）：重疊來源 "+strings.Join(overlap, ", "),
-				"確保 consensus 的兩個 opinion 來自完全獨立的證據輸入", "error",
+				"cumulative consensus fusion on subjective opinions sharing common evidence ancestry is forbidden (Sybil echo-chamber protection): overlapping sources "+strings.Join(overlap, ", "),
+				"Ensure the two opinions passed to consensus come from completely independent evidence inputs", "error",
 				map[string]any{"overlapping_sources": overlap}))
 			return nil
 		}
@@ -1874,12 +1874,12 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 
 	case "decay":
 		if a.Kind != TyOpinion {
-			return castErr("decay 第 1 參數必須是 opinion，但這是 "+typeLabel(a), "")
+			return castErr("decay argument 1 must be opinion, got "+typeLabel(a), "")
 		}
 		if e.Args[1].Kind != ExprInt || e.Args[1].Int < 0 || e.Args[1].Int > OpinionScale {
 			*diags = append(*diags, makeDiag("E_NONLINEAR_ARITH_FORBIDDEN", unit, e.Args[1].Span,
-				"decay 第 2 參數必須是 0..1000000 的整數衰減係數字面量（ppm）",
-				"例如 (decay op 800000) 代表保留 80% 證據質量並將 20% 轉回無知度 u", "error", nil))
+				"decay argument 2 must be an integer decay factor literal in 0..1000000 (ppm)",
+				"For example, (decay op 800000) retains 80% of evidence mass and returns 20% to uncertainty u", "error", nil))
 			return nil
 		}
 		e.OpinionSources = canonicalSourcePaths(e.Args[0], env)
@@ -1887,26 +1887,26 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 
 	case "promote_quorum":
 		if b.Kind != TyOpinion {
-			return castErr("promote_quorum 第 2 參數必須是 opinion，但這是 "+typeLabel(b), "")
+			return castErr("promote_quorum argument 2 must be opinion, got "+typeLabel(b), "")
 		}
 		if e.Args[2].Kind != ExprInt || e.Args[3].Kind != ExprInt ||
 			e.Args[2].Int < 0 || e.Args[2].Int > OpinionScale ||
 			e.Args[3].Int < 0 || e.Args[3].Int > OpinionScale {
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, e.Span,
-				"promote_quorum 第 3、4 參數（min_belief, max_uncertainty）必須是 0..1000000 的整數字面量", "", "error", nil))
+				"promote_quorum arguments 3 and 4 (min_belief, max_uncertainty) must be integer literals in 0..1000000", "", "error", nil))
 			return nil
 		}
 		if containsLiteralOpinionEnv(e.Args[1], env.letLitOpinions) {
 			*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, e.Args[1].Span,
-				"promote_quorum 禁止使用自造常數 (opinion ...) 作為共識證據（防止以硬編碼高信任度洗白未驗證資料）",
-				"請改用由外部輸入或獨立多方 consensus 傳入的 opinion 證據", "error",
+				"promote_quorum forbids using a self-constructed constant (opinion ...) as consensus evidence (prevents laundering unverified data with hardcoded high belief)",
+				"Use opinion evidence supplied from external inputs or independent multi-party consensus", "error",
 				map[string]any{"reason": "literal_opinion"}))
 			return nil
 		}
 		if e.Args[1].Epistemic > EpGrounded {
 			*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, e.Args[1].Span,
-				fmt.Sprintf("promote_quorum 的 opinion 證據本身認知等級為 %s，不可作為共識晉升依據", e.Args[1].Epistemic.String()),
-				"opinion 證據必須至少為 grounded 等級", "error",
+				fmt.Sprintf("promote_quorum opinion evidence itself has epistemic level %s and cannot justify quorum promotion", e.Args[1].Epistemic.String()),
+				"opinion evidence must be at least grounded", "error",
 				map[string]any{"reason": "untrusted_opinion", "actual_epistemic": e.Args[1].Epistemic.String()}))
 			return nil
 		}
@@ -1929,13 +1929,13 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 
 	case "promote_verified":
 		if b.Kind != TyBool {
-			return castErr("promote_verified 第 2 參數必須是 bool 驗證條件，但這是 "+typeLabel(b), "")
+			return castErr("promote_verified argument 2 must be a bool verification condition, got "+typeLabel(b), "")
 		}
 		wrappedGuard := env.wrapLetFrames(e.Args[1])
 		if reason := checkVerifiedGuardReason(wrappedGuard); reason != "" {
 			*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, e.Args[1].Span,
-				fmt.Sprintf("promote_verified 拒絕無效或偽造守衛條件（%s）：禁止使用常數 true、恆真式或裸 untrusted/claim 布林作為驗證守衛", reason),
-				"改用具體數值／範圍／邊界比較條件（例如 (and (>= x 1) (<= x 1000))）或 grounded/verified 驗證旗標", "error",
+				fmt.Sprintf("promote_verified rejected invalid or forged guard (%s): constant true, tautologies, or bare untrusted/claim booleans are forbidden", reason),
+				"Use concrete numeric/range/bound comparisons (e.g. (and (>= x 1) (<= x 1000))) or a grounded/verified verification flag", "error",
 				map[string]any{"reason": reason}))
 			return nil
 		}
@@ -1968,10 +1968,10 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			return &RType{Kind: TyBool, Epistemic: cmpEp}
 		}
 		if r == "not_member" {
-			*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, e.Span, "字串字面量不是該 enum 的成員", "只能和 enum 宣告過的成員比較", "error", nil))
+			*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, e.Span, "string literal is not a member of this enum", "Only compare against members declared in the enum", "error", nil))
 			return nil
 		}
-		return castErr("無法比較 "+typeLabel(a)+" 與 "+typeLabel(b)+"：本語言禁止隱式轉換", "兩邊必須是同一型別；需要不同型別請在輸入端宣告正確的型別")
+		return castErr("cannot compare "+typeLabel(a)+" and "+typeLabel(b)+": implicit casts are forbidden", "Both sides must have the same type; declare the proper type at the input boundary if needed")
 	case "<", "<=", ">", ">=":
 		if (a.Kind == TyInt && b.Kind == TyInt) || (a.Kind == TyDate && b.Kind == TyDate) {
 			return &RType{Kind: TyBool, Epistemic: joinedEp}
@@ -1982,7 +1982,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			}
 			return nil
 		}
-		return castErr(e.Op+" 只能比較 (int, int)、(decimal, decimal) 或 (date, date)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩邊改成同為 int、同 scale 的 decimal 或同為 date")
+		return castErr(e.Op+" can only compare (int, int), (decimal, decimal), or (date, date), got ("+typeLabel(a)+", "+typeLabel(b)+")", "Ensure both sides are int, same-scale decimal, or date")
 	case "+":
 		allInt := true
 		anyDec := false
@@ -2006,15 +2006,15 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			hasConcreteDec := false
 			for i, t := range tys {
 				if !isDecKind(*t) {
-					hint := "所有加法參數都必須同為 int 或同為相同 scale 的 decimal"
+					hint := "All addition operands must be int or decimal with the same scale"
 					if e.Args[i] != nil && e.Args[i].Kind == ExprInt {
-						hint = fmt.Sprintf("不可將整數字面量與 decimal 混用，請補上小數點（例如將 %d 改寫為 %d.00）", e.Args[i].Int, e.Args[i].Int)
+						hint = fmt.Sprintf("Cannot mix integer literal with decimal; add a decimal point (e.g. write %d.00 instead of %d)", e.Args[i].Int, e.Args[i].Int)
 					}
-					return castErr("無法混用 decimal 與 "+typeLabel(*t)+"（禁止隱式轉換）", hint)
+					return castErr("cannot mix decimal and "+typeLabel(*t)+" (implicit casts are forbidden)", hint)
 				}
 				if t.Kind == TyDecimal {
 					if hasConcreteDec && t.Scale != scale {
-						return castErr(fmt.Sprintf("兩個 decimal 的小數位數不同（scale %d vs %d，禁止隱式轉換）", scale, t.Scale), "讓所有加法項使用相同的 decimal scale")
+						return castErr(fmt.Sprintf("decimal scale mismatch (scale %d vs %d; implicit casts are forbidden)", scale, t.Scale), "Use the same decimal scale for all addition operands")
 					}
 					scale = t.Scale
 					hasConcreteDec = true
@@ -2052,7 +2052,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		for i, t := range tys {
 			labels[i] = typeLabel(*t)
 		}
-		return castErr("+ 只能用在 (int, ...) 或 (decimal, ...)，但這是 ("+strings.Join(labels, ", ")+")", "所有參數都改成 int 或相同 scale 的 decimal")
+		return castErr("+ can only be applied to (int, ...) or (decimal, ...), got ("+strings.Join(labels, ", ")+")", "Ensure all operands are int or same-scale decimal")
 	case "-":
 		if a.Kind == TyInt && b.Kind == TyInt {
 			lo, hi := intAddSubBounds("-", a.Min, a.Max, b.Min, b.Max)
@@ -2066,7 +2066,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			lo, hi := intAddSubBounds("-", r0.Min, r0.Max, r1.Min, r1.Max)
 			return &RType{Kind: TyDecimal, Min: lo, Max: hi, Scale: r0.Scale, Epistemic: joinedEp}
 		}
-		return castErr("- 只能用在 (int, int) 或 (decimal, decimal)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩邊都改成 int 或相同 scale 的 decimal")
+		return castErr("- can only be applied to (int, int) or (decimal, decimal), got ("+typeLabel(a)+", "+typeLabel(b)+")", "Ensure both sides are int or same-scale decimal")
 	case "len":
 		if a.Kind == TyStr || a.Kind == TyStrLit {
 			return &RType{Kind: TyInt, Min: 0, Max: math.MaxInt64 / 2, Epistemic: joinedEp}
@@ -2074,11 +2074,11 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if a.Kind == TyVec {
 			return &RType{Kind: TyInt, Min: a.Min, Max: a.Max, Epistemic: joinedEp}
 		}
-		return castErr("len 只能用在 str 或 vec，但這是 "+typeLabel(a), "len 的參數必須是 str 或 vec 型別的輸入")
+		return castErr("len can only be applied to str or vec, got "+typeLabel(a), "len requires a str or vec input")
 	case "and", "or", "not", "implies":
 		for _, t := range tys {
 			if t.Kind != TyBool {
-				return castErr(e.Op+" 的每個參數都必須是 bool，但出現 "+typeLabel(*t), "把非 bool 的值先寫成明確的比較式，例如 (> x 0)")
+				return castErr("every argument of "+e.Op+" must be bool, got "+typeLabel(*t), "Write an explicit comparison for non-bool values, e.g. (> x 0)")
 			}
 		}
 		return &RType{Kind: TyBool, Epistemic: joinedEp}
@@ -2088,7 +2088,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		if a.Kind == TyDate && b.Kind == TyDate {
 			return &RType{Kind: TyInt, Min: dayMin - dayMax, Max: dayMax - dayMin, Epistemic: joinedEp}
 		}
-		return castErr("date_diff 只能用在 (date, date)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩個參數都必須是 date 型別或 (date \"YYYY-MM-DD\")")
+		return castErr("date_diff can only be applied to (date, date), got ("+typeLabel(a)+", "+typeLabel(b)+")", "Both arguments must be date or (date \"YYYY-MM-DD\")")
 	case "in":
 		inEp := joinedEp
 		for _, t := range tys {
@@ -2119,10 +2119,10 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			for i := 1; i < len(tys); i++ {
 				item := *tys[i]
 				if !isDecKind(item) {
-					return castErr("in 無法比較 "+typeLabel(a)+" 與 "+typeLabel(item)+"：本語言禁止隱式轉換", "in 的所有候選值都必須與第一個參數同型別")
+					return castErr("in cannot compare "+typeLabel(a)+" and "+typeLabel(item)+": implicit casts are forbidden", "All candidates in `in` must match the first argument's type")
 				}
 				if item.Kind == TyDecimal && item.Scale != scale {
-					return castErr("in 無法比較不同小數位數的 decimal", "所有候選值必須同 scale")
+					return castErr("in cannot compare decimals with different scales", "All candidates must have the same scale")
 				}
 				if item.Kind == TyDecLit && stampDecLit(e.Args[i], scale, unit, diags) == nil {
 					return nil
@@ -2136,13 +2136,13 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			if r == "not_member" {
 				valid := ""
 				if a.Kind == TyEnum {
-					valid = "（合法成員：" + strings.Join(a.Values, ", ") + "）"
+					valid = " (valid members: " + strings.Join(a.Values, ", ") + ")"
 				}
-				*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, e.Args[i].Span, "字串字面量不是該 enum 的成員"+valid, "只能使用 enum 宣告過的成員", "error", nil))
+				*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, e.Args[i].Span, "string literal is not a member of this enum"+valid, "Only use members declared in the enum", "error", nil))
 				return nil
 			}
 			if r == "bad" {
-				return castErr("in 無法比較 "+typeLabel(a)+" 與 "+typeLabel(item)+"：本語言禁止隱式轉換", "in 的所有候選值都必須與第一個參數同型別")
+				return castErr("in cannot compare "+typeLabel(a)+" and "+typeLabel(item)+": implicit casts are forbidden", "All candidates in `in` must match the first argument's type")
 			}
 		}
 		return &RType{Kind: TyBool, Epistemic: inEp}
@@ -2157,7 +2157,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			}
 			return &RType{Kind: TyDecimal, Min: min(r0.Min, r1.Min), Max: max(r0.Max, r1.Max), Scale: r0.Scale, Epistemic: joinedEp}
 		}
-		return castErr(e.Op+" 只能用在 (int, int) 或 (decimal, decimal)，但這是 ("+typeLabel(a)+", "+typeLabel(b)+")", "兩邊都改成 int 或相同 scale 的 decimal")
+		return castErr(e.Op+" can only be applied to (int, int) or (decimal, decimal), got ("+typeLabel(a)+", "+typeLabel(b)+")", "Ensure both sides are int or same-scale decimal")
 	case "abs":
 		absVal := func(v int64) int64 {
 			if v == math.MinInt64 {
@@ -2193,7 +2193,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			v := absVal(stamped.Min)
 			return &RType{Kind: TyDecimal, Min: v, Max: v, Scale: scale, Epistemic: joinedEp}
 		}
-		return castErr("abs 只能用在 int 或 decimal，但這是 "+typeLabel(a), "abs 的參數必須是 int 或 decimal")
+		return castErr("abs can only be applied to int or decimal, got "+typeLabel(a), "abs requires an int or decimal argument")
 	case "trim", "upper", "lower":
 		if a.Kind == TyStr {
 			minL := a.Min
@@ -2210,12 +2210,12 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			}
 			return &RType{Kind: TyStr, Min: minL, Max: l, Epistemic: joinedEp}
 		}
-		return castErr(e.Op+" 只能用在 str，但這是 "+typeLabel(a), e.Op+" 的參數必須是 str")
+		return castErr(e.Op+" can only be applied to str, got "+typeLabel(a), e.Op+" requires a str argument")
 	case "if":
 		th := *tys[1]
 		el := *tys[2]
 		if a.Kind != TyBool {
-			return castErr("if 的第 1 個條件參數必須是 bool，但這是 "+typeLabel(a), "寫成明確的比較式")
+			return castErr("if condition (argument 1) must be bool, got "+typeLabel(a), "Write an explicit comparison")
 		}
 		if th.Kind == TyStrLit && el.Kind == TyStrLit {
 			l1 := int64(utf8.RuneCountInString(th.Lit))
@@ -2236,7 +2236,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 				lit, en = el, th
 			}
 			if !slices.Contains(en.Values, lit.Lit) {
-				*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, e.Span, `字串 "`+lit.Lit+`" 不是 enum `+en.Name+" 的成員", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, e.Span, `string "`+lit.Lit+`" is not a member of enum `+en.Name, "", "error", nil))
 				return nil
 			}
 			cp := en
@@ -2251,7 +2251,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			return &RType{Kind: TyDecimal, Min: min(r0.Min, r1.Min), Max: max(r0.Max, r1.Max), Scale: r0.Scale, Epistemic: joinedEp}
 		}
 		if th.Kind != el.Kind {
-			return castErr("if 的兩個分支型別不同："+typeLabel(th)+" 與 "+typeLabel(el)+"（禁止隱式轉換）", "兩個分支必須回傳相同型別")
+			return castErr("if branches have different types: "+typeLabel(th)+" vs "+typeLabel(el)+" (implicit casts are forbidden)", "Both branches must return the same type")
 		}
 		if th.Kind == TyInt {
 			return &RType{Kind: TyInt, Min: min(th.Min, el.Min), Max: max(th.Max, el.Max), Epistemic: joinedEp}
@@ -2260,11 +2260,11 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 			return &RType{Kind: TyStr, Min: min(th.Min, el.Min), Max: max(th.Max, el.Max), Epistemic: joinedEp}
 		}
 		if th.Kind == TyEnum && !sameEnum(th, el) {
-			return castErr("if 兩個分支的 enum 型別不同", "改用同一個 enum 型別")
+			return castErr("if branches have different enum types", "Use the same enum type in both branches")
 		}
 		if th.Kind == TyRecord {
 			if !sameRecord(th, el) {
-				return castErr("if 兩個分支的 record 型別不同", "改用同一個 record 型別")
+				return castErr("if branches have different record types", "Use the same record type in both branches")
 			}
 			joinedRec := joinRTypeEpistemic(th, el, e.Args[0].Epistemic)
 			e.Epistemic = joinedRec.Epistemic
@@ -2272,7 +2272,7 @@ func inferCall(e *Expr, env *checkEnv, unit string, diags *[]Diagnostic) *RType 
 		}
 		if th.Kind == TyVec {
 			if th.Elem == nil || el.Elem == nil || !sameStrictType(*th.Elem, *el.Elem) {
-				return castErr("if 兩個分支的 vec 元素型別不同", "改用相同元素型別的 vec")
+				return castErr("if branches have different vec element types", "Use vectors with the same element type in both branches")
 			}
 			joinedVec := joinRTypeEpistemic(th, el, e.Args[0].Epistemic)
 			e.Epistemic = joinedVec.Epistemic
@@ -2295,10 +2295,10 @@ func checkFieldList(fields []InputDecl, what, unit string, ctx *typeCtx, env *ch
 	leafLimitReported := false
 	for _, f := range fields {
 		if !reIdent.MatchString(f.Name) || reservedWords[f.Name] {
-			*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, f.Span, what+"名稱 "+f.Name+" 不合法（小寫英數底線、不可是保留字）", "", "error", nil))
+			*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, f.Span, "invalid "+what+" name "+f.Name+" (must be lowercase alphanumeric/underscore and not a reserved word)", "", "error", nil))
 		}
 		if seen[f.Name] {
-			*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, f.Span, "重複的"+what+"名稱 "+f.Name, "", "error", nil))
+			*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, f.Span, "duplicate "+what+" name "+f.Name, "", "error", nil))
 			continue
 		}
 		seen[f.Name] = true
@@ -2310,7 +2310,7 @@ func checkFieldList(fields []InputDecl, what, unit string, ctx *typeCtx, env *ch
 				cp.ExplicitEpistemic = true
 				ty = &cp
 			}
-			// 若是輸入參數，將外層較不可信的認知污點向下單調傳播至複合欄位（record / vec），避免內部欄位讀出時遺失外層污點
+			// For input parameters, monotonically propagate outer less-trusted epistemic taint downward into composite fields (record/vec) so inner reads do not lose outer taint.
 			if env != nil && ty.Epistemic > EpGrounded {
 				tainted := taintRTypeDownward(*ty, ty.Epistemic)
 				ty = &tainted
@@ -2320,8 +2320,8 @@ func checkFieldList(fields []InputDecl, what, unit string, ctx *typeCtx, env *ch
 				if !leafLimitReported && (fl > MaxTypeSmtLeaves || totalLeaves+fl > MaxTypeSmtLeaves) {
 					leafLimitReported = true
 					*ctx.diags = append(*ctx.diags, makeDiag("E_TYPE_EXPANSION_LIMIT", unit, f.Span,
-						fmt.Sprintf("單元 %s 的輸入展平後總 SMT 葉節點數超過上限 %d", unit, MaxTypeSmtLeaves),
-						"減少單一單元的複合輸入展開規模或拆分為多個單元", "error",
+						fmt.Sprintf("total flattened SMT leaf count of unit %s inputs exceeds limit %d", unit, MaxTypeSmtLeaves),
+						"Reduce composite input expansion size in a single unit or split into multiple units", "error",
 						map[string]any{"max_leaves": MaxTypeSmtLeaves}))
 				}
 				totalLeaves += fl
@@ -2339,9 +2339,9 @@ func checkRequiresList(requires []RequireClause, unit string, env *checkEnv, dia
 	codes := map[string]bool{}
 	for i, req := range requires {
 		if strings.TrimSpace(req.Code) == "" {
-			*diags = append(*diags, makeDiag("E_EMPTY_ERROR_CODE", unit, req.Span, "條件的錯誤碼不可為空", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_EMPTY_ERROR_CODE", unit, req.Span, "condition error code cannot be empty", "", "error", nil))
 		} else if codes[req.Code] {
-			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, req.Span, "同一個區塊內錯誤碼重複："+req.Code, "每條條件都要有獨一無二的錯誤碼", "error", nil))
+			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, req.Span, "duplicate error code in unit: "+req.Code, "Each condition must have a unique error code", "error", nil))
 		}
 		codes[req.Code] = true
 		reqEnv := env
@@ -2350,12 +2350,12 @@ func checkRequiresList(requires []RequireClause, unit string, env *checkEnv, dia
 		}
 		ty := infer(req.Expr, reqEnv, unit, diags)
 		if ty != nil && ty.Kind != TyBool {
-			*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, req.Span, "條件必須是 bool，但這是 "+typeLabel(*ty), "寫成明確的比較式，例如 (> x 0)", "error", nil))
+			*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, req.Span, "condition must be bool, got "+typeLabel(*ty), "Write an explicit comparison, e.g. (> x 0)", "error", nil))
 		}
 		if forbidTaint && req.Expr != nil && req.Expr.Epistemic > EpGrounded {
 			*diags = append(*diags, makeDiag("E_EPISTEMIC_TAINT_VIOLATION", unit, req.Span,
-				fmt.Sprintf("記憶不變量 %s 直接引用未晉升的 %s 認知等級運算式（禁止將推測/幻覺直接固化為核心記憶）", req.Code, req.Expr.Epistemic.String()),
-				"請先透過 (promote_quorum ...) 或 (promote_verified ...) 晉升該值", "error",
+				fmt.Sprintf("memory invariant %s directly references an unpromoted %s epistemic expression (crystallizing speculation/hallucination into core memory is forbidden)", req.Code, req.Expr.Epistemic.String()),
+				"Promote the value first via (promote_quorum ...) or (promote_verified ...)", "error",
 				map[string]any{"actual_epistemic": req.Expr.Epistemic.String(), "required_max": EpGrounded.String()}))
 		}
 	}
@@ -2369,8 +2369,8 @@ func checkEnumEmitExpr(expr *Expr, targetEnum RType, env *checkEnv, field, unit 
 				name = field
 			}
 			*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, expr.Span,
-				"emit "+field+` 的值 "`+expr.Str+`" 不是 enum `+name+" 的成員",
-				"合法成員："+strings.Join(targetEnum.Values, ", "), "error", nil))
+				"emit "+field+` value "`+expr.Str+`" is not a member of enum `+name,
+				"Valid members: "+strings.Join(targetEnum.Values, ", "), "error", nil))
 			return false
 		}
 		cp := targetEnum
@@ -2383,7 +2383,7 @@ func checkEnumEmitExpr(expr *Expr, targetEnum RType, env *checkEnv, field, unit 
 		condTy := infer(cond, env, unit, diags)
 		ok := true
 		if condTy != nil && condTy.Kind != TyBool {
-			*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, cond.Span, "if 的第 1 個條件參數必須是 bool，但這是 "+typeLabel(*condTy), "寫成明確的比較式", "error", nil))
+			*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, cond.Span, "if condition (argument 1) must be bool, got "+typeLabel(*condTy), "Write an explicit comparison", "error", nil))
 			ok = false
 		} else if condTy == nil {
 			ok = false
@@ -2406,7 +2406,7 @@ func checkEnumEmitExpr(expr *Expr, targetEnum RType, env *checkEnv, field, unit 
 		return true
 	}
 	*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, expr.Span,
-		"emit "+field+" 型別不符：需要 "+typeLabel(targetEnum)+"，但算出 "+typeLabel(*actual)+"（禁止隱式轉換）", "", "error", nil))
+		"emit "+field+" type mismatch: expected "+typeLabel(targetEnum)+", got "+typeLabel(*actual)+" (implicit casts are forbidden)", "", "error", nil))
 	return false
 }
 
@@ -2417,11 +2417,11 @@ func checkEmitExpr(expr *Expr, actual, target RType, span Span, field, unit stri
 		}
 		if target.Kind == TyEnum {
 			if !slices.Contains(target.Values, actual.Lit) {
-				*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, span, "emit "+field+` 的值 "`+actual.Lit+`" 不是該 enum 的成員`, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_ENUM_MEMBER", unit, span, "emit "+field+` value "`+actual.Lit+`" is not a member of this enum`, "", "error", nil))
 			}
 			return
 		}
-		*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span, "emit "+field+" 需要 "+typeLabel(target)+"，不能給字串字面量（禁止隱式轉換）", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span, "emit "+field+" expects "+typeLabel(target)+", cannot pass string literal (implicit casts are forbidden)", "", "error", nil))
 		return
 	}
 	if actual.Kind == TyDecLit {
@@ -2429,41 +2429,41 @@ func checkEmitExpr(expr *Expr, actual, target RType, span Span, field, unit stri
 			stampDecLit(expr, target.Scale, unit, diags)
 			return
 		}
-		*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span, "emit "+field+" 需要 "+typeLabel(target)+"，不能給小數字面量（禁止隱式轉換）", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span, "emit "+field+" expects "+typeLabel(target)+", cannot pass decimal literal (implicit casts are forbidden)", "", "error", nil))
 		return
 	}
 	if actual.Kind == TyVec && target.Kind == TyVec {
 		if actual.Elem == nil || target.Elem == nil || !sameStrictType(*actual.Elem, *target.Elem) {
-			*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span, "emit "+field+" 向量元素型別不符：需要 "+typeLabel(target)+"，但算出 "+typeLabel(actual)+"（禁止隱式轉換）", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span, "emit "+field+" vector element type mismatch: expected "+typeLabel(target)+", got "+typeLabel(actual)+" (implicit casts are forbidden)", "", "error", nil))
 			return
 		}
 		if actual.Min < target.Min || actual.Max > target.Max {
 			*diags = append(*diags, makeDiag("E_TYPE_RANGE", unit, span,
-				fmt.Sprintf("emit %s 向量長度範圍 %d..%d 超出目標宣告範圍 %d..%d", field, actual.Min, actual.Max, target.Min, target.Max),
-				"調整向量長度範圍或元素個數以符合目標宣告", "error", nil))
+				fmt.Sprintf("emit %s vector length range %d..%d exceeds declared target range %d..%d", field, actual.Min, actual.Max, target.Min, target.Max),
+				"Adjust vector length range or element count to match the target declaration", "error", nil))
 			return
 		}
 		return
 	}
 	if !sameStrictType(actual, target) {
-		*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span, "emit "+field+" 型別不符：需要 "+typeLabel(target)+"，但算出 "+typeLabel(actual)+"（禁止隱式轉換）", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_IMPLICIT_CAST_FORBIDDEN", unit, span, "emit "+field+" type mismatch: expected "+typeLabel(target)+", got "+typeLabel(actual)+" (implicit casts are forbidden)", "", "error", nil))
 	}
 }
 
 func checkRule(rule *RuleDecl, ctx *typeCtx, seen map[string]bool) {
 	unit := rule.Name
 	if !isAllowedDeclIdent(rule.Name, rule.SourceFile) {
-		*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, rule.Span, "rule 名稱必須是小寫英數底線（以字母開頭）", "", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, rule.Span, "rule name must be lowercase alphanumeric/underscore starting with a letter", "", "error", nil))
 	}
 	if seen[rule.Name] {
-		*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, rule.Span, "重複的 rule / transform / memory 名稱 "+rule.Name, "", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, rule.Span, "duplicate rule / transform / memory name "+rule.Name, "", "error", nil))
 	}
 	seen[rule.Name] = true
 	var proms []PromotionObligation
 	var idxBounds []IndexBoundObligation
 	var scaleOvfs []ScaleMulOverflowObligation
 	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scaleMulOverflows: &scaleOvfs, scope: "require", requireIdx: -1}
-	rule.Resolved = checkFieldList(rule.Inputs, "輸入", unit, ctx, env)
+	rule.Resolved = checkFieldList(rule.Inputs, "input", unit, ctx, env)
 	checkRequiresList(rule.Requires, unit, env, ctx.diags, false)
 	rule.Promotions = proms
 	rule.IndexBounds = idxBounds
@@ -2473,23 +2473,23 @@ func checkRule(rule *RuleDecl, ctx *typeCtx, seen map[string]bool) {
 func checkMemory(mem *MemoryDecl, ctx *typeCtx, seen map[string]bool) {
 	unit := mem.Name
 	if !isAllowedDeclIdent(mem.Name, mem.SourceFile) {
-		*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, mem.Span, "memory 名稱必須是小寫英數底線（以字母開頭）", "", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, mem.Span, "memory name must be lowercase alphanumeric/underscore starting with a letter", "", "error", nil))
 	}
 	if seen[mem.Name] {
-		*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, mem.Span, "重複的 rule / transform / memory 名稱 "+mem.Name, "", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, mem.Span, "duplicate rule / transform / memory name "+mem.Name, "", "error", nil))
 	}
 	seen[mem.Name] = true
 	if mem.Epoch < 0 {
-		*ctx.diags = append(*ctx.diags, makeDiag("E_TYPE_RANGE", unit, mem.Span, "memory epoch 必須是 >= 0 的整數", "", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_TYPE_RANGE", unit, mem.Span, "memory epoch must be an integer >= 0", "", "error", nil))
 	}
 	if mem.Evolution != "tighten" && mem.Evolution != "relax" && mem.Evolution != "invariant" {
-		*ctx.diags = append(*ctx.diags, makeDiag("E_SYNTAX", unit, mem.Span, "memory evolution 只允許 tighten、relax 或 invariant", "", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_SYNTAX", unit, mem.Span, "memory evolution must be tighten, relax, or invariant", "", "error", nil))
 	}
 	var proms []PromotionObligation
 	var idxBounds []IndexBoundObligation
 	var scaleOvfs []ScaleMulOverflowObligation
 	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scaleMulOverflows: &scaleOvfs, scope: "require", requireIdx: -1}
-	mem.Resolved = checkFieldList(mem.Inputs, "輸入", unit, ctx, env)
+	mem.Resolved = checkFieldList(mem.Inputs, "input", unit, ctx, env)
 	checkRequiresList(mem.Invariants, unit, env, ctx.diags, true)
 	mem.Promotions = proms
 	mem.IndexBounds = idxBounds
@@ -2499,18 +2499,18 @@ func checkMemory(mem *MemoryDecl, ctx *typeCtx, seen map[string]bool) {
 func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 	unit := tr.Name
 	if !isAllowedDeclIdent(tr.Name, tr.SourceFile) {
-		*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, tr.Span, "transform 名稱必須是小寫英數底線（以字母開頭）", "", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_BAD_IDENTIFIER", unit, tr.Span, "transform name must be lowercase alphanumeric/underscore starting with a letter", "", "error", nil))
 	}
 	if seen[tr.Name] {
-		*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, tr.Span, "重複的 rule / transform / memory 名稱 "+tr.Name, "", "error", nil))
+		*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, tr.Span, "duplicate rule / transform / memory name "+tr.Name, "", "error", nil))
 	}
 	seen[tr.Name] = true
 	var proms []PromotionObligation
 	var idxBounds []IndexBoundObligation
 	var scaleOvfs []ScaleMulOverflowObligation
 	env := &checkEnv{types: map[string]RType{}, bad: map[string]bool{}, ctx: ctx, promotions: &proms, indexBounds: &idxBounds, scaleMulOverflows: &scaleOvfs, scope: "require", requireIdx: -1}
-	tr.ResolvedInputs = checkFieldList(tr.Inputs, "輸入", unit, ctx, env)
-	tr.ResolvedOutputs = checkFieldList(tr.Outputs, "輸出", unit, ctx, nil)
+	tr.ResolvedInputs = checkFieldList(tr.Inputs, "input", unit, ctx, env)
+	tr.ResolvedOutputs = checkFieldList(tr.Outputs, "output", unit, ctx, nil)
 	checkRequiresList(tr.Requires, unit, env, ctx.diags, false)
 
 	outMap := map[string]RType{}
@@ -2527,12 +2527,12 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 		target, ok := outMap[em.Field]
 		if !ok {
 			if !declaredOut[em.Field] {
-				*ctx.diags = append(*ctx.diags, makeDiag("E_ISOLATION_VIOLATION", unit, em.Span, "emit 的欄位 "+em.Field+" 不在此 transform 的 (outputs ...) 內", "", "error", nil))
+				*ctx.diags = append(*ctx.diags, makeDiag("E_ISOLATION_VIOLATION", unit, em.Span, "emit field "+em.Field+" is not declared in this transform's (outputs ...)", "", "error", nil))
 			}
 			continue
 		}
 		if emitted[em.Field] {
-			*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, em.Span, "輸出欄位 "+em.Field+" 被 emit 超過一次", "", "error", nil))
+			*ctx.diags = append(*ctx.diags, makeDiag("E_DUPLICATE", unit, em.Span, "output field "+em.Field+" emitted more than once", "", "error", nil))
 			continue
 		}
 		emitted[em.Field] = true
@@ -2546,7 +2546,7 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 			actualTy = actual
 			checkEmitExpr(em.Expr, *actual, target, em.Span, em.Field, unit, ctx.diags)
 		}
-		// 認知污點借用檢查（含遞迴 record / vec 結構污點檢核）：未晉升的 claim / untrusted 不可直接或透過複合結構流入高可信輸出欄位
+		// Epistemic taint check (including recursive record/vec structural checks): unpromoted claim/untrusted values cannot flow directly or through composites into higher-trust output fields.
 		alreadyTaintErr := false
 		for i := diagBefore; i < len(*ctx.diags); i++ {
 			if (*ctx.diags)[i].Code == "E_EPISTEMIC_TAINT_VIOLATION" {
@@ -2564,11 +2564,11 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 	}
 	for _, o := range tr.Outputs {
 		if !emitted[o.Name] {
-			*ctx.diags = append(*ctx.diags, makeDiag("E_MISSING_OUTPUT", unit, tr.Span, "輸出欄位 "+o.Name+" 沒有對應的 (emit "+o.Name+" ...)", "補上 (emit "+o.Name+" <運算式>)", "error", nil))
+			*ctx.diags = append(*ctx.diags, makeDiag("E_MISSING_OUTPUT", unit, tr.Span, "output field "+o.Name+" has no corresponding (emit "+o.Name+" ...)", "Add (emit "+o.Name+" <expr>)", "error", nil))
 		}
 	}
 
-	// 檢查 ensures 後置條件（可同時存取 inputs 與 outputs）
+	// Check ensures postconditions (can access both inputs and outputs).
 	if len(tr.Ensures) > 0 {
 		ensTypes := map[string]RType{}
 		for k, v := range env.types {
@@ -2588,10 +2588,10 @@ func checkTransform(tr *TransformDecl, ctx *typeCtx, seen map[string]bool) {
 func checkFlow(flow FlowDecl, seen, knownRules, importAliases map[string]bool, diags *[]Diagnostic) {
 	unit := flow.Name
 	if !isAllowedDeclIdent(flow.Name, flow.SourceFile) {
-		*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, flow.Span, "flow 名稱必須是小寫英數底線（以字母開頭）", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, flow.Span, "flow name must be lowercase alphanumeric/underscore starting with a letter", "", "error", nil))
 	}
 	if seen[flow.Name] {
-		*diags = append(*diags, makeDiag("E_DUPLICATE", unit, flow.Span, "重複的 flow 名稱 "+flow.Name, "", "error", nil))
+		*diags = append(*diags, makeDiag("E_DUPLICATE", unit, flow.Span, "duplicate flow name "+flow.Name, "", "error", nil))
 	}
 	seen[flow.Name] = true
 
@@ -2599,66 +2599,66 @@ func checkFlow(flow FlowDecl, seen, knownRules, importAliases map[string]bool, d
 		set := map[string]bool{}
 		for _, n := range names {
 			if !reIdent.MatchString(n) {
-				*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, flow.Span, what+" 名稱 "+n+" 不合法（小寫英數底線）", "", "error", nil))
+				*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, flow.Span, "invalid "+what+" name "+n+" (must be lowercase alphanumeric/underscore)", "", "error", nil))
 			}
 			if set[n] {
 				sp, ok := flow.StateSpans[n]
 				if !ok {
 					sp = flow.Span
 				}
-				*diags = append(*diags, makeDiag("E_DUPLICATE", unit, sp, "重複的"+what+" "+n, "", "error", nil))
+				*diags = append(*diags, makeDiag("E_DUPLICATE", unit, sp, "duplicate "+what+" "+n, "", "error", nil))
 			}
 			set[n] = true
 		}
 		return set
 	}
 
-	states := dupCheck(flow.States, "狀態")
-	effects := dupCheck(flow.Effects, "副作用")
-	gates := dupCheck(flow.Gates, "閘門")
+	states := dupCheck(flow.States, "state")
+	effects := dupCheck(flow.Effects, "effect")
+	gates := dupCheck(flow.Gates, "gate")
 	budgets := map[string]int64{}
 	for _, b := range flow.Budgets {
 		if !reIdent.MatchString(b.Name) {
-			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, b.Span, "budget 名稱 "+b.Name+" 不合法（小寫英數底線）", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, b.Span, "invalid budget name "+b.Name+" (must be lowercase alphanumeric/underscore)", "", "error", nil))
 		}
 		if _, dup := budgets[b.Name]; dup {
-			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, b.Span, "重複的 budget "+b.Name, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, b.Span, "duplicate budget "+b.Name, "", "error", nil))
 		}
 		if b.Limit < 1 {
-			*diags = append(*diags, makeDiag("E_BAD_MAX_LOOPS", unit, b.Span, "budget "+b.Name+" 的上限必須是 >= 1 的整數", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_BAD_MAX_LOOPS", unit, b.Span, "budget "+b.Name+" limit must be an integer >= 1", "", "error", nil))
 		}
 		budgets[b.Name] = b.Limit
 	}
 	if len(flow.States) == 0 {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, flow.Span, "states 不可為空", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, flow.Span, "states cannot be empty", "", "error", nil))
 	}
 	if flow.Start != "" && !states[flow.Start] {
-		*diags = append(*diags, makeDiag("E_UNKNOWN_STATE", unit, flow.Span, "start 狀態 "+flow.Start+" 不在 states 內", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_UNKNOWN_STATE", unit, flow.Span, "start state "+flow.Start+" is not in states", "", "error", nil))
 	}
 	for _, e := range flow.Ends {
 		if !states[e] {
-			*diags = append(*diags, makeDiag("E_UNKNOWN_STATE", unit, flow.Span, "ends 狀態 "+e+" 不在 states 內", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_UNKNOWN_STATE", unit, flow.Span, "ends state "+e+" is not in states", "", "error", nil))
 		}
 	}
 	for _, rg := range flow.RequireGates {
 		if !effects[rg.Effect] {
-			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, rg.Span, "require_gate 的副作用 "+rg.Effect+" 沒有在本 flow 的 (effects ...) 宣告", "在 flow 加上 (effects ... "+rg.Effect+")", "error", nil))
+			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, rg.Span, "require_gate effect "+rg.Effect+" is not declared in this flow's (effects ...)", "Add (effects ... "+rg.Effect+") to the flow", "error", nil))
 		}
 		if !gates[rg.Gate] {
-			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, rg.Span, "require_gate 的閘門 "+rg.Gate+" 沒有在本 flow 的 (gates ...) 宣告", "在 flow 加上 (gates ... "+rg.Gate+")", "error", nil))
+			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, rg.Span, "require_gate gate "+rg.Gate+" is not declared in this flow's (gates ...)", "Add (gates ... "+rg.Gate+") to the flow", "error", nil))
 		}
 	}
 	unknownRuleDiag := func(rn string, span Span, ctxLabel string) Diagnostic {
 		if dot := strings.IndexByte(rn, '.'); dot > 0 && importAliases[rn[:dot]] {
 			return makeDiag("E_IMPORT_SYMBOL_NOT_FOUND", unit, span,
-				fmt.Sprintf("%s 指定的命名空間 %q 中找不到規則／記憶 %q", ctxLabel, rn[:dot], rn[dot+1:]),
-				"確認目標模組有宣告該規則／記憶且拼寫正確", "error", nil)
+				fmt.Sprintf("%s: rule/memory %q not found in namespace %q", ctxLabel, rn[dot+1:], rn[:dot]),
+				"Verify the target module declares this rule/memory and check spelling", "error", nil)
 		}
-		return makeDiag("E_UNKNOWN_RULE", unit, span, ctxLabel+" 指定的規則／記憶 "+rn+" 不存在於此檔案", "先在同檔案宣告 (rule "+rn+" ...) / (memory "+rn+" ...) 或 (transform "+rn+" ...)", "error", nil)
+		return makeDiag("E_UNKNOWN_RULE", unit, span, ctxLabel+" references unknown rule/memory "+rn+" in this file", "Declare (rule "+rn+" ...) / (memory "+rn+" ...) or (transform "+rn+" ...) in the same file", "error", nil)
 	}
 	for _, rr := range flow.RequireRules {
 		if !effects[rr.Effect] {
-			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, rr.Span, "require_rule 的副作用 "+rr.Effect+" 沒有在本 flow 的 (effects ...) 宣告", "在 flow 加上 (effects ... "+rr.Effect+")", "error", nil))
+			*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, rr.Span, "require_rule effect "+rr.Effect+" is not declared in this flow's (effects ...)", "Add (effects ... "+rr.Effect+") to the flow", "error", nil))
 		}
 		if !knownRules[rr.Rule] {
 			*diags = append(*diags, unknownRuleDiag(rr.Rule, rr.Span, "require_rule"))
@@ -2667,19 +2667,19 @@ func checkFlow(flow FlowDecl, seen, knownRules, importAliases map[string]bool, d
 	keys := map[string]bool{}
 	for _, edge := range flow.Edges {
 		if !states[edge.From] {
-			*diags = append(*diags, makeDiag("E_UNKNOWN_STATE", unit, edge.Span, "edge 來源狀態 "+edge.From+" 不在 states 內", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_UNKNOWN_STATE", unit, edge.Span, "edge source state "+edge.From+" is not in states", "", "error", nil))
 		}
 		if !states[edge.To] {
-			*diags = append(*diags, makeDiag("E_UNKNOWN_STATE", unit, edge.Span, "edge 目標狀態 "+edge.To+" 不在 states 內", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_UNKNOWN_STATE", unit, edge.Span, "edge target state "+edge.To+" is not in states", "", "error", nil))
 		}
 		for _, g := range edge.Passes {
 			if !gates[g] {
-				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, edge.Span, "passes 的閘門 "+g+" 沒有在本 flow 的 (gates ...) 宣告", "在 flow 加上 (gates ... "+g+")", "error", nil))
+				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, edge.Span, "passes gate "+g+" is not declared in this flow's (gates ...)", "Add (gates ... "+g+") to the flow", "error", nil))
 			}
 		}
 		for _, g := range edge.ClearsGates {
 			if !gates[g] {
-				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, edge.Span, "clears_gates 的閘門 "+g+" 沒有在本 flow 的 (gates ...) 宣告", "在 flow 加上 (gates ... "+g+")", "error", nil))
+				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, edge.Span, "clears_gates gate "+g+" is not declared in this flow's (gates ...)", "Add (gates ... "+g+") to the flow", "error", nil))
 			}
 		}
 		for _, rn := range edge.ClearsRules {
@@ -2689,7 +2689,7 @@ func checkFlow(flow FlowDecl, seen, knownRules, importAliases map[string]bool, d
 		}
 		for _, ef := range edge.Effects {
 			if !effects[ef] {
-				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, edge.Span, "effects 的副作用 "+ef+" 沒有在本 flow 的 (effects ...) 宣告", "在 flow 加上 (effects ... "+ef+")", "error", nil))
+				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, edge.Span, "effects effect "+ef+" is not declared in this flow's (effects ...)", "Add (effects ... "+ef+") to the flow", "error", nil))
 			}
 		}
 		for _, rn := range edge.RequiresRules {
@@ -2699,18 +2699,18 @@ func checkFlow(flow FlowDecl, seen, knownRules, importAliases map[string]bool, d
 		}
 		for _, b := range edge.UsesBudgets {
 			if _, ok := budgets[b]; !ok {
-				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, edge.Span, "uses_budget 的預算 "+b+" 沒有在本 flow 的 (budget "+b+" N) 宣告", "在 flow 加上 (budget "+b+" <次數>)", "error", nil))
+				*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, edge.Span, "uses_budget budget "+b+" is not declared in this flow's (budget "+b+" N)", "Add (budget "+b+" <count>) to the flow", "error", nil))
 			}
 		}
 		if edge.MaxLoops != nil && *edge.MaxLoops < 1 {
-			*diags = append(*diags, makeDiag("E_BAD_MAX_LOOPS", unit, edge.Span, "max_loops 必須是 >= 1 的整數", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_BAD_MAX_LOOPS", unit, edge.Span, "max_loops must be an integer >= 1", "", "error", nil))
 		}
 		if strings.TrimSpace(edge.Action) == "" {
-			*diags = append(*diags, makeDiag("E_SYNTAX", unit, edge.Span, "edge 的 action 不可為空字串", "提供非空的動作名稱，例如 (action \"submit\")", "error", nil))
+			*diags = append(*diags, makeDiag("E_SYNTAX", unit, edge.Span, "edge action cannot be empty", "Provide a non-empty action name, e.g. (action \"submit\")", "error", nil))
 		}
 		key := edge.From + "\x00" + edge.Action
 		if keys[key] {
-			*diags = append(*diags, makeDiag("E_NONDETERMINISTIC_EDGE", unit, edge.Span, `狀態 `+edge.From+` 已經有 action "`+edge.Action+`"，同一個動作不可有兩條出邊`, "改用不同的 action 名稱", "error", nil))
+			*diags = append(*diags, makeDiag("E_NONDETERMINISTIC_EDGE", unit, edge.Span, `state `+edge.From+` already has action "`+edge.Action+`"; an action cannot have two outgoing edges`, "Use a different action name", "error", nil))
 		}
 		keys[key] = true
 	}
@@ -2720,37 +2720,37 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 	unit := proto.Name
 	diags := ctx.diags
 	if !isAllowedDeclIdent(proto.Name, proto.SourceFile) {
-		*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, proto.Span, "protocol 名稱必須是小寫英數底線", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, proto.Span, "protocol name must be lowercase alphanumeric/underscore", "", "error", nil))
 	}
 	if seen[proto.Name] {
-		*diags = append(*diags, makeDiag("E_DUPLICATE", unit, proto.Span, "重複的 protocol 名稱 "+proto.Name, "", "error", nil))
+		*diags = append(*diags, makeDiag("E_DUPLICATE", unit, proto.Span, "duplicate protocol name "+proto.Name, "", "error", nil))
 	}
 	seen[proto.Name] = true
 
 	roles := map[string]bool{}
 	for _, r := range proto.Roles {
 		if !reIdent.MatchString(r) {
-			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, proto.Span, "role 名稱 "+r+" 不合法", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, proto.Span, "invalid role name "+r, "", "error", nil))
 		}
 		if roles[r] {
-			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, proto.Span, "重複的角色 "+r, "", "error", nil))
+			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, proto.Span, "duplicate role "+r, "", "error", nil))
 		}
 		roles[r] = true
 	}
 	if len(roles) < 2 {
-		*diags = append(*diags, makeDiag("E_SYNTAX", unit, proto.Span, "protocol 至少需要 2 個角色", "", "error", nil))
+		*diags = append(*diags, makeDiag("E_SYNTAX", unit, proto.Span, "protocol requires at least 2 roles", "", "error", nil))
 	}
 
 	budgets := map[string]int64{}
 	for _, b := range proto.Budgets {
 		if !reIdent.MatchString(b.Name) {
-			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, b.Span, "protocol budget 名稱 "+b.Name+" 不合法（小寫英數底線）", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, b.Span, "invalid protocol budget name "+b.Name+" (must be lowercase alphanumeric/underscore)", "", "error", nil))
 		}
 		if _, dup := budgets[b.Name]; dup {
-			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, b.Span, "重複的 protocol budget "+b.Name, "每個 budget 名稱在同一個 protocol 內必須唯一", "error", nil))
+			*diags = append(*diags, makeDiag("E_DUPLICATE", unit, b.Span, "duplicate protocol budget "+b.Name, "Each budget name must be unique within a protocol", "error", nil))
 		}
 		if b.Limit < 1 {
-			*diags = append(*diags, makeDiag("E_BAD_MAX_LOOPS", unit, b.Span, "protocol budget "+b.Name+" 必須 >= 1", "", "error", nil))
+			*diags = append(*diags, makeDiag("E_BAD_MAX_LOOPS", unit, b.Span, "protocol budget "+b.Name+" must be >= 1", "", "error", nil))
 		}
 		budgets[b.Name] = b.Limit
 	}
@@ -2773,41 +2773,41 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 			switch n.Kind {
 			case "step":
 				if n.ID == "" {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, n.Span, "step 缺少識別 ID", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, n.Span, "step is missing an identifier ID", "", "error", nil))
 				} else {
 					if !reIdent.MatchString(n.ID) {
-						*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, n.Span, "step ID "+n.ID+" 不合法（小寫英數底線）", "", "error", nil))
+						*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, n.Span, "invalid step ID "+n.ID+" (must be lowercase alphanumeric/underscore)", "", "error", nil))
 					}
 					if allStepIDs[n.ID] {
-						*diags = append(*diags, makeDiag("E_DUPLICATE", unit, n.Span, "重複的 step ID "+n.ID, "", "error", nil))
+						*diags = append(*diags, makeDiag("E_DUPLICATE", unit, n.Span, "duplicate step ID "+n.ID, "", "error", nil))
 					} else {
 						allStepIDs[n.ID] = true
 						curVisible[n.ID] = true
 					}
 				}
 				if n.MsgName == "" {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, n.Span, "step "+n.ID+" 缺少訊息名稱", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, n.Span, "step "+n.ID+" is missing a message name", "", "error", nil))
 				} else if !reTypeName.MatchString(n.MsgName) {
-					*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, n.Span, "step "+n.ID+" 的訊息名稱 "+n.MsgName+" 不合法（英數底線且以字母開頭）", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, n.Span, "step "+n.ID+" message name "+n.MsgName+" is invalid (alphanumeric/underscore starting with a letter)", "", "error", nil))
 				}
 				if !roles[n.From] {
-					*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "step "+n.ID+" 的發送角色 "+n.From+" 不在 (roles ...) 內", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "step "+n.ID+" sender role "+n.From+" is not in (roles ...)", "", "error", nil))
 				}
 				if !roles[n.To] {
-					*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "step "+n.ID+" 的接收角色 "+n.To+" 不在 (roles ...) 內", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "step "+n.ID+" receiver role "+n.To+" is not in (roles ...)", "", "error", nil))
 				}
 				if n.From != "" && n.From == n.To {
-					*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span, "step "+n.ID+" 的 from 與 to 不可為同一角色", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span, "step "+n.ID+" from and to cannot be the same role", "", "error", nil))
 				}
-				// MPST 因果可實現性檢查
+				// MPST causal realizability check
 				if i == 0 && requiredStarter != "" && n.From != requiredStarter {
 					*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span,
-						fmt.Sprintf("choice (at %s) 的分支第一步必須由 %s 發起，但 step %s 由 %s 發起（會導致分散式死鎖）", requiredStarter, requiredStarter, n.ID, n.From),
-						"將此分支第一步的 (from ...) 改為 "+requiredStarter, "error", nil))
+						fmt.Sprintf("first step of a choice (at %s) branch must be sent by %s, but step %s is sent by %s (causes distributed deadlock)", requiredStarter, requiredStarter, n.ID, n.From),
+						"Change (from ...) of this branch's first step to "+requiredStarter, "error", nil))
 				} else if curHasPrev && !curInformed[n.From] {
 					*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span,
-						fmt.Sprintf("step %s 由角色 %s 發起，但該角色未參與前一步通訊，無法得知觸發時機（MPST 不可投影／死鎖）", n.ID, n.From),
-						"先由已參與前一步的角色發送通知給 "+n.From, "error", nil))
+						fmt.Sprintf("step %s is initiated by role %s, which did not participate in the previous step and cannot know when to trigger (unprojectable MPST / deadlock)", n.ID, n.From),
+						"Have a role from the previous step send a notification to "+n.From+" first", "error", nil))
 				}
 				if n.PayloadType.IsNamed || n.PayloadType.Spec.Kind != "" {
 					n.ResolvedPayload = resolveRef(n.PayloadType, "", unit, ctx)
@@ -2816,35 +2816,35 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 					if !knownRules[rn] {
 						if dot := strings.IndexByte(rn, '.'); dot > 0 && ctx.importAliases[rn[:dot]] {
 							*diags = append(*diags, makeDiag("E_IMPORT_SYMBOL_NOT_FOUND", unit, n.Span,
-								fmt.Sprintf("step %s 指定的命名空間 %q 中找不到規則／記憶 %q", n.ID, rn[:dot], rn[dot+1:]), "", "error", nil))
+								fmt.Sprintf("step %s: rule/memory %q not found in namespace %q", n.ID, rn[dot+1:], rn[:dot]), "", "error", nil))
 						} else {
-							*diags = append(*diags, makeDiag("E_UNKNOWN_RULE", unit, n.Span, "step "+n.ID+" 指定的規則／記憶 "+rn+" 不存在", "", "error", nil))
+							*diags = append(*diags, makeDiag("E_UNKNOWN_RULE", unit, n.Span, "step "+n.ID+" references unknown rule/memory "+rn, "", "error", nil))
 						}
 					}
 				}
-				// 下一步只有本步參與者（from 或 to）自然知曉本步已完成
+				// Only participants of this step (from or to) naturally know it has completed.
 				curInformed = map[string]bool{n.From: true, n.To: true}
 				curHasPrev = true
 
 			case "choice":
 				if !roles[n.AtRole] {
-					*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "choice 的決策角色 "+n.AtRole+" 不在 (roles ...) 內", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "choice decider role "+n.AtRole+" is not in (roles ...)", "", "error", nil))
 				} else if curHasPrev && !curInformed[n.AtRole] {
 					*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span,
-						"choice 決策角色 "+n.AtRole+" 未參與前一步通訊，無法決定分支", "", "error", nil))
+						"choice decider role "+n.AtRole+" did not participate in the previous step and cannot decide the branch", "", "error", nil))
 				}
 				if len(n.Branches) < 2 {
-					*diags = append(*diags, makeDiag("E_SYNTAX", unit, n.Span, "choice 至少需要 2 個 (branch ...)", "", "error", nil))
+					*diags = append(*diags, makeDiag("E_SYNTAX", unit, n.Span, "choice requires at least 2 (branch ...) clauses", "", "error", nil))
 				}
 				bNames := map[string]bool{}
 				var termBranchEnds []map[string]bool
 				for bi := range n.Branches {
 					br := &n.Branches[bi]
 					if !reIdent.MatchString(br.Name) {
-						*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, br.Span, "choice 分支名稱 "+br.Name+" 不合法（小寫英數底線）", "", "error", nil))
+						*diags = append(*diags, makeDiag("E_BAD_IDENTIFIER", unit, br.Span, "invalid choice branch name "+br.Name+" (must be lowercase alphanumeric/underscore)", "", "error", nil))
 					}
 					if bNames[br.Name] {
-						*diags = append(*diags, makeDiag("E_DUPLICATE", unit, br.Span, "choice 內重複的分支名 "+br.Name, "", "error", nil))
+						*diags = append(*diags, makeDiag("E_DUPLICATE", unit, br.Span, "duplicate branch name "+br.Name+" in choice", "", "error", nil))
 					}
 					bNames[br.Name] = true
 					brEnd, brTerm := checkSeq(br.Nodes, map[string]bool{n.AtRole: true}, true, n.AtRole, curVisible)
@@ -2857,7 +2857,7 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 					terminates = false
 					curInformed = map[string]bool{}
 				} else {
-					// choice 結束後，僅在所有未以 loop_to 結束之分支中都知曉狀態的角色才可安全發起後續步驟
+					// After choice, only roles that know the state across all non-loop_to branches can safely initiate subsequent steps.
 					joined := map[string]bool{}
 					for r := range termBranchEnds[0] {
 						inAll := true
@@ -2878,20 +2878,20 @@ func checkProtocol(proto *ProtocolDecl, ctx *typeCtx, seen, knownRules map[strin
 				if !curVisible[n.LoopTarget] {
 					if allStepIDs[n.LoopTarget] {
 						*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span,
-							"loop_to 目標 "+n.LoopTarget+" 位於其他 choice 分支，禁止跨分支跳轉逃逸",
-							"loop_to 只能跳回同分支或外層祖先路徑上已宣告的 step ID", "error", nil))
+							"loop_to target "+n.LoopTarget+" is in another choice branch; cross-branch jump escape is forbidden",
+							"loop_to may only jump back to a step ID declared in the same branch or an enclosing ancestor path", "error", nil))
 					} else {
-						*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span, "loop_to 目標 "+n.LoopTarget+" 尚未在先前步驟中宣告", "", "error", nil))
+						*diags = append(*diags, makeDiag("E_PROTOCOL_CAUSAL_GAP", unit, n.Span, "loop_to target "+n.LoopTarget+" has not been declared in any prior step", "", "error", nil))
 					}
 				}
 				if len(n.UsesBudgets) == 0 {
 					*diags = append(*diags, makeDiag("E_PROTOCOL_UNBOUNDED_LOOP", unit, n.Span,
-						"loop_to "+n.LoopTarget+" 缺少 (uses_budget <名稱>)，會造成無窮 Agent 協商迴圈",
-						"在 protocol 宣告 (budget max_turns N) 並在 loop_to 加上 (uses_budget max_turns)", "error", nil))
+						"loop_to "+n.LoopTarget+" is missing (uses_budget <name>), which would cause an unbounded agent negotiation loop",
+						"Declare (budget max_turns N) in the protocol and add (uses_budget max_turns) to loop_to", "error", nil))
 				}
 				for _, b := range n.UsesBudgets {
 					if _, ok := budgets[b]; !ok {
-						*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "loop_to 使用未宣告的 budget "+b, "", "error", nil))
+						*diags = append(*diags, makeDiag("E_ISOLATION_VIOLATION", unit, n.Span, "loop_to uses undeclared budget "+b, "", "error", nil))
 					}
 				}
 				terminates = false
@@ -2925,17 +2925,17 @@ func tagDiagsFile(diags *[]Diagnostic, start int, file string) {
 func CheckProgram(ast *ProgramAst) []Diagnostic {
 	var diags []Diagnostic
 	if ast.Module != "" && hasUnsafeModuleOrCommentChars(ast.Module) {
-		diags = append(diags, makeDiag("E_BAD_IDENTIFIER", "module", Span{Line: 1, Col: 1}, "module 名稱不可包含換行或控制字元", "移除 module 字串中的換行與不可見控制字元", "error", nil))
+		diags = append(diags, makeDiag("E_BAD_IDENTIFIER", "module", Span{Line: 1, Col: 1}, "module name cannot contain newlines or control characters", "Remove newlines and invisible control characters from the module string", "error", nil))
 	}
 	ctx := &typeCtx{decls: map[string]TypeDecl{}, cache: map[string]*RType{}, visiting: map[string]bool{}, importAliases: ast.ImportAliases, diags: &diags}
 
 	for _, decl := range ast.Types {
 		start := len(diags)
 		if !isAllowedTypeDeclName(decl.Name, decl.SourceFile) || reservedTypes[decl.Name] {
-			diags = append(diags, makeDiag("E_BAD_IDENTIFIER", decl.Name, decl.Span, "型別名稱 "+decl.Name+" 不合法（英數底線、不可是內建保留型別）", "", "error", nil))
+			diags = append(diags, makeDiag("E_BAD_IDENTIFIER", decl.Name, decl.Span, "invalid type name "+decl.Name+" (must be alphanumeric/underscore and not a reserved built-in type)", "", "error", nil))
 		}
 		if _, dup := ctx.decls[decl.Name]; dup {
-			diags = append(diags, makeDiag("E_DUPLICATE", decl.Name, decl.Span, "重複的型別名稱 "+decl.Name, "", "error", nil))
+			diags = append(diags, makeDiag("E_DUPLICATE", decl.Name, decl.Span, "duplicate type name "+decl.Name, "", "error", nil))
 			tagDiagsFile(&diags, start, decl.SourceFile)
 			continue
 		}

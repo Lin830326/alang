@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// claimGen 產生小型的隨機 transform。輸出常和輸入同名，名稱也常被 let 與迴圈變數重複使用，
-// 這些正是檢查程式最容易讀錯變數的地方。
+// claimGen generates small random transforms where outputs often shadow inputs and let/loop variables reuse names,
+// targeting the places where checkers most easily misresolve variables.
 type claimGen struct{ r *rand.Rand }
 
 func (g *claimGen) pick(choices ...string) string { return choices[g.r.Intn(len(choices))] }
@@ -46,9 +46,9 @@ func (g *claimGen) integer(depth int, names []string) string {
 		return g.pick("(vec_sum v)", "(vec_map_sum q x)", "(vec_map_sum q y)")
 	case 13, 14:
 		return "(mul_bounded " + sub() + " " + sub() + ")"
-	case 15: // 常常超過 int64
+	case 15: // Often overflows int64
 		return fmt.Sprintf("(min (mul_bounded %s %d) 9)", g.pick(sub(), "(max 0 (min 4 "+sub()+"))"), int64(400_000_000_000_000_000)*int64(1+g.r.Intn(9)))
-	case 16: // 和輸入同名，但是另一個值
+	case 16: // Same name as input, but a different value
 		return g.pick("(let ((v (vec_lit (int -40 40) "+sub()+" 9))) (vec_sum v))", "(let ((p (record_lit W (x "+sub()+") (y 9)))) (get p x))")
 	default:
 		return "(promote_verified " + sub() + " " + g.condition(g.r.Intn(2), names) + ")"
@@ -76,10 +76,10 @@ func (g *claimGen) condition(depth int, names []string) string {
 		return "(let ((" + g.pick("k", "a", "b") + " " + num() + ")) " + g.condition(depth-1, append([]string{"a", "b"}, names...)) + ")"
 	case 6:
 		return "(" + g.pick("forall_vec", "exists_vec") + " " + g.pick("k", "a") + " v " + sub() + ")"
-	case 7, 8: // 兩邊相近，常常剛好成立或剛好不成立
+	case 7, 8: // Both sides are close, often barely true or barely false
 		n := num()
 		return fmt.Sprintf("(%s %s (+ %s %d))", g.pick("<=", "<", ">=", ">", "=", "!="), n, n, g.r.Intn(4)-1)
-	case 9: // 和很大的數比較，幾乎一定成立
+	case 9: // Compare against a large constant, almost always true
 		return fmt.Sprintf("(%s %s %d)", g.pick("<=", ">="), num(), g.r.Intn(200)-100)
 	default:
 		return "(" + g.pick("<=", "<", ">=", ">", "=", "!=") + " " + num() + " " + num() + ")"
@@ -141,14 +141,14 @@ func (g *claimGen) spec() string {
 	return sb.String() + ")"
 }
 
-// brokenClaims 用直譯器執行一筆輸入，回傳這筆輸入證明不成立的性質。
+// brokenClaims evaluates one input in the interpreter and returns the properties refuted by it.
 func brokenClaims(tr TransformDecl, input map[string]any) map[string]bool {
 	broken := map[string]bool{}
 	env, errs := validateInputsVM(tr.ResolvedInputs, input)
 	if len(errs) > 0 {
 		return broken
 	}
-	rejected := false // 輸出超出範圍時，執行會在算後置條件之前就停止
+	rejected := false // When output is out of range, evaluation stops before checking postconditions.
 	blame := func(err error) {
 		switch msg := err.Error(); {
 		case strings.HasPrefix(msg, "E_INDEX_OUT_OF_BOUNDS"):
@@ -162,7 +162,7 @@ func brokenClaims(tr TransformDecl, input map[string]any) map[string]bool {
 	for _, req := range tr.Requires {
 		ok, err := evalBoolVM(req.Expr, env)
 		if err != nil && !strings.Contains(err.Error(), "promote_verified guard") {
-			blame(err) // 前面的 require 都成立，這裡就必須算得出來；晉升則可以依靠後面的 require
+			blame(err) // Earlier requires hold, so this must evaluate; promotions may rely on later requires.
 		}
 		if err != nil || !ok {
 			return broken
@@ -200,7 +200,7 @@ func brokenClaims(tr TransformDecl, input map[string]any) map[string]bool {
 		if p.Scope == "ensures" {
 			scope = post
 		}
-		// 條件用到迴圈變數時沒有單一的值，會無法求值
+		// Guards referencing loop variables have no single value and cannot be evaluated directly.
 		if ok, err := evalBoolVM(p.GuardExpr, scope); err == nil && !ok {
 			broken["epistemic_promotion_proven:verified"] = true
 		}
@@ -208,7 +208,7 @@ func brokenClaims(tr TransformDecl, input map[string]any) map[string]bool {
 	return broken
 }
 
-// 檢查程式說證明了的性質，直譯器都不可以找到反例；直譯器找到反例的性質，都必須列在沒有證明的義務裡。
+// Properties claimed proven must have no interpreter counterexample; refuted properties must be listed as unproven obligations.
 func TestReprovenClaimsHoldInTheInterpreter(t *testing.T) {
 	compareClaimsWithInterpreter(t, 20261229, 400)
 }
@@ -228,7 +228,7 @@ func compareClaimsWithInterpreter(t *testing.T, seed int64, wantSpecs int) {
 		}
 		claims := reproveUnit(res.Ast, "t")
 		if slices.Equal(claims.names, []string{"all_requires_satisfiable"}) {
-			continue // 前置條件自相矛盾，拿不到憑證
+			continue // Contradictory preconditions cannot obtain a certificate.
 		}
 		specs++
 		tr := res.Ast.Transforms[0]

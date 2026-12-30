@@ -28,28 +28,28 @@ import (
 )
 
 const (
-	maxMCPLineBytes         = 16 * 1024 * 1024 // 16 MiB（防 SURF-7 OOM）
-	maxBusWaitMs            = 30000            // 遠端/本地長輪詢上限 30 秒（防 SURF-5 資源鎖定）
-	MaxCapabilityTTLSec     = 365 * 24 * 3600  // CapabilityToken 最長有效期 1 年（防 R2-SURF-4 int64 溢位）
-	DefaultCapabilityTTLSec = 3600             // 省略 ttl_sec 時預設有限有效期 1 小時
-	maxMCPFlowSessions      = 1024             // MCP 伺服器端 Flow 會話上限（防記憶體無界增長）
+	maxMCPLineBytes         = 16 * 1024 * 1024 // 16 MiB (prevents SURF-7 OOM)
+	maxBusWaitMs            = 30000            // Remote/local long-poll cap 30s (prevents SURF-5 resource lock)
+	MaxCapabilityTTLSec     = 365 * 24 * 3600  // Maximum CapabilityToken TTL 1 year (prevents R2-SURF-4 int64 overflow)
+	DefaultCapabilityTTLSec = 3600             // Default finite TTL 1 hour when ttl_sec is omitted
+	maxMCPFlowSessions      = 1024             // Server-side MCP Flow session cap (prevents unbounded memory growth)
 )
 
-// MCPServerOptions 控制 MCP 伺服器的多根工作區隔離與寫入邊界（R12 / SURF-1 / SURF-2）。
+// MCPServerOptions controls multi-root workspace isolation and write boundaries for the MCP server (R12 / SURF-1 / SURF-2).
 type MCPServerOptions struct {
-	// AllowedRoots 顯式允許存取的根目錄清單；若為空則讀取 ALANG_ALLOWED_ROOTS 環境變數，
-	// 若環境變數亦為空且未設定 DisableDefaultRoots，則預設為啟動時工作目錄（CWD）與 os.TempDir()。
+	// AllowedRoots explicitly lists allowed root directories; if empty, reads ALANG_ALLOWED_ROOTS,
+	// and if that is also empty and DisableDefaultRoots is false, defaults to startup CWD and os.TempDir().
 	AllowedRoots []string
-	// AllowWrite 控制是否允許工具寫入檔案系統（out_path / out_dir / cas commit / 本地 bus 狀態）。
-	// 為 nil 時預設允許在受控根目錄內寫入（維持程式化與單元測試相容性）；
-	// CLI `alang mcp` 預設傳入 false，加上 --allow-write 才啟用寫入。
+	// AllowWrite controls whether tools may write to the filesystem (out_path / out_dir / cas commit / local bus state).
+	// When nil, writes inside allowed roots are enabled by default (preserving programmatic and unit test compatibility);
+	// the CLI `alang mcp` passes false by default and enables writes only with --allow-write.
 	AllowWrite *bool
-	// DisableDefaultRoots 為 true 且未指定 AllowedRoots / ALANG_ALLOWED_ROOTS 時，
-	// 不回退至 CWD + os.TempDir()，僅允許透過 MCP roots/list 動態宣告的工作區根目錄。
+	// When DisableDefaultRoots is true and neither AllowedRoots nor ALANG_ALLOWED_ROOTS is set,
+	// do not fall back to CWD + os.TempDir(); only allow workspace roots dynamically announced via MCP roots/list.
 	DisableDefaultRoots bool
-	// KeyringFiles 為啟動時唯讀預載之 Ed25519 鑰匙圈 JSON 檔清單（或由 ALANG_MCP_KEYRING 指定），供 key_ref 零外洩簽章使用（Phase C4）。
+	// KeyringFiles lists read-only Ed25519 keyring JSON files preloaded at startup (or via ALANG_MCP_KEYRING) for zero-exposure key_ref signing (Phase C4).
 	KeyringFiles []string
-	// KeyringKeys 為程式化預先註冊的記憶體鑰匙圈金鑰對（key_ref -> 128-hex priv_key）。
+	// KeyringKeys holds programmatically pre-registered in-memory keyring pairs (key_ref -> 128-hex priv_key).
 	KeyringKeys map[string]string
 }
 
@@ -80,7 +80,7 @@ type mcpServer struct {
 func mcpCanonicalizePath(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
-		return "", errors.New("E_MCP_PATH_FORBIDDEN: 無效的檔案路徑")
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: invalid file path")
 	}
 	abs, err := filepath.Abs(trimmed)
 	if err != nil {
@@ -90,7 +90,7 @@ func mcpCanonicalizePath(raw string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
 		return filepath.Clean(resolved), nil
 	}
-	// 目標尚未建立時向上尋找最深存在之祖先並展開軟連結，防止透過軟連結目錄逃逸
+	// When the target does not yet exist, walk up to the deepest existing ancestor and resolve symlinks to prevent symlink directory escape.
 	cur := abs
 	var tail []string
 	for {
@@ -241,44 +241,44 @@ func (s *mcpServer) matchAllowedRoot(canon string) (string, bool) {
 func (s *mcpServer) validateReadPath(raw string) (string, error) {
 	canon, err := mcpCanonicalizePath(raw)
 	if err != nil {
-		return "", errors.New("E_MCP_PATH_FORBIDDEN: 無效的檔案路徑")
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: invalid file path")
 	}
 	matchedRoot, ok := s.matchAllowedRoot(canon)
 	if !ok {
-		return "", errors.New("E_MCP_PATH_FORBIDDEN: 路徑超出 MCP 允許的工作區根目錄範圍（請透過 --allow-root、ALANG_ALLOWED_ROOTS 或 MCP roots/list 授權）")
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: path is outside MCP allowed workspace roots (authorize via --allow-root, ALANG_ALLOWED_ROOTS, or MCP roots/list)")
 	}
 	if mcpPathHasSegment(canon, ".git", ".ssh") {
-		return "", errors.New("E_MCP_PATH_FORBIDDEN: 禁止存取敏感系統目錄（.git / .ssh）")
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: access to sensitive system directories (.git / .ssh) is forbidden")
 	}
 	if rel, rErr := filepath.Rel(matchedRoot, canon); rErr == nil && mcpPathHasSegment(rel, ".git", ".ssh") {
-		return "", errors.New("E_MCP_PATH_FORBIDDEN: 禁止存取敏感系統目錄（.git / .ssh）")
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: access to sensitive system directories (.git / .ssh) is forbidden")
 	}
 	return canon, nil
 }
 
 func (s *mcpServer) validateWritePath(raw string) (string, error) {
 	if !s.allowWrite {
-		return "", errors.New("E_MCP_WRITE_FORBIDDEN: MCP 伺服器目前為唯讀模式，禁止寫入檔案系統（請以 --allow-write 啟動 alang mcp）")
+		return "", errors.New("E_MCP_WRITE_FORBIDDEN: MCP server is in read-only mode; filesystem writes are forbidden (start alang mcp with --allow-write)")
 	}
 	canon, err := mcpCanonicalizePath(raw)
 	if err != nil {
-		return "", errors.New("E_MCP_PATH_FORBIDDEN: 無效的寫入路徑")
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: invalid write path")
 	}
 	matchedRoot, ok := s.matchAllowedRoot(canon)
 	if !ok {
-		return "", errors.New("E_MCP_PATH_FORBIDDEN: 寫入路徑超出 MCP 允許的工作區根目錄範圍")
+		return "", errors.New("E_MCP_PATH_FORBIDDEN: write path is outside MCP allowed workspace roots")
 	}
-	// SURF-1 / SURF-2：任何情況下皆嚴禁寫入 .git、.ssh 或 trust/ 目錄
+	// SURF-1 / SURF-2: writing to .git, .ssh, or trust/ directories is strictly forbidden under all circumstances.
 	if mcpPathHasSegment(canon, ".git", ".ssh") || mcpPathHasSegment(raw, ".git", ".ssh", "trust") {
-		return "", errors.New("E_MCP_FORBIDDEN_WRITE_TARGET: 禁止寫入敏感保護目錄（.git / .ssh / trust/）")
+		return "", errors.New("E_MCP_FORBIDDEN_WRITE_TARGET: writing to protected directories (.git / .ssh / trust/) is forbidden")
 	}
 	if rel, rErr := filepath.Rel(matchedRoot, canon); rErr == nil {
 		if mcpPathHasSegment(rel, ".git", ".ssh", "trust") {
-			return "", errors.New("E_MCP_FORBIDDEN_WRITE_TARGET: 禁止寫入敏感保護目錄（.git / .ssh / trust/）")
+			return "", errors.New("E_MCP_FORBIDDEN_WRITE_TARGET: writing to protected directories (.git / .ssh / trust/) is forbidden")
 		}
 	}
 	if strings.EqualFold(filepath.Base(matchedRoot), "trust") {
-		return "", errors.New("E_MCP_FORBIDDEN_WRITE_TARGET: 禁止寫入敏感保護目錄（trust/）")
+		return "", errors.New("E_MCP_FORBIDDEN_WRITE_TARGET: writing to protected directory (trust/) is forbidden")
 	}
 	return canon, nil
 }
@@ -341,7 +341,7 @@ func cloneMCPFlowCtx(c FlowRuntimeCtx) FlowRuntimeCtx {
 	}
 }
 
-// InspectCASStoreReadOnly 唯讀檢查既有 CAS 儲存庫，絕不於磁碟靜默建立 .alang-cas/ 目錄（F18）。
+// InspectCASStoreReadOnly inspects an existing CAS store read-only without silently creating .alang-cas/ on disk (F18).
 func InspectCASStoreReadOnly(storeDir string) (*CASStore, bool, error) {
 	store, err := OpenCASStoreReadOnly(storeDir)
 	if err != nil {
@@ -351,7 +351,7 @@ func InspectCASStoreReadOnly(storeDir string) (*CASStore, bool, error) {
 	return store, logErr == nil, nil
 }
 
-// VerifyProofCertificateStatus 獨立區分證明憑證之數學完整性（integrityOk）與 Ed25519 簽章／信任公鑰驗證狀態（sigVerified）（R15 / SURF-10）。
+// VerifyProofCertificateStatus separately reports a proof certificate's mathematical integrity (integrityOk) and Ed25519 signature / trusted public key verification status (sigVerified) (R15 / SURF-10).
 func VerifyProofCertificateStatus(cert ProofCertificate, ast ProgramAst, opts ProofCertVerifyOptions) (integrityOk bool, sigVerified bool, err error) {
 	unsigned := cert
 	unsigned.PubKeyHex = ""
@@ -394,45 +394,45 @@ func mcpSignJoinPoP(sessionID, role string, privKey ed25519.PrivateKey) (pubHex,
 	return pubHex, popSigHex
 }
 
-// ValidateCapabilityTTLSec 驗證能力憑證 ttl_sec 必須為正整數且不超過 MaxCapabilityTTLSec（防負數/零/溢位永不過期憑證）。
+// ValidateCapabilityTTLSec verifies that capability token ttl_sec is a positive integer not exceeding MaxCapabilityTTLSec (prevents zero/negative/overflow non-expiring tokens).
 func ValidateCapabilityTTLSec(sec int64) error {
 	if sec <= 0 || sec > MaxCapabilityTTLSec {
-		return fmt.Errorf("ttl_sec 必須介於 1 與 %d 秒之間（不可為 0、負數或溢位值）", MaxCapabilityTTLSec)
+		return fmt.Errorf("ttl_sec must be between 1 and %d seconds (cannot be 0, negative, or overflow)", MaxCapabilityTTLSec)
 	}
 	return nil
 }
 
-// ValidateBusServerURL 嚴格驗證 A2A Bus --server / server URL，阻斷非 http/https、# 截斷、? 查詢注入與 userinfo SSRF（SURF-5）。
+// ValidateBusServerURL strictly validates A2A Bus --server / server URLs, blocking non-http/https schemes, '#' truncation, '?' query injection, and userinfo SSRF (SURF-5).
 func ValidateBusServerURL(raw string) (*url.URL, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return nil, errors.New("server URL 不可為空")
+		return nil, errors.New("server URL cannot be empty")
 	}
 	if strings.ContainsAny(trimmed, "#?\r\n\t ") {
-		return nil, errors.New("無效的 server URL：禁止包含 '#'、'?' 或空白／控制字元（防路徑截斷 SSRF）")
+		return nil, errors.New("invalid server URL: '#', '?', whitespace, and control characters are forbidden (prevents path-truncation SSRF)")
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, errors.New("無效的 server URL 格式")
+		return nil, errors.New("invalid server URL format")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("不支援的 server URL 協定 %q（僅允許 http / https）", u.Scheme)
+		return nil, fmt.Errorf("unsupported server URL scheme %q (only http / https allowed)", u.Scheme)
 	}
 	if u.User != nil {
-		return nil, errors.New("無效的 server URL：禁止內嵌認證資訊（userinfo）")
+		return nil, errors.New("invalid server URL: embedded credentials (userinfo) are forbidden")
 	}
 	if u.Host == "" || u.Hostname() == "" {
-		return nil, errors.New("無效的 server URL：缺少主機名稱")
+		return nil, errors.New("invalid server URL: missing hostname")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("無效的 server URL：禁止包含查詢字串或片段識別符")
+		return nil, errors.New("invalid server URL: query string or fragment is forbidden")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	return u, nil
 }
 
-// IsLoopbackHost 判斷 host（可含 port）是否為本機回環位址（localhost / 127.0.0.0/8 / ::1）。
+// IsLoopbackHost reports whether host (optionally with port) is a local loopback address (localhost / 127.0.0.0/8 / ::1).
 func IsLoopbackHost(host string) bool {
 	h := strings.TrimSpace(host)
 	if h == "" {
@@ -449,7 +449,7 @@ func IsLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// ShouldSendDaemonToken 僅對本機回環位址或與 ALANG_DAEMON_URL / ALANG_TRUSTED_SERVER_ORIGIN 完全同源之伺服器附帶 ALANG_DAEMON_TOKEN（SURF-5）。
+// ShouldSendDaemonToken attaches ALANG_DAEMON_TOKEN only for loopback hosts or servers matching the exact origin of ALANG_DAEMON_URL / ALANG_TRUSTED_SERVER_ORIGIN (SURF-5).
 func ShouldSendDaemonToken(target *url.URL) bool {
 	if target == nil {
 		return false
@@ -473,7 +473,7 @@ func ShouldSendDaemonToken(target *url.URL) bool {
 	return false
 }
 
-// ExtractJSONAncestryMask 遞迴從負載 JSON 萃取所有 opinion ancestry 位元遮罩，供 CLI 與 MCP 共用（R2-SURF-2）。
+// ExtractJSONAncestryMask recursively extracts all opinion ancestry bitmasks from payload JSON, shared by CLI and MCP (R2-SURF-2).
 func ExtractJSONAncestryMask(v any) uint64 {
 	var mask uint64
 	switch tv := v.(type) {
@@ -505,44 +505,44 @@ func ExtractJSONAncestryMask(v any) uint64 {
 	return mask
 }
 
-// sanitizeMCPError 遮罩原始作業系統與底層網路錯誤，防止向不可信 Agent 外洩主機絕對路徑與內網拓撲（R2-SURF-7）。
+// sanitizeMCPError redacts raw OS and low-level network errors to prevent leaking host absolute paths or internal network topology to untrusted agents (R2-SURF-7).
 func sanitizeMCPError(action string, err error) string {
 	if err == nil {
 		return action
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		return action + "：找不到目標檔案或目錄"
+		return action + ": target file or directory not found"
 	}
 	if errors.Is(err, os.ErrPermission) {
-		return action + "：權限不足，無法存取目標資源"
+		return action + ": permission denied accessing target resource"
 	}
 	if os.IsTimeout(err) {
-		return action + "：操作逾時"
+		return action + ": operation timed out"
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) {
 		if netErr.Timeout() {
-			return action + "：遠端連線逾時"
+			return action + ": remote connection timed out"
 		}
-		return action + "：遠端網路連線失敗"
+		return action + ": remote network connection failed"
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
-		return action + "：遠端請求失敗"
+		return action + ": remote request failed"
 	}
 	var pathErr *os.PathError
 	if errors.As(err, &pathErr) {
-		return action + "：檔案系統存取失敗"
+		return action + ": filesystem access failed"
 	}
 	var linkErr *os.LinkError
 	if errors.As(err, &linkErr) {
-		return action + "：檔案系統連結操作失敗"
+		return action + ": filesystem link operation failed"
 	}
 	msg := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(err.Error(), "\r", " "), "\n", " "))
 	if len(msg) > 256 {
 		msg = msg[:256] + "..."
 	}
-	return action + "：" + msg
+	return action + ": " + msg
 }
 
 func trimMCPSpecExt(name string) string {
@@ -617,33 +617,33 @@ type mcpToolDef struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-const alangGuideSummary = `# A-Lang Ω 快速指南（alang v2.6.0）
+const alangGuideSummary = `# A-Lang Omega Quick Guide (alang v2.6.0)
 
-## 觸發邊界
-- **優先使用**：業務檢核規則（rule）、結晶記憶不變量（memory）、128-bit 定點計價與認知晉升（transform）、主體綁定高風險副作用狀態機（flow）、多方會話協定（protocol）、模組化匯入（import）、有界向量量詞（vec / forall_vec / exists_vec / vec_map_sum）、純數值 WebAssembly（--target wasm）、Farkas 零信任證明憑證、CAS Merkle-DAG 透明稽核與 Dual-Brain Agent Skill 封裝。
-- **不要使用**：UI 排版樣式、純 CRUD 樣板、資料庫 Schema 或一次性腳本。
+## When to Use
+- **Use for**: Business validation rules (rule), crystallized memory invariants (memory), 128-bit fixed-point pricing and epistemic promotion (transform), principal-bound high-risk side-effect state machines (flow), multiparty session protocols (protocol), modular imports (import), bounded vector quantifiers (vec / forall_vec / exists_vec / vec_map_sum), numeric WebAssembly (--target wasm), zero-trust Farkas proof certificates, CAS Merkle-DAG transparency logs, and Dual-Brain Agent Skill packaging.
+- **Do not use for**: UI styling/layout, plain CRUD boilerplate, database schemas, or one-off scripts.
 
-## 五大鐵則
-1. **三態同構、零語法糖**：.alang（S-Expression）↔ .alir（零括號線性 SSA DAG）↔ .albc（SHA-256 內容定址二進位）無損互轉；無 quote、無巨集、無全域變數；支援 DAG 無環與 SHA-256 釘選 (import "path" (sha256 "..."))。
-2. **嚴格型別與精準範圍**：int / (decimal min max scale) / (str min max) / bool / date / opinion / (enum ...) / (record ...) / (vec ...) 禁止隱式轉換；scale_mul（銀行家捨入）分子分母與 decay 係數必為常數；支援有界向量 vec_lit、at（Z3 越界證明）、vec_sum、vec_map_sum、forall_vec、exists_vec。
-3. **五階認知安全格**：axiom < verified < grounded < claim < untrusted。claim/untrusted 須經 promote_quorum 或 promote_verified（由 Z3 證明前置條件充足）才可流入高可信輸出；consensus 禁止共享證據祖先（防回音室）。
-4. **強局部隔離與主體不可自簽**：rule/transform/memory 僅讀自身 inputs；flow 中標註 human / verifier 的閘門嚴禁 AI 自簽，執行期須驗證 Ed25519 Capability Token 與單調遞增 Fencing Token。
-5. **形式化閉環與零信任證明**：一律先呼叫 alang_check（預設 z3=true, strict=true），依 diagnostics[].counterexample / unsat_core / fix_hint 修正至 ok=true；並可簽發含 Farkas 引理代數 UNSAT 對偶證明的 Proof Certificate（alang_cert）與提交至 RFC-6962 透明稽核 CAS 儲存庫（alang_cas）。
+## Five Core Invariants
+1. **Tri-state isomorphism, zero syntax sugar**: .alang (S-Expression) <-> .alir (parenthesis-free linear SSA DAG) <-> .albc (SHA-256 content-addressed binary) round-trip losslessly; no quote, no macros, no globals; acyclic DAG imports with SHA-256 pinning (import "path" (sha256 "...")).
+2. **Strict types & exact bounds**: int / (decimal min max scale) / (str min max) / bool / date / opinion / (enum ...) / (record ...) / (vec ...) forbid implicit casts; scale_mul (banker's rounding) numerator/denominator and decay factor must be constants; supports bounded vectors vec_lit, at (Z3 bounds proof), vec_sum, vec_map_sum, forall_vec, exists_vec.
+3. **Five-level epistemic lattice**: axiom < verified < grounded < claim < untrusted. claim/untrusted values must pass promote_quorum or promote_verified (with Z3-proved preconditions) before flowing into higher-trust outputs; consensus forbids shared evidence ancestry (Sybil echo-chamber protection).
+4. **Strong local isolation & non-self-signing principals**: rule/transform/memory only read their own inputs; human/verifier gates in flow cannot be self-signed by AI and enforce Ed25519 Capability Tokens plus monotonic Fencing Tokens at runtime.
+5. **Formal closed loop & zero-trust proofs**: Always call alang_check first (defaults: z3=true, strict=true) and fix diagnostics[].counterexample / unsat_core / fix_hint until ok=true; issue Proof Certificates with Farkas UNSAT dual proofs (alang_cert) and commit to RFC-6962 transparency CAS stores (alang_cas).
 
-## 13 支 MCP 工具閉環
-1. **alang_guide**：取得本 v2.6.0 語法與操作鐵則速查。
-2. **alang_check**：驗證 .alang / .alir / .albc 規格（語法、import DAG、型別、有界向量、認知格、Z3、乘積自動機與 MPST）。
-3. **alang_build**：編譯為零依賴 ts / py / go（可選 emit_http_stub / emit_mcp_stub）、零外部 crate Rust（rust）、純數值 WebAssembly（wasm）、Dual-Brain skill、.alir 或 .albc。
-4. **alang_explain**：產出人類與審計可讀 Markdown 驗收單（含 Z3 見證表與 Mermaid 圖）。
-5. **alang_ir**：執行 .alang ↔ .alir ↔ .albc 轉換並量測詞元精簡率與括號深度。
-6. **alang_run**：以零 LLM 原生 Go VM（支援暫存器位元組碼加速）直接執行 rule / memory / transform / flow 單步（支援 Capability Token）。
-7. **alang_memory**：結晶記憶演化（evolve）、半格合併（merge）、區間索引查詢（query）與 E-Graph 原語合成（synthesize）。
-8. **alang_a2a**：跨 Agent 符號殘差部分求值（partial_eval，預設自動淨空 known 私密欄位）、Z3 零 Token 最優解求解（solve）、Ed25519 金鑰與鑰匙圈管理（keygen 支援 use_keyring/key_ref 零私鑰外洩、list_keys、delete_key）與能力憑證簽發（sign_token，支援 key_ref）。
-9. **alang_grammar**：匯出 .alir 受約束解碼文法（gbnf / lark / json_schema），可依規格特化符號集。
-10. **alang_complete**：以有狀態型別堆疊前綴自動機驗證 .alir 前綴並回傳嚴格型別過濾之合法下一個詞元（AllowedTokens）。
-11. **alang_cert**：簽發（issue，支援 key_ref 鑰匙圈簽章）與零 Z3 重驗（verify）含 Ed25519 簽章與 Farkas 對偶證明的 Proof Certificate。
-12. **alang_cas**：操作持久化內容定址儲存庫與 RFC-6962 Merkle 透明稽核日誌（commit 支援 key_ref / audit / verify_proof）。
-13. **alang_bus**：零信任多 Agent 協商匯流排客戶端（open 支援 bind_cas_memory 綁定 CAS 結晶記憶與 role_key_refs / join / send 支援 key_ref 鑰匙圈自動簽章 / inbox / transcript），支援 Ed25519 角色金鑰釘選、自動 AL2A 二進位簽章封包與 RFC-6962 Merkle 對話稽核。`
+## 13-Tool MCP Closed Loop
+1. **alang_guide**: Retrieve this v2.6.0 syntax and operational quick reference.
+2. **alang_check**: Verify .alang / .alir / .albc specs (syntax, import DAG, types, bounded vectors, epistemic lattice, Z3, product automata, and MPST).
+3. **alang_build**: Compile to zero-dependency ts / py / go (optional emit_http_stub / emit_mcp_stub), zero-external-crate Rust (rust), numeric WebAssembly (wasm), Dual-Brain skill, .alir, or .albc.
+4. **alang_explain**: Generate human- and auditor-readable Markdown acceptance reports (with Z3 witness tables and Mermaid diagrams).
+5. **alang_ir**: Convert between .alang <-> .alir <-> .albc and measure token reduction and parenthesis depth.
+6. **alang_run**: Execute rule / memory / transform / flow steps directly on the zero-LLM native Go VM (with register bytecode acceleration and Capability Token support).
+7. **alang_memory**: Evolve crystallized memory (evolve), semilattice merge (merge), interval-index query (query), and E-Graph primitive synthesis (synthesize).
+8. **alang_a2a**: Cross-agent symbolic residual partial evaluation (partial_eval, automatically stripping known private fields), Z3 zero-token optimal solving (solve), Ed25519 key/keyring management (keygen with zero-exposure use_keyring/key_ref, list_keys, delete_key), and capability token signing (sign_token with key_ref).
+9. **alang_grammar**: Export .alir constrained-decoding grammars (gbnf / lark / json_schema), optionally specialized to a spec's symbols.
+10. **alang_complete**: Validate .alir prefixes with the stateful type-stack prefix automaton and return strictly type-filtered legal next tokens (AllowedTokens).
+11. **alang_cert**: Issue (issue, supporting key_ref keyring signing) and zero-Z3 verify (verify) Proof Certificates with Ed25519 signatures and Farkas dual proofs.
+12. **alang_cas**: Operate persistent content-addressed stores and RFC-6962 Merkle transparency audit logs (commit with key_ref / audit / verify_proof).
+13. **alang_bus**: Zero-trust multi-agent negotiation bus client (open with bind_cas_memory and role_key_refs / join / send with automatic key_ref keyring signing / inbox / transcript), supporting Ed25519 role key pinning, automatic AL2A signed binary envelopes, and RFC-6962 Merkle transcript auditing.`
 
 func mcpMarshalPretty(v any) string {
 	var buf bytes.Buffer
@@ -696,12 +696,12 @@ func mcpIsALBCBytes(data []byte) bool {
 func mcpReadSpecFile(filePath string) (string, error) {
 	b, err := os.ReadFile(filePath)
 	if err != nil {
-		return "", errors.New(sanitizeMCPError("讀取規格檔案失敗", err))
+		return "", errors.New(sanitizeMCPError("failed to read spec file", err))
 	}
 	if strings.HasSuffix(strings.ToLower(filePath), ".albc") || mcpIsALBCBytes(b) {
 		prog, _, err := DecodeALBC(b)
 		if err != nil {
-			return "", errors.New(sanitizeMCPError("解碼 .albc 檔案失敗", err))
+			return "", errors.New(sanitizeMCPError("failed to decode .albc file", err))
 		}
 		return ProjectToAlang(prog), nil
 	}
@@ -724,10 +724,10 @@ func mcpCollectFiles(targetPath string) (bool, []string, error) {
 		if d.IsDir() && (strings.EqualFold(d.Name(), ".git") || strings.EqualFold(d.Name(), ".ssh")) {
 			return filepath.SkipDir
 		}
-		// 拒絕軟連結遍歷（R2-SURF-1）
+		// Reject symlink traversal (R2-SURF-1).
 		if d.Type()&fs.ModeSymlink != 0 {
 			if hasSpecExt := mcpHasSpecExt(d.Name()); hasSpecExt {
-				return errors.New("目錄內禁止包含軟連結規格檔案")
+				return errors.New("symlinked spec files inside directory are forbidden")
 			}
 			return nil
 		}
@@ -750,13 +750,13 @@ func (s *mcpServer) readSingleSource(source, filePath string) (src, sourceName, 
 			name = "inline.alir"
 		}
 		if filePath != "" {
-			// 僅擷取檔名供顯示用，絕不讓 inline source 借用未驗證的 path 作為 BaseDir（SURF-2）
+			// Extract filename for display only; never let inline source borrow an unvalidated path as BaseDir (SURF-2).
 			name = SanitizeSourceName(filepath.Base(filePath))
 		}
 		return source, name, s.inlineBaseDir(), nil
 	}
 	if strings.TrimSpace(filePath) == "" {
-		return "", "", "", errors.New("請提供 source（規格內容）或 path（.alang / .alir / .albc 檔案路徑）")
+		return "", "", "", errors.New("provide source (spec content) or path (.alang / .alir / .albc file path)")
 	}
 	canonPath, vErr := s.validateReadPath(filePath)
 	if vErr != nil {
@@ -764,10 +764,10 @@ func (s *mcpServer) readSingleSource(source, filePath string) (src, sourceName, 
 	}
 	info, err := os.Stat(canonPath)
 	if err != nil {
-		return "", "", "", errors.New(sanitizeMCPError("無法讀取檔案", err))
+		return "", "", "", errors.New(sanitizeMCPError("failed to read file", err))
 	}
 	if info.IsDir() {
-		return "", "", "", errors.New("指定路徑為資料夾，此工具僅接受單檔 path 或 source")
+		return "", "", "", errors.New("specified path is a directory; this tool only accepts a single file path or source")
 	}
 	src, err = mcpReadSpecFile(canonPath)
 	if err != nil {
@@ -776,7 +776,7 @@ func (s *mcpServer) readSingleSource(source, filePath string) (src, sourceName, 
 	return src, SanitizeSourceName(filepath.Base(canonPath)), filepath.Dir(canonPath), nil
 }
 
-// mcpUnwrapJSONString 允許 MCP 客戶端傳入原始 JSON 物件/陣列或包在 JSON 字串中的 JSON 文字。
+// mcpUnwrapJSONString allows MCP clients to pass either a raw JSON object/array or JSON text wrapped in a JSON string.
 func mcpUnwrapJSONString(raw json.RawMessage) ([]byte, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -827,10 +827,10 @@ func mcpDecodeRuleInputs(raw json.RawMessage) (map[string]map[string]any, error)
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var m map[string]map[string]any
 	if err := mcpDecodeNumberJSON(data, &m); err != nil {
-		// F22：若呼叫端傳入扁平欄位物件而非巢狀 {"<rule_name>": {...}}，給出明確修正指引
+		// F22: if the caller passes a flat field object instead of nested {"<rule_name>": {...}}, provide a clear fix hint.
 		var flat map[string]any
 		if flatErr := mcpDecodeNumberJSON(data, &flat); flatErr == nil && len(flat) > 0 {
-			return nil, errors.New("rule_inputs 必須為依規則名稱分組的巢狀 JSON 物件，例如 {\"<rule_name>\": {\"field\": 123}}（偵測到扁平物件）")
+			return nil, errors.New("rule_inputs must be a nested JSON object grouped by rule name, e.g. {\"<rule_name>\": {\"field\": 123}} (flat object detected)")
 		}
 		return nil, err
 	}
@@ -877,7 +877,7 @@ func mcpDecodeGates(raw json.RawMessage) ([]string, error) {
 		}
 		return out, nil
 	}
-	return nil, errors.New("gates 必須為字串陣列或逗號分隔字串")
+	return nil, errors.New("gates must be a string array or comma-separated string")
 }
 
 func mcpToolDefs() []mcpToolDef {
@@ -1178,7 +1178,7 @@ func (s *mcpServer) runCheck(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	z3 := mcpBoolDefault(in.Z3, true)
@@ -1190,14 +1190,14 @@ func (s *mcpServer) runCheck(rawArgs json.RawMessage) mcpCallResult {
 			name = "inline.alir"
 		}
 		if in.Path != "" {
-			// SURF-2：inline source 絕不借用未驗證的 path 作為 BaseDir，僅保留淨化後檔名供顯示
+			// SURF-2: inline source never borrows an unvalidated path as BaseDir; retain only the sanitized filename for display.
 			name = SanitizeSourceName(filepath.Base(in.Path))
 		}
 		res := Compile(in.Source, CompileOptions{Z3: z3, Strict: strict, SourceName: name, BaseDir: s.inlineBaseDir()})
 		return mcpJSONResult(mcpCheckReport(name, res, z3))
 	}
 	if strings.TrimSpace(in.Path) == "" {
-		return mcpErrResult("請提供 source 或 path")
+		return mcpErrResult("provide source or path")
 	}
 	canonPath, vErr := s.validateReadPath(in.Path)
 	if vErr != nil {
@@ -1205,7 +1205,7 @@ func (s *mcpServer) runCheck(rawArgs json.RawMessage) mcpCallResult {
 	}
 	isDir, files, err := mcpCollectFiles(canonPath)
 	if err != nil {
-		return mcpErrResult(sanitizeMCPError("無法讀取路徑", err))
+		return mcpErrResult(sanitizeMCPError("failed to read path", err))
 	}
 	if !isDir {
 		src, err := mcpReadSpecFile(files[0])
@@ -1216,7 +1216,7 @@ func (s *mcpServer) runCheck(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(mcpCheckReport(files[0], res, z3))
 	}
 	if len(files) == 0 {
-		return mcpErrResult("資料夾內找不到任何 .alang / .alir / .albc 檔案")
+		return mcpErrResult("no .alang / .alir / .albc files found in directory")
 	}
 
 	var results []map[string]any
@@ -1268,7 +1268,7 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
@@ -1281,7 +1281,7 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 	switch in.Target {
 	case "ts", "py", "go", "rust", "wasm", "skill", "alir", "albc":
 	default:
-		return mcpErrResult("不支援的 target：" + in.Target + "（僅支援 ts | py | go | rust | wasm | skill | alir | albc）")
+		return mcpErrResult("unsupported target: " + in.Target + " (supported: ts | py | go | rust | wasm | skill | alir | albc)")
 	}
 	target := TargetLang(in.Target)
 	if target == TargetGo && strings.TrimSpace(in.GoPackage) != "" {
@@ -1291,12 +1291,12 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 	}
 	wantTests := in.EmitTests || strings.TrimSpace(in.OutTests) != ""
 	if wantTests && target != TargetTS && target != TargetPy && target != TargetGo && target != TargetRust {
-		return mcpErrResult("emit_tests 目前支援 target=ts|py|go|rust")
+		return mcpErrResult("emit_tests currently supports target=ts|py|go|rust")
 	}
 	wantHTTPStub := in.EmitHTTPStub || strings.TrimSpace(in.OutHTTPStub) != ""
 	wantMCPStub := in.EmitMCPStub || strings.TrimSpace(in.OutMCPStub) != ""
 	if (wantHTTPStub || wantMCPStub) && target != TargetTS && target != TargetPy && target != TargetGo {
-		return mcpErrResult("emit_http_stub / emit_mcp_stub 目前支援 target=ts|py|go")
+		return mcpErrResult("emit_http_stub / emit_mcp_stub currently supports target=ts|py|go")
 	}
 	z3 := mcpBoolDefault(in.Z3, true)
 	strict := mcpBoolDefault(in.Strict, true)
@@ -1321,7 +1321,7 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		return rel
 	}
 
-	// F14：不分大小寫移除 .alang/.al/.alir/.albc（修 UPPERCASE.ALANG），並在僅給 out_dir 時自動推導主輸出檔名
+	// F14: strip .alang/.al/.alir/.albc case-insensitively (fixes UPPERCASE.ALANG) and derive main output filename automatically when only out_dir is given.
 	baseNoExt := trimMCPSpecExt(filepath.Base(sourceName))
 	if baseNoExt == "" {
 		baseNoExt = "out"
@@ -1356,7 +1356,7 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		}
 	}
 
-	// R12：編譯寫入前預先校驗所有輸出目標皆位於受控工作區內且非禁止保護目錄
+	// R12: pre-validate before compilation writes that all output targets are inside allowed workspace roots and not in protected directories.
 	var skillDestRoot string
 	if target == TargetSkill {
 		skillDestRoot = strings.TrimSpace(in.OutDir)
@@ -1401,7 +1401,7 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		}
 	}
 
-	// F14：修正 TestImportPath 指向實際編譯輸出檔，而非 ./xxx.alang
+	// F14: point TestImportPath to the actual compiled output file instead of ./xxx.alang.
 	testImportPath := "./" + baseNoExt + mcpTargetExt(target)
 	if outPath != "" {
 		if testsOutPath != "" {
@@ -1451,7 +1451,7 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 	switch target {
 	case TargetSkill:
 		if res.SkillBundle == nil {
-			return mcpErrResult("SkillBundle 生成失敗")
+			return mcpErrResult("failed to generate SkillBundle")
 		}
 		b := res.SkillBundle
 		out["skill_name"] = b.SkillName
@@ -1466,7 +1466,7 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 			}
 			skillDir, wErr := WriteSkillBundle(*b, skillDestRoot)
 			if wErr != nil {
-				return mcpErrResult(sanitizeMCPError("寫入 Skill Bundle 失敗", wErr))
+				return mcpErrResult(sanitizeMCPError("failed to write Skill Bundle", wErr))
 			}
 			out["skill_dir"] = filepath.ToSlash(skillDir)
 			out["files"] = []string{"SKILL.md", "memory.alang", "memory.alir", "memory.albc", "scripts/guard.mjs"}
@@ -1478,7 +1478,7 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		out["albc_base64"] = base64.StdEncoding.EncodeToString(res.AlbcBytes)
 		if outPath != "" {
 			if err := mcpSafeWriteFile(outPath, res.AlbcBytes, 0o644); err != nil {
-				return mcpErrResult(sanitizeMCPError("寫入 .albc 檔案失敗", err))
+				return mcpErrResult(sanitizeMCPError("failed to write .albc file", err))
 			}
 			out["out"] = filepath.ToSlash(outPath)
 		}
@@ -1512,24 +1512,24 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 				}
 			}
 			if err := mcpSafeWriteFile(outPath, res.WasmBytes, 0o644); err != nil {
-				return mcpErrResult(sanitizeMCPError("寫入 .wasm 檔案失敗", err))
+				return mcpErrResult(sanitizeMCPError("failed to write .wasm file", err))
 			}
 			out["out"] = filepath.ToSlash(outPath)
 			if res.WasmAbiJSON != "" {
 				if err := mcpSafeWriteFile(abiOut, []byte(res.WasmAbiJSON), 0o644); err != nil {
-					return mcpErrResult(sanitizeMCPError("寫入 .abi.json 檔案失敗", err))
+					return mcpErrResult(sanitizeMCPError("failed to write .abi.json file", err))
 				}
 				out["out_abi"] = filepath.ToSlash(abiOut)
 			}
 			if res.WasmDTS != "" {
 				if err := mcpSafeWriteFile(dtsOut, []byte(res.WasmDTS), 0o644); err != nil {
-					return mcpErrResult(sanitizeMCPError("寫入 .d.ts 檔案失敗", err))
+					return mcpErrResult(sanitizeMCPError("failed to write .d.ts file", err))
 				}
 				out["out_dts"] = filepath.ToSlash(dtsOut)
 			}
 			if res.WasmMJS != "" {
 				if err := mcpSafeWriteFile(mjsOut, []byte(res.WasmMJS), 0o644); err != nil {
-					return mcpErrResult(sanitizeMCPError("寫入 .wasm.mjs 檔案失敗", err))
+					return mcpErrResult(sanitizeMCPError("failed to write .wasm.mjs file", err))
 				}
 				out["out_mjs"] = filepath.ToSlash(mjsOut)
 			}
@@ -1555,25 +1555,25 @@ func (s *mcpServer) runBuild(rawArgs json.RawMessage) mcpCallResult {
 		}
 		if outPath != "" {
 			if err := mcpSafeWriteFile(outPath, []byte(res.Code), 0o644); err != nil {
-				return mcpErrResult(sanitizeMCPError("寫入檔案失敗", err))
+				return mcpErrResult(sanitizeMCPError("failed to write file", err))
 			}
 			out["out"] = filepath.ToSlash(outPath)
 		}
 		if testsOutPath != "" && testPayload != "" {
 			if err := mcpSafeWriteFile(testsOutPath, []byte(testPayload), 0o644); err != nil {
-				return mcpErrResult(sanitizeMCPError("寫入測試檔案失敗", err))
+				return mcpErrResult(sanitizeMCPError("failed to write test file", err))
 			}
 			out["out_tests"] = filepath.ToSlash(testsOutPath)
 		}
 		if httpOutPath != "" && res.HTTPStubCode != "" {
 			if err := mcpSafeWriteFile(httpOutPath, []byte(res.HTTPStubCode), 0o644); err != nil {
-				return mcpErrResult(sanitizeMCPError("寫入 HTTP Stub 失敗", err))
+				return mcpErrResult(sanitizeMCPError("failed to write HTTP stub", err))
 			}
 			out["out_http_stub"] = filepath.ToSlash(httpOutPath)
 		}
 		if mcpOutPath != "" && res.MCPStubCode != "" {
 			if err := mcpSafeWriteFile(mcpOutPath, []byte(res.MCPStubCode), 0o644); err != nil {
-				return mcpErrResult(sanitizeMCPError("寫入 MCP Stub 失敗", err))
+				return mcpErrResult(sanitizeMCPError("failed to write MCP stub", err))
 			}
 			out["out_mcp_stub"] = filepath.ToSlash(mcpOutPath)
 		}
@@ -1591,7 +1591,7 @@ func (s *mcpServer) runExplain(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
@@ -1616,7 +1616,7 @@ func (s *mcpServer) runExplain(rawArgs json.RawMessage) mcpCallResult {
 	md := EmitExplain(res, sourceName)
 	if outPath != "" {
 		if err := mcpSafeWriteFile(outPath, []byte(md), 0o644); err != nil {
-			return mcpErrResult(sanitizeMCPError("寫入檔案失敗", err))
+			return mcpErrResult(sanitizeMCPError("failed to write file", err))
 		}
 	}
 	return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: md}}}
@@ -1632,7 +1632,7 @@ func (s *mcpServer) runIR(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
@@ -1656,13 +1656,13 @@ func (s *mcpServer) runIR(rawArgs json.RawMessage) mcpCallResult {
 	}
 	alirProg, err := CompileToALIR(res.Ast)
 	if err != nil {
-		return mcpErrResult("ALIR 轉換失敗：" + err.Error())
+		return mcpErrResult("ALIR conversion failed: " + err.Error())
 	}
 	alirText := FormatALIR(alirProg)
 	alangText := ProjectToAlang(alirProg)
 	albcBytes, albcSum, err := EncodeALBC(alirProg)
 	if err != nil {
-		return mcpErrResult("ALBC 編碼失敗：" + err.Error())
+		return mcpErrResult("ALBC encoding failed: " + err.Error())
 	}
 	albcHashHex := hex.EncodeToString(albcSum[:])
 
@@ -1675,7 +1675,7 @@ func (s *mcpServer) runIR(rawArgs json.RawMessage) mcpCallResult {
 		}
 	}
 	if to != "alir" && to != "alang" && to != "albc" {
-		return mcpErrResult("不支援的 to 格式：" + to + "（僅支援 alir | alang | albc）")
+		return mcpErrResult("unsupported `to` format: " + to + " (supported: alir | alang | albc)")
 	}
 
 	out := map[string]any{
@@ -1712,15 +1712,15 @@ func (s *mcpServer) runIR(rawArgs json.RawMessage) mcpCallResult {
 			writeData = albcBytes
 		}
 		if err := mcpSafeWriteFile(outPath, writeData, 0o644); err != nil {
-			return mcpErrResult(sanitizeMCPError("寫入檔案失敗", err))
+			return mcpErrResult(sanitizeMCPError("failed to write file", err))
 		}
 		out["out"] = filepath.ToSlash(outPath)
 	}
 	return mcpJSONResult(out)
 }
 
-// mcpParseFlowCtx 同時相容 camelCase（passedGates）與 snake_case（passed_gates），
-// 確保權威模式連 snake_case 偽造也一律攔截，且 simulate 模式兩種鍵名皆可用。
+// mcpParseFlowCtx accepts both camelCase (passedGates) and snake_case (passed_gates),
+// ensuring authoritative mode blocks snake_case spoofing too while simulate mode accepts both key styles.
 func mcpParseFlowCtx(raw json.RawMessage) (ctx FlowRuntimeCtx, provided bool, err error) {
 	ctxBytes, err := mcpUnwrapJSONString(raw)
 	if err != nil {
@@ -1792,15 +1792,15 @@ func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	if strings.TrimSpace(in.Unit) == "" {
-		return mcpErrResult("請提供 unit 名稱")
+		return mcpErrResult("provide unit name")
 	}
 	mode := strings.ToLower(strings.TrimSpace(in.Mode))
 	if mode != "" && mode != "execute" && mode != "simulate" {
-		return mcpErrResult("不支援的 mode：" + in.Mode + "（僅支援 execute | simulate）")
+		return mcpErrResult("unsupported mode: " + in.Mode + " (supported: execute | simulate)")
 	}
 	src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 	if err != nil {
@@ -1816,7 +1816,7 @@ func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 		if r.Name == unit {
 			inp, err := mcpDecodeMap(in.Input)
 			if err != nil {
-				return mcpErrResult("input 解析失敗：" + err.Error())
+				return mcpErrResult("failed to parse input: " + err.Error())
 			}
 			ev := EvalRuleVM(res.Ast, unit, inp)
 			out := map[string]any{"ok": ev.Ok, "kind": "rule", "unit": unit}
@@ -1830,7 +1830,7 @@ func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 		if m.Name == unit {
 			inp, err := mcpDecodeMap(in.Input)
 			if err != nil {
-				return mcpErrResult("input 解析失敗：" + err.Error())
+				return mcpErrResult("failed to parse input: " + err.Error())
 			}
 			ev := EvalMemoryVM(res.Ast, unit, inp)
 			out := map[string]any{"ok": ev.Ok, "kind": "memory", "unit": unit}
@@ -1844,7 +1844,7 @@ func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 		if tr.Name == unit {
 			inp, err := mcpDecodeMap(in.Input)
 			if err != nil {
-				return mcpErrResult("input 解析失敗：" + err.Error())
+				return mcpErrResult("failed to parse input: " + err.Error())
 			}
 			ev := EvalTransformVM(res.Ast, unit, inp)
 			out := map[string]any{"ok": ev.Ok, "kind": "transform", "unit": unit}
@@ -1861,26 +1861,26 @@ func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 		if fl.Name == unit {
 			parsedCtx, hasClientCtx, err := mcpParseFlowCtx(in.Ctx)
 			if err != nil {
-				return mcpErrResult("ctx 解析失敗：" + err.Error())
+				return mcpErrResult("failed to parse ctx: " + err.Error())
 			}
 			ruleInputs, err := mcpDecodeRuleInputs(in.RuleInputs)
 			if err != nil {
-				return mcpErrResult("rule_inputs 解析失敗：" + err.Error())
+				return mcpErrResult("failed to parse rule_inputs: " + err.Error())
 			}
 			var capTok *CapabilityToken
 			tokBytes, err := mcpUnwrapJSONString(in.Token)
 			if err != nil {
-				return mcpErrResult("token 解析失敗：" + err.Error())
+				return mcpErrResult("failed to parse token: " + err.Error())
 			}
 			if len(tokBytes) > 0 {
 				var parsedTok CapabilityToken
 				if err := json.Unmarshal(tokBytes, &parsedTok); err != nil {
-					return mcpErrResult("token JSON 解析失敗：" + err.Error())
+					return mcpErrResult("failed to parse token JSON: " + err.Error())
 				}
 				capTok = &parsedTok
 			}
 
-			// R14 (SURF-9)：顯式 simulate 預演模式 — 允許任意合法 ctx，但一律標註 simulated: true 且絕不改動伺服器會話
+			// R14 (SURF-9): explicit simulate dry-run mode -- allows any valid ctx, always marks simulated: true, and never mutates server sessions.
 			if mode == "simulate" {
 				var simCtx FlowRuntimeCtx
 				if !hasClientCtx {
@@ -1940,7 +1940,7 @@ func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 				return mcpJSONResult(out)
 			}
 
-			// R14 (SURF-9)：權威執行模式（預設 mode="execute"）— 嚴禁客戶端偽造 passed_gates / passed_rules / 非起始 state / loop_counts
+			// R14 (SURF-9): authoritative execute mode (default mode="execute") -- strictly forbids client spoofing of passed_gates / passed_rules / non-start state / loop_counts.
 			sid := strings.TrimSpace(in.SessionID)
 			if hasClientCtx {
 				if sid != "" {
@@ -1950,7 +1950,7 @@ func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 						"unit":       unit,
 						"session_id": sid,
 						"simulated":  false,
-						"error":      "E_FORBIDDEN_CTX_OVERRIDE: 權威 session_id 模式禁止傳入客戶端 ctx；請省略 ctx 由伺服器推進，或改用 mode=\"simulate\" 預演",
+						"error":      "E_FORBIDDEN_CTX_OVERRIDE: client ctx is forbidden in authoritative session_id mode; omit ctx to let the server advance, or use mode=\"simulate\" for dry runs",
 					})
 				}
 				forgedLoop := false
@@ -1968,7 +1968,7 @@ func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 						"kind":      "flow",
 						"unit":      unit,
 						"simulated": false,
-						"error":     "E_FORBIDDEN_CTX_OVERRIDE: 權威執行模式禁止偽造 ctx（passed_gates / passed_rules / 非起始狀態 / loop_counts）；請改用 session_id 推進或明確指定 mode=\"simulate\" 預演",
+						"error":     "E_FORBIDDEN_CTX_OVERRIDE: spoofing ctx (passed_gates / passed_rules / non-start state / loop_counts) is forbidden in authoritative execute mode; use session_id to advance or explicitly set mode=\"simulate\" for dry runs",
 					})
 				}
 			}
@@ -2008,7 +2008,7 @@ func (s *mcpServer) runVM(rawArgs json.RawMessage) mcpCallResult {
 							"unit":       unit,
 							"session_id": sid,
 							"simulated":  false,
-							"error":      "E_FLOW_SESSION_MISMATCH: session_id 已綁定其他 flow 或規格雜湊，拒絕跨規格替換",
+							"error":      "E_FLOW_SESSION_MISMATCH: session_id is already bound to a different flow or spec hash; cross-spec substitution rejected",
 						})
 					}
 					sess = existing
@@ -2099,22 +2099,22 @@ func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(in.Op)) {
 	case "evolve":
 		oldSrc, _, oldBaseDir, err := s.readSingleSource(in.OldSource, in.OldPath)
 		if err != nil {
-			return mcpErrResult("old 來源錯誤：" + err.Error())
+			return mcpErrResult("invalid old source: " + err.Error())
 		}
 		newSrc, _, newBaseDir, err := s.readSingleSource(in.NewSource, in.NewPath)
 		if err != nil {
-			return mcpErrResult("new 來源錯誤：" + err.Error())
+			return mcpErrResult("invalid new source: " + err.Error())
 		}
 		rep, err := EvolveMemoryWithBaseDir(oldSrc, oldBaseDir, newSrc, newBaseDir, in.Unit, in.HumanAuthorized)
 		if err != nil {
-			return mcpErrResult("演化驗證失敗：" + err.Error())
+			return mcpErrResult("evolution verification failed: " + err.Error())
 		}
 		return mcpJSONResult(rep)
 
@@ -2135,15 +2135,15 @@ func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 		}
 		srcA, _, baseDirA, err := s.readSingleSource(srcAArg, pathAArg)
 		if err != nil {
-			return mcpErrResult("分支 A 來源錯誤：" + err.Error())
+			return mcpErrResult("invalid branch A source: " + err.Error())
 		}
 		srcB, _, baseDirB, err := s.readSingleSource(srcBArg, pathBArg)
 		if err != nil {
-			return mcpErrResult("分支 B 來源錯誤：" + err.Error())
+			return mcpErrResult("invalid branch B source: " + err.Error())
 		}
 		rep, err := MergeMemoriesSemilatticeWithBaseDir(srcA, baseDirA, srcB, baseDirB, in.Unit)
 		if err != nil {
-			return mcpErrResult("半格合併失敗：" + err.Error())
+			return mcpErrResult("semilattice merge failed: " + err.Error())
 		}
 		return mcpJSONResult(rep)
 
@@ -2158,7 +2158,7 @@ func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 		}
 		obs, err := mcpDecodeMap(in.Obs)
 		if err != nil {
-			return mcpErrResult("obs 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse obs: " + err.Error())
 		}
 		idx := BuildMemoryIndex(res.Ast)
 		matched := idx.QueryApplicable(obs)
@@ -2180,7 +2180,7 @@ func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 		}
 		rep, err := CompressAndSynthesize(res.Ast)
 		if err != nil {
-			return mcpErrResult("E-Graph 原語合成失敗：" + err.Error())
+			return mcpErrResult("E-Graph primitive synthesis failed: " + err.Error())
 		}
 		return mcpJSONResult(map[string]any{
 			"ok":                 true,
@@ -2203,29 +2203,29 @@ func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 		}
 		w, ok := findWorldInAst(res.Ast, in.Unit)
 		if !ok {
-			return mcpErrResult("規格中找不到 (world ...) 單元")
+			return mcpErrResult("no (world ...) unit found in spec")
 		}
 		return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: FormatWorldLens(w, strings.TrimSpace(in.Actor), mcpBoolDefault(in.Compact, true))}}}
 
 	case "world_evolve":
 		oldSrc, _, _, err := s.readSingleSource(in.OldSource, in.OldPath)
 		if err != nil {
-			return mcpErrResult("舊版 world 來源錯誤：" + err.Error())
+			return mcpErrResult("invalid old world source: " + err.Error())
 		}
 		newSrc, _, _, err := s.readSingleSource(in.NewSource, in.NewPath)
 		if err != nil {
-			return mcpErrResult("新版 world 來源錯誤：" + err.Error())
+			return mcpErrResult("invalid new world source: " + err.Error())
 		}
 		rep, err := EvolveWorld(oldSrc, newSrc, in.Unit, in.HumanAuthorized)
 		if err != nil {
-			return mcpErrResult("world 跨代演化檢查失敗：" + err.Error())
+			return mcpErrResult("world cross-epoch evolution check failed: " + err.Error())
 		}
 		return mcpJSONResult(rep)
 
 	case "world_audit_doc":
 		audience := strings.ToLower(strings.TrimSpace(in.Audience))
 		if audience != "" && audience != "internal" && audience != "external" {
-			return mcpErrResult("audience 必須為 internal 或 external")
+			return mcpErrResult("audience must be internal or external")
 		}
 		src, sourceName, baseDir, err := s.readSingleSource(in.Source, in.Path)
 		if err != nil {
@@ -2237,7 +2237,7 @@ func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 		}
 		w, ok := findWorldInAst(res.Ast, in.Unit)
 		if !ok {
-			return mcpErrResult("規格中找不到 (world ...) 單元")
+			return mcpErrResult("no (world ...) unit found in spec")
 		}
 		doc := in.DocContent
 		if doc == "" && strings.TrimSpace(in.DocPath) != "" {
@@ -2247,7 +2247,7 @@ func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 			}
 			b, rErr := os.ReadFile(canonDoc)
 			if rErr != nil {
-				return mcpErrResult(sanitizeMCPError("讀取文稿失敗", rErr))
+				return mcpErrResult(sanitizeMCPError("failed to read document", rErr))
 			}
 			doc = string(b)
 		}
@@ -2265,7 +2265,7 @@ func (s *mcpServer) runMemory(rawArgs json.RawMessage) mcpCallResult {
 		return mcpJSONResult(rep)
 
 	default:
-		return mcpErrResult("不支援的 alang_memory op：" + in.Op + "（僅支援 evolve | merge | query | synthesize | world_lens | world_evolve | world_audit_doc）")
+		return mcpErrResult("unsupported alang_memory op: " + in.Op + " (supported: evolve | merge | query | synthesize | world_lens | world_evolve | world_audit_doc)")
 	}
 }
 
@@ -2300,7 +2300,7 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	op := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(in.Op)), "-", "_")
@@ -2312,7 +2312,7 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		}
 		known, err := mcpDecodeMap(in.Known)
 		if err != nil {
-			return mcpErrResult("known 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse known: " + err.Error())
 		}
 		keepKnown := false
 		if in.KeepKnown != nil && *in.KeepKnown {
@@ -2323,7 +2323,7 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		}
 		pkt, err := PartialEvalResidualWithOptions(src, in.Unit, known, PartialEvalOptions{KeepKnown: keepKnown, BaseDir: baseDir})
 		if err != nil {
-			return mcpErrResult("部分求值失敗：" + err.Error())
+			return mcpErrResult("partial evaluation failed: " + err.Error())
 		}
 		return mcpJSONResult(pkt)
 
@@ -2337,14 +2337,14 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		}
 		peerSrc, _, peerBaseDir, err := s.readSingleSource(peerSrcArg, peerPathArg)
 		if err != nil {
-			return mcpErrResult("peer 來源錯誤：" + err.Error())
+			return mcpErrResult("invalid peer source: " + err.Error())
 		}
 		resData, err := mcpUnwrapJSONString(in.Residual)
 		if err != nil {
-			return mcpErrResult("residual 參數錯誤：" + err.Error())
+			return mcpErrResult("invalid residual argument: " + err.Error())
 		}
 		if len(resData) == 0 {
-			return mcpErrResult("請提供 residual（ResidualPacket JSON 或受控工作區內檔案路徑）")
+			return mcpErrResult("provide residual (ResidualPacket JSON or a file path within allowed workspace roots)")
 		}
 		if resData[0] != '{' {
 			canonRes, vErr := s.validateReadPath(string(resData))
@@ -2353,25 +2353,25 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 			}
 			fileBytes, rErr := os.ReadFile(canonRes)
 			if rErr != nil {
-				return mcpErrResult(sanitizeMCPError("無法讀取 residual 檔案", rErr))
+				return mcpErrResult(sanitizeMCPError("failed to read residual file", rErr))
 			}
 			resData = bytes.TrimPrefix(fileBytes, []byte{0xEF, 0xBB, 0xBF})
 		}
 		var pkt ResidualPacket
 		if err := mcpDecodeNumberJSON(resData, &pkt); err != nil {
-			return mcpErrResult("residual JSON 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse residual JSON: " + err.Error())
 		}
 		obj, err := mcpDecodeStringMap(in.Objective)
 		if err != nil {
-			return mcpErrResult("objective 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse objective: " + err.Error())
 		}
 		peerKnown, err := mcpDecodeMap(in.Known)
 		if err != nil {
-			return mcpErrResult("known 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse known: " + err.Error())
 		}
 		prio, err := mcpDecodeGates(in.Priority)
 		if err != nil {
-			return mcpErrResult("priority 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse priority: " + err.Error())
 		}
 		unit := in.Unit
 		if unit == "" {
@@ -2379,7 +2379,7 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		}
 		sol, err := SolveResidualA2AWithBaseDir(peerSrc, peerBaseDir, unit, peerKnown, pkt, obj, prio)
 		if err != nil {
-			return mcpErrResult("A2A 求解失敗：" + err.Error())
+			return mcpErrResult("A2A solve failed: " + err.Error())
 		}
 		return mcpJSONResult(sol)
 
@@ -2400,7 +2400,7 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		}
 		pubHex, privHex, err := GenerateEd25519KeyPair()
 		if err != nil {
-			return mcpErrResult("金鑰產生失敗：" + err.Error())
+			return mcpErrResult("key generation failed: " + err.Error())
 		}
 		return mcpJSONResult(map[string]any{
 			"ok":       true,
@@ -2421,7 +2421,7 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 
 	case "delete_key":
 		if strings.TrimSpace(in.KeyRef) == "" {
-			return mcpErrResult("delete_key 需要 key_ref")
+			return mcpErrResult("delete_key requires key_ref")
 		}
 		if err := s.deleteKeyringKey(in.KeyRef); err != nil {
 			return mcpErrResult(err.Error())
@@ -2441,18 +2441,18 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 			return mcpErrResult(err.Error())
 		}
 		if strings.TrimSpace(priv) == "" {
-			return mcpErrResult("sign_token 需要 key_ref（或 priv）Ed25519 私鑰")
+			return mcpErrResult("sign_token requires key_ref (or priv) Ed25519 private key")
 		}
 		principal := strings.ToLower(strings.TrimSpace(in.Principal))
 		if principal == "" {
 			principal = strings.ToLower(strings.TrimSpace(in.PrincipalKind))
 		}
-		// SURF-1 / R12：MCP 介面僅限 agent 憑證；human / verifier 權限憑證須於離線 CLI 簽發
+		// SURF-1 / R12: MCP interface is restricted to agent tokens; human/verifier tokens must be issued via offline CLI.
 		if principal == "human" || principal == "verifier" {
-			return mcpErrResult("E_MCP_FORBIDDEN_PRINCIPAL: MCP alang_a2a(sign_token) 僅允許簽發 agent 憑證；human / verifier 憑證須由離線 CLI（alang a2a sign-token）簽發")
+			return mcpErrResult("E_MCP_FORBIDDEN_PRINCIPAL: MCP alang_a2a(sign_token) may only issue agent tokens; human / verifier tokens must be issued via offline CLI (alang a2a sign-token)")
 		}
 		if principal != "agent" {
-			return mcpErrResult("principal 必須為 agent（MCP 介面禁止簽發 human / verifier 憑證）")
+			return mcpErrResult("principal must be agent (issuing human / verifier tokens via MCP is forbidden)")
 		}
 		pid := in.ID
 		if pid == "" {
@@ -2460,7 +2460,7 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		}
 		gates, err := mcpDecodeGates(in.Gates)
 		if err != nil {
-			return mcpErrResult("gates 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse gates: " + err.Error())
 		}
 		fencing := in.Fencing
 		if fencing == 0 {
@@ -2485,12 +2485,12 @@ func (s *mcpServer) runA2A(rawArgs json.RawMessage) mcpCallResult {
 		}
 		signed, err := SignCapabilityToken(tok, priv)
 		if err != nil {
-			return mcpErrResult("簽發 CapabilityToken 失敗：" + err.Error())
+			return mcpErrResult("failed to sign CapabilityToken: " + err.Error())
 		}
 		return mcpJSONResult(signed)
 
 	default:
-		return mcpErrResult("不支援的 alang_a2a op：" + in.Op + "（僅支援 partial_eval | solve | keygen | sign_token | list_keys | delete_key）")
+		return mcpErrResult("unsupported alang_a2a op: " + in.Op + " (supported: partial_eval | solve | keygen | sign_token | list_keys | delete_key)")
 	}
 }
 
@@ -2502,7 +2502,7 @@ func (s *mcpServer) runGrammar(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	format := strings.ToLower(strings.TrimSpace(in.Format))
@@ -2542,7 +2542,7 @@ func (s *mcpServer) runComplete(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	pv := ValidateAndCompleteALIRPrefix(in.Prefix)
@@ -2555,7 +2555,7 @@ func (s *mcpServer) parseProofCerts(raw json.RawMessage) ([]ProofCertificate, er
 		return nil, err
 	}
 	if len(data) == 0 {
-		return nil, errors.New("請提供 cert_json（ProofCertificate JSON 陣列、物件或受控工作區內檔案路徑）")
+		return nil, errors.New("provide cert_json (ProofCertificate JSON array, object, or file path within allowed workspace roots)")
 	}
 	if data[0] != '[' && data[0] != '{' {
 		canonCert, vErr := s.validateReadPath(string(data))
@@ -2564,12 +2564,12 @@ func (s *mcpServer) parseProofCerts(raw json.RawMessage) ([]ProofCertificate, er
 		}
 		fileBytes, rErr := os.ReadFile(canonCert)
 		if rErr != nil {
-			return nil, errors.New(sanitizeMCPError("無法讀取憑證檔案", rErr))
+			return nil, errors.New(sanitizeMCPError("failed to read certificate file", rErr))
 		}
 		data = bytes.TrimSpace(bytes.TrimPrefix(fileBytes, []byte{0xEF, 0xBB, 0xBF}))
 	}
 	if len(data) == 0 {
-		return nil, errors.New("憑證內容為空")
+		return nil, errors.New("certificate content is empty")
 	}
 	if data[0] == '[' {
 		var list []ProofCertificate
@@ -2589,7 +2589,7 @@ func (s *mcpServer) parseProofCerts(raw json.RawMessage) ([]ProofCertificate, er
 		return nil, err
 	}
 	if single.Unit == "" && single.ModuleHash == "" {
-		return nil, errors.New("無效的 ProofCertificate JSON")
+		return nil, errors.New("invalid ProofCertificate JSON")
 	}
 	return []ProofCertificate{single}, nil
 }
@@ -2611,7 +2611,7 @@ func (s *mcpServer) runCert(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	op := strings.ToLower(strings.TrimSpace(in.Op))
@@ -2622,7 +2622,7 @@ func (s *mcpServer) runCert(rawArgs json.RawMessage) mcpCallResult {
 
 	switch op {
 	case "issue":
-		// R15 / SURF-10：預設嚴格模式（Strict=true）並涵蓋 rule / memory / transform / flow / protocol / world 全憑證
+		// R15 / SURF-10: defaults to strict mode (Strict=true) covering all rule / memory / transform / flow / protocol / world certificates.
 		strict := mcpBoolDefault(in.Strict, true)
 		res := Compile(src, CompileOptions{Z3: true, Strict: strict, SourceName: sourceName, BaseDir: baseDir})
 		if !res.Ok {
@@ -2638,7 +2638,7 @@ func (s *mcpServer) runCert(rawArgs json.RawMessage) mcpCallResult {
 		}
 		certs, notCertified, err := IssueCheckedProofCertificates(res.Ast, res.Proofs, priv)
 		if err != nil {
-			return mcpErrResult("簽發 ProofCertificate 失敗：" + err.Error())
+			return mcpErrResult("failed to issue ProofCertificate: " + err.Error())
 		}
 		rep := map[string]any{
 			"ok":           true,
@@ -2663,11 +2663,11 @@ func (s *mcpServer) runCert(rawArgs json.RawMessage) mcpCallResult {
 		}
 		certs, err := s.parseProofCerts(certRaw)
 		if err != nil {
-			return mcpErrResult("cert_json 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse cert_json: " + err.Error())
 		}
 		trustedKeys, err := mcpDecodeGates(in.TrustedPubKeys)
 		if err != nil {
-			return mcpErrResult("trusted_pub_keys 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse trusted_pub_keys: " + err.Error())
 		}
 		strictComplete := in.RequireSignature || len(trustedKeys) > 0
 		if in.StrictComplete != nil {
@@ -2717,7 +2717,7 @@ func (s *mcpServer) runCert(rawArgs json.RawMessage) mcpCallResult {
 		})
 
 	default:
-		return mcpErrResult("不支援的 alang_cert op：" + in.Op + "（僅支援 issue | verify）")
+		return mcpErrResult("unsupported alang_cert op: " + in.Op + " (supported: issue | verify)")
 	}
 }
 
@@ -2741,14 +2741,14 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 	op := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(in.Op)), "-", "_")
 
 	if op == "init_trust" {
-		// SURF-1 / R12：信任根初始化與輪換僅允許人類於本機離線 CLI 執行
-		return mcpErrResult("E_MCP_FORBIDDEN_OP: 信任根初始化（init_trust）屬於離線人類操作，禁止透過 MCP 執行；請由人類於終端機執行 alang cas init-trust --pub <64-hex>")
+		// SURF-1 / R12: trust root initialization and rotation are offline human-only local CLI operations.
+		return mcpErrResult("E_MCP_FORBIDDEN_OP: trust root initialization (init_trust) is an offline human operation and is forbidden via MCP; run `alang cas init-trust --pub <64-hex>` locally in a terminal")
 	}
 
 	storeDir := strings.TrimSpace(in.StoreDir)
@@ -2764,18 +2764,18 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		store, err := OpenCASStoreReadOnly(canonStore)
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("讀取 CAS 儲存庫失敗", err))
+			return mcpErrResult(sanitizeMCPError("failed to read CAS store", err))
 		}
 		if in.Compact {
 			txt, err := store.CompactStatus()
 			if err != nil {
-				return mcpErrResult(sanitizeMCPError("讀取 CAS 極簡狀態失敗", err))
+				return mcpErrResult(sanitizeMCPError("failed to read compact CAS status", err))
 			}
 			return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: txt}}}
 		}
 		st, err := store.Status()
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("讀取 CAS 狀態失敗", err))
+			return mcpErrResult(sanitizeMCPError("failed to read CAS status", err))
 		}
 		return mcpJSONResult(st)
 
@@ -2786,11 +2786,11 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		store, err := OpenCASStoreReadOnly(canonStore)
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("讀取 CAS 儲存庫失敗", err))
+			return mcpErrResult(sanitizeMCPError("failed to read CAS store", err))
 		}
 		rep, err := store.HistoryDiff(strings.TrimSpace(in.Unit))
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("讀取 CAS 變更歷程失敗", err))
+			return mcpErrResult(sanitizeMCPError("failed to read CAS history", err))
 		}
 		if in.Compact {
 			return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: FormatHistoryCompact(rep)}}}
@@ -2808,17 +2808,17 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		store, err := OpenCASStore(canonStore)
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("開啟 CAS 儲存庫失敗", err))
+			return mcpErrResult(sanitizeMCPError("failed to open CAS store", err))
 		}
 		var capTok *CapabilityToken
 		if len(bytes.TrimSpace(in.CapToken)) > 0 && !bytes.Equal(bytes.TrimSpace(in.CapToken), []byte("null")) {
 			tb, err := mcpUnwrapJSONString(in.CapToken)
 			if err != nil {
-				return mcpErrResult("cap_token 解析失敗：" + err.Error())
+				return mcpErrResult("failed to parse cap_token: " + err.Error())
 			}
 			var parsed CapabilityToken
 			if err := json.Unmarshal(bytes.TrimPrefix(tb, []byte{0xEF, 0xBB, 0xBF}), &parsed); err != nil {
-				return mcpErrResult("cap_token JSON 格式錯誤：" + err.Error())
+				return mcpErrResult("invalid cap_token JSON format: " + err.Error())
 			}
 			capTok = &parsed
 		}
@@ -2828,7 +2828,7 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		receipt, err := store.CommitModuleWithAuth(src, baseDir, in.HumanAuthorized, capTok, in.Author, privHex)
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("CAS 提交失敗", err))
+			return mcpErrResult(sanitizeMCPError("CAS commit failed", err))
 		}
 		return mcpJSONResult(receipt)
 
@@ -2839,12 +2839,12 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		store, err := OpenCASStoreReadOnly(canonStore)
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("讀取 CAS 儲存庫失敗", err))
+			return mcpErrResult(sanitizeMCPError("failed to read CAS store", err))
 		}
 		if in.Diff {
 			rep, err := store.HistoryDiff(strings.TrimSpace(in.Unit))
 			if err != nil {
-				return mcpErrResult(sanitizeMCPError("產生差異稽核失敗", err))
+				return mcpErrResult(sanitizeMCPError("failed to generate diff audit", err))
 			}
 			if in.Compact {
 				return mcpCallResult{Content: []mcpTextContent{{Type: "text", Text: FormatHistoryCompact(rep)}}}
@@ -2854,7 +2854,7 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		if in.Index != nil {
 			proof, err := store.GenerateInclusionProof(*in.Index)
 			if err != nil {
-				return mcpErrResult(sanitizeMCPError("產生 Merkle 包含證明失敗", err))
+				return mcpErrResult(sanitizeMCPError("failed to generate Merkle inclusion proof", err))
 			}
 			return mcpJSONResult(map[string]any{
 				"ok":              true,
@@ -2878,10 +2878,10 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		}
 		data, err := mcpUnwrapJSONString(proofRaw)
 		if err != nil {
-			return mcpErrResult("proof_json 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse proof_json: " + err.Error())
 		}
 		if len(data) == 0 {
-			return mcpErrResult("cas verify_proof 需要 proof_json")
+			return mcpErrResult("cas verify_proof requires proof_json")
 		}
 		if data[0] != '{' {
 			canonProof, vErr := s.validateReadPath(string(data))
@@ -2890,7 +2890,7 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 			}
 			fileBytes, rErr := os.ReadFile(canonProof)
 			if rErr != nil {
-				return mcpErrResult(sanitizeMCPError("無法讀取 proof 檔案", rErr))
+				return mcpErrResult(sanitizeMCPError("failed to read proof file", rErr))
 			}
 			data = bytes.TrimSpace(bytes.TrimPrefix(fileBytes, []byte{0xEF, 0xBB, 0xBF}))
 		}
@@ -2901,7 +2901,7 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		if err := json.Unmarshal(data, &wrapper); err == nil && wrapper.InclusionProof != nil {
 			proof = *wrapper.InclusionProof
 		} else if err := json.Unmarshal(data, &proof); err != nil {
-			return mcpErrResult("proof_json 格式錯誤：" + err.Error())
+			return mcpErrResult("invalid proof_json format: " + err.Error())
 		}
 		valid := VerifyMerkleInclusion(proof)
 		return mcpJSONResult(map[string]any{
@@ -2912,7 +2912,7 @@ func (s *mcpServer) runCAS(rawArgs json.RawMessage) mcpCallResult {
 		})
 
 	default:
-		return mcpErrResult("不支援的 alang_cas op：" + in.Op + "（僅支援 status | history | commit | audit | verify_proof）")
+		return mcpErrResult("unsupported alang_cas op: " + in.Op + " (supported: status | history | commit | audit | verify_proof)")
 	}
 }
 
@@ -2951,7 +2951,7 @@ func mcpBusFormatResponse(statusCode int, respBytes []byte) mcpCallResult {
 		if len(snippet) > 256 {
 			snippet = snippet[:256] + "..."
 		}
-		return mcpErrResult(fmt.Sprintf("A2A Bus 回傳 HTTP %d：%s", statusCode, snippet))
+		return mcpErrResult(fmt.Sprintf("A2A Bus returned HTTP %d: %s", statusCode, snippet))
 	}
 	return mcpJSONResult(map[string]any{
 		"ok":          true,
@@ -2967,7 +2967,7 @@ func mcpBusHTTPRaw(method string, baseURL *url.URL, pathAndQuery string, reqBody
 		enc := json.NewEncoder(&buf)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(reqBody); err != nil {
-			return 0, nil, fmt.Errorf("序列化請求失敗：%w", err)
+			return 0, nil, fmt.Errorf("failed to marshal request: %w", err)
 		}
 		bodyReader = &buf
 	}
@@ -3012,7 +3012,7 @@ func mcpBusDispatch(server, storeDir, method, pathAndQuery string, reqBody any, 
 	if server == "" {
 		status, raw, err := ExecuteLocalBus(storeDir, method, pathAndQuery, reqBody, waitMs)
 		if err != nil {
-			return mcpErrResult(sanitizeMCPError("執行本地 Serverless A2A Bus 失敗", err))
+			return mcpErrResult(sanitizeMCPError("failed to execute local serverless A2A Bus", err))
 		}
 		return mcpBusFormatResponse(status, raw)
 	}
@@ -3026,7 +3026,7 @@ func mcpBusDispatch(server, storeDir, method, pathAndQuery string, reqBody any, 
 func mcpBusHTTP(method string, baseURL *url.URL, pathAndQuery string, reqBody any, timeout time.Duration) mcpCallResult {
 	statusCode, respBytes, err := mcpBusHTTPRaw(method, baseURL, pathAndQuery, reqBody, timeout)
 	if err != nil {
-		return mcpErrResult(sanitizeMCPError("呼叫 A2A Bus 失敗", err))
+		return mcpErrResult(sanitizeMCPError("failed to call A2A Bus", err))
 	}
 	return mcpBusFormatResponse(statusCode, respBytes)
 }
@@ -3070,7 +3070,7 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
-			return mcpErrResult("參數解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse arguments: " + err.Error())
 		}
 	}
 
@@ -3107,7 +3107,7 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		baseDir := strings.TrimSpace(in.BaseDir)
 		if strings.TrimSpace(src) == "" {
 			if filePath == "" {
-				return mcpErrResult("bus open 需要 source 或 file")
+				return mcpErrResult("bus open requires source or file")
 			}
 			canonFile, vErr := s.validateReadPath(filePath)
 			if vErr != nil {
@@ -3130,16 +3130,16 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 			baseDir = canonBase
 		}
 		if parsedServer != nil && !IsLoopbackHost(parsedServer.Host) {
-			// 非本機遠端伺服器不外洩本機絕對目錄 base_dir（R2-SURF-8）
+			// Never leak local absolute base_dir to non-local remote servers (R2-SURF-8).
 			baseDir = ""
 		}
 		rolePubKeys, err := mcpDecodeStringMap(in.RolePubKeys)
 		if err != nil {
-			return mcpErrResult("role_pub_keys 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse role_pub_keys: " + err.Error())
 		}
 		roleKeyRefs, err := mcpDecodeStringMap(in.RoleKeyRefs)
 		if err != nil {
-			return mcpErrResult("role_key_refs 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse role_key_refs: " + err.Error())
 		}
 		if len(roleKeyRefs) > 0 {
 			if rolePubKeys == nil {
@@ -3158,7 +3158,7 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		}
 		bindCASUnits, err := mcpDecodeGates(in.BindCASUnits)
 		if err != nil {
-			return mcpErrResult("bind_cas_units 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse bind_cas_units: " + err.Error())
 		}
 		reqBody := map[string]any{
 			"source":              src,
@@ -3196,20 +3196,20 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		if privHex != "" {
 			privBytes, err := hex.DecodeString(privHex)
 			if err != nil || len(privBytes) != ed25519.PrivateKeySize {
-				return mcpErrResult("priv_key_hex 必須為 128-hex (64-byte) Ed25519 私鑰")
+				return mcpErrResult("priv_key_hex must be a 128-hex (64-byte) Ed25519 private key")
 			}
 			derivedPub, autoPop := mcpSignJoinPoP(sessID, role, ed25519.PrivateKey(privBytes))
 			if pubHex == "" {
 				pubHex = derivedPub
 			} else if !strings.EqualFold(pubHex, derivedPub) {
-				return mcpErrResult("pub_key_hex 與 key_ref/priv_key_hex 對應之公鑰不一致")
+				return mcpErrResult("pub_key_hex does not match the public key derived from key_ref/priv_key_hex")
 			}
 			if popSigHex == "" {
 				popSigHex = autoPop
 			}
 		}
 		if sessID == "" || role == "" || pubHex == "" {
-			return mcpErrResult("bus join 需要 session_id、role 與 pub_key_hex（或 key_ref / priv_key_hex）")
+			return mcpErrResult("bus join requires session_id, role, and pub_key_hex (or key_ref / priv_key_hex)")
 		}
 		reqBody := map[string]any{
 			"session_id":  sessID,
@@ -3232,15 +3232,15 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		sessID := strings.TrimSpace(in.SessionID)
 		role := strings.TrimSpace(in.Role)
 		if sessID == "" || role == "" {
-			return mcpErrResult("bus send 需要 session_id 與 role")
+			return mcpErrResult("bus send requires session_id and role")
 		}
 		payloadVal, hasPayload, err := mcpDecodeAny(in.Payload)
 		if err != nil {
-			return mcpErrResult("payload 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse payload: " + err.Error())
 		}
 		residualVal, hasResidual, err := mcpDecodeAny(in.Residual)
 		if err != nil {
-			return mcpErrResult("residual 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse residual: " + err.Error())
 		}
 		keepKnown := false
 		if in.KeepKnown != nil && *in.KeepKnown {
@@ -3254,11 +3254,11 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		}
 		farkasVal, hasFarkas, err := mcpDecodeAny(in.FarkasProof)
 		if err != nil {
-			return mcpErrResult("farkas_proof 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse farkas_proof: " + err.Error())
 		}
 		ruleInputsVal, err := mcpDecodeRuleInputs(in.RuleInputs)
 		if err != nil {
-			return mcpErrResult("rule_inputs 解析失敗：" + err.Error())
+			return mcpErrResult("failed to parse rule_inputs: " + err.Error())
 		}
 		hasRuleInputs := len(ruleInputsVal) > 0
 
@@ -3296,7 +3296,7 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		if privHex != "" {
 			privBytes, err := hex.DecodeString(privHex)
 			if err != nil || len(privBytes) != ed25519.PrivateKeySize {
-				return mcpErrResult("priv_key_hex 必須為 128-hex (64-byte) Ed25519 私鑰")
+				return mcpErrResult("priv_key_hex must be a 128-hex (64-byte) Ed25519 private key")
 			}
 			fencing := in.FencingToken
 			hasExplicitFencing := fencing > 0
@@ -3307,8 +3307,8 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 			turnCounter := in.TurnCounter
 			hasExplicitTurn := turnCounter > 0
 
-			// 僅於本地 store_dir 或受信任回環匯流排查詢 inbox 自動補齊省略之 protocol_hash、fencing_token、turn_counter 與 state_id；
-			// 非回環遠端伺服器未顯式指定 turn_counter 時保留 0，避免第 2 輪起誤觸 E_TURN_MISMATCH 且防遠端篡改簽章標頭。
+			// Auto-fill omitted protocol_hash, fencing_token, turn_counter, and state_id from inbox only for local store_dir or trusted loopback buses;
+			// for non-loopback remote servers, leave turn_counter as 0 when omitted to prevent E_TURN_MISMATCH from turn 2 onward and prevent remote header tampering.
 			isTrustedBus := parsedServer == nil || IsLoopbackHost(parsedServer.Host)
 			var stateID uint16
 			var deadlineMicros uint32
@@ -3400,7 +3400,7 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 			if protoHashHex != "" {
 				hb, err := hex.DecodeString(protoHashHex)
 				if err != nil || len(hb) != 32 {
-					return mcpErrResult("protocol_hash 必須為 64-hex (32-byte) SHA-256")
+					return mcpErrResult("protocol_hash must be a 64-hex (32-byte) SHA-256")
 				}
 				copy(protoHash[:], hb)
 			}
@@ -3410,7 +3410,7 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 			}
 			if in.Kind != nil {
 				if *in.Kind > 3 {
-					return mcpErrResult("kind 必須為 0..3")
+					return mcpErrResult("kind must be in 0..3")
 				}
 				kind = *in.Kind
 			}
@@ -3448,7 +3448,7 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 			bEnc := json.NewEncoder(&bundleBuf)
 			bEnc.SetEscapeHTML(false)
 			if err := bEnc.Encode(bundle); err != nil {
-				return mcpErrResult("序列化 AL2A bundle 失敗：" + err.Error())
+				return mcpErrResult("failed to marshal AL2A bundle: " + err.Error())
 			}
 			env := A2AEnvelope{
 				FencingToken:   fencing,
@@ -3462,7 +3462,7 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 			}
 			wire, err := EncodeA2AEnvelope(env, ed25519.PrivateKey(privBytes))
 			if err != nil {
-				return mcpErrResult("簽署 AL2A 信封失敗：" + err.Error())
+				return mcpErrResult("failed to sign AL2A envelope: " + err.Error())
 			}
 			reqBody["al2a_wire_base64"] = base64.StdEncoding.EncodeToString(wire)
 		}
@@ -3482,7 +3482,7 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		}
 		sessID := strings.TrimSpace(in.SessionID)
 		if sessID == "" {
-			return mcpErrResult("bus inbox 需要 session_id")
+			return mcpErrResult("bus inbox requires session_id")
 		}
 		q := url.Values{}
 		q.Set("session_id", sessID)
@@ -3522,18 +3522,18 @@ func (s *mcpServer) runBus(rawArgs json.RawMessage) mcpCallResult {
 		}
 		sessID := strings.TrimSpace(in.SessionID)
 		if sessID == "" {
-			return mcpErrResult("bus transcript 需要 session_id")
+			return mcpErrResult("bus transcript requires session_id")
 		}
 		q := url.Values{}
 		q.Set("session_id", sessID)
 		return mcpBusDispatch(server, storeDir, http.MethodGet, "/v1/a2a/session/transcript?"+q.Encode(), nil, 0, 30*time.Second)
 
 	default:
-		return mcpErrResult("不支援的 alang_bus op：" + in.Op + "（僅支援 open | join | send | inbox | transcript）")
+		return mcpErrResult("unsupported alang_bus op: " + in.Op + " (supported: open | join | send | inbox | transcript)")
 	}
 }
 
-// readMCPBoundedLine 以嚴格上限讀取單行 JSON-RPC 訊息，避免超長無換行輸入引發 OOM（SURF-7）。
+// readMCPBoundedLine reads a single JSON-RPC message line with a strict size cap to prevent OOM on unbounded newline-free input (SURF-7).
 func readMCPBoundedLine(br *bufio.Reader, maxBytes int) (line string, tooLarge bool, err error) {
 	var buf []byte
 	for {
@@ -3541,7 +3541,7 @@ func readMCPBoundedLine(br *bufio.Reader, maxBytes int) (line string, tooLarge b
 		if !tooLarge {
 			if len(buf)+len(frag) > maxBytes {
 				tooLarge = true
-				buf = nil // 立即釋放已累積緩衝區並持續排空本行殘餘位元組
+				buf = nil // Immediately release accumulated buffer and drain remaining bytes on this line.
 			} else {
 				buf = append(buf, frag...)
 			}
@@ -3562,12 +3562,12 @@ func readMCPBoundedLine(br *bufio.Reader, maxBytes int) (line string, tooLarge b
 	}
 }
 
-// ServeMCP 在 stdin/stdout 執行零外部依賴的標準 MCP stdio JSON-RPC 2.0 Server。
+// ServeMCP runs the zero-dependency standard MCP stdio JSON-RPC 2.0 server over stdin/stdout.
 func ServeMCP(in io.Reader, out io.Writer, version string) error {
 	return ServeMCPWithOptions(in, out, version, MCPServerOptions{})
 }
 
-// ServeMCPWithOptions 以指定多根工作區隔離與寫入權限選項執行標準 MCP stdio JSON-RPC 2.0 Server（R12）。
+// ServeMCPWithOptions runs the standard MCP stdio JSON-RPC 2.0 server with the specified multi-root workspace isolation and write-permission options (R12).
 func ServeMCPWithOptions(in io.Reader, out io.Writer, version string, opts MCPServerOptions) error {
 	srv := newMCPServer(version, opts)
 	if srv.keyringInitErr != nil {
@@ -3630,7 +3630,7 @@ func (s *mcpServer) handleMessage(raw string, out io.Writer) (retErr error) {
 		})
 	}
 
-	// 處理客戶端回應（例如對伺服器發起之 roots/list 的回應）
+	// Handle client responses (e.g. response to a server-initiated roots/list request).
 	if req.Method == "" && len(req.ID) > 0 {
 		var idStr string
 		if json.Unmarshal(req.ID, &idStr) != nil {
@@ -3660,7 +3660,7 @@ func (s *mcpServer) handleMessage(raw string, out io.Writer) (retErr error) {
 		return nil
 	}
 
-	// JSON-RPC notifications（沒有 id）不得回傳 rpcResponse；若客戶端支援 MCP roots/list 則主動查詢動態根目錄
+	// JSON-RPC notifications (no id) must not emit an rpcResponse; if the client supports MCP roots/list, proactively query dynamic roots.
 	if len(req.ID) == 0 {
 		switch req.Method {
 		case "notifications/initialized":
@@ -3675,7 +3675,7 @@ func (s *mcpServer) handleMessage(raw string, out io.Writer) (retErr error) {
 		return nil
 	}
 
-	// R2-SURF-6：最外層 panic 隔離，確保單筆畸形工具呼叫絕不終止整個 MCP 伺服器進程
+	// R2-SURF-6: outermost panic recovery ensures a single malformed tool call never crashes the MCP server process.
 	defer func() {
 		if r := recover(); r != nil {
 			retErr = mcpWriteLine(out, rpcResponse{

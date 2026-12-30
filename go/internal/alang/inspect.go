@@ -2,10 +2,10 @@ package alang
 
 import "fmt"
 
-// inspectMaxFields 是一份檔案最多列出的欄位數。型別可以層層重複引用，幾十行的規格也能展開成幾十億個欄位。
+// inspectMaxFields limits the total fields listed per file. Repeatedly referenced types can expand a few dozen lines into billions of fields.
 const inspectMaxFields = 100_000
 
-// UnitInfo 是規格裡的一個單元。flow、protocol 和 world 沒有輸入欄位，只列種類和名稱。
+// UnitInfo describes a unit in a spec. flow, protocol, and world have no input fields and only list kind and name.
 type UnitInfo struct {
 	Kind       string          `json:"kind"`
 	Name       string          `json:"name"`
@@ -14,11 +14,11 @@ type UnitInfo struct {
 	Conditions []ConditionInfo `json:"conditions,omitzero"`
 }
 
-// FieldInfo 是一個欄位，或清單裡每一項的型別（沒有名稱）。
+// FieldInfo describes a field or the element type of a list (unnamed).
 type FieldInfo struct {
 	Name   string      `json:"name,omitempty"`
 	Kind   TypeKind    `json:"kind"`
-	Min    any         `json:"min,omitempty"` // 數字的大小、文字的字數或清單的項數
+	Min    any         `json:"min,omitempty"` // Numeric bound, string length, or list length
 	Max    any         `json:"max,omitempty"`
 	Scale  int         `json:"scale,omitempty"`
 	Values []string    `json:"values,omitempty"`
@@ -26,13 +26,13 @@ type FieldInfo struct {
 	Fields []FieldInfo `json:"fields,omitempty"`
 }
 
-// ConditionInfo 是一條條件的錯誤碼和說明。
+// ConditionInfo holds the error code and message for a single condition.
 type ConditionInfo struct {
 	Code string `json:"code"`
 	Note string `json:"note,omitempty"`
 }
 
-// InspectUnits 列出規格裡的每個單元，和它需要的欄位、會回報的錯誤碼。
+// InspectUnits lists every unit in a spec along with its required fields and possible error codes.
 func InspectUnits(ast ProgramAst) ([]UnitInfo, error) {
 	left := inspectMaxFields
 	units := []UnitInfo{}
@@ -56,7 +56,7 @@ func InspectUnits(ast ProgramAst) ([]UnitInfo, error) {
 		units = append(units, UnitInfo{Kind: "world", Name: w.Name})
 	}
 	if left < 0 {
-		return nil, fmt.Errorf("型別展開後超過 %d 個欄位", inspectMaxFields)
+		return nil, fmt.Errorf("type expansion exceeded %d fields", inspectMaxFields)
 	}
 	return units, nil
 }

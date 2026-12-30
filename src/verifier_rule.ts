@@ -1,11 +1,12 @@
 /**
- * 規則與轉換驗證器：
- *  1. 內建「差值約束 + Bellman-Ford 負環偵測」：x - y <= c 形式（含 int 與 date）若無解，證明矛盾。
- *  2. 單次啟動 z3（check-sat-assuming）：
- *     - 矛盾時回報最小衝突子集（unsat_core）
- *     - 通過時產生見證輸入（witness）與每條 require 的精準反例（require_counterexamples）
- *     - 抓出被其他規則吸收的死規則（W_DEAD_REQUIRE）與恆真條件（W_TAUTOLOGY）
- *     - 對 transform 的 int 輸出證明永遠不超過宣告範圍（或回報 E_OUTPUT_OUT_OF_RANGE 與反例）
+ * Rule and transform verifier:
+ *  1. Built-in difference constraints + Bellman-Ford negative cycle detection:
+ *     constraints of the form x - y <= c (int, decimal, and date) with no solution prove contradiction.
+ *  2. Single Z3 invocation (check-sat-assuming):
+ *     - On contradiction, reports minimal conflicting subset (unsat_core)
+ *     - On success, produces a witness input and exact counterexamples per require (require_counterexamples)
+ *     - Detects dead requires subsumed by other rules (W_DEAD_REQUIRE) and tautologies (W_TAUTOLOGY)
+ *     - Proves transform numeric outputs stay within declared bounds (or reports E_OUTPUT_OUT_OF_RANGE with a counterexample)
  */
 
 import { spawnSync } from 'node:child_process';
@@ -36,7 +37,7 @@ interface Term {
   off: number;
 }
 
-/** 驗證抽象介面：rule 與 transform 共用同一套求解邏輯。 */
+/** Shared verification interface for rules and transforms. */
 interface VerifiableUnit {
   unit: string;
   kind: 'rule' | 'transform';
@@ -49,17 +50,17 @@ interface VerifiableUnit {
 
 const ZERO = 'ZERO';
 const DAY_EPOCH_MS = Date.UTC(2000, 0, 1);
-// 必須和產生的程式碼接受的日期一樣寬：範圍外的日期如果執行時收、證明時不看，證明就不成立。
+// Must match the full date range accepted by generated code; otherwise proofs would be unsound.
 const DAY_MIN = -730119; // 0001-01-01
 const DAY_MAX = 2921939; // 9999-12-31
 const MS_PER_DAY = 86_400_000;
-const SMT_MAX_CHAR = 0x2ffff; // SMT-LIB 字串能表示的最大字元
+const SMT_MAX_CHAR = 0x2ffff; // Maximum Unicode code point representable in SMT-LIB strings
 const codePoints = (s: string): number => Array.from(s).length;
 
 export function isoToDay(iso: string): number {
   const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
   const dt = new Date(0);
-  dt.setUTCFullYear(y, m - 1, d); // Date.UTC 會把 0 到 99 年當成 1900 年代
+  dt.setUTCFullYear(y, m - 1, d); // Avoid Date.UTC treating years 0..99 as 1900..1999
   return Math.round((dt.getTime() - DAY_EPOCH_MS) / MS_PER_DAY);
 }
 
@@ -68,7 +69,7 @@ export function dayToIso(day: number): string {
   return new Date(DAY_EPOCH_MS + clamped * MS_PER_DAY).toISOString().slice(0, 10);
 }
 
-// ---------- 差值約束（int + date） ----------
+// ---------- Difference constraints (int + date) ----------
 
 function termOf(e: Expr): Term | null {
   switch (e.kind) {
@@ -227,7 +228,7 @@ function cycleInfo(cycle: DEdge[]): { conflicting_requires: string[]; constraint
 
 const UNSUPPORTED_SMT_OPS = new Set(['trim', 'upper', 'lower']);
 
-/** Z3 沒有 U+2FFFF 以上的字元，也沒有單獨的代理字元。 */
+/** Z3 does not support code points above U+2FFFF or lone surrogates. */
 function smtCanHold(s: string): boolean {
   return s.isWellFormed() && Array.from(s).every((c) => (c.codePointAt(0) as number) <= SMT_MAX_CHAR);
 }
@@ -239,7 +240,7 @@ function canSmt(e: Expr): boolean {
   return e.args.every(canSmt);
 }
 
-/** Z3 會把原樣寫入的 UTF-8 當成一串位元組（一個中文字算成三個字），所以 ASCII 可見字元以外都要寫成 \u{...}；反斜線也是，避免被當成跳脫。 */
+/** Z3 treats raw UTF-8 bytes as separate chars, so escape non-printable/non-ASCII chars (and backslashes) as \u{...}. */
 const smtStr = (s: string): string =>
   '"' +
   Array.from(s, (c) => {
@@ -343,18 +344,18 @@ function declare(name: string, ty: RType): string[] {
 
 export function generateSmtLib2(decl: RuleDecl | TransformDecl): string {
   const inputs = 'resolved' in decl ? (decl.resolved ?? []) : (decl.resolvedInputs ?? []);
-  const lines: string[] = ['; alang -> SMT-LIB2：' + decl.name, '(set-logic ALL)'];
+  const lines: string[] = ['; alang -> SMT-LIB2: ' + decl.name, '(set-logic ALL)'];
   for (const { name, ty } of inputs) lines.push(...declare(name, ty));
   for (const req of decl.requires) {
     lines.push('; require "' + req.code + '"');
     if (canSmt(req.expr)) lines.push('(assert ' + smt(req.expr) + ')');
-    else lines.push('; (skipped: 含字串轉換函式 trim/upper/lower)');
+    else lines.push('; (skipped: contains string transform trim/upper/lower)');
   }
   lines.push('(check-sat)', '(get-model)');
   return lines.join('\n') + '\n';
 }
 
-// ---------- Z3 單次進程查詢 + S-expr 值解析 ----------
+// ---------- Single-process Z3 query + S-expr value parsing ----------
 
 type SmtSx = string | { str: string } | SmtSx[];
 
@@ -545,14 +546,14 @@ function runUnitZ3(
           'E_RULE_CONTRADICTION',
           u.unit,
           u.span,
-          u.kind + ' ' + u.unit + ' 的條件互相矛盾（z3 證明為 unsat）：[' + coreCodes.join(', ') + ']',
-          '刪除或修正衝突的 require；unsat_core 列出最小衝突子集',
+          u.kind + ' ' + u.unit + ' has contradictory conditions (proven unsat by Z3): [' + coreCodes.join(', ') + ']',
+          'Remove or fix the conflicting require clauses; unsat_core lists the minimal conflicting subset',
           'error',
           { source: 'z3', unsat_core: coreCodes },
         ),
       );
     } else {
-      // 內建 Bellman-Ford 已報過，但補上 z3 unsat_core 讓診斷更精確
+      // Built-in Bellman-Ford already reported this; attach Z3 unsat_core for precision
       const existing = diags.find((d) => d.unit === u.unit && d.code === 'E_RULE_CONTRADICTION');
       if (existing && typeof existing.counterexample === 'object' && existing.counterexample !== null) {
         (existing.counterexample as Record<string, unknown>).unsat_core = coreCodes;
@@ -591,8 +592,8 @@ function runUnitZ3(
               'W_TAUTOLOGY',
               u.unit,
               r.req.span,
-              'require "' + r.req.code + '" 在型別範圍內永遠為真，不會擋下任何輸入',
-              '刪除這條 require，或收緊型別範圍',
+              'require "' + r.req.code + '" is always true within the declared type bounds and rejects no inputs',
+              'Remove this require, or tighten the type bounds',
               'warning',
             ),
           );
@@ -603,8 +604,8 @@ function runUnitZ3(
             'W_DEAD_REQUIRE',
             u.unit,
             r.req.span,
-            'require "' + r.req.code + '" 已被其他條件吸收（死規則）：只要前面條件成立，它就永遠不會被觸發',
-            '刪除這條冗餘的 require，或調整條件範圍讓它獨立把關',
+            'require "' + r.req.code + '" is subsumed by other conditions (dead rule): it can never trigger when prior conditions hold',
+            'Remove this redundant require, or adjust the condition bounds so it guards an independent case',
             'warning',
           ),
         );
@@ -624,8 +625,8 @@ function runUnitZ3(
           'E_OUTPUT_OUT_OF_RANGE',
           u.unit,
           u.span,
-          '輸出欄位 ' + oob.field + ' 在合法輸入下仍可能超出宣告範圍 [' + minShown + '..' + maxShown + ']',
-          '補上 (require ...) 限制輸入關係，或放寬 outputs ' + oob.field + ' 的範圍',
+          'Output field ' + oob.field + ' can exceed declared bounds [' + minShown + '..' + maxShown + '] on valid inputs',
+          'Add a (require ...) constraining the inputs, or widen the bounds of output ' + oob.field,
           'error',
           { field: oob.field, allowed_range: [minShown, maxShown], input: badInput },
         ),
@@ -637,7 +638,7 @@ function runUnitZ3(
   return { status: 'ok', proof };
 }
 
-// ---------- 入口 ----------
+// ---------- Entry ----------
 
 function toUnits(ast: ProgramAst): VerifiableUnit[] {
   const rules: VerifiableUnit[] = ast.rules.map((r) => ({
@@ -677,7 +678,7 @@ export function verifyRules(
       return { req, edges };
     });
 
-    // 1. 單條 require 在型別範圍內就不可能成立
+    // 1. Single require unsatisfiable within declared type bounds
     let hasContradiction = false;
     for (const { req, edges } of perReq) {
       const cycle = findNegativeCycle(dom.nodes, [...dom.edges, ...edges]);
@@ -688,8 +689,8 @@ export function verifyRules(
             'E_UNSAT_REQUIRE',
             u.unit,
             req.span,
-            'require "' + req.code + '" 在型別範圍內永遠不可能成立（證明為 UNSAT）',
-            '放寬型別範圍，或修正這條條件',
+            'require "' + req.code + '" can never hold within the declared type bounds (proven UNSAT)',
+            'Widen the type bounds or fix this condition',
             'error',
             cycleInfo(cycle),
           ),
@@ -697,7 +698,7 @@ export function verifyRules(
       }
     }
 
-    // 2. 全部 require 聯合：互相矛盾
+    // 2. Joint contradiction across all requires
     if (!hasContradiction) {
       const all = perReq.flatMap((x) => x.edges);
       const cycle = findNegativeCycle(dom.nodes, [...dom.edges, ...all]);
@@ -709,8 +710,8 @@ export function verifyRules(
             'E_RULE_CONTRADICTION',
             u.unit,
             u.span,
-            u.kind + ' ' + u.unit + ' 的條件互相矛盾：不存在任何輸入能同時滿足 [' + info.conflicting_requires.join(', ') + ']（Bellman-Ford 負環證明）',
-            '刪除或修正衝突的 require；上面的 constraint_cycle 列出矛盾的約束鏈',
+            u.kind + ' ' + u.unit + ' has contradictory conditions: no input can jointly satisfy [' + info.conflicting_requires.join(', ') + '] (Bellman-Ford negative cycle proof)',
+            'Remove or fix the conflicting require clauses; constraint_cycle above shows the contradicting chain',
             'error',
             info,
           ),
@@ -718,7 +719,7 @@ export function verifyRules(
       }
     }
 
-    // 3. 恆真條件（單一比較式在型別範圍內永遠為真）
+    // 3. Tautology (single comparison always true within type bounds)
     const tautologyCodes = new Set<string>();
     for (const { req } of perReq) {
       const e = req.expr;
@@ -742,15 +743,15 @@ export function verifyRules(
             'W_TAUTOLOGY',
             u.unit,
             req.span,
-            'require "' + req.code + '" 在型別範圍內永遠為真，不會擋下任何輸入',
-            '刪除這條 require，或收緊型別範圍讓它有意義',
+            'require "' + req.code + '" is always true within the declared type bounds and rejects no inputs',
+            'Remove this require, or tighten the type bounds so it is meaningful',
             'warning',
           ),
         );
       }
     }
 
-    // 4. Z3 深度驗證 + 見證/反例/輸出邊界證明
+    // 4. Deep Z3 verification + witnesses, counterexamples, and output bound proofs
     if (opts.z3 && z3 !== 'unavailable') {
       const r = runUnitZ3(u, diags, tautologyCodes, hasContradiction);
       if (r.status === 'unavailable') z3 = 'unavailable';

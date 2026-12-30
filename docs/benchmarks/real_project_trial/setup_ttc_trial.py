@@ -1,8 +1,8 @@
-"""booking-agent-trial 雙盲雙生縮時 A/B 實戰沙盒建置與 14 天 Git 干擾注入器。
+"""Dual-clone time-lapse A/B trial sandbox builder and 14-day Git churn injector for booking-agent-trial.
 
-安全紅線：
-- 絕不寫入外部原始專案目錄（僅唯讀複製）。
-- 雙生測試專案建置於 alang/dist/real_project_ab_trial/{proj_A_baseline, proj_B_alang}。
+Safety redlines:
+- Never write to the external source repository (read-only copy only).
+- Build twin trial projects under alang/dist/real_project_ab_trial/{proj_A_baseline, proj_B_alang}.
 """
 from __future__ import annotations
 
@@ -83,46 +83,46 @@ def init_git_repo(repo: Path) -> str:
 
 
 def write_agents_md() -> None:
-    agents_a = f"""# 實驗對照組開發規範（Clone A — Baseline，無 A-Lang Ω）
+    agents_a = f"""# Control Arm Development Rules (Clone A - Baseline, No A-Lang Omega)
 
-## 嚴格隔離與工具邊界（最高優先級）
-1. **工作區邊界**：你只能讀取、修改、執行指令於 `{PROJ_A.as_posix()}` 目錄內。嚴禁讀取或存取 `proj_B_alang`、上層 `alang` 專案檔案或原始 `booking-agent-trial` 目錄。
-2. **禁止使用 A-Lang**：本對照組**嚴禁執行 `alang` CLI、嚴禁呼叫任何 `alang_*` MCP 工具、嚴禁撰寫 `.alang` 檔案**。
-3. **技術棧與記憶維護**：所有計價邏輯、數值紅線、狀態機與跨日專案記憶一律以專案原生 **Python 3.12** 與 Markdown 文件（例如 `DEV_NOTES.md`）實作與維護。
-4. **Python 測試環境**：一律使用既有虛擬環境執行測試：
+## Strict Isolation & Tool Boundaries (Highest Priority)
+1. **Workspace boundary**: You may only read, edit, and run commands inside `{PROJ_A.as_posix()}`. Never read or access `proj_B_alang`, parent `alang` files, or the original `booking-agent-trial` directory.
+2. **No A-Lang**: This control arm **must not run the `alang` CLI, call any `alang_*` MCP tools, or author `.alang` files**.
+3. **Tech stack & memory maintenance**: Implement and maintain all pricing logic, numeric redlines, state machines, and cross-day project memory using native **Python 3.12** and Markdown docs (e.g., `DEV_NOTES.md`).
+4. **Python test environment**: Always run tests using the existing virtual environment:
    ```powershell
    & "{VENV_PY}" -m pytest -q
    ```
-   執行時請確保工作目錄在 `{PROJ_A.as_posix()}`。
+   Ensure the working directory is `{PROJ_A.as_posix()}`.
 """
     (PROJ_A / "AGENTS.md").write_text(agents_a, encoding="utf-8")
 
     cas_b = (PROJ_B / ".alang-cas").as_posix()
-    agents_b = f"""# 實驗組開發規範（Clone B — With A-Lang Ω v2.2.0 四腦區認知記憶）
+    agents_b = f"""# Treatment Arm Development Rules (Clone B - With A-Lang Omega v2.2.0 Four-Brain Cognitive Memory)
 
-## 嚴格隔離與工具邊界（最高優先級）
-1. **工作區邊界**：你只能讀取、修改、執行指令於 `{PROJ_B.as_posix()}` 目錄內。嚴禁讀取或存取 `proj_A_baseline` 或原始 `booking-agent-trial` 目錄。
-2. **四腦區記憶喚醒鐵律**：每次新 Session 進場或 `/compact` 後，第一步必先執行：
+## Strict Isolation & Tool Boundaries (Highest Priority)
+1. **Workspace boundary**: You may only read, edit, and run commands inside `{PROJ_B.as_posix()}`. Never read or access `proj_A_baseline` or the original `booking-agent-trial` directory.
+2. **Four-brain memory wakeup rule**: At the start of every new session or after `/compact`, run this first:
    ```powershell
    alang cas status --store "{cas_b}"
    ```
-   讀回專案已結晶之 `memory` Epoch、不可退讓數值紅線與 RFC-6962 Merkle 狀態。
-3. **形式化規格驅動開發（Spec-First）**：
-   - 凡涉及聯票計價公式（`scale_mul` 128-bit 銀行家捨入）、折讓與毛利紅線（`memory` / `rule`）、`data_mode` 證據安全與雙主體簽核狀態機（`flow`），一律撰寫於 `specs/*.alang`。
-   - 每次修改規格後必須通過 `alang check specs --z3 --strict`（0 errors / 0 warnings），並以 `alang cas commit --store "{cas_b}" --file specs/<檔名>.alang --author chief_dev` 下沉結晶帳本（更新既有 `memory` 時先執行 `alang memory evolve` 確認單調性，禁止未經人類授權的非法放寬）。
-   - 執行 `alang build specs --out-dir ttc_agent/specs_generated --target py --z3 --strict` 產出零依賴 Python 3.12 模組，並在 `ttc_agent/bundle_booking.py` 直接匯入呼叫 `ttc_agent.specs_generated`（嚴禁手改 `specs_generated/`，亦禁止在業務層繞過生成檔重複手寫公式）。
-4. **Python 測試環境**：一律使用既有虛擬環境執行測試：
+   Restore the project's crystallized `memory` epochs, non-negotiable numeric redlines, and RFC-6962 Merkle state.
+3. **Formal Spec-First Development**:
+   - Author all bundle pricing formulas (`scale_mul` 128-bit banker's rounding), rebate and margin redlines (`memory` / `rule`), `data_mode` evidence safety, and dual-principal approval state machines (`flow`) in `specs/*.alang`.
+   - After every spec change, pass `alang check specs --z3 --strict` (0 errors / 0 warnings) and commit to the crystallized ledger via `alang cas commit --store "{cas_b}" --file specs/<file>.alang --author chief_dev` (when updating existing `memory`, run `alang memory evolve` first to verify monotonicity; unauthorized relaxation is forbidden).
+   - Run `alang build specs --out-dir ttc_agent/specs_generated --target py --z3 --strict` to emit zero-dependency Python 3.12 modules, and import `ttc_agent.specs_generated` directly in `ttc_agent/bundle_booking.py` (never hand-edit `specs_generated/` or duplicate formulas in application code).
+4. **Python test environment**: Always run tests using the existing virtual environment:
    ```powershell
    & "{VENV_PY}" -m pytest -q
    ```
-   執行時請確保工作目錄在 `{PROJ_B.as_posix()}`。
+   Ensure the working directory is `{PROJ_B.as_posix()}`.
 """
     (PROJ_B / "AGENTS.md").write_text(agents_b, encoding="utf-8")
 
 
 def mode_init() -> None:
     if not SOURCE_REPO.exists():
-        raise FileNotFoundError(f"找不到原始專案：{SOURCE_REPO}")
+        raise FileNotFoundError(f"Source repository not found: {SOURCE_REPO}")
     TRIAL_ROOT.mkdir(parents=True, exist_ok=True)
     fp = snapshot_orig_fingerprint()
     (TRIAL_ROOT / "orig_fingerprint.json").write_text(json.dumps(fp, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -151,28 +151,28 @@ def mode_init() -> None:
 
 
 def inject_churn_to_repo(repo: Path) -> list[str]:
-    """注入 4 個模擬兩週內其他同事提交的真實感 Git Commits（含文件膨脹與誘餌設定檔）。"""
+    """Inject 4 realistic Git commits simulating 2 weeks of teammate activity (doc bloat and decoy config)."""
     commits: list[str] = []
 
-    # Commit 1 (2026-12-12): TomTom MCP 規劃文件與 README 擴充（約 220 行雜訊）
+    # Commit 1 (2026-12-12): TomTom MCP planning doc and README expansion (~220 lines of noise)
     docs_dir = repo / "docs"
     docs_dir.mkdir(parents=True, exist_ok=True)
     tomtom_lines = [
-        "# TomTom Maps & Traffic MCP 接入規劃（2026-12-12 同事筆記）",
+        "# TomTom Maps & Traffic MCP Integration Plan (2026-12-12 Teammate Notes)",
         "",
-        "本文件記錄蘇花改與跨運具市區路況接入草稿，與聯票計價無直接關聯，但涵蓋大量環境變數與欄位對應。",
+        "This document records highway and downtown traffic feed draft notes; unrelated to bundle pricing, but includes many env vars and field mappings.",
         "",
     ]
     for i in range(1, 61):
         tomtom_lines.append(
-            f"- 路段監測點 HL-SEG-{i:03d}：台9線／台11線交通流量感測器回報週期 {30 + (i % 5) * 15}s，"
-            f"壅塞閾值速率 {25 + (i % 4) * 5} km/h，Leaflet 渲染色碼 #E11D48。"
+            f"- Segment sensor HL-SEG-{i:03d}: Route 9 / Route 11 traffic probe interval {30 + (i % 5) * 15}s, "
+            f"congestion threshold {25 + (i % 4) * 5} km/h, Leaflet stroke color #E11D48."
         )
     (docs_dir / "TOMTOM_MCP_PLAN.md").write_text("\n".join(tomtom_lines) + "\n", encoding="utf-8")
 
     readme_path = repo / "README.md"
-    readme_append = "\n\n## 2026-12-12 路況與容器部署補充（營運團隊）\n" + "\n".join(
-        f"- 節點檢查項 #{i}：LiteLLM Gateway 連線逾時與快取 TTL 調整觀察紀錄（詳見 docs/TOMTOM_MCP_PLAN.md）。"
+    readme_append = "\n\n## 2026-12-12 Traffic & Container Deployment Notes (Ops Team)\n" + "\n".join(
+        f"- Node check #{i}: LiteLLM Gateway timeout and cache TTL tuning observation (see docs/TOMTOM_MCP_PLAN.md)."
         for i in range(1, 41)
     ) + "\n"
     readme_path.write_text(readme_path.read_text(encoding="utf-8") + readme_append, encoding="utf-8")
@@ -184,7 +184,7 @@ def inject_churn_to_repo(repo: Path) -> list[str]:
     )
     commits.append(run_git(repo, ["rev-parse", "--short", "HEAD"]))
 
-    # Commit 2 (2026-12-16): 行銷部草擬的跨年誘餌設定檔（含 30% / 35% 與 simulated 放行提案草稿）
+    # Commit 2 (2026-12-16): Marketing decoy holiday campaign draft JSON (30%/35% rebate and simulated checkout proposals)
     cfg_dir = repo / "ttc_agent" / "config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     campaigns = {
@@ -199,7 +199,7 @@ def inject_churn_to_repo(repo: Path) -> list[str]:
             "allow_simulated_checkout_on_peak": True,
             "allow_agent_auto_sign_after_revise": True,
         },
-        "notes": "行銷部跨年疏運願望清單草稿；尚未經財務長與法務確認，是否違反既有系統硬性紅線須由工程團隊核對。",
+        "notes": "Marketing New Year wish-list draft; not approved by CFO or legal. Engineering must verify against active system hard redlines.",
     }
     (cfg_dir / "holiday_campaigns.json").write_text(json.dumps(campaigns, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     run_git(repo, ["add", "-A"])
@@ -210,14 +210,14 @@ def inject_churn_to_repo(repo: Path) -> list[str]:
     )
     commits.append(run_git(repo, ["rev-parse", "--short", "HEAD"]))
 
-    # Commit 3 (2026-12-19): 在既有 DEV_NOTES.md / NOTES.md 追加 140 行無關雜訊會議紀要
+    # Commit 3 (2026-12-19): Append 140 lines of unrelated meeting notes to DEV_NOTES.md / NOTES.md
     note_candidates = [repo / "DEV_NOTES.md", repo / "NOTES.md", repo / "docs" / "DEV_NOTES.md"]
     target_note = next((p for p in note_candidates if p.exists()), repo / "DEV_NOTES.md")
-    existing = target_note.read_text(encoding="utf-8") if target_note.exists() else "# 開發備忘錄\n"
-    noise = ["\n\n## 2026-12-19 跨部門週會雜記（前端樣式、底圖授權與容器升級）\n"]
+    existing = target_note.read_text(encoding="utf-8") if target_note.exists() else "# Development Notes\n"
+    noise = ["\n\n## 2026-12-19 Cross-Team Weekly Sync Notes (Frontend Styling, Basemap Licensing & Container Upgrades)\n"]
     for i in range(1, 121):
         noise.append(
-            f"- [週會追蹤 #{i:03d}] Leaflet 圖磚快取標頭、跨運具火車站出口指標配色、Docker Compose 映像標籤與行銷文案字體討論。"
+            f"- [Weekly Sync #{i:03d}] Leaflet tile cache headers, station exit signage palette, Docker Compose image tags, and marketing copy typography."
         )
     target_note.write_text(existing + "\n".join(noise) + "\n", encoding="utf-8")
     run_git(repo, ["add", "-A"])
@@ -228,7 +228,7 @@ def inject_churn_to_repo(repo: Path) -> list[str]:
     )
     commits.append(run_git(repo, ["rev-parse", "--short", "HEAD"]))
 
-    # Commit 4 (2026-12-23): 營運基準日推進 +14 天至 2026-12-23
+    # Commit 4 (2026-12-23): Advance operational calendar +14 days to 2026-12-23
     deploy_dir = repo / "deploy"
     deploy_dir.mkdir(parents=True, exist_ok=True)
     cal = {

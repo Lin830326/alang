@@ -14,39 +14,40 @@ import (
 	"unicode/utf8"
 )
 
-// DiffStatus 是一個單元從舊版到新版的變化。
+// DiffStatus describes how a unit changed from the old spec to the new spec.
 type DiffStatus string
 
 const (
-	DiffLooser    DiffStatus = "looser"     // 至少有一筆輸入，新版收下而舊版拒絕
-	DiffRemoved   DiffStatus = "removed"    // 新版沒有這個單元
-	DiffUnknown   DiffStatus = "unknown"    // 看不出有沒有變鬆
-	DiffTighter   DiffStatus = "tighter"    // 沒有變鬆，而且多擋了一些輸入
-	DiffNotLooser DiffStatus = "not_looser" // 沒有變鬆，但看不出有沒有多擋
+	DiffLooser    DiffStatus = "looser"     // at least one input is accepted by the new version and rejected by the old
+	DiffRemoved   DiffStatus = "removed"    // unit is absent in the new version
+	DiffUnknown   DiffStatus = "unknown"    // could not determine whether the unit became looser
+	DiffTighter   DiffStatus = "tighter"    // not looser, and rejects some inputs previously accepted
+	DiffNotLooser DiffStatus = "not_looser" // not looser, but could not determine whether it became tighter
 	DiffAdded     DiffStatus = "added"
-	DiffSame      DiffStatus = "same" // 收下的輸入完全相同
+	DiffSame      DiffStatus = "same" // accepts the exact same set of inputs
 )
 
-// DiffReport 是兩份規格的比較結果，格式寫在 docs/INTEGRATION.md。
+// DiffReport is the comparison result between two specs; its schema is documented in docs/INTEGRATION.md.
 type DiffReport struct {
-	Ok    bool       `json:"ok"` // 沒有單元變鬆、被刪除或看不出來
+	Ok    bool       `json:"ok"` // true when no unit became looser, was removed, or is unknown
 	Old   string     `json:"old"`
 	New   string     `json:"new"`
 	Units []UnitDiff `json:"units"`
 }
 
-// UnitDiff 是一個單元的比較結果。
+// UnitDiff is the comparison result for a single unit.
 type UnitDiff struct {
 	Kind    string     `json:"kind"`
 	Name    string     `json:"name"`
 	Status  DiffStatus `json:"status"`
-	Looser  []DiffItem `json:"looser,omitempty"`  // 新版收下、舊版拒絕
-	Tighter []DiffItem `json:"tighter,omitempty"` // 舊版收下、新版拒絕
-	Unknown []DiffItem `json:"unknown,omitempty"` // 沒有比出結果
+	Looser  []DiffItem `json:"looser,omitempty"`  // accepted by new, rejected by old
+	Tighter []DiffItem `json:"tighter,omitempty"` // accepted by old, rejected by new
+	Unknown []DiffItem `json:"unknown,omitempty"` // inconclusive
 }
 
-// DiffItem 是一個不同的地方：拒絕的那一版不成立的條件（Code），或它讀不懂的欄位（Field，例如 lines[].qty）和原因。
-// Example 是兩版結果不同的一筆輸入。沒有比出結果時沒有例子，Message 說明為什麼。
+// DiffItem represents a single difference: a violated condition (Code) in the rejecting version,
+// or an unreadable field (Field, e.g., lines[].qty) and its reason.
+// Example is a concrete input where the two versions disagree. When inconclusive, Example is omitted and Message explains why.
 type DiffItem struct {
 	Code    string         `json:"code,omitempty"`
 	Note    string         `json:"note,omitempty"`
@@ -58,11 +59,11 @@ type DiffItem struct {
 
 type diffUnit struct {
 	kind, name string
-	key        string // 兩版的 key 相同就是同一個單元
-	content    any    // rule 和 memory 是 meUnitSpec，其他是宣告
+	key        string // units with the same key across versions are matched as the same unit
+	content    any    // meUnitSpec for rule and memory; AST decl for other kinds
 }
 
-// diffUnits 列出規格的每個單元。內容先編譯過再比：參數的順序，和引用的名稱（b.cap、b__cap）的寫法才會一致。
+// diffUnits lists every unit in a spec. Units are compiled first so parameter order and imported names (b.cap vs b__cap) match canonically.
 func diffUnits(ast ProgramAst) ([]diffUnit, error) {
 	prog, err := CompileToALIR(ast)
 	if err != nil {
@@ -76,7 +77,7 @@ func diffUnits(ast ProgramAst) ([]diffUnit, error) {
 	add := func(kind, name, compiled string, content any) {
 		group := kind
 		if spec, ok := meFindUnit(res.Ast, compiled); ok && (kind == "rule" || kind == "memory") {
-			group, content = "rule", spec // 兩種檢查輸入的方式相同
+			group, content = "rule", spec // both validate inputs identically
 		}
 		units = append(units, diffUnit{kind, name, group + " " + compiled, content})
 	}
@@ -101,7 +102,7 @@ func diffUnits(ast ProgramAst) ([]diffUnit, error) {
 	return units, nil
 }
 
-// diffSameContent 比較兩個單元的內容，不看位置、說明、作者和型別的名稱（型別的內容另外有一份）。
+// diffSameContent compares the content of two units, ignoring spans, notes, authors, and alias names (resolved types are compared separately).
 func diffSameContent(a, b any) bool {
 	var clean func(v any)
 	clean = func(v any) {
@@ -133,8 +134,9 @@ func diffSameContent(a, b any) bool {
 	return reflect.DeepEqual(contents[0], contents[1])
 }
 
-// DiffSpecs 比較兩份規格的每個單元。rule 和 memory 逐項找出變鬆的地方，例子都用直譯器跑過兩版；
-// 其他種類只看內容有沒有改。需要 Z3 而找不到時傳回 ErrZ3Unavailable。
+// DiffSpecs compares every unit across two specs. For rule and memory, it finds every loosening and confirms
+// each counterexample by running both versions through the interpreter; other kinds only check for content changes.
+// Returns ErrZ3Unavailable if Z3 is needed but not found.
 func DiffSpecs(oldAst, newAst ProgramAst) (DiffReport, error) {
 	report := DiffReport{Ok: true, Units: []UnitDiff{}}
 	oldUnits, err := diffUnits(oldAst)
@@ -164,7 +166,7 @@ func DiffSpecs(oldAst, newAst ProgramAst) (DiffReport, error) {
 			}
 		} else if !diffSameContent(oldUnits[i].content, u.content) {
 			d.Status = DiffUnknown
-			d.Unknown = []DiffItem{{Message: "內容改了，alang diff 只比較 rule 和 memory"}}
+			d.Unknown = []DiffItem{{Message: "content changed; alang diff only compares rule and memory"}}
 		}
 		add(d)
 	}
@@ -204,26 +206,27 @@ func (d *UnitDiff) compareRules(old, new meUnitSpec) error {
 	}
 	d.Looser, d.Tighter = looser, tighter
 	for _, item := range unknown {
-		item.Message = "看不出有沒有變鬆。" + item.Message
+		item.Message = "could not determine whether it became looser. " + item.Message
 		d.Unknown = append(d.Unknown, item)
 	}
 	for _, item := range unsure {
 		if !slices.ContainsFunc(unknown, func(o DiffItem) bool { return o.Code == item.Code && o.Field == item.Field }) {
-			item.Message = "看不出有沒有變嚴。" + item.Message
+			item.Message = "could not determine whether it became tighter. " + item.Message
 			d.Unknown = append(d.Unknown, item)
 		}
 	}
 	return nil
 }
 
-// diffWidened 傳回 accept 收下而 refuse 拒絕的輸入：refuse 的每條條件和每個比較挑剔的地方，最多各一筆。
-// accept 沒有名稱代表這條規則被刪掉了，只看條件。
+// diffWidened returns inputs accepted by accept and rejected by refuse: at most one per clause and per stricter field of refuse.
+// An unnamed accept means the rule was removed, so only clauses are checked.
 func diffWidened(accept, refuse meUnitSpec) (found, unknown []DiffItem, err error) {
 	found, unknown, err = newRuleDiffer(accept, refuse).run()
 	if err != nil || len(unknown) == 0 {
 		return found, unknown, err
 	}
-	// 沒有比出來的，換成比較簡單的規則猜一次。例子一樣要由直譯器用原本的規則確認；猜不到不代表沒有。
+	// For inconclusive items, retry with simplified rules to guess an example.
+	// Any guessed example is still verified by the interpreter against the original rules; failing to guess does not prove none exists.
 	guess := newRuleDiffer(diffSimpler(accept), diffSimpler(refuse))
 	guess.realAccept, guess.realRefuse = accept, refuse
 	guesses, _, err := guess.run()
@@ -237,10 +240,10 @@ func diffWidened(accept, refuse meUnitSpec) (found, unknown []DiffItem, err erro
 	return found, unknown, err
 }
 
-// diffGuessItems 是猜例子時，很長的清單最多看幾項。
+// diffGuessItems is the maximum number of list elements considered when guessing an example for very long vectors.
 const diffGuessItems = 8
 
-// diffSimpler 把規則換成 Z3 比較容易處理的樣子：拿掉 trim、upper 和 lower，很長的清單只看前幾項。
+// diffSimpler rewrites a rule into a form easier for Z3: strips trim/upper/lower and caps very long vectors to their first few elements.
 func diffSimpler(u meUnitSpec) meUnitSpec {
 	var simplerType func(ty RType) RType
 	simplerType = func(ty RType) RType {
@@ -286,17 +289,17 @@ func diffSimpler(u meUnitSpec) meUnitSpec {
 	return u
 }
 
-// ruleDiffer 把兩版規則寫成同一份 Z3 問題，找 accept 收下而 refuse 拒絕的輸入。
+// ruleDiffer encodes two versions of a rule into a single Z3 problem to find inputs accepted by accept and rejected by refuse.
 type ruleDiffer struct {
-	accept, refuse         meUnitSpec // 寫給 Z3 看的規則
-	realAccept, realRefuse meUnitSpec // 確認例子用的規則
+	accept, refuse         meUnitSpec // rules encoded for Z3
+	realAccept, realRefuse meUnitSpec // original rules used to confirm examples
 
-	input    RType           // 例子要填的欄位：accept 的，加上只有 refuse 才有的
-	missing  map[string]bool // 只有 refuse 才有的欄位，例如 lines[].gift
-	scales   map[string]int  // 兩版的小數位數不同時，都換成比較多的那個
-	links    map[string]bool // 同一個值在兩版的名稱不同時，讓兩個相等
-	preamble string          // accept 收下的輸入，和 refuse 怎麼看它
-	short    []string        // 清單盡量短
+	input    RType           // fields to populate in the example: accept's fields plus fields only in refuse
+	missing  map[string]bool // fields present only in refuse, e.g., lines[].gift
+	scales   map[string]int  // when decimal scales differ across versions, both use the larger scale
+	links    map[string]bool // equalities linking the same value when named differently across versions
+	preamble string          // SMT preamble encoding inputs accepted by accept and how refuse reads them
+	short    []string        // preferences keeping vectors short
 }
 
 func newRuleDiffer(accept, refuse meUnitSpec) *ruleDiffer {
@@ -306,25 +309,25 @@ func newRuleDiffer(accept, refuse meUnitSpec) *ruleDiffer {
 	}
 }
 
-// diffGap 是 refuse 比 accept 挑剔的一個地方。
+// diffGap represents a single place where refuse is stricter than accept.
 type diffGap struct {
-	path    string // 例如 lines[].qty
-	bad     string // Z3 的條件：accept 讀得懂，refuse 讀不懂
-	missing bool   // accept 沒有這個欄位，不填也收下
-	retyped bool   // 兩版是不同種類的值，例如數字和文字
+	path    string // e.g., lines[].qty
+	bad     string // Z3 condition: readable by accept, rejected by refuse
+	missing bool   // accept does not have this field, so omitting it is accepted
+	retyped bool   // the two versions have incompatible value kinds, e.g., number vs string
 }
 
 type diffQuestion struct {
 	item   DiffItem
-	assume []string // 找到的輸入一定符合
-	prefer []string // 能符合更好，例子就只差這一項
-	omit   string   // 例子不填這個欄位
+	assume []string // constraints the found input must satisfy
+	prefer []string // soft preferences so the example isolates this single difference
+	omit   string   // field to omit from the example
 }
 
 func (d *ruleDiffer) run() (found, unknown []DiffItem, err error) {
 	questions, unknown, err := d.questions()
 	if err != nil {
-		return nil, []DiffItem{{Message: "Z3 不支援這條規則的寫法：" + err.Error()}}, nil
+		return nil, []DiffItem{{Message: "Z3 does not support this rule construct: " + err.Error()}}, nil
 	}
 	if len(questions) == 0 {
 		return nil, unknown, nil
@@ -338,22 +341,22 @@ func (d *ruleDiffer) run() (found, unknown []DiffItem, err error) {
 		case answers[i] == "unsat":
 			continue
 		case answers[i] != "sat":
-			q.item.Message = "Z3 在步數上限內沒有答案"
+			q.item.Message = "Z3 did not find an answer within the step limit"
 		case d.example(&q):
 			found = append(found, q.item)
 			continue
 		default:
-			q.item.Message = "找不到直譯器確認過的例子"
+			q.item.Message = "could not find an interpreter-confirmed example"
 		}
 		unknown = append(unknown, q.item)
 	}
 	return found, unknown, nil
 }
 
-// diffMaxGaps 是一條規則最多逐一比較幾個不同的欄位。
+// diffMaxGaps is the maximum number of differing fields compared individually per rule.
 const diffMaxGaps = 100
 
-// questions 列出要問 Z3 的問題。相同的欄位和條件不問；沒辦法問的放進 unknown。
+// questions builds the list of Z3 queries. Identical fields and clauses are skipped; unencodable ones go into unknown.
 func (d *ruleDiffer) questions() (questions []diffQuestion, unknown []DiffItem, err error) {
 	defer catchSmtGiveUp(&err, "")
 	refuseInput := RType{Kind: TyRecord, Fields: d.refuse.resolved}
@@ -367,17 +370,18 @@ func (d *ruleDiffer) questions() (questions []diffQuestion, unknown []DiffItem, 
 	}
 	clauses := slices.DeleteFunc(slices.Clone(d.refuse.clauses), func(c RequireClause) bool { return d.unchanged(c.Expr) })
 	if slices.ContainsFunc(gaps, func(g diffGap) bool { return g.retyped }) {
-		// 換了型別的欄位，accept 收下的值 refuse 都讀不懂，看不到其他的差別；兩種值也寫不進同一份問題
+		// When a field changes kind, refuse rejects every value accept can read, hiding other differences;
+		// two incompatible value kinds also cannot share one SMT problem.
 		gaps = slices.DeleteFunc(gaps, func(g diffGap) bool { return !g.retyped })
 		clauses, d.links = nil, nil
-		unknown = append(unknown, DiffItem{Message: "有欄位換了一種型別，其他的欄位和條件沒有比較"})
+		unknown = append(unknown, DiffItem{Message: "a field changed type kind; other fields and clauses were not compared"})
 	}
 	if len(gaps)+len(clauses) == 0 {
 		return nil, nil, nil
 	}
 
 	holds, unsupported := d.encode(gaps, clauses)
-	var reads []string // refuse 讀得懂每個欄位
+	var reads []string // refuse can read every field
 	for _, g := range gaps {
 		if !g.missing {
 			reads = append(reads, "(not "+g.bad+")")
@@ -385,7 +389,7 @@ func (d *ruleDiffer) questions() (questions []diffQuestion, unknown []DiffItem, 
 	}
 	for i, g := range gaps {
 		if i == diffMaxGaps {
-			unknown = append(unknown, DiffItem{Message: fmt.Sprintf("另外還有 %d 個不同的欄位沒有比較", len(gaps)-i)})
+			unknown = append(unknown, DiffItem{Message: fmt.Sprintf("%d additional differing fields were not compared", len(gaps)-i)})
 			break
 		}
 		q := diffQuestion{item: DiffItem{Field: g.path}, assume: []string{g.bad}}
@@ -398,7 +402,7 @@ func (d *ruleDiffer) questions() (questions []diffQuestion, unknown []DiffItem, 
 	for i, c := range clauses {
 		item := DiffItem{Code: c.Code, Note: c.Note}
 		if unsupported[i] != nil {
-			item.Message = "Z3 不支援這條條件的寫法：" + unsupported[i].Error()
+			item.Message = "Z3 does not support this clause construct: " + unsupported[i].Error()
 			unknown = append(unknown, item)
 			continue
 		}
@@ -411,13 +415,13 @@ func (d *ruleDiffer) questions() (questions []diffQuestion, unknown []DiffItem, 
 	return questions, unknown, nil
 }
 
-// unchanged 判斷 accept 有沒有一條和 e 完全相同的條件；有的話，accept 收下的輸入一定符合 e。
+// unchanged reports whether accept already contains a clause identical to e; if so, any input accepted by accept satisfies e.
 func (d *ruleDiffer) unchanged(e *Expr) bool {
 	sameInputs := slices.EqualFunc(d.accept.resolved, d.refuse.resolved, func(a, b ResolvedField) bool {
 		return a.Name == b.Name && diffReadsSame(&a.Ty, &b.Ty)
 	})
 	if !sameInputs && diffUses(e, "consensus") {
-		return false // consensus 會看意見是輸入裡的第幾個，其他欄位改了就可能不同
+		return false // consensus depends on an opinion's input slot index, which may shift if other fields changed
 	}
 	return slices.ContainsFunc(d.accept.clauses, func(c RequireClause) bool { return diffSameExpr(c.Expr, e) })
 }
@@ -435,7 +439,7 @@ func diffSameExpr(a, b *Expr) bool {
 		diffReadsSame(a.Ty, b.Ty) && slices.EqualFunc(a.Args, b.Args, diffSameExpr)
 }
 
-// diffReadsSame 判斷兩個型別會不會把同一個值讀成同樣的內容。範圍不同沒有關係。
+// diffReadsSame reports whether two types parse the same input into identical values (bounds may differ).
 func diffReadsSame(a, b *RType) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -446,7 +450,7 @@ func diffReadsSame(a, b *RType) bool {
 		})
 }
 
-// merge 傳回例子要填的型別：accept 的，加上只有 refuse 才有的欄位。
+// merge returns the type schema to populate for examples: accept's fields plus fields present only in refuse.
 func (d *ruleDiffer) merge(accept, refuse RType, path string) RType {
 	switch {
 	case accept.Kind != refuse.Kind:
@@ -471,8 +475,9 @@ func (d *ruleDiffer) merge(accept, refuse RType, path string) RType {
 	return accept
 }
 
-// compare 走過 refuse 要讀的一個值，傳回 refuse 比 accept 挑剔的每個地方，並讓這個值在兩版的名稱相等。
-// a 是它在例子裡的位置，r 是它在 refuse 裡的位置；refuse 沒有宣告這個位置時，r 只有型別。
+// compare walks a value read by refuse, returning every place where refuse is stricter than accept,
+// and links the value's symbols across both versions.
+// a is its location in the example, r is its location in refuse; when refuse did not declare this location, r holds only the type.
 func (d *ruleDiffer) compare(a, r meInputRef, path string) (gaps []diffGap) {
 	if d.missing[path] {
 		gaps = append(gaps, diffGap{path: path, bad: "true", missing: true})
@@ -544,7 +549,7 @@ func (d *ruleDiffer) compare(a, r meInputRef, path string) (gaps []diffGap) {
 				gaps = append(gaps, g)
 			}
 			for i := range meUnrolledElems(r.ty) {
-				d.compare(diffElem(a, i), diffElem(r, i), "") // refuse 逐項宣告，只要讓每一項相等
+				d.compare(diffElem(a, i), diffElem(r, i), "") // refuse declares elements individually; just link each element
 			}
 			break
 		}
@@ -571,7 +576,7 @@ func (d *ruleDiffer) compare(a, r meInputRef, path string) (gaps []diffGap) {
 	return gaps
 }
 
-// diffElem 傳回清單第 i 項的位置；沒有宣告這一項時，只有型別。
+// diffElem returns the reference to element i of a list; if undeclared, returns only its type.
 func diffElem(list meInputRef, i int64) meInputRef {
 	switch {
 	case list.key != "" && list.isArray():
@@ -582,8 +587,8 @@ func diffElem(list meInputRef, i int64) meInputRef {
 	return meInputRef{ty: list.ty.Elem}
 }
 
-// encode 寫出 Z3 問題的前半段，把 gaps 的條件換成名稱，並傳回 refuse 每條條件的名稱。
-// Z3 不支援的條件沒有名稱，unsupported 說明原因。
+// encode builds the Z3 problem preamble, binds each gap condition to a boolean symbol,
+// and returns the symbol for each refuse clause (empty when unsupported, with the reason in unsupported).
 func (d *ruleDiffer) encode(gaps []diffGap, clauses []RequireClause) (holds []string, unsupported []error) {
 	decls := map[string]string{}
 	var conds []string
@@ -600,11 +605,11 @@ func (d *ruleDiffer) encode(gaps []diffGap, clauses []RequireClause) (holds []st
 		}
 	}
 	for _, f := range d.refuse.resolved {
-		_ = meCollectDeclsAndDomain(structuredUserKey(f.Name), f.Ty, d.scales, true, decls, new([]string), nil) // 只要宣告
+		_ = meCollectDeclsAndDomain(structuredUserKey(f.Name), f.Ty, d.scales, true, decls, new([]string), nil) // declarations only
 	}
 	for _, c := range d.accept.clauses {
 		if smt, err := meSmtClause(c.Expr, accept); err == nil {
-			conds = append(conds, smt) // 不支援的先略過，例子最後會由直譯器確認
+			conds = append(conds, smt) // skip unsupported clauses here; examples are confirmed by the interpreter
 		}
 	}
 	conds = append(conds, slices.Sorted(maps.Keys(d.links))...)
@@ -636,7 +641,7 @@ func (d *ruleDiffer) encode(gaps []diffGap, clauses []RequireClause) (holds []st
 	return holds, unsupported
 }
 
-// ask 傳回每個問題的答案：sat 是找得到這樣的輸入，unsat 是沒有。
+// ask returns Z3's answer for each question: "sat" if such an input exists, "unsat" otherwise.
 func (d *ruleDiffer) ask(questions []diffQuestion) []string {
 	asks := make([]z3Ask, len(questions))
 	script := []string{d.preamble}
@@ -658,11 +663,11 @@ func (d *ruleDiffer) ask(questions []diffQuestion) []string {
 	return answers
 }
 
-// example 找一筆例子放進 q.item，由直譯器確認過才算。
+// example finds a concrete counterexample for q.item, accepting it only after interpreter confirmation.
 func (d *ruleDiffer) example(q *diffQuestion) bool {
 	for _, extra := range [][]string{slices.Concat(q.prefer, d.short), q.prefer, d.short, nil} {
 		input := d.solve(slices.Concat(q.assume, extra), q.omit)
-		// 照印出來的樣子讀回來檢查
+		// Round-trip through JSON to verify the exact printed representation
 		var printed map[string]any
 		raw, err := json.Marshal(input)
 		if err == nil && mcpDecodeNumberJSON(raw, &printed) == nil && printed != nil && d.confirm(q, printed) {
@@ -673,7 +678,7 @@ func (d *ruleDiffer) example(q *diffQuestion) bool {
 	return false
 }
 
-// confirm 用直譯器執行兩版：accept 要收下，refuse 要因為 q 問的條件或欄位拒絕。
+// confirm runs both versions in the interpreter: accept must accept, and refuse must reject on the queried clause or field.
 func (d *ruleDiffer) confirm(q *diffQuestion, input map[string]any) bool {
 	env, errs := validateInputsVM(d.realAccept.resolved, input)
 	if len(errs) > 0 || len(failedClausesVM(d.realAccept.clauses, env)) > 0 {
@@ -683,7 +688,7 @@ func (d *ruleDiffer) confirm(q *diffQuestion, input map[string]any) bool {
 	if q.item.Field == "" {
 		return len(errs) == 0 && slices.ContainsFunc(failedClausesVM(d.realRefuse.clauses, env), func(f failedClause) bool { return f.Code == q.item.Code })
 	}
-	for _, text := range errs { // 例如 lines[2].qty:out_of_range
+	for _, text := range errs { // e.g., lines[2].qty:out_of_range
 		where, reason, _ := strings.Cut(text, ":")
 		if reDiffIndex.ReplaceAllString(where, "[]") == q.item.Field {
 			q.item.Reason = cmp.Or(q.item.Reason, reason)
@@ -695,10 +700,11 @@ func (d *ruleDiffer) confirm(q *diffQuestion, input map[string]any) bool {
 
 var reDiffIndex = regexp.MustCompile(`\[\d+\]`)
 
-// diffMaxValues 是一筆例子最多有幾個值。
+// diffMaxValues is the maximum number of values in a single counterexample.
 const diffMaxValues = 20_000
 
-// solve 向 Z3 要一筆輸入，沒有就傳回 nil。先問清單的長度，固定以後再問內容；清單裡還有清單就再問一次。
+// solve queries Z3 for a concrete input, returning nil if none is found.
+// It queries list lengths first, fixes them, then queries elements (repeating for nested lists).
 func (d *ruleDiffer) solve(assume []string, omit string) map[string]any {
 	r := diffReader{scales: newMeSmtEnv(d.scales), omit: omit, lengths: map[string]int64{}}
 	for {
@@ -737,13 +743,13 @@ func (d *ruleDiffer) solve(assume []string, omit string) map[string]any {
 	}
 }
 
-// diffReader 把 Z3 的答案組成一筆輸入。
+// diffReader assembles a concrete input map from Z3's model values.
 type diffReader struct {
 	scales  *meSmtEnv
-	omit    string   // 不填這個欄位
-	terms   []string // 讀過的每個值在 Z3 裡的寫法
+	omit    string   // field to omit
+	terms   []string // SMT expressions for each read value
 	values  map[string]smtSx
-	lengths map[string]int64 // 清單長度，-1 是還沒有問到
+	lengths map[string]int64 // list lengths; -1 means not yet queried
 }
 
 func (r *diffReader) input(ty RType) map[string]any {
@@ -781,7 +787,7 @@ func (r *diffReader) value(ref meInputRef, path string) any {
 		for i := int64(0); i < n && len(r.terms) <= diffMaxValues; i++ {
 			elem := i
 			if !ref.isArray() {
-				elem = min(i, meUnrolledElems(ref.ty)-1) // 只宣告第一項的清單，每一項都和第一項相同
+				elem = min(i, meUnrolledElems(ref.ty)-1) // for lists with only the first element declared, reuse it for all items
 			}
 			items = append(items, r.value(diffElem(ref, elem), path+"[]"))
 		}
@@ -802,7 +808,7 @@ func (r *diffReader) value(ref meInputRef, path string) any {
 	return read(ref.key).atom
 }
 
-// diffInt 讀出 Z3 的整數，負數的寫法是 (- 5)。
+// diffInt parses a Z3 integer S-expression, where negative numbers are represented as (- 5).
 func diffInt(sx smtSx) *big.Int {
 	sign := ""
 	if len(sx.items) == 2 {
@@ -814,7 +820,7 @@ func diffInt(sx smtSx) *big.Int {
 	return new(big.Int)
 }
 
-// diffNumber 把放大 10^scale 倍的整數寫回原本的數字，一位都不差，也不留多餘的 0。
+// diffNumber converts an integer scaled by 10^scale back to an exact decimal json.Number without trailing zeros.
 func diffNumber(n *big.Int, scale int) json.Number {
 	text := new(big.Rat).SetFrac(n, mePow10Big(scale)).FloatString(scale)
 	if scale > 0 {
@@ -823,17 +829,17 @@ func diffNumber(n *big.Int, scale int) json.Number {
 	return json.Number(text)
 }
 
-// Text 把結果寫成給人看的文字，要看的排在前面。
+// Text formats the diff report as human-readable text, placing actionable changes first.
 func (r DiffReport) Text() string {
 	var sb strings.Builder
 	var totals []string
 	for _, group := range []struct {
 		status DiffStatus
 		label  string
-		brief  bool // 只列名稱，寫在同一行
+		brief  bool // list names only on a single line
 	}{
-		{DiffLooser, "變鬆", false}, {DiffRemoved, "刪除", false}, {DiffUnknown, "看不出來", false},
-		{DiffTighter, "變嚴", false}, {DiffNotLooser, "沒有變鬆", false}, {DiffAdded, "新增", true}, {DiffSame, "相同", true},
+		{DiffLooser, "looser", false}, {DiffRemoved, "removed", false}, {DiffUnknown, "unknown", false},
+		{DiffTighter, "tighter", false}, {DiffNotLooser, "not_looser", false}, {DiffAdded, "added", true}, {DiffSame, "same", true},
 	} {
 		var names []string
 		for _, u := range r.Units {
@@ -845,52 +851,52 @@ func (r DiffReport) Text() string {
 				continue
 			}
 			fmt.Fprintf(&sb, "%s %s %s\n", group.label, u.Kind, u.Name)
-			looser := "新版收下，舊版拒絕"
+			looser := "accepted by new, rejected by old"
 			if u.Status == DiffRemoved {
-				looser = "舊版會拒絕"
+				looser = "rejected by old"
 			}
 			diffTextItems(&sb, u.Looser, looser)
-			diffTextItems(&sb, u.Tighter, "舊版收下，新版拒絕")
+			diffTextItems(&sb, u.Tighter, "accepted by old, rejected by new")
 			diffTextItems(&sb, u.Unknown, "")
 		}
 		if len(names) == 0 {
 			continue
 		}
 		if group.brief {
-			fmt.Fprintf(&sb, "%s %s\n", group.label, strings.Join(names, "、"))
+			fmt.Fprintf(&sb, "%s %s\n", group.label, strings.Join(names, ", "))
 		}
 		totals = append(totals, fmt.Sprintf("%s %d", group.label, len(names)))
 	}
 	if len(r.Units) == 0 {
-		return "兩份規格都沒有單元。\n"
+		return "Neither spec contains any units.\n"
 	}
-	fmt.Fprintf(&sb, "\n共 %d 個單元：%s\n", len(r.Units), strings.Join(totals, "、"))
+	fmt.Fprintf(&sb, "\nTotal %d units: %s\n", len(r.Units), strings.Join(totals, ", "))
 	return sb.String()
 }
 
-// diffTextWidth 是文字輸出裡一筆例子最多幾個字。
+// diffTextWidth is the maximum number of characters shown for an example in text output.
 const diffTextWidth = 400
 
-// diffReasonText 是原因的白話寫法，沒有列的都是型別不對。
+// diffReasonText maps validation error reasons to plain-English labels; unlisted reasons default to type mismatch.
 var diffReasonText = map[string]string{
-	"missing": "沒有填", "out_of_range": "超出範圍", "bad_precision": "小數位數太多",
-	"bad_length": "長度不對", "not_in_enum": "不在選項裡", "not_integer": "不是整數",
+	"missing": "missing", "out_of_range": "out of range", "bad_precision": "too many decimal places",
+	"bad_length": "invalid length", "not_in_enum": "not in enum", "not_integer": "not an integer",
 }
 
 func diffTextItems(sb *strings.Builder, items []DiffItem, result string) {
 	for _, item := range items {
 		name, about := item.Code, strings.Join(strings.Fields(item.Note), " ")
 		if item.Field != "" {
-			name = "欄位 " + item.Field
+			name = "field " + item.Field
 		}
 		if item.Reason != "" {
-			about = cmp.Or(diffReasonText[item.Reason], "型別不對")
+			about = cmp.Or(diffReasonText[item.Reason], "type mismatch")
 		}
 		if about != "" {
-			name += "（" + about + "）"
+			name += " (" + about + ")"
 		}
 		if item.Message != "" {
-			fmt.Fprintf(sb, "  %s\n", strings.TrimPrefix(name+"："+item.Message, "："))
+			fmt.Fprintf(sb, "  %s\n", strings.TrimPrefix(name+": "+item.Message, ": "))
 			continue
 		}
 		var example bytes.Buffer
@@ -899,8 +905,8 @@ func diffTextItems(sb *strings.Builder, items []DiffItem, result string) {
 		_ = enc.Encode(item.Example)
 		text := strings.TrimSpace(example.String())
 		if utf8.RuneCountInString(text) > diffTextWidth {
-			text = string([]rune(text)[:diffTextWidth]) + "…（完整的例子請加 --json）"
+			text = string([]rune(text)[:diffTextWidth]) + "... (use --json for the full example)"
 		}
-		fmt.Fprintf(sb, "  %s\n    %s：%s\n", name, result, text)
+		fmt.Fprintf(sb, "  %s\n    %s: %s\n", name, result, text)
 	}
 }

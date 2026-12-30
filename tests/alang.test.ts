@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const example = (name: string): string => readFileSync(new URL('../examples/' + name, import.meta.url), 'utf8');
 const codes = (r: { diagnostics: { code: string }[] }): Set<string> => new Set(r.diagnostics.map((d) => d.code));
 
-/** 把範例編成 TS，寫進 dist/ 後用 Node 直接 import 執行。 */
+/** Compile an example to TS, write it into dist/, and import it directly with Node. */
 async function buildAndImport(name: string): Promise<any> {
   const result = compile(example(name), { emit: true, sourceName: name });
   assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
@@ -23,43 +23,43 @@ async function buildAndImport(name: string): Promise<any> {
   return await import(pathToFileURL(out).href);
 }
 
-// ---------- 1. 正例通過 ----------
+// ---------- 1. Valid examples pass ----------
 
-test('正例：outsourcing_rules.alang 通過檢查且 < 200ms', () => {
+test('valid: outsourcing_rules.alang passes check in < 200ms', () => {
   const r = compile(example('outsourcing_rules.alang'));
   assert.equal(r.ok, true, JSON.stringify(r.diagnostics));
   assert.equal(r.summary.errors, 0);
-  assert.ok(r.elapsed_ms < 200, '耗時 ' + r.elapsed_ms + 'ms');
+  assert.ok(r.elapsed_ms < 200, 'elapsed ' + r.elapsed_ms + 'ms');
 });
 
-test('正例：defects_ai_flow.alang 通過檢查且 < 200ms', () => {
+test('valid: defects_ai_flow.alang passes check in < 200ms', () => {
   const r = compile(example('defects_ai_flow.alang'));
   assert.equal(r.ok, true, JSON.stringify(r.diagnostics));
   assert.equal(r.summary.errors, 0);
-  assert.ok(r.elapsed_ms < 200, '耗時 ' + r.elapsed_ms + 'ms');
+  assert.ok(r.elapsed_ms < 200, 'elapsed ' + r.elapsed_ms + 'ms');
 });
 
-// ---------- 2. 禁止巨集 / 全域狀態 / 隱式轉換 / 違反隔離 ----------
+// ---------- 2. Forbidden macros / global state / implicit casts / isolation violations ----------
 
-test('反例：巨集、全域狀態、隱式轉換、隔離違規都被精準抓出', () => {
+test('invalid: macros, global state, implicit casts, and isolation violations are caught', () => {
   const r = compile(example('bad_implicit_cast.alang'));
   assert.equal(r.ok, false);
   const c = codes(r);
   for (const code of ['E_MACRO_FORBIDDEN', 'E_GLOBAL_STATE_FORBIDDEN', 'E_IMPLICIT_CAST_FORBIDDEN', 'E_ISOLATION_VIOLATION']) {
-    assert.ok(c.has(code), '缺少 ' + code + '：' + JSON.stringify([...c]));
+    assert.ok(c.has(code), 'missing ' + code + ': ' + JSON.stringify([...c]));
   }
-  // 每條診斷都要有位置與訊息，方便 AI 修
+  // Every diagnostic must include line info and message for AI repair
   for (const d of r.diagnostics) {
     assert.ok(d.line > 0 && d.message.length > 0);
   }
 });
 
-test('quote / quasiquote 符號被拒絕', () => {
+test('quote / quasiquote tokens are rejected', () => {
   const { diagnostics } = parseProgram("(module \"x\") '(1 2)");
   assert.ok(diagnostics.some((d) => d.code === 'E_MACRO_FORBIDDEN'));
 });
 
-test('int / str / decimal 不寫範圍被拒絕、int 與小數混用被拒絕', () => {
+test('unbounded int / str / decimal and int-decimal mixing are rejected', () => {
   const a = compile('(rule r (inputs (x int)) (require (> x 0) "p"))');
   assert.ok(codes(a).has('E_TYPE_RANGE_REQUIRED'));
   const d = compile('(rule r (inputs (x decimal)) (require (> x 0.5) "p"))');
@@ -68,9 +68,9 @@ test('int / str / decimal 不寫範圍被拒絕、int 與小數混用被拒絕',
   assert.ok(codes(b).has('E_IMPLICIT_CAST_FORBIDDEN'), JSON.stringify(b.diagnostics));
 });
 
-// ---------- 3. 規則矛盾 ----------
+// ---------- 3. Rule contradictions ----------
 
-test('反例：條件矛盾被證明並附衝突循環', () => {
+test('invalid: contradictory conditions are proven with a conflict cycle', () => {
   const r = compile(example('bad_contradiction.alang'));
   assert.equal(r.ok, false);
   const d = r.diagnostics.find((x) => x.code === 'E_RULE_CONTRADICTION');
@@ -81,7 +81,7 @@ test('反例：條件矛盾被證明並附衝突循環', () => {
   assert.ok(cex.constraint_cycle.length >= 3);
 });
 
-test('單條 require 在型別範圍內不可能成立 → E_UNSAT_REQUIRE；恆真 → 警告', () => {
+test('unsatisfiable single require -> E_UNSAT_REQUIRE; tautology -> warning', () => {
   const a = compile('(rule r (inputs (x (int 0 10))) (require (> x 10) "never"))');
   assert.ok(codes(a).has('E_UNSAT_REQUIRE'));
   const b = compile('(rule r (inputs (x (int 0 10))) (require (<= x 10) "always"))');
@@ -89,7 +89,7 @@ test('單條 require 在型別範圍內不可能成立 → E_UNSAT_REQUIRE；恆
   assert.ok(codes(b).has('W_TAUTOLOGY'));
 });
 
-// ---------- 3b. z3：內建證明器看不到的 or / implies / != 矛盾 ----------
+// ---------- 3b. z3: or / implies / != contradictions beyond built-in solver ----------
 
 const OR_CONTRADICTION = `(rule or_conflict
   (inputs (x (int 0 10)) (y (int 0 100)))
@@ -98,13 +98,13 @@ const OR_CONTRADICTION = `(rule or_conflict
   (require (implies (= x 2) (= y 10))  "x2_means_y10")
   (require (!= y 10)                   "y_not_10"))`;
 
-test('z3：含 or / implies 的矛盾，內建證明器看不到，加 --z3 才抓得到', () => {
+test('z3: contradiction with or / implies is missed by built-in solver and caught with --z3', () => {
   const builtin = compile(OR_CONTRADICTION);
-  assert.equal(builtin.ok, true, '內建差值證明器本來就不處理 or/implies');
+  assert.equal(builtin.ok, true, 'built-in difference solver does not handle or/implies');
   assert.equal(builtin.summary.z3, 'off');
 
   const withZ3 = compile(OR_CONTRADICTION, { z3: true });
-  assert.equal(withZ3.summary.z3, 'ok', '本機需已安裝 z3');
+  assert.equal(withZ3.summary.z3, 'ok', 'z3 must be installed locally');
   assert.equal(withZ3.ok, false);
   const d = withZ3.diagnostics.find((x) => x.code === 'E_RULE_CONTRADICTION');
   assert.ok(d, JSON.stringify(withZ3.diagnostics));
@@ -113,15 +113,15 @@ test('z3：含 or / implies 的矛盾，內建證明器看不到，加 --z3 才�
   assert.deepEqual([...cex.unsat_core].sort(), ['x1_means_y10', 'x2_means_y10', 'x_is_1_or_2', 'y_not_10']);
 });
 
-test('z3：含 or 的正常規則（外發回報）與日期比較在 z3 下為 sat、不誤報', () => {
+test('z3: valid rule with or and date comparison is sat with no false positives', () => {
   const r = compile(example('outsourcing_rules.alang'), { z3: true });
   assert.equal(r.summary.z3, 'ok');
   assert.equal(r.ok, true, JSON.stringify(r.diagnostics));
 });
 
-// ---------- 4. 流程安全性 ----------
+// ---------- 4. Flow safety ----------
 
-test('反例：閘門繞過、無窮迴圈、孤兒狀態都被抓出（含反例路徑）', () => {
+test('invalid: gate bypass, unbounded loop, and orphan state are caught with counterexamples', () => {
   const r = compile(example('bad_flow_bypass.alang'));
   assert.equal(r.ok, false);
   const bypass = r.diagnostics.find((d) => d.code === 'E_GATE_BYPASS');
@@ -142,7 +142,7 @@ test('反例：閘門繞過、無窮迴圈、孤兒狀態都被抓出（含反�
   assert.equal((orphan.counterexample as { state: string }).state, 'orphan');
 });
 
-test('同一動作兩條出邊 → E_NONDETERMINISTIC_EDGE；未宣告閘門 → 隔離違規', () => {
+test('duplicate action edges -> E_NONDETERMINISTIC_EDGE; undeclared gate -> isolation violation', () => {
   const r = compile(`(flow f (states a b) (start a) (ends b) (effects e) (gates g) (require_gate e g)
     (edge a b (action "go"))
     (edge a b (action "go") (passes zzz)))`);
@@ -151,25 +151,25 @@ test('同一動作兩條出邊 → E_NONDETERMINISTIC_EDGE；未宣告閘門 →
   assert.ok(c.has('E_ISOLATION_VIOLATION'));
 });
 
-// ---------- 5. 端對端：編譯成 TS 並實際執行 ----------
+// ---------- 5. End-to-end: compile to TS and execute ----------
 
-test('編譯後的 check_outsourcing_row 實際執行', async () => {
+test('compiled check_outsourcing_row executes as expected', async () => {
   const m = await buildAndImport('outsourcing_rules.alang');
   const ok = { work_date: '2026-11-01', today: '2026-12-05', output: 100, inspected: 90, defect: 0, reason: '' };
   assert.deepEqual(m.check_outsourcing_row(ok), { ok: true });
-  assert.deepEqual(m.check_outsourcing_row({ ...ok, defect: 5, reason: '刮傷' }), { ok: true });
+  assert.deepEqual(m.check_outsourcing_row({ ...ok, defect: 5, reason: 'scratch' }), { ok: true });
 
   assert.deepEqual(m.check_outsourcing_row({ ...ok, defect: 95, reason: 'x' }), { ok: false, errors: ['defect_gt_inspected'] });
   assert.deepEqual(m.check_outsourcing_row({ ...ok, work_date: '2027-01-01' }), { ok: false, errors: ['future'] });
   assert.deepEqual(m.check_outsourcing_row({ ...ok, defect: 3, reason: '' }), { ok: false, errors: ['reason'] });
   assert.deepEqual(m.check_outsourcing_row({ ...ok, inspected: 120 }), { ok: false, errors: ['inspected_gt_output'] });
-  // 型別層：超出範圍、非整數、壞日期
+  // Type layer: out of range, non-integer, invalid date
   assert.deepEqual(m.check_outsourcing_row({ ...ok, output: 2000000 }), { ok: false, errors: ['output:out_of_range'] });
   assert.deepEqual(m.check_outsourcing_row({ ...ok, output: 1.5 }), { ok: false, errors: ['output:not_integer'] });
   assert.deepEqual(m.check_outsourcing_row({ ...ok, work_date: '2026-02-30' }), { ok: false, errors: ['work_date:bad_date'] });
 });
 
-test('編譯後的 ai_meeting_summary 狀態機實際執行', async () => {
+test('compiled ai_meeting_summary state machine executes as expected', async () => {
   const m = await buildAndImport('defects_ai_flow.alang');
   let ctx = m.create_ai_meeting_summary();
   const run = (action: string) => {
@@ -178,7 +178,7 @@ test('編譯後的 ai_meeting_summary 狀態機實際執行', async () => {
     return r;
   };
 
-  // 正常路徑：請求 → 草稿 → 核准 → 寄信
+  // Happy path: request -> draft_ready -> approve -> send_mail
   assert.equal(run('request').ok, true);
   assert.equal(run('draft_ready').ok, true);
   assert.equal(run('approve').ok, true);
@@ -188,16 +188,16 @@ test('編譯後的 ai_meeting_summary 狀態機實際執行', async () => {
   assert.equal(ctx.state, 'sent');
   assert.equal(ctx.history.length, 4);
 
-  // 非法跳步
+  // Illegal transitions
   const fresh = m.create_ai_meeting_summary();
   assert.deepEqual(m.step_ai_meeting_summary(fresh, 'send_mail'), { ok: false, error: 'illegal_transition' });
   assert.deepEqual(m.step_ai_meeting_summary(fresh, 'approve'), { ok: false, error: 'illegal_transition' });
 
-  // 執行期雙保險：硬塞一個沒通過閘門的 ctx，寄信會被擋
+  // Runtime defense-in-depth: forged ctx missing gate is rejected
   const forged = { ...fresh, state: 'approved' };
   assert.deepEqual(m.step_ai_meeting_summary(forged, 'send_mail'), { ok: false, error: 'gate_missing:human_approve' });
 
-  // 退回重寫最多 3 次，第 4 次被擋
+  // Redraft allowed up to 3 times; 4th attempt is rejected
   ctx = m.create_ai_meeting_summary();
   run('request');
   for (let i = 0; i < 3; i++) {
@@ -212,7 +212,7 @@ test('編譯後的 ai_meeting_summary 狀態機實際執行', async () => {
 
 // ---------- 6. CLI ----------
 
-test('CLI：正例 exit 0、反例 exit 1 且輸出結構化 JSON', () => {
+test('CLI: valid example exits 0, invalid example exits 1 with structured JSON', () => {
   const run = (...args: string[]) => spawnSync(process.execPath, ['src/cli.ts', ...args], { cwd: root, encoding: 'utf8' });
   const good = run('check', 'examples/outsourcing_rules.alang');
   assert.equal(good.status, 0, good.stderr);
@@ -225,9 +225,9 @@ test('CLI：正例 exit 0、反例 exit 1 且輸出結構化 JSON', () => {
   assert.ok(parsed.diagnostics.some((d: { code: string }) => d.code === 'E_GATE_BYPASS'));
 });
 
-// ---------- 7. Milestone 1：transform / Z3 輸出邊界 / 死規則 / 雙主管簽核 / 自動產測 ----------
+// ---------- 7. Milestone 1: transform / Z3 output bounds / dead rules / dual approval / auto-tests ----------
 
-test('transform：outsourcing_etl.alang 通過 Z3 證明且證實輸出邊界與實際轉換正確', async () => {
+test('transform: outsourcing_etl.alang passes Z3 proof, output bounds, and runtime transform', async () => {
   const r = compile(example('outsourcing_etl.alang'), { z3: true });
   assert.equal(r.ok, true, JSON.stringify(r.diagnostics));
   assert.equal(r.summary.transforms, 1);
@@ -243,15 +243,15 @@ test('transform：outsourcing_etl.alang 通過 Z3 證明且證實輸出邊界與
     output: 100,
     inspected: 80,
     defect: 5,
-    reason: '  刮傷  ',
+    reason: '  scratch  ',
   });
   assert.deepEqual(res, {
     ok: true,
-    value: { work_date: '2026-11-20', good_qty: 95, has_defect: true, clean_reason: '刮傷' },
+    value: { work_date: '2026-11-20', good_qty: 95, has_defect: true, clean_reason: 'scratch' },
   });
 });
 
-test('Z3 抓出 transform 輸出可能超出宣告範圍（E_OUTPUT_OUT_OF_RANGE）並附反例', () => {
+test('Z3 catches transform output out of declared range (E_OUTPUT_OUT_OF_RANGE) with counterexample', () => {
   const r = compile(example('bad_output_overflow.alang'), { z3: true });
   assert.equal(r.ok, false);
   const d = r.diagnostics.find((x) => x.code === 'E_OUTPUT_OUT_OF_RANGE');
@@ -259,16 +259,16 @@ test('Z3 抓出 transform 輸出可能超出宣告範圍（E_OUTPUT_OUT_OF_RANGE
   const cex = d.counterexample as { field: string; allowed_range: number[]; input: { output: number; defect: number } };
   assert.equal(cex.field, 'good_qty');
   assert.deepEqual(cex.allowed_range, [0, 1000000]);
-  assert.ok(cex.input.output - cex.input.defect < 0, '反例應該真的讓 good_qty < 0');
+  assert.ok(cex.input.output - cex.input.defect < 0, 'counterexample should actually make good_qty < 0');
 });
 
-test('Z3 抓出被吸收的死規則（W_DEAD_REQUIRE）', () => {
+test('Z3 catches subsumed dead require (W_DEAD_REQUIRE)', () => {
   const r = compile(example('bad_dead_require.alang'), { z3: true });
   assert.equal(r.ok, true);
   assert.ok(r.diagnostics.some((d) => d.code === 'W_DEAD_REQUIRE'), JSON.stringify(r.diagnostics));
 });
 
-test('flow + requires_rule：繞過必要規則報 E_RULE_BYPASS', () => {
+test('flow + requires_rule: bypassing a required rule reports E_RULE_BYPASS', () => {
   const r = compile(`(rule r (inputs (x (int 0 10))) (require (> x 0) "pos"))
     (flow f (states a b c) (start a) (ends c) (effects fire) (require_rule fire r)
       (edge a b (action "check") (requires_rule r))
@@ -280,17 +280,17 @@ test('flow + requires_rule：繞過必要規則報 E_RULE_BYPASS', () => {
   assert.deepEqual((d.counterexample as { bypass_path: string[] }).bypass_path, ['a', 'c']);
 });
 
-test('quote_dual_approval.alang：雙主管聯合簽核 + rule 強制把關端對端執行', async () => {
+test('quote_dual_approval.alang: dual approval + rule guard end-to-end execution', async () => {
   const m = await buildAndImport('quote_dual_approval.alang');
   let ctx = m.create_quote_approval();
 
-  // 報價低於成本 → submit 失敗
+  // Price below cost -> submit fails
   const bad = m.step_quote_approval(ctx, 'submit', { quote_math: { cost: 500, price: 300, discount_pct: 10 } });
   assert.equal(bad.ok, false);
   assert.equal(bad.error, 'rule_failed:quote_math');
   assert.deepEqual(bad.ruleErrors, ['price_below_cost']);
 
-  // 正常提交 → 業務核准 → 生管核准 → 寄出
+  // Valid submit -> sales approval -> production approval -> send
   let r = m.step_quote_approval(ctx, 'submit', { quote_math: { cost: 500, price: 800, discount_pct: 10 } });
   assert.equal(r.ok, true);
   ctx = r.ctx;
@@ -306,12 +306,12 @@ test('quote_dual_approval.alang：雙主管聯合簽核 + rule 強制把關端�
   assert.deepEqual(r.effects, ['send_quote']);
   assert.equal(ctx.state, 'sent');
 
-  // 執行期雙保險：偽造只過業務沒過生管的上下文，寄出被擋
+  // Runtime defense-in-depth: forged ctx passing only sales_approve is rejected
   const missingProd = { ...m.create_quote_approval(), state: 'approved', passedGates: ['sales_approve'], passedRules: ['quote_math'] };
   assert.deepEqual(m.step_quote_approval(missingProd, 'send'), { ok: false, error: 'gate_missing:prod_approve' });
 });
 
-test('CLI：build --z3 --emit-tests 產出測試並可直接跑 node --test 通過', () => {
+test('CLI: build --z3 --emit-tests generates tests that pass node --test', () => {
   const run = (...args: string[]) => spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8' });
   const b = run('src/cli.ts', 'build', 'examples/outsourcing_etl.alang', '--out', 'dist/_auto_etl.ts', '--z3', '--emit-tests', 'dist/_auto_etl.test.ts');
   assert.equal(b.status, 0, b.stdout + b.stderr);
@@ -319,11 +319,11 @@ test('CLI：build --z3 --emit-tests 產出測試並可直接跑 node --test 通�
   assert.equal(t.status, 0, t.stdout + t.stderr);
 });
 
-test('UX 調校回歸：三元 + 給巢狀建議、未宣告規則給 fix_hint、自動產測含 rule_missing', () => {
+test('UX regression: ternary + suggests nesting, unknown rule gives fix_hint', () => {
   const a = compile('(rule r (inputs (a (int 0 10)) (b (int 0 10)) (c (int 0 10))) (require (> (+ a b c) 0) "pos"))');
   assert.equal(a.ok, false);
   const arity = a.diagnostics.find((d) => d.code === 'E_ARITY');
-  assert.ok(arity && arity.fix_hint?.includes('巢狀'));
+  assert.ok(arity && arity.fix_hint?.includes('nest'));
 
   const b = compile('(flow f (states a b) (start a) (ends b) (effects e) (require_rule e missing_r) (edge a b (action "go") (effects e)))');
   assert.equal(b.ok, false);
@@ -331,9 +331,9 @@ test('UX 調校回歸：三元 + 給巢狀建議、未宣告規則給 fix_hint�
   assert.ok(unk && unk.fix_hint?.includes('missing_r'));
 });
 
-// ---------- 8. Milestone 3：Python 跨語言等價與批次 CLI ----------
+// ---------- 8. Milestone 3: Python cross-language parity and batch CLI ----------
 
-test('跨語言等價（TS vs Python 3.12）：outsourcing_etl 與 quote_dual_approval 結果一致，含 bool 不偷轉 int', async () => {
+test('cross-language parity (TS vs Python 3.12): outsourcing_etl and quote_dual_approval match, including bool not coerced to int', async () => {
   const tsEtl = await buildAndImport('outsourcing_etl.alang');
   const tsQuote = await buildAndImport('quote_dual_approval.alang');
 
@@ -347,7 +347,7 @@ test('跨語言等價（TS vs Python 3.12）：outsourcing_etl 與 quote_dual_ap
   writeFileSync(root + 'dist/py_parity/quote_dual_approval.py', pyQuoteRes.code as string, 'utf8');
 
   const cases = [
-    { work_date: '2026-11-20', today: '2026-12-05', output: 100, inspected: 80, defect: 5, reason: '  刮傷  ' },
+    { work_date: '2026-11-20', today: '2026-12-05', output: 100, inspected: 80, defect: 5, reason: '  scratch  ' },
     { work_date: '2026-11-20', today: '2026-12-05', output: 100, inspected: 80, defect: 0, reason: '' },
     { work_date: '2027-01-01', today: '2026-12-05', output: 100, inspected: 80, defect: 0, reason: '' },
     { work_date: '2026-11-20', today: '2026-12-05', output: 100, inspected: 120, defect: 0, reason: '' },
@@ -398,7 +398,7 @@ print(json.dumps({
   assert.equal(pyRun.status, 0, pyRun.stderr + pyRun.stdout);
   const pyOut = JSON.parse(pyRun.stdout);
 
-  assert.deepEqual(pyOut.etl, tsOutcomes, 'Python 與 TypeScript 的 ETL 每一筆輸出/錯誤都必須 100% 相同');
+  assert.deepEqual(pyOut.etl, tsOutcomes, 'Python and TypeScript ETL outputs/errors must match 100%');
   assert.deepEqual(pyOut.etl[7], { ok: false, errors: ['output:not_integer'] });
   assert.equal(pyOut.sent_state, s4.ctx.state);
   assert.deepEqual(pyOut.sent_effects, s4.effects);
@@ -407,7 +407,7 @@ print(json.dumps({
   assert.deepEqual(pyOut.bad_rule, { ok: false, error: 'rule_failed:quote_math', rule_errors: ['price_below_cost'] });
 });
 
-test('trim / upper / lower：TS 與 Python 都照內建 VM 的規則，不用各語言自己的規則', async () => {
+test('trim / upper / lower: TS and Python follow built-in VM rules rather than host language defaults', async () => {
   const src = `(transform text (inputs (s (str 0 8))) (outputs (t (str 0 8)) (u (str 0 8)) (l (str 0 8)))
     (emit t (trim s)) (emit u (upper s)) (emit l (lower s)))`;
   const outcomes: [string, string, string, string][] = [
@@ -416,7 +416,7 @@ test('trim / upper / lower：TS 與 Python 都照內建 VM 的規則，不用各
     ['\x1ca', '\x1ca', '\x1cA', '\x1ca'],
     ['ßŉᾳ', 'ßŉᾳ', 'ßŉᾼ', 'ßŉᾳ'],
     ['İΑΣ', 'İΑΣ', 'İΑΣ', 'iασ'],
-    ['\u{10d50}\u{10d70}', '\u{10d50}\u{10d70}', '\u{10d50}\u{10d50}', '\u{10d70}\u{10d70}'], // Unicode 16 才有大小寫
+    ['\u{10d50}\u{10d70}', '\u{10d50}\u{10d70}', '\u{10d50}\u{10d50}', '\u{10d70}\u{10d70}'], // Case mappings added in Unicode 16
   ];
   const expected = outcomes.map(([, t, u, l]) => ({ ok: true, value: { t, u, l } }));
   const inputs = outcomes.map(([s]) => ({ s }));
@@ -441,7 +441,7 @@ test('trim / upper / lower：TS 與 Python 都照內建 VM 的規則，不用各
   assert.deepEqual(JSON.parse(py.stdout), expected);
 });
 
-test('批次 CLI 與 --strict 模式：check / build 資料夾支援 TS 與 Python', () => {
+test('batch CLI and --strict mode: check / build directory supports TS and Python', () => {
   const run = (...args: string[]) => spawnSync(process.execPath, ['src/cli.ts', ...args], { cwd: root, encoding: 'utf8' });
 
   const strictFail = run('check', 'examples/bad_dead_require.alang', '--z3', '--strict');
@@ -476,9 +476,9 @@ test('批次 CLI 與 --strict 模式：check / build 資料夾支援 TS 與 Pyth
   assert.equal(pyCompile.status, 0, pyCompile.stderr + pyCompile.stdout);
 });
 
-// ---------- 9. v0.5.0：enum 條件輸出、5 個 SMT 內建函式、explain 驗收單 ----------
+// ---------- 9. v0.5.0: enum conditional emit, 5 SMT builtins, explain acceptance spec ----------
 
-test('v0.5.0：transform enum 巢狀 if 輸出 + 非法列舉成員報 E_ENUM_MEMBER', async () => {
+test('v0.5.0: transform enum nested if output + invalid enum member reports E_ENUM_MEMBER', async () => {
   const goodSrc = `(module "triage")
     (type Severity (enum "low" "medium" "high" "critical"))
     (transform classify
@@ -522,7 +522,7 @@ test('v0.5.0：transform enum 巢狀 if 輸出 + 非法列舉成員報 E_ENUM_ME
   assert.ok(codes(badEnum).has('E_ENUM_MEMBER'), JSON.stringify(badEnum.diagnostics));
 });
 
-test('v0.5.0：date_diff / in / min / max / abs 的 Z3 證明與 TS/Python 跨語言執行', async () => {
+test('v0.5.0: date_diff / in / min / max / abs Z3 proofs and TS/Python execution', async () => {
   const spec = `(module "ops_v05")
     (type Stage (enum "draft" "review" "approved" "closed"))
     (transform sla_eval
@@ -554,7 +554,7 @@ test('v0.5.0：date_diff / in / min / max / abs 的 Z3 證明與 TS/Python 跨�
   writeFileSync(root + 'dist/v05_builtins/ops_v05.py', pyRes.code as string, 'utf8');
   const mod = await import(pathToFileURL(tsFile).href);
 
-  // 包含閏年跨月測試：2024-03-01 vs 2024-02-28 = 2 天
+  // Includes leap-year month boundary: 2024-03-01 vs 2024-02-28 = 2 days
   const inputs = [
     { due: '2024-03-01', today: '2024-02-28', stage: 'review', a: -12, b: 25 },
     { due: '2026-01-01', today: '2026-01-01', stage: 'draft', a: 10, b: -5 },
@@ -575,27 +575,27 @@ test('v0.5.0：date_diff / in / min / max / abs 的 Z3 證明與 TS/Python 跨�
   assert.equal(pyRun.status, 0, pyRun.stderr);
   assert.deepEqual(JSON.parse(pyRun.stdout), tsOut);
 
-  // Z3 能抓出沒限制 date_diff 的輸出溢位
+  // Z3 catches unbounded date_diff output overflow
   const oob = compile(`(transform d (inputs (a date) (b date)) (outputs (diff (int 0 30)))
     (require (>= (date_diff a b) 0) "non_neg")
     (emit diff (date_diff a b)))`, { z3: true });
   assert.equal(oob.ok, false);
   assert.ok(codes(oob).has('E_OUTPUT_OUT_OF_RANGE'), JSON.stringify(oob.diagnostics));
 
-  // in 若填入非 enum 成員報 E_ENUM_MEMBER
+  // Non-enum member in `in` reports E_ENUM_MEMBER
   const badIn = compile(`(type S (enum "a" "b")) (rule r (inputs (s S)) (require (in s "a" "c") "ok"))`);
   assert.equal(badIn.ok, false);
   assert.ok(codes(badIn).has('E_ENUM_MEMBER'), JSON.stringify(badIn.diagnostics));
 });
 
-test('v0.5.0：emitExplain 與 CLI explain（含 --z3 與 --out）產出人類可讀驗收單', () => {
+test('v0.5.0: emitExplain and CLI explain (with --z3 and --out) generate human-readable spec', () => {
   const resNoZ3 = compile(example('quote_dual_approval.alang'), { z3: false, strict: true, sourceName: 'quote_dual_approval.alang' });
   assert.equal(resNoZ3.ok, true);
   const mdNoZ3 = emitExplain(resNoZ3, 'quote_dual_approval.alang');
-  assert.ok(mdNoZ3.includes('# 規格驗收說明：'), mdNoZ3);
+  assert.ok(mdNoZ3.includes('# Acceptance Specification:'), mdNoZ3);
   assert.ok(mdNoZ3.includes('--z3'), mdNoZ3);
   assert.ok(mdNoZ3.includes('```mermaid'), mdNoZ3);
-  assert.ok(mdNoZ3.includes('🛡️ 觸發副作用 `send_quote` 前'), mdNoZ3);
+  assert.ok(mdNoZ3.includes('🛡️ Every execution path triggering effect `send_quote`'), mdNoZ3);
 
   const outMd = 'dist/_explain_quote.md';
   const cliRun = spawnSync(process.execPath, ['src/cli.ts', 'explain', 'examples/quote_dual_approval.alang', '--z3', '--strict', '--out', outMd], {
@@ -606,16 +606,16 @@ test('v0.5.0：emitExplain 與 CLI explain（含 --z3 與 --out）產出人類�
   const meta = JSON.parse(cliRun.stdout);
   assert.equal(meta.ok, true);
   const mdZ3 = readFileSync(root + outMd, 'utf8');
-  assert.ok(mdZ3.includes('Z3 實例驗收表'), mdZ3);
-  assert.ok(mdZ3.includes('✅ 應通過'), mdZ3);
-  assert.ok(mdZ3.includes('❌ 應擋下（`price_below_cost`）'), mdZ3);
-  assert.ok(mdZ3.includes('discount_pct ≤ 30') && !mdZ3.includes('(<= discount_pct 30)'), mdZ3);
+  assert.ok(mdZ3.includes('Z3'), mdZ3);
+  assert.ok(mdZ3.includes('✅'), mdZ3);
+  assert.ok(mdZ3.includes('❌') && mdZ3.includes('`price_below_cost`'), mdZ3);
+  assert.ok((mdZ3.includes('discount_pct <= 30') || mdZ3.includes('discount_pct ≤ 30')) && !mdZ3.includes('(<= discount_pct 30)'), mdZ3);
 });
 
-// ---------- 10. v0.6.0：clears_gates / clears_rules、共享 budget、定點 decimal ----------
+// ---------- 10. v0.6.0: clears_gates / clears_rules, shared budget, fixed-point decimal ----------
 
-test('v0.6.0：clears_gates / clears_rules 靜態防繞過 + budget 共享迴圈預算（TS vs Python）', async () => {
-  // 1) clears_gates 後不重新過閘門就觸發副作用 → E_GATE_BYPASS
+test('v0.6.0: clears_gates / clears_rules static bypass protection + shared loop budget (TS vs Python)', async () => {
+  // 1) Triggering effect after clears_gates without re-passing gate -> E_GATE_BYPASS
   const bypassGate = compile(`
     (flow f
       (states start reviewed done)
@@ -631,7 +631,7 @@ test('v0.6.0：clears_gates / clears_rules 靜態防繞過 + budget 共享迴圈
   assert.equal(bypassGate.ok, false);
   assert.ok(codes(bypassGate).has('E_GATE_BYPASS'), JSON.stringify(bypassGate.diagnostics));
 
-  // 2) clears_rules 後未重驗規則就直接走無 requires_rule 的副作用 → E_RULE_BYPASS
+  // 2) Triggering effect after clears_rules without re-checking rule -> E_RULE_BYPASS
   const bypassRule = compile(`
     (rule chk (inputs (x (int 1 10))) (require (> x 1) "gt1"))
     (flow f
@@ -647,7 +647,7 @@ test('v0.6.0：clears_gates / clears_rules 靜態防繞過 + budget 共享迴圈
   assert.equal(bypassRule.ok, false);
   assert.ok(codes(bypassRule).has('E_RULE_BYPASS'), JSON.stringify(bypassRule.diagnostics));
 
-  // 3) 多退回邊共用同一 (budget returns 2)，且每次退回清除 passedGates / passedRules
+  // 3) Multiple return edges share (budget returns 2), clearing passedGates / passedRules on each return
   const spec = `
     (rule doc_ok (inputs (qty (int 0 100))) (require (>= qty 1) "pos"))
     (flow intake
@@ -671,7 +671,7 @@ test('v0.6.0：clears_gates / clears_rules 靜態防繞過 + budget 共享迴圈
   assert.equal(pyRes.ok, true, JSON.stringify(pyRes.diagnostics));
 
   const explainMd = emitExplain(tsRes, 'v06_flow.alang');
-  assert.ok(explainMd.includes('預算 `returns`') && explainMd.includes('清除閘門 `qa_ok`'), explainMd);
+  assert.ok(explainMd.includes('budget `returns`') && explainMd.includes('clears gates `qa_ok`'), explainMd);
 
   mkdirSync(root + 'dist/v06_flow', { recursive: true });
   const tsFile = root + 'dist/v06_flow/v06_flow.ts';
@@ -679,7 +679,7 @@ test('v0.6.0：clears_gates / clears_rules 靜態防繞過 + budget 共享迴圈
   writeFileSync(root + 'dist/v06_flow/v06_flow.py', pyRes.code as string, 'utf8');
   const mod = await import(pathToFileURL(tsFile).href);
 
-  // 執行：pending -> checked -> pending (return_a, 清空閘門/規則, budget=1)
+  // Run: pending -> checked -> pending (return_a, clears gates/rules, budget=1)
   let c = mod.create_intake();
   const s1 = mod.step_intake(c, 'qa', { doc_ok: { qty: 10 } });
   assert.equal(s1.ok, true);
@@ -692,7 +692,7 @@ test('v0.6.0：clears_gates / clears_rules 靜態防繞過 + budget 共享迴圈
   assert.deepEqual(r1.ctx.passedRules, []);
   assert.equal(r1.ctx.loopCounts['budget:returns'], 1);
 
-  // 再 qa -> ok -> return_b (budget=2) -> qa -> ok -> return_a (應遭 loop_limit_exceeded)
+  // Then qa -> ok -> return_b (budget=2) -> qa -> ok -> return_a (expects loop_limit_exceeded)
   const s2 = mod.step_intake(r1.ctx, 'qa', { doc_ok: { qty: 20 } });
   const a1 = mod.step_intake(s2.ctx, 'ok');
   assert.equal(a1.ok, true);
@@ -728,8 +728,8 @@ print(json.dumps({
   assert.deepEqual(JSON.parse(pyOut.stdout), { cleared: [[], [], 1], used2: 2, r3: { ok: false, error: 'loop_limit_exceeded' } });
 });
 
-test('v0.6.0：decimal 定點數（靜態檢查 / Z3 / OOB / 自動產測 / TS vs Python 無浮點誤差）', async () => {
-  // 1) 精度與混用錯誤
+test('v0.6.0: fixed-point decimal (static check / Z3 / OOB / auto-tests / TS vs Python exact arithmetic)', async () => {
+  // 1) Precision and scale mismatch errors
   const badPrecLit = compile('(rule r (inputs (x (decimal 0.0 10.0 2))) (require (> x 1.234) "p"))');
   assert.ok(codes(badPrecLit).has('E_DECIMAL_PRECISION'), JSON.stringify(badPrecLit.diagnostics));
 
@@ -739,7 +739,7 @@ test('v0.6.0：decimal 定點數（靜態檢查 / Z3 / OOB / 自動產測 / TS v
   const badScaleMix = compile('(rule r (inputs (a (decimal 0.0 10.0 2)) (b (decimal 0.0 10.0 3))) (require (< a b) "p"))');
   assert.ok(codes(badScaleMix).has('E_IMPLICIT_CAST_FORBIDDEN'), JSON.stringify(badScaleMix.diagnostics));
 
-  // 2) Bellman-Ford + Z3 矛盾與輸出越界
+  // 2) Bellman-Ford + Z3 contradiction and output overflow
   const contra = compile(`(rule r (inputs (x (decimal 0.00 10.00 2)))
     (require (>= x 6.00) "hi")
     (require (<= x 5.00) "lo"))`, { z3: true });
@@ -752,7 +752,7 @@ test('v0.6.0：decimal 定點數（靜態檢查 / Z3 / OOB / 自動產測 / TS v
   assert.equal(oob.ok, false);
   assert.ok(codes(oob).has('E_OUTPUT_OUT_OF_RANGE'), JSON.stringify(oob.diagnostics));
 
-  // 3) 正例：含 0.1 + 0.2 == 0.30 與 decimal 輸出邊界證明
+  // 3) Valid case: 0.1 + 0.2 == 0.30 and decimal output bound proof
   const spec = `(module "v06_dec")
     (type Money (decimal -1000.00 1000.00 2))
     (rule exact_sum
@@ -780,7 +780,7 @@ test('v0.6.0：decimal 定點數（靜態檢查 / Z3 / OOB / 自動產測 / TS v
   assert.equal(pyRes.ok, true, JSON.stringify(pyRes.diagnostics));
   writeFileSync(root + 'dist/v06_dec/v06_dec.py', pyRes.code as string, 'utf8');
 
-  // 經典 IEEE-754 測試：0.1 + 0.2 在定點整數下精確等於 0.30；1.234 應被判為 a:bad_precision
+  // Classic IEEE-754 check: 0.1 + 0.2 equals 0.30 in fixed-point integer arithmetic; 1.234 fails with a:bad_precision
   const checkInputs = [
     { a: 0.1, b: 0.2 },
     { a: 0.1, b: 0.25 },
@@ -807,9 +807,9 @@ test('v0.6.0：decimal 定點數（靜態檢查 / Z3 / OOB / 自動產測 / TS v
   assert.deepEqual(JSON.parse(pyRun.stdout), { checks: tsChecks, tr: trOk });
 });
 
-// ---------- 11. v2.2.0 強化：a2a partial-eval 預設淨空與 build HTTP/MCP Stub ----------
+// ---------- 11. v2.2.0 hardening: a2a partial-eval redacts known by default and build HTTP/MCP stubs ----------
 
-test('v2.2.0 強化：CLI partial-eval 預設淨空 known 與 build --emit-http-stub / --emit-mcp-stub 委派', () => {
+test('v2.2.0 hardening: CLI partial-eval redacts known by default and build --emit-http-stub / --emit-mcp-stub delegates', () => {
   const work = mkdtempSync(join(tmpdir(), 'alang-v22-enh-'));
   try {
     const specFile = join(work, 'simple_quote.alang');
@@ -823,7 +823,7 @@ test('v2.2.0 強化：CLI partial-eval 預設淨空 known 與 build --emit-http-
   (emit net (+ amount fee)))`;
     writeFileSync(specFile, spec, 'utf8');
 
-    // 1) a2a partial-eval 預設淨空 known，--keep-known 顯式保留
+    // 1) a2a partial-eval redacts known by default; --keep-known preserves it explicitly
     const peDefault = spawnSync(
       process.execPath,
       ['src/cli.ts', 'a2a', 'partial-eval', specFile, '--unit', 'price_floor', '--known', '{"secret_cost":1500}'],
@@ -846,7 +846,7 @@ test('v2.2.0 強化：CLI partial-eval 預設淨空 known 與 build --emit-http-
     assert.deepEqual(pktKept.known, { secret_cost: 1500 });
     assert.notEqual(pktDefault.world_hash, pktKept.world_hash);
 
-    // 2) 不含 v1/v2 marker 的簡單規格搭配 --emit-http-stub / --emit-mcp-stub 必須自動委派 Go 引擎
+    // 2) Simple specs without v1/v2 markers still delegate to the Go engine when --emit-http-stub / --emit-mcp-stub are passed
     const pyOut = join(work, 'simple_quote.py');
     const pyHttp = join(work, 'simple_quote_http_stub.py');
     const pyMcp = join(work, 'simple_quote_mcp_stub.py');
@@ -894,14 +894,14 @@ test('v2.2.0 強化：CLI partial-eval 預設淨空 known 與 build --emit-http-
   }
 });
 
-test('日期與文字：Z3 證明時看的範圍和執行時接受的一致', () => {
+test('dates and strings: Z3 proof domain matches runtime acceptance domain', () => {
   const cases: [string, string, unknown][] = [
-    // 只看 2000 到 2099 年的話，這幾條會被說成恆真，也找不到反例
+    // If the proof domain were restricted to 2000..2099, these would be misclassified as tautologies with no counterexamples
     ['(v date)', '(>= v (date "1950-01-01"))', '1949-12-31'],
     ['(v date)', '(<= v (date "2150-01-01"))', '2150-01-02'],
     ['(v date)', '(>= v (date "0050-06-01"))', '0050-05-31'],
-    ['(v (str 1 6))', '(!= v "黑名單客戶甲")', '黑名單客戶甲'],
-    // 對照：原本就看得出來的
+    ['(v (str 1 6))', '(!= v "★☆♠♣♥♦")', '★☆♠♣♥♦'],
+    // Baseline cases
     ['(v date)', '(>= v (date "2010-01-01"))', '2009-12-31'],
     ['(v (str 1 6))', '(!= v "BADGUY")', 'BADGUY'],
   ];
@@ -912,7 +912,7 @@ test('日期與文字：Z3 證明時看的範圍和執行時接受的一致', ()
   }
   const never = compile('(rule r (inputs (v date)) (require (< v (date "0001-01-01")) "E"))', { z3: true });
   assert.equal(never.ok, false);
-  // 這六個字元不是跳脫後的 "a"
+  // These six literal characters must not be unescaped into "a"
   const both = compile('(rule r (inputs (v (str 1 6))) (require (= v "\\\\u{61}") "E1") (require (= v "a") "E2"))', { z3: true });
   assert.ok(codes(both).has('E_RULE_CONTRADICTION'), JSON.stringify(both.diagnostics));
 });

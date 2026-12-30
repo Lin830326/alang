@@ -1,6 +1,7 @@
 /**
- * 靜態檢查器：型別、禁止隱式轉換、強局部隔離。
- * 每個 rule 只能看見自己 (inputs ...) 宣告的變數；flow 的狀態 / 閘門 / 副作用必須在自己區塊內宣告。
+ * Static checker: types, forbidden implicit casts, and strict local isolation.
+ * Each rule can only reference variables declared in its own (inputs ...);
+ * flow states, gates, and effects must be declared within the same flow block.
  */
 
 import { diag } from './diag.ts';
@@ -23,7 +24,7 @@ import type {
 const IDENT = /^[a-z][a-z0-9_]*$/;
 const TYPE_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 const RESERVED_TYPES = new Set(['int', 'decimal', 'str', 'bool', 'date', 'enum']);
-/** 不可當成變數名：會和語言 / SMT-LIB2 關鍵字衝突。 */
+/** Cannot be used as variable names: conflicts with language or SMT-LIB2 keywords. */
 const RESERVED_WORDS = new Set([
   'true',
   'false',
@@ -61,7 +62,7 @@ interface TypeCtx {
 
 interface Env {
   types: Map<string, RType>;
-  /** 型別本身就有錯的輸入：用到它時不再重複報錯。 */
+  /** Inputs whose own type declaration failed: avoid cascading errors on references. */
   bad: Set<string>;
 }
 
@@ -80,9 +81,9 @@ export function typeLabel(t: RType): string {
     case 'enum':
       return t.name ? 'enum ' + t.name : 'enum';
     case 'strlit':
-      return '字串字面量 "' + t.value + '"';
+      return 'string literal "' + t.value + '"';
     case 'declit':
-      return '小數字面量 ' + t.raw;
+      return 'decimal literal ' + t.raw;
   }
 }
 
@@ -106,19 +107,19 @@ export function scaleDecimalRaw(raw: string, scale: number): { ok: true; value: 
   return { ok: true, value: Number(big) };
 }
 
-// ---------- 型別解析 ----------
+// ---------- Type resolution ----------
 
 function resolveSpec(spec: TypeSpec, name: string, span: Span, unit: string, diags: Diagnostic[]): RType | null {
   switch (spec.kind) {
     case 'int':
       if (spec.min > spec.max) {
-        diags.push(diag('E_TYPE_RANGE', unit, span, '(int ' + spec.min + ' ' + spec.max + ') 最小值大於最大值'));
+        diags.push(diag('E_TYPE_RANGE', unit, span, '(int ' + spec.min + ' ' + spec.max + ') min is greater than max'));
         return null;
       }
       return { kind: 'int', min: spec.min, max: spec.max };
     case 'decimal': {
       if (!Number.isInteger(spec.scale) || spec.scale < 1 || spec.scale > 6) {
-        diags.push(diag('E_TYPE_RANGE', unit, span, '(decimal ...) 小數位數 scale 必須是 1 到 6 的整數'));
+        diags.push(diag('E_TYPE_RANGE', unit, span, '(decimal ...) scale must be an integer between 1 and 6'));
         return null;
       }
       const minRes = scaleDecimalRaw(spec.minRaw, spec.scale);
@@ -131,21 +132,21 @@ function resolveSpec(spec: TypeSpec, name: string, span: Span, unit: string, dia
             unit,
             span,
             badPrec
-              ? '(decimal ...) 上下界的小數位數超過 scale ' + spec.scale
-              : '(decimal ...) 上下界換算後超出安全範圍（±10^10）',
+              ? '(decimal ...) bound fractional digits exceed scale ' + spec.scale
+              : '(decimal ...) scaled bounds exceed safe range (+/-10^10)',
           ),
         );
         return null;
       }
       if (minRes.value > maxRes.value) {
-        diags.push(diag('E_TYPE_RANGE', unit, span, '(decimal ' + spec.minRaw + ' ' + spec.maxRaw + ' ' + spec.scale + ') 最小值大於最大值'));
+        diags.push(diag('E_TYPE_RANGE', unit, span, '(decimal ' + spec.minRaw + ' ' + spec.maxRaw + ' ' + spec.scale + ') min is greater than max'));
         return null;
       }
       return { kind: 'decimal', min: minRes.value, max: maxRes.value, scale: spec.scale };
     }
     case 'str':
       if (spec.min < 0 || spec.min > spec.max) {
-        diags.push(diag('E_TYPE_RANGE', unit, span, '(str ' + spec.min + ' ' + spec.max + ') 長度範圍不合法（需 0 <= 最小 <= 最大）'));
+        diags.push(diag('E_TYPE_RANGE', unit, span, '(str ' + spec.min + ' ' + spec.max + ') invalid length range (requires 0 <= min <= max)'));
         return null;
       }
       return { kind: 'str', min: spec.min, max: spec.max };
@@ -155,11 +156,11 @@ function resolveSpec(spec: TypeSpec, name: string, span: Span, unit: string, dia
       return { kind: 'date' };
     case 'enum': {
       if (spec.values.length === 0) {
-        diags.push(diag('E_TYPE_ENUM', unit, span, 'enum 不能是空的'));
+        diags.push(diag('E_TYPE_ENUM', unit, span, 'enum cannot be empty'));
         return null;
       }
       if (new Set(spec.values).size !== spec.values.length) {
-        diags.push(diag('E_TYPE_ENUM', unit, span, 'enum 成員不可重複'));
+        diags.push(diag('E_TYPE_ENUM', unit, span, 'enum members must be unique'));
         return null;
       }
       return { kind: 'enum', values: spec.values, name };
@@ -171,11 +172,11 @@ function resolveNamed(name: string, span: Span, unit: string, ctx: TypeCtx): RTy
   if (ctx.cache.has(name)) return ctx.cache.get(name) ?? null;
   const decl = ctx.decls.get(name);
   if (!decl) {
-    ctx.diags.push(diag('E_UNKNOWN_TYPE', unit, span, '未宣告的型別 ' + name, '先用 (type ' + name + ' ...) 宣告，或直接寫內嵌型別'));
+    ctx.diags.push(diag('E_UNKNOWN_TYPE', unit, span, 'Undeclared type ' + name, 'Declare it with (type ' + name + ' ...) first, or use an inline type'));
     return null;
   }
   if (ctx.visiting.has(name)) {
-    ctx.diags.push(diag('E_TYPE_CYCLE', unit, decl.span, '型別 ' + name + ' 循環引用'));
+    ctx.diags.push(diag('E_TYPE_CYCLE', unit, decl.span, 'Cyclic type reference on ' + name));
     return null;
   }
   ctx.visiting.add(name);
@@ -190,14 +191,14 @@ function resolveRef(ref: TypeRef, enumName: string, unit: string, ctx: TypeCtx):
   return resolveSpec(ref.spec, enumName, ref.span, unit, ctx.diags);
 }
 
-// ---------- 運算式型別推導 ----------
+// ---------- Expression type inference ----------
 
 function sameEnum(a: RType, b: RType): boolean {
   if (a.kind !== 'enum' || b.kind !== 'enum') return false;
   return [...a.values].sort().join('\u0000') === [...b.values].sort().join('\u0000');
 }
 
-/** 兩個型別能不能用 = / != 比較（不允許任何隱式轉換）。 */
+/** Whether two types can be compared with = / != (no implicit casts allowed). */
 function comparable(a: RType, b: RType): 'ok' | 'bad' | 'not_member' {
   if (a.kind === 'strlit' && b.kind === 'strlit') return 'ok';
   if (a.kind === 'strlit' || b.kind === 'strlit') {
@@ -224,9 +225,9 @@ function stampDecLit(expr: Expr, scale: number, unit: string, diags: Diagnostic[
         unit,
         expr.span,
         res.reason === 'precision'
-          ? '小數字面量 ' + expr.raw + ' 超過目標 decimal 的小數位數 ' + scale
-          : '小數字面量 ' + expr.raw + ' 超出安全範圍',
-        res.reason === 'precision' ? '減少小數位數或調大 decimal 的 scale' : undefined,
+          ? 'Decimal literal ' + expr.raw + ' exceeds target decimal scale ' + scale
+          : 'Decimal literal ' + expr.raw + ' exceeds safe range',
+        res.reason === 'precision' ? 'Reduce fractional digits or increase the decimal scale' : undefined,
       ),
     );
     return null;
@@ -255,8 +256,8 @@ function unifyDecimalPair(
         'E_IMPLICIT_CAST_FORBIDDEN',
         unit,
         span,
-        '無法混用 ' + typeLabel(t0) + ' 與 ' + typeLabel(t1) + '（禁止隱式轉換）',
-        '兩邊必須同為 int 或同為相同 scale 的 decimal',
+        'Cannot mix ' + typeLabel(t0) + ' and ' + typeLabel(t1) + ' (implicit casts are forbidden)',
+        'Both operands must be int or decimal with the same scale',
       ),
     );
     return null;
@@ -268,8 +269,8 @@ function unifyDecimalPair(
           'E_IMPLICIT_CAST_FORBIDDEN',
           unit,
           span,
-          '兩個 decimal 的小數位數不同（scale ' + t0.scale + ' vs ' + t1.scale + '，禁止隱式轉換）',
-          '讓兩邊使用相同的 decimal scale',
+          'Mismatched decimal scales (scale ' + t0.scale + ' vs ' + t1.scale + '; implicit casts are forbidden)',
+          'Use the same decimal scale on both sides',
         ),
       );
       return null;
@@ -311,8 +312,8 @@ function infer(e: Expr, env: Env, unit: string, diags: Diagnostic[]): RType | nu
             'E_ISOLATION_VIOLATION',
             unit,
             e.span,
-            '變數 ' + e.name + ' 不在此 rule 的 (inputs ...) 內；rule 只能存取自己宣告的輸入',
-            '在 (inputs ...) 加上 (' + e.name + ' <型別>)，不要依賴外部變數',
+            'Variable ' + e.name + ' is not in this rule\'s (inputs ...); rules may only access their own declared inputs',
+            'Add (' + e.name + ' <type>) to (inputs ...) instead of relying on external variables',
           ),
         );
       }
@@ -340,12 +341,12 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
       const r = comparable(a as RType, b as RType);
       if (r === 'ok') return { kind: 'bool' };
       if (r === 'not_member') {
-        diags.push(diag('E_ENUM_MEMBER', unit, e.span, '字串字面量不是該 enum 的成員', '只能和 enum 宣告過的成員比較'));
+        diags.push(diag('E_ENUM_MEMBER', unit, e.span, 'String literal is not a member of this enum', 'Compare only against declared enum members'));
         return null;
       }
       return castError(
-        '無法比較 ' + typeLabel(a as RType) + ' 與 ' + typeLabel(b as RType) + '：本語言禁止隱式轉換',
-        '兩邊必須是同一型別；需要不同型別請在輸入端宣告正確的型別',
+        'Cannot compare ' + typeLabel(a as RType) + ' and ' + typeLabel(b as RType) + ': implicit casts are forbidden',
+        'Both sides must have the same type; declare the proper type on the input if needed',
       );
     }
     case '<':
@@ -359,8 +360,8 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
         return unifyDecimalPair(e.args[0] as Expr, x, e.args[1] as Expr, y, unit, e.span, diags) ? { kind: 'bool' } : null;
       }
       return castError(
-        e.op + ' 只能比較 (int, int)、(decimal, decimal) 或 (date, date)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
-        '兩邊改成同為 int、同 scale 的 decimal 或同為 date',
+        e.op + ' only compares (int, int), (decimal, decimal), or (date, date), got (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
+        'Make both operands int, decimal with matching scale, or date',
       );
     }
     case '+':
@@ -373,12 +374,12 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
         if (!pair) return null;
         return { kind: 'decimal', min: -10_000_000_000, max: 10_000_000_000, scale: pair[0].scale };
       }
-      return castError(e.op + ' 只能用在 (int, int) 或 (decimal, decimal)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')', '兩邊都改成 int 或相同 scale 的 decimal');
+      return castError(e.op + ' only supports (int, int) or (decimal, decimal), got (' + typeLabel(x) + ', ' + typeLabel(y) + ')', 'Make both operands int or decimal with matching scale');
     }
     case 'len': {
       const x = a as RType;
       if (x.kind === 'str' || x.kind === 'strlit') return { kind: 'int', min: 0, max: Number.MAX_SAFE_INTEGER };
-      return castError('len 只能用在 str，但這是 ' + typeLabel(x), 'len 的參數必須是 str 型別的輸入');
+      return castError('len only accepts str, got ' + typeLabel(x), 'Pass a str input to len');
     }
     case 'and':
     case 'or':
@@ -386,7 +387,7 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
     case 'implies': {
       for (const t of tys as RType[]) {
         if (t.kind !== 'bool') {
-          return castError(e.op + ' 的每個參數都必須是 bool，但出現 ' + typeLabel(t), '把非 bool 的值先寫成明確的比較式，例如 (> x 0)');
+          return castError('Every argument to ' + e.op + ' must be bool, got ' + typeLabel(t), 'Write an explicit comparison such as (> x 0)');
         }
       }
       return { kind: 'bool' };
@@ -398,8 +399,8 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
       const y = b as RType;
       if (x.kind === 'date' && y.kind === 'date') return { kind: 'int', min: -3652058, max: 3652058 };
       return castError(
-        'date_diff 只能用在 (date, date)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
-        '兩個參數都必須是 date 型別或 (date "YYYY-MM-DD")',
+        'date_diff only accepts (date, date), got (' + typeLabel(x) + ', ' + typeLabel(y) + ')',
+        'Both arguments must be date inputs or (date "YYYY-MM-DD")',
       );
     }
     case 'in': {
@@ -422,10 +423,10 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
           const item = tys[i] as RType;
           const argExpr = e.args[i] as Expr;
           if (!isDecKind(item)) {
-            return castError('in 無法比較 ' + typeLabel(target) + ' 與 ' + typeLabel(item) + '：本語言禁止隱式轉換', 'in 的所有候選值都必須與第一個參數同型別');
+            return castError('in cannot compare ' + typeLabel(target) + ' with ' + typeLabel(item) + ': implicit casts are forbidden', 'All candidate values in in must match the type of the first argument');
           }
           if (item.kind === 'decimal' && item.scale !== scale) {
-            return castError('in 無法比較不同小數位數的 decimal', '所有候選值必須同 scale');
+            return castError('in cannot compare decimals with different scales', 'All candidate values must share the same scale');
           }
           if (item.kind === 'declit' && !stampDecLit(argExpr, scale, unit, diags)) return null;
         }
@@ -435,22 +436,22 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
         const item = tys[i] as RType;
         const r = comparable(target, item);
         if (r === 'not_member') {
-          const valid = target.kind === 'enum' ? '（合法成員：' + target.values.join(', ') + '）' : '';
+          const valid = target.kind === 'enum' ? ' (valid members: ' + target.values.join(', ') + ')' : '';
           diags.push(
             diag(
               'E_ENUM_MEMBER',
               unit,
               (e.args[i] as Expr).span,
-              '字串字面量不是該 enum 的成員' + valid,
-              '只能使用 enum 宣告過的成員',
+              'String literal is not a member of this enum' + valid,
+              'Use only declared enum members',
             ),
           );
           return null;
         }
         if (r === 'bad') {
           return castError(
-            'in 無法比較 ' + typeLabel(target) + ' 與 ' + typeLabel(item) + '：本語言禁止隱式轉換',
-            'in 的所有候選值都必須與第一個參數同型別',
+            'in cannot compare ' + typeLabel(target) + ' with ' + typeLabel(item) + ': implicit casts are forbidden',
+            'All candidate values in in must match the type of the first argument',
           );
         }
       }
@@ -468,7 +469,7 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
         if (!pair) return null;
         return { kind: 'decimal', min: Math.min(pair[0].min, pair[1].min), max: Math.max(pair[0].max, pair[1].max), scale: pair[0].scale };
       }
-      return castError(e.op + ' 只能用在 (int, int) 或 (decimal, decimal)，但這是 (' + typeLabel(x) + ', ' + typeLabel(y) + ')', '兩邊都改成 int 或相同 scale 的 decimal');
+      return castError(e.op + ' only supports (int, int) or (decimal, decimal), got (' + typeLabel(x) + ', ' + typeLabel(y) + ')', 'Make both operands int or decimal with matching scale');
     }
     case 'abs': {
       const x = a as RType;
@@ -488,7 +489,7 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
         if (!stamped) return null;
         return { kind: 'decimal', min: Math.abs(stamped.min), max: Math.abs(stamped.max), scale };
       }
-      return castError('abs 只能用在 int 或 decimal，但這是 ' + typeLabel(x), 'abs 的參數必須是 int 或 decimal');
+      return castError('abs only accepts int or decimal, got ' + typeLabel(x), 'Pass an int or decimal to abs');
     }
     case 'trim':
     case 'upper':
@@ -501,14 +502,14 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
         const l = Array.from(x.value).length;
         return e.op === 'trim' ? { kind: 'str', min: 0, max: l } : { kind: 'str', min: l, max: l };
       }
-      return castError(e.op + ' 只能用在 str，但這是 ' + typeLabel(x), e.op + ' 的參數必須是 str');
+      return castError(e.op + ' only accepts str, got ' + typeLabel(x), 'Pass a str to ' + e.op);
     }
     case 'if': {
       const cond = tys[0] as RType;
       const th = tys[1] as RType;
       const el = tys[2] as RType;
       if (cond.kind !== 'bool') {
-        return castError('if 的第 1 個條件參數必須是 bool，但這是 ' + typeLabel(cond), '寫成明確的比較式');
+        return castError('First argument (condition) of if must be bool, got ' + typeLabel(cond), 'Write an explicit comparison');
       }
       const cpLen = (s: string): number => Array.from(s).length;
       if (th.kind === 'strlit' && el.kind === 'strlit') {
@@ -524,7 +525,7 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
         const lit = (th.kind === 'strlit' ? th : el) as { kind: 'strlit'; value: string };
         const en = (th.kind === 'enum' ? th : el) as { kind: 'enum'; values: string[]; name: string };
         if (!en.values.includes(lit.value)) {
-          diags.push(diag('E_ENUM_MEMBER', unit, e.span, '字串 "' + lit.value + '" 不是 enum ' + en.name + ' 的成員'));
+          diags.push(diag('E_ENUM_MEMBER', unit, e.span, 'String "' + lit.value + '" is not a member of enum ' + en.name));
           return null;
         }
         return en;
@@ -535,12 +536,12 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
         return { kind: 'decimal', min: Math.min(pair[0].min, pair[1].min), max: Math.max(pair[0].max, pair[1].max), scale: pair[0].scale };
       }
       if (th.kind !== el.kind) {
-        return castError('if 的兩個分支型別不同：' + typeLabel(th) + ' 與 ' + typeLabel(el) + '（禁止隱式轉換）', '兩個分支必須回傳相同型別');
+        return castError('if branches have different types: ' + typeLabel(th) + ' vs ' + typeLabel(el) + ' (implicit casts are forbidden)', 'Both branches must return the same type');
       }
       if (th.kind === 'int' && el.kind === 'int') return { kind: 'int', min: Math.min(th.min, el.min), max: Math.max(th.max, el.max) };
       if (th.kind === 'str' && el.kind === 'str') return { kind: 'str', min: Math.min(th.min, el.min), max: Math.max(th.max, el.max) };
       if (th.kind === 'enum' && el.kind === 'enum') {
-        if (!sameEnum(th, el)) return castError('if 兩個分支的 enum 型別不同', '改用同一個 enum 型別');
+        if (!sameEnum(th, el)) return castError('if branches return different enum types', 'Use the same enum type in both branches');
         return th;
       }
       return th;
@@ -549,7 +550,7 @@ function inferCall(e: Extract<Expr, { kind: 'call' }>, env: Env, unit: string, d
   return null;
 }
 
-// ---------- rule / transform 共用檢查 ----------
+// ---------- Shared rule / transform checks ----------
 
 function checkFieldList(
   fields: InputDecl[],
@@ -563,10 +564,10 @@ function checkFieldList(
   const resolved: { name: string; ty: RType }[] = [];
   for (const f of fields) {
     if (!IDENT.test(f.name) || RESERVED_WORDS.has(f.name)) {
-      diags.push(diag('E_BAD_IDENTIFIER', unit, f.span, what + '名稱 ' + f.name + ' 不合法（小寫英數底線、不可是保留字）'));
+      diags.push(diag('E_BAD_IDENTIFIER', unit, f.span, 'Invalid ' + what + ' name ' + f.name + ' (must be lowercase alphanumeric/underscore and not a reserved word)'));
     }
     if (seen.has(f.name)) {
-      diags.push(diag('E_DUPLICATE', unit, f.span, '重複的' + what + '名稱 ' + f.name));
+      diags.push(diag('E_DUPLICATE', unit, f.span, 'Duplicate ' + what + ' name ' + f.name));
       continue;
     }
     seen.add(f.name);
@@ -585,15 +586,15 @@ function checkRequiresList(requires: RequireClause[], unit: string, env: Env, di
   const codes = new Set<string>();
   for (const req of requires) {
     if (req.code.trim() === '') {
-      diags.push(diag('E_EMPTY_ERROR_CODE', unit, req.span, 'require 的錯誤碼不可為空'));
+      diags.push(diag('E_EMPTY_ERROR_CODE', unit, req.span, 'require error code cannot be empty'));
     } else if (codes.has(req.code)) {
-      diags.push(diag('E_DUPLICATE', unit, req.span, '同一個區塊內錯誤碼重複：' + req.code, '每條 require 要有獨一無二的錯誤碼'));
+      diags.push(diag('E_DUPLICATE', unit, req.span, 'Duplicate error code in the same unit: ' + req.code, 'Each require must have a unique error code'));
     }
     codes.add(req.code);
     const ty = infer(req.expr, env, unit, diags);
     if (ty && ty.kind !== 'bool') {
       diags.push(
-        diag('E_IMPLICIT_CAST_FORBIDDEN', unit, req.span, 'require 的條件必須是 bool，但這是 ' + typeLabel(ty), '寫成明確的比較式，例如 (> x 0)'),
+        diag('E_IMPLICIT_CAST_FORBIDDEN', unit, req.span, 'require condition must be bool, got ' + typeLabel(ty), 'Write an explicit comparison such as (> x 0)'),
       );
     }
   }
@@ -614,8 +615,8 @@ function checkEnumEmitExpr(
           'E_ENUM_MEMBER',
           unit,
           expr.span,
-          'emit ' + field + ' 的值 "' + expr.value + '" 不是 enum ' + (targetEnum.name || field) + ' 的成員',
-          '合法成員：' + targetEnum.values.join(', '),
+          'Value "' + expr.value + '" emitted for ' + field + ' is not a member of enum ' + (targetEnum.name || field),
+          'Valid members: ' + targetEnum.values.join(', '),
         ),
       );
       return false;
@@ -628,7 +629,7 @@ function checkEnumEmitExpr(
     const condTy = infer(cond, env, unit, diags);
     let ok = true;
     if (condTy && condTy.kind !== 'bool') {
-      diags.push(diag('E_IMPLICIT_CAST_FORBIDDEN', unit, cond.span, 'if 的第 1 個條件參數必須是 bool，但這是 ' + typeLabel(condTy), '寫成明確的比較式'));
+      diags.push(diag('E_IMPLICIT_CAST_FORBIDDEN', unit, cond.span, 'First argument (condition) of if must be bool, got ' + typeLabel(condTy), 'Write an explicit comparison'));
       ok = false;
     } else if (!condTy) {
       ok = false;
@@ -649,7 +650,7 @@ function checkEnumEmitExpr(
       'E_IMPLICIT_CAST_FORBIDDEN',
       unit,
       expr.span,
-      'emit ' + field + ' 型別不符：需要 ' + typeLabel(targetEnum) + '，但算出 ' + typeLabel(actual) + '（禁止隱式轉換）',
+      'emit ' + field + ' type mismatch: expected ' + typeLabel(targetEnum) + ', got ' + typeLabel(actual) + ' (implicit casts are forbidden)',
     ),
   );
   return false;
@@ -660,11 +661,11 @@ function checkEmitExpr(expr: Expr, actual: RType, target: RType, span: Span, fie
     if (target.kind === 'str') return;
     if (target.kind === 'enum') {
       if (!target.values.includes(actual.value)) {
-        diags.push(diag('E_ENUM_MEMBER', unit, span, 'emit ' + field + ' 的值 "' + actual.value + '" 不是該 enum 的成員'));
+        diags.push(diag('E_ENUM_MEMBER', unit, span, 'Value "' + actual.value + '" emitted for ' + field + ' is not a member of this enum'));
       }
       return;
     }
-    diags.push(diag('E_IMPLICIT_CAST_FORBIDDEN', unit, span, 'emit ' + field + ' 需要 ' + typeLabel(target) + '，不能給字串字面量（禁止隱式轉換）'));
+    diags.push(diag('E_IMPLICIT_CAST_FORBIDDEN', unit, span, 'emit ' + field + ' expects ' + typeLabel(target) + ', cannot emit a string literal (implicit casts are forbidden)'));
     return;
   }
   if (actual.kind === 'declit') {
@@ -672,12 +673,12 @@ function checkEmitExpr(expr: Expr, actual: RType, target: RType, span: Span, fie
       stampDecLit(expr, target.scale, unit, diags);
       return;
     }
-    diags.push(diag('E_IMPLICIT_CAST_FORBIDDEN', unit, span, 'emit ' + field + ' 需要 ' + typeLabel(target) + '，不能給小數字面量（禁止隱式轉換）'));
+    diags.push(diag('E_IMPLICIT_CAST_FORBIDDEN', unit, span, 'emit ' + field + ' expects ' + typeLabel(target) + ', cannot emit a decimal literal (implicit casts are forbidden)'));
     return;
   }
   if (actual.kind !== target.kind || (actual.kind === 'enum' && target.kind === 'enum' && !sameEnum(actual, target))) {
     diags.push(
-      diag('E_IMPLICIT_CAST_FORBIDDEN', unit, span, 'emit ' + field + ' 型別不符：需要 ' + typeLabel(target) + '，但算出 ' + typeLabel(actual) + '（禁止隱式轉換）'),
+      diag('E_IMPLICIT_CAST_FORBIDDEN', unit, span, 'emit ' + field + ' type mismatch: expected ' + typeLabel(target) + ', got ' + typeLabel(actual) + ' (implicit casts are forbidden)'),
     );
     return;
   }
@@ -687,7 +688,7 @@ function checkEmitExpr(expr: Expr, actual: RType, target: RType, span: Span, fie
         'E_IMPLICIT_CAST_FORBIDDEN',
         unit,
         span,
-        'emit ' + field + ' 的 decimal scale 不符：需要 ' + target.scale + '，但算出 ' + actual.scale + '（禁止隱式轉換）',
+        'emit ' + field + ' decimal scale mismatch: expected ' + target.scale + ', got ' + actual.scale + ' (implicit casts are forbidden)',
       ),
     );
   }
@@ -696,25 +697,25 @@ function checkEmitExpr(expr: Expr, actual: RType, target: RType, span: Span, fie
 function checkRule(rule: RuleDecl, ctx: TypeCtx, seen: Set<string>): void {
   const diags = ctx.diags;
   const unit = rule.name;
-  if (!IDENT.test(rule.name)) diags.push(diag('E_BAD_IDENTIFIER', unit, rule.span, 'rule 名稱必須是小寫英數底線（以字母開頭）'));
-  if (seen.has(rule.name)) diags.push(diag('E_DUPLICATE', unit, rule.span, '重複的 rule / transform 名稱 ' + rule.name));
+  if (!IDENT.test(rule.name)) diags.push(diag('E_BAD_IDENTIFIER', unit, rule.span, 'rule name must be lowercase alphanumeric/underscore starting with a letter'));
+  if (seen.has(rule.name)) diags.push(diag('E_DUPLICATE', unit, rule.span, 'Duplicate rule / transform name ' + rule.name));
   seen.add(rule.name);
 
   const env: Env = { types: new Map(), bad: new Set() };
-  rule.resolved = checkFieldList(rule.inputs, '輸入', unit, ctx, env);
+  rule.resolved = checkFieldList(rule.inputs, 'input', unit, ctx, env);
   checkRequiresList(rule.requires, unit, env, diags);
 }
 
 function checkTransform(tr: TransformDecl, ctx: TypeCtx, seen: Set<string>): void {
   const diags = ctx.diags;
   const unit = tr.name;
-  if (!IDENT.test(tr.name)) diags.push(diag('E_BAD_IDENTIFIER', unit, tr.span, 'transform 名稱必須是小寫英數底線（以字母開頭）'));
-  if (seen.has(tr.name)) diags.push(diag('E_DUPLICATE', unit, tr.span, '重複的 rule / transform 名稱 ' + tr.name));
+  if (!IDENT.test(tr.name)) diags.push(diag('E_BAD_IDENTIFIER', unit, tr.span, 'transform name must be lowercase alphanumeric/underscore starting with a letter'));
+  if (seen.has(tr.name)) diags.push(diag('E_DUPLICATE', unit, tr.span, 'Duplicate rule / transform name ' + tr.name));
   seen.add(tr.name);
 
   const env: Env = { types: new Map(), bad: new Set() };
-  tr.resolvedInputs = checkFieldList(tr.inputs, '輸入', unit, ctx, env);
-  tr.resolvedOutputs = checkFieldList(tr.outputs, '輸出', unit, ctx);
+  tr.resolvedInputs = checkFieldList(tr.inputs, 'input', unit, ctx, env);
+  tr.resolvedOutputs = checkFieldList(tr.outputs, 'output', unit, ctx);
   checkRequiresList(tr.requires, unit, env, diags);
 
   const outMap = new Map(tr.resolvedOutputs.map((o) => [o.name, o.ty]));
@@ -723,12 +724,12 @@ function checkTransform(tr: TransformDecl, ctx: TypeCtx, seen: Set<string>): voi
     const target = outMap.get(em.field);
     if (!target) {
       if (!tr.outputs.some((o) => o.name === em.field)) {
-        diags.push(diag('E_ISOLATION_VIOLATION', unit, em.span, 'emit 的欄位 ' + em.field + ' 不在此 transform 的 (outputs ...) 內'));
+        diags.push(diag('E_ISOLATION_VIOLATION', unit, em.span, 'Emitted field ' + em.field + ' is not declared in this transform\'s (outputs ...)'));
       }
       continue;
     }
     if (emitted.has(em.field)) {
-      diags.push(diag('E_DUPLICATE', unit, em.span, '輸出欄位 ' + em.field + ' 被 emit 超過一次'));
+      diags.push(diag('E_DUPLICATE', unit, em.span, 'Output field ' + em.field + ' is emitted more than once'));
       continue;
     }
     emitted.add(em.field);
@@ -741,7 +742,7 @@ function checkTransform(tr: TransformDecl, ctx: TypeCtx, seen: Set<string>): voi
   }
   for (const o of tr.outputs) {
     if (!emitted.has(o.name)) {
-      diags.push(diag('E_MISSING_OUTPUT', unit, tr.span, '輸出欄位 ' + o.name + ' 沒有對應的 (emit ' + o.name + ' ...)', '補上 (emit ' + o.name + ' <運算式>)'));
+      diags.push(diag('E_MISSING_OUTPUT', unit, tr.span, 'Output field ' + o.name + ' has no corresponding (emit ' + o.name + ' ...)', 'Add (emit ' + o.name + ' <expr>)'));
     }
   }
 }
@@ -751,88 +752,88 @@ function checkTransform(tr: TransformDecl, ctx: TypeCtx, seen: Set<string>): voi
 function checkFlow(flow: FlowDecl, seen: Set<string>, knownRules: Set<string>, diags: Diagnostic[]): void {
   const unit = flow.name;
   if (!IDENT.test(flow.name)) {
-    diags.push(diag('E_BAD_IDENTIFIER', unit, flow.span, 'flow 名稱必須是小寫英數底線（以字母開頭）'));
+    diags.push(diag('E_BAD_IDENTIFIER', unit, flow.span, 'flow name must be lowercase alphanumeric/underscore starting with a letter'));
   }
-  if (seen.has(flow.name)) diags.push(diag('E_DUPLICATE', unit, flow.span, '重複的 flow 名稱 ' + flow.name));
+  if (seen.has(flow.name)) diags.push(diag('E_DUPLICATE', unit, flow.span, 'Duplicate flow name ' + flow.name));
   seen.add(flow.name);
 
   const dupCheck = (names: string[], what: string): Set<string> => {
     const set = new Set<string>();
     for (const n of names) {
-      if (!IDENT.test(n)) diags.push(diag('E_BAD_IDENTIFIER', unit, flow.span, what + ' 名稱 ' + n + ' 不合法（小寫英數底線）'));
-      if (set.has(n)) diags.push(diag('E_DUPLICATE', unit, flow.stateSpans[n] ?? flow.span, '重複的' + what + ' ' + n));
+      if (!IDENT.test(n)) diags.push(diag('E_BAD_IDENTIFIER', unit, flow.span, 'Invalid ' + what + ' name ' + n + ' (must be lowercase alphanumeric/underscore)'));
+      if (set.has(n)) diags.push(diag('E_DUPLICATE', unit, flow.stateSpans[n] ?? flow.span, 'Duplicate ' + what + ' ' + n));
       set.add(n);
     }
     return set;
   };
 
-  const states = dupCheck(flow.states, '狀態');
-  const effects = dupCheck(flow.effects, '副作用');
-  const gates = dupCheck(flow.gates, '閘門');
+  const states = dupCheck(flow.states, 'state');
+  const effects = dupCheck(flow.effects, 'effect');
+  const gates = dupCheck(flow.gates, 'gate');
   const budgets = new Map<string, number>();
   for (const b of flow.budgets) {
-    if (!IDENT.test(b.name)) diags.push(diag('E_BAD_IDENTIFIER', unit, b.span, 'budget 名稱 ' + b.name + ' 不合法（小寫英數底線）'));
-    if (budgets.has(b.name)) diags.push(diag('E_DUPLICATE', unit, b.span, '重複的 budget ' + b.name));
+    if (!IDENT.test(b.name)) diags.push(diag('E_BAD_IDENTIFIER', unit, b.span, 'Invalid budget name ' + b.name + ' (must be lowercase alphanumeric/underscore)'));
+    if (budgets.has(b.name)) diags.push(diag('E_DUPLICATE', unit, b.span, 'Duplicate budget ' + b.name));
     if (!Number.isInteger(b.limit) || b.limit < 1) {
-      diags.push(diag('E_BAD_MAX_LOOPS', unit, b.span, 'budget ' + b.name + ' 的上限必須是 >= 1 的整數'));
+      diags.push(diag('E_BAD_MAX_LOOPS', unit, b.span, 'budget ' + b.name + ' limit must be an integer >= 1'));
     }
     budgets.set(b.name, b.limit);
   }
-  if (flow.states.length === 0) diags.push(diag('E_SYNTAX', unit, flow.span, 'states 不可為空'));
+  if (flow.states.length === 0) diags.push(diag('E_SYNTAX', unit, flow.span, 'states cannot be empty'));
 
   if (flow.start !== '' && !states.has(flow.start)) {
-    diags.push(diag('E_UNKNOWN_STATE', unit, flow.span, 'start 狀態 ' + flow.start + ' 不在 states 內'));
+    diags.push(diag('E_UNKNOWN_STATE', unit, flow.span, 'start state ' + flow.start + ' is not in states'));
   }
   for (const e of flow.ends) {
-    if (!states.has(e)) diags.push(diag('E_UNKNOWN_STATE', unit, flow.span, 'ends 狀態 ' + e + ' 不在 states 內'));
+    if (!states.has(e)) diags.push(diag('E_UNKNOWN_STATE', unit, flow.span, 'end state ' + e + ' is not in states'));
   }
   for (const rg of flow.requireGates) {
     if (!effects.has(rg.effect)) {
-      diags.push(diag('E_ISOLATION_VIOLATION', unit, rg.span, 'require_gate 的副作用 ' + rg.effect + ' 沒有在本 flow 的 (effects ...) 宣告', '在 flow 加上 (effects ... ' + rg.effect + ')'));
+      diags.push(diag('E_ISOLATION_VIOLATION', unit, rg.span, 'Effect ' + rg.effect + ' in require_gate is not declared in this flow\'s (effects ...)', 'Add (effects ... ' + rg.effect + ') to the flow'));
     }
     if (!gates.has(rg.gate)) {
-      diags.push(diag('E_ISOLATION_VIOLATION', unit, rg.span, 'require_gate 的閘門 ' + rg.gate + ' 沒有在本 flow 的 (gates ...) 宣告', '在 flow 加上 (gates ... ' + rg.gate + ')'));
+      diags.push(diag('E_ISOLATION_VIOLATION', unit, rg.span, 'Gate ' + rg.gate + ' in require_gate is not declared in this flow\'s (gates ...)', 'Add (gates ... ' + rg.gate + ') to the flow'));
     }
   }
   for (const rr of flow.requireRules) {
     if (!effects.has(rr.effect)) {
-      diags.push(diag('E_ISOLATION_VIOLATION', unit, rr.span, 'require_rule 的副作用 ' + rr.effect + ' 沒有在本 flow 的 (effects ...) 宣告', '在 flow 加上 (effects ... ' + rr.effect + ')'));
+      diags.push(diag('E_ISOLATION_VIOLATION', unit, rr.span, 'Effect ' + rr.effect + ' in require_rule is not declared in this flow\'s (effects ...)', 'Add (effects ... ' + rr.effect + ') to the flow'));
     }
     if (!knownRules.has(rr.rule)) {
-      diags.push(diag('E_UNKNOWN_RULE', unit, rr.span, 'require_rule 指定的規則 ' + rr.rule + ' 不存在於此檔案', '先在同檔案宣告 (rule ' + rr.rule + ' ...) 或 (transform ' + rr.rule + ' ...)'));
+      diags.push(diag('E_UNKNOWN_RULE', unit, rr.span, 'Rule ' + rr.rule + ' referenced by require_rule does not exist in this file', 'Declare (rule ' + rr.rule + ' ...) or (transform ' + rr.rule + ' ...) in the same file'));
     }
   }
 
   const keys = new Set<string>();
   for (const edge of flow.edges) {
-    if (!states.has(edge.from)) diags.push(diag('E_UNKNOWN_STATE', unit, edge.span, 'edge 來源狀態 ' + edge.from + ' 不在 states 內'));
-    if (!states.has(edge.to)) diags.push(diag('E_UNKNOWN_STATE', unit, edge.span, 'edge 目標狀態 ' + edge.to + ' 不在 states 內'));
+    if (!states.has(edge.from)) diags.push(diag('E_UNKNOWN_STATE', unit, edge.span, 'edge source state ' + edge.from + ' is not in states'));
+    if (!states.has(edge.to)) diags.push(diag('E_UNKNOWN_STATE', unit, edge.span, 'edge target state ' + edge.to + ' is not in states'));
     for (const g of edge.passes) {
-      if (!gates.has(g)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'passes 的閘門 ' + g + ' 沒有在本 flow 的 (gates ...) 宣告', '在 flow 加上 (gates ... ' + g + ')'));
+      if (!gates.has(g)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'Gate ' + g + ' in passes is not declared in this flow\'s (gates ...)', 'Add (gates ... ' + g + ') to the flow'));
     }
     for (const g of edge.clearsGates) {
-      if (!gates.has(g)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'clears_gates 的閘門 ' + g + ' 沒有在本 flow 的 (gates ...) 宣告', '在 flow 加上 (gates ... ' + g + ')'));
+      if (!gates.has(g)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'Gate ' + g + ' in clears_gates is not declared in this flow\'s (gates ...)', 'Add (gates ... ' + g + ') to the flow'));
     }
     for (const rn of edge.clearsRules) {
-      if (!knownRules.has(rn)) diags.push(diag('E_UNKNOWN_RULE', unit, edge.span, 'clears_rules 指定的規則 ' + rn + ' 不存在於此檔案', '先在同檔案宣告 (rule ' + rn + ' ...) 或 (transform ' + rn + ' ...)'));
+      if (!knownRules.has(rn)) diags.push(diag('E_UNKNOWN_RULE', unit, edge.span, 'Rule ' + rn + ' referenced by clears_rules does not exist in this file', 'Declare (rule ' + rn + ' ...) or (transform ' + rn + ' ...) in the same file'));
     }
     for (const ef of edge.effects) {
-      if (!effects.has(ef)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'effects 的副作用 ' + ef + ' 沒有在本 flow 的 (effects ...) 宣告', '在 flow 加上 (effects ... ' + ef + ')'));
+      if (!effects.has(ef)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'Effect ' + ef + ' in effects is not declared in this flow\'s (effects ...)', 'Add (effects ... ' + ef + ') to the flow'));
     }
     for (const rn of edge.requiresRules) {
-      if (!knownRules.has(rn)) diags.push(diag('E_UNKNOWN_RULE', unit, edge.span, 'requires_rule 指定的規則 ' + rn + ' 不存在於此檔案', '先在同檔案宣告 (rule ' + rn + ' ...) 或 (transform ' + rn + ' ...)'));
+      if (!knownRules.has(rn)) diags.push(diag('E_UNKNOWN_RULE', unit, edge.span, 'Rule ' + rn + ' referenced by requires_rule does not exist in this file', 'Declare (rule ' + rn + ' ...) or (transform ' + rn + ' ...) in the same file'));
     }
     for (const b of edge.usesBudgets) {
-      if (!budgets.has(b)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'uses_budget 的預算 ' + b + ' 沒有在本 flow 的 (budget ' + b + ' N) 宣告', '在 flow 加上 (budget ' + b + ' <次數>)'));
+      if (!budgets.has(b)) diags.push(diag('E_ISOLATION_VIOLATION', unit, edge.span, 'Budget ' + b + ' in uses_budget is not declared in this flow\'s (budget ' + b + ' N)', 'Add (budget ' + b + ' <limit>) to the flow'));
     }
     if (edge.maxLoops !== null && (!Number.isInteger(edge.maxLoops) || edge.maxLoops < 1)) {
-      diags.push(diag('E_BAD_MAX_LOOPS', unit, edge.span, 'max_loops 必須是 >= 1 的整數'));
+      diags.push(diag('E_BAD_MAX_LOOPS', unit, edge.span, 'max_loops must be an integer >= 1'));
     }
     if (edge.action !== '') {
       const key = edge.from + '\u0000' + edge.action;
       if (keys.has(key)) {
         diags.push(
-          diag('E_NONDETERMINISTIC_EDGE', unit, edge.span, '狀態 ' + edge.from + ' 已經有 action "' + edge.action + '"，同一個動作不可有兩條出邊', '改用不同的 action 名稱'),
+          diag('E_NONDETERMINISTIC_EDGE', unit, edge.span, 'State ' + edge.from + ' already has an outgoing edge for action "' + edge.action + '"', 'Use a distinct action name'),
         );
       }
       keys.add(key);
@@ -840,7 +841,7 @@ function checkFlow(flow: FlowDecl, seen: Set<string>, knownRules: Set<string>, d
   }
 }
 
-// ---------- 入口 ----------
+// ---------- Entry ----------
 
 export function checkProgram(ast: ProgramAst): Diagnostic[] {
   const diags: Diagnostic[] = [];
@@ -848,10 +849,10 @@ export function checkProgram(ast: ProgramAst): Diagnostic[] {
 
   for (const decl of ast.types) {
     if (!TYPE_NAME.test(decl.name) || RESERVED_TYPES.has(decl.name)) {
-      diags.push(diag('E_BAD_IDENTIFIER', decl.name, decl.span, '型別名稱 ' + decl.name + ' 不合法（英數底線、不可是 int/str/bool/date/enum）'));
+      diags.push(diag('E_BAD_IDENTIFIER', decl.name, decl.span, 'Invalid type name ' + decl.name + ' (must be alphanumeric/underscore and not int/str/bool/date/enum)'));
     }
     if (ctx.decls.has(decl.name)) {
-      diags.push(diag('E_DUPLICATE', decl.name, decl.span, '重複的型別名稱 ' + decl.name));
+      diags.push(diag('E_DUPLICATE', decl.name, decl.span, 'Duplicate type name ' + decl.name));
       continue;
     }
     ctx.decls.set(decl.name, decl);

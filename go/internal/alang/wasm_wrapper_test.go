@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// .wasm.mjs 換算的日期必須和模組本身、VM 使用同一個起算日；直接傳整數也一樣。
+// Dates converted by .wasm.mjs must use the same epoch as the module itself and the VM, including integer inputs.
 func TestWasmWrapperDaysMatchModule(t *testing.T) {
 	node := parityTool(t, "node")
 	src := `(module "days") (transform same (inputs (day date)) (outputs (out date)) (emit out day))`
@@ -53,7 +53,7 @@ writeFileSync('out.txt', out.join('\n'));
 	}
 }
 
-// 直接呼叫 .wasm 的程式：不設定來源時和以前相同，設定只對下一次呼叫有效，不合格的呼叫也會用掉。
+// Direct .wasm callers: omitting ancestry behaves as before, setting ancestry applies only to the next call, and failed calls consume it.
 func TestWasmSetAncestry(t *testing.T) {
 	node := parityTool(t, "node")
 	src := `(module "echo")
@@ -90,7 +90,7 @@ assert.equal(agree(), 1);
 from(4n, 4n); assert.equal(agree(10n), 0); assert.equal(agree(), 1);
 from(4n, 8n); assert.equal(agree(), 1);
 from(2n ** 63n, 2n ** 63n); assert.equal(agree(), 0);
-from(2n, 0n); assert.equal(agree(), 0); // 第二個輸入沒有設定，算成來源 2
+from(2n, 0n); assert.equal(agree(), 0); // Second input unset, defaults to source 2.
 assert.throws(() => raw.alang_set_ancestry(2n, 1n), WebAssembly.RuntimeError);
 assert.throws(() => raw.alang_set_ancestry(-1n, 1n), WebAssembly.RuntimeError);
 const o = (ancestry) => ({ b: 800000, d: 100000, u: 100000, a: 500000, ancestry });

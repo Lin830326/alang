@@ -22,19 +22,19 @@ var goReservedKeywords = map[string]bool{
 	"select": true, "struct": true, "switch": true, "type": true, "var": true,
 }
 
-// ValidateGoPackageName 驗證 Go 套件名稱必須符合 ^[a-z][a-z0-9_]*$ 且不得為 Go 保留字（防 SURF-3 程式碼注入）。
+// ValidateGoPackageName validates that the Go package name matches ^[a-z][a-z0-9_]*$ and is not a Go reserved keyword (prevents SURF-3 code injection).
 func ValidateGoPackageName(pkg string) error {
 	trimmed := strings.TrimSpace(pkg)
 	if trimmed == "" {
 		return nil
 	}
 	if !reValidGoPackage.MatchString(trimmed) || goReservedKeywords[trimmed] {
-		return fmt.Errorf("無效的 Go package 名稱 %q：必須符合 ^[a-z][a-z0-9_]*$ 且不可為 Go 關鍵字", pkg)
+		return fmt.Errorf("invalid Go package name %q: must match ^[a-z][a-z0-9_]*$ and must not be a Go keyword", pkg)
 	}
 	return nil
 }
 
-// SanitizeSourceName 淨化來源檔名，移除換行與 Unicode 行分隔字元（防註解逃逸注入）。
+// SanitizeSourceName sanitizes a source filename by stripping newlines and Unicode line separators (prevents comment-escape injection).
 func SanitizeSourceName(name string) string {
 	var sb strings.Builder
 	sb.Grow(len(name))
@@ -82,9 +82,9 @@ type CompileOptions struct {
 	SourceName         string
 	GoPackage          string
 	BaseDir            string
-	ProjectRoot        string // R3：選配專案根目錄，供 post-merge 串接 ResolveImportsWithRoot(ast, BaseDir, ProjectRoot)
-	RustSerde          bool   // C3：Rust 目標附加 #[derive(::serde::Serialize, ::serde::Deserialize)]
-	WasmFileName       string // C3：寫入 .abi.json / .wasm.mjs 時參照的 .wasm 檔名
+	ProjectRoot        string // R3: optional project root directory for post-merge ResolveImportsWithRoot(ast, BaseDir, ProjectRoot)
+	RustSerde          bool   // C3: attach #[derive(::serde::Serialize, ::serde::Deserialize)] for Rust target
+	WasmFileName       string // C3: .wasm filename referenced when emitting .abi.json / .wasm.mjs
 }
 
 type CompileSummary struct {
@@ -182,7 +182,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 	}
 	if target == TargetGo && strings.TrimSpace(opts.GoPackage) != "" {
 		if pkgErr := ValidateGoPackageName(opts.GoPackage); pkgErr != nil {
-			diags = append(diags, makeDiag("E_INVALID_GO_PACKAGE", sourceName, Span{Line: 1, Col: 1}, pkgErr.Error(), "請使用小寫英數字與底線組成之合法 Go 套件名稱（如 alanggen）", "error", nil))
+			diags = append(diags, makeDiag("E_INVALID_GO_PACKAGE", sourceName, Span{Line: 1, Col: 1}, pkgErr.Error(), "use a valid Go package name made of lowercase letters, digits, and underscores (e.g., alanggen)", "error", nil))
 			errCnt++
 			ok = false
 		}
@@ -204,7 +204,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		case TargetWasm:
 			raw, err := EmitWasmBinary(ast)
 			if err != nil {
-				diags = append(diags, makeDiag("E_EMIT_WASM", sourceName, Span{Line: 1, Col: 1}, "WASM 編譯失敗："+err.Error(), "", "error", nil))
+				diags = append(diags, makeDiag("E_EMIT_WASM", sourceName, Span{Line: 1, Col: 1}, "WASM compilation failed: "+err.Error(), "", "error", nil))
 				errCnt++
 				ok = false
 			} else {
@@ -212,11 +212,11 @@ func Compile(source string, opts CompileOptions) CompileResult {
 				wasmExports = InspectWasmExports(ast)
 				for _, skipped := range InspectWasmSkippedUnits(ast) {
 					diags = append(diags, makeDiag("W_WASM_UNSUPPORTED_UNIT", skipped, Span{Line: 1, Col: 1},
-						fmt.Sprintf("單元 %s 含有 str / enum / vec 等非 WASM MVP 純數值型別，已略過不匯出至 .wasm", skipped),
-						"若需完整匯出此單元，請改用 --target ts、py、go 或 rust", "warning", nil))
+						fmt.Sprintf("unit %s uses non-WASM-MVP numeric types (str / enum / vec) and was skipped from .wasm export", skipped),
+						"to export this unit in full, use --target ts, py, go, or rust", "warning", nil))
 					warnCnt++
 				}
-				// R2-SURF-3：追加 W_WASM_UNSUPPORTED_UNIT 警告後重算嚴格模式 ok，避免靜默放行不完整 .wasm
+				// R2-SURF-3: recompute strict-mode ok after adding W_WASM_UNSUPPORTED_UNIT warnings to avoid silently passing an incomplete .wasm
 				if opts.Strict && warnCnt > 0 {
 					ok = false
 					wasmBytes = nil
@@ -237,7 +237,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		case TargetALIR:
 			alirProg, err := CompileToALIR(ast)
 			if err != nil {
-				diags = append(diags, makeDiag("E_EMIT_ALIR", sourceName, Span{Line: 1, Col: 1}, "ALIR 轉譯失敗："+err.Error(), "", "error", nil))
+				diags = append(diags, makeDiag("E_EMIT_ALIR", sourceName, Span{Line: 1, Col: 1}, "ALIR translation failed: "+err.Error(), "", "error", nil))
 				errCnt++
 				ok = false
 			} else {
@@ -246,11 +246,11 @@ func Compile(source string, opts CompileOptions) CompileResult {
 		case TargetALBC:
 			alirProg, err := CompileToALIR(ast)
 			if err != nil {
-				diags = append(diags, makeDiag("E_EMIT_ALBC", sourceName, Span{Line: 1, Col: 1}, "ALIR 轉譯失敗："+err.Error(), "", "error", nil))
+				diags = append(diags, makeDiag("E_EMIT_ALBC", sourceName, Span{Line: 1, Col: 1}, "ALIR translation failed: "+err.Error(), "", "error", nil))
 				errCnt++
 				ok = false
 			} else if raw, sum, err := EncodeALBC(alirProg); err != nil {
-				diags = append(diags, makeDiag("E_EMIT_ALBC", sourceName, Span{Line: 1, Col: 1}, "ALBC 編碼失敗："+err.Error(), "", "error", nil))
+				diags = append(diags, makeDiag("E_EMIT_ALBC", sourceName, Span{Line: 1, Col: 1}, "ALBC encoding failed: "+err.Error(), "", "error", nil))
 				errCnt++
 				ok = false
 			} else {
@@ -258,7 +258,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 				albcHashHex = hex.EncodeToString(sum[:])
 			}
 		case TargetSkill:
-			// 於組裝完 CompileResult 後呼叫 EmitSkillBundle，確保 Proofs 完整注入 SKILL.md
+			// EmitSkillBundle is invoked after assembling CompileResult so Proofs are fully injected into SKILL.md
 		default:
 			code = EmitTypeScript(ast, sourceName)
 		}
@@ -331,7 +331,7 @@ func Compile(source string, opts CompileOptions) CompileResult {
 	if ok && opts.Emit && target == TargetSkill {
 		bundle, err := EmitSkillBundle(res, clean)
 		if err != nil {
-			res.Diagnostics = append(res.Diagnostics, makeDiag("E_EMIT_SKILL", sourceName, Span{Line: 1, Col: 1}, "Skill Bundle 產出失敗："+err.Error(), "", "error", nil))
+			res.Diagnostics = append(res.Diagnostics, makeDiag("E_EMIT_SKILL", sourceName, Span{Line: 1, Col: 1}, "Skill Bundle generation failed: "+err.Error(), "", "error", nil))
 			res.Summary.Errors++
 			res.Ok = false
 		} else {
@@ -358,8 +358,8 @@ func canonicalDirCheckKey(p string) string {
 	return p
 }
 
-// SummarizeDirCheck 彙總目錄批次檢查結果，針對已在同批次檢查清單中的匯入檔案去重（F4），
-// 避免目錄級 summary 重複計數被其他規格 (import ...) 載入的單元與診斷。
+// SummarizeDirCheck aggregates directory batch check results, deduplicating imported files already present in the batch list (F4)
+// so directory-level summaries do not double-count units and diagnostics loaded via (import ...).
 func SummarizeDirCheck(files []string, results []CompileResult, z3 bool) CompileSummary {
 	checkedSet := make(map[string]bool, len(files))
 	for _, f := range files {

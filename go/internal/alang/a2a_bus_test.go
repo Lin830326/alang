@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// ---------- 共用測試輔助工具 ----------
+// ---------- Shared test helpers ----------
 
 type busTestAgent struct {
 	role    string
@@ -122,7 +122,7 @@ func mustDecodeHash32(t *testing.T, h string) [32]byte {
 }
 
 // ============================================================================
-// 1. ComputeProtocolHash & ValidatePayloadValue 單元驗證
+// 1. Unit tests for ComputeProtocolHash & ValidatePayloadValue
 // ============================================================================
 
 func TestA2ABusProtocolHashAndPayloadValidation(t *testing.T) {
@@ -256,7 +256,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 	srv := httptest.NewServer(daemon.Handler())
 	defer srv.Close()
 
-	// 測試 /open 支援 base_dir 解析 (import ...) 模組
+	// Test /open supporting base_dir to resolve (import ...) modules
 	importDir := t.TempDir()
 	sharedSrc := `(module "shared_bus_types")
 (type OfferRec (record (sku (str 3 16)) (price (int 10 1000))))
@@ -275,7 +275,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 	seller := newBusTestAgent(t, "seller")
 	rogue := newBusTestAgent(t, "rogue")
 
-	// CRYPTO-6：未經伺服器端 AllowImportRoot 註冊之客戶端 base_dir 必回 403 E_FORBIDDEN_BASE_DIR
+	// CRYPTO-6: client base_dir not registered via server AllowImportRoot must return 403 E_FORBIDDEN_BASE_DIR
 	var untrustedBaseOpen a2aSessionOpenResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
 		"source":              importedProtoSrc,
@@ -287,10 +287,10 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected 403 E_FORBIDDEN_BASE_DIR for unregistered client base_dir, got status=%d resp=%+v", st, untrustedBaseOpen)
 	}
 
-	// 伺服器端顯式註冊受信任匯入根目錄後，允許展開 (import ...) 模組
+	// After registering a trusted import root on the server, expanding (import ...) modules is allowed
 	daemon.AllowImportRoot(importDir)
 
-	// /open 預綁定未知角色 -> 400 E_PROTOCOL_UNKNOWN_ROLE
+	// /open pre-binding an unknown role -> 400 E_PROTOCOL_UNKNOWN_ROLE
 	var badOpen a2aSessionOpenResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
 		"source":              importedProtoSrc,
@@ -302,7 +302,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected 400 E_PROTOCOL_UNKNOWN_ROLE, got status=%d resp=%+v", st, badOpen)
 	}
 
-	// /open 預綁定同一公鑰至兩個角色 -> 403 E_KEY_ALREADY_BOUND
+	// /open pre-binding the same public key to two roles -> 403 E_KEY_ALREADY_BOUND
 	var dupOpen a2aSessionOpenResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
 		"source":              importedProtoSrc,
@@ -314,7 +314,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected 403 E_KEY_ALREADY_BOUND, got status=%d resp=%+v", st, dupOpen)
 	}
 
-	// 正常開啟（含 base_dir 與預綁定 buyer 公鑰）
+	// Normal open (with base_dir and pre-bound buyer public key)
 	var openResp a2aSessionOpenResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
 		"source":              importedProtoSrc,
@@ -326,7 +326,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected 200 OK open with base_dir & pre-bound buyer, got status=%d resp=%+v", st, openResp)
 	}
 
-	// /join 未知角色 -> 400 E_PROTOCOL_UNKNOWN_ROLE
+	// /join unknown role -> 400 E_PROTOCOL_UNKNOWN_ROLE
 	var joinBadRole a2aSessionJoinResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 		"session_id":  openResp.SessionID,
@@ -336,7 +336,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected 400 E_PROTOCOL_UNKNOWN_ROLE, got status=%d resp=%+v", st, joinBadRole)
 	}
 
-	// /join 非法公鑰 -> 400 E_INVALID_PUBKEY
+	// /join invalid public key -> 400 E_INVALID_PUBKEY
 	var joinBadKey a2aSessionJoinResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 		"session_id":  openResp.SessionID,
@@ -346,7 +346,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected 400 E_INVALID_PUBKEY, got status=%d resp=%+v", st, joinBadKey)
 	}
 
-	// /join 冪等重入（buyer 以相同大寫公鑰 + PoP 簽章重入）-> 200 OK
+	// /join idempotent re-entry (buyer re-joins with uppercase pubkey + PoP signature) -> 200 OK
 	var joinIdem a2aSessionJoinResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 		"session_id":  openResp.SessionID,
@@ -357,7 +357,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected idempotent 200 OK rejoin, got status=%d resp=%+v", st, joinIdem)
 	}
 
-	// /join 搶佔已被綁定的角色（不同公鑰綁 buyer，即使附合法 PoP 仍必拒）-> 403 E_ROLE_ALREADY_BOUND
+	// /join hijacking an already-bound role (different pubkey for buyer, even with valid PoP) -> 403 E_ROLE_ALREADY_BOUND
 	var joinHijackRole a2aSessionJoinResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 		"session_id":  openResp.SessionID,
@@ -368,7 +368,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected 403 E_ROLE_ALREADY_BOUND, got status=%d resp=%+v", st, joinHijackRole)
 	}
 
-	// /join 用 buyer 公鑰重複綁定 seller -> 403 E_KEY_ALREADY_BOUND
+	// /join reusing buyer public key to bind seller -> 403 E_KEY_ALREADY_BOUND
 	var joinDupKey a2aSessionJoinResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 		"session_id":  openResp.SessionID,
@@ -379,7 +379,7 @@ func TestA2ABusRoleKeyPinningAndJoin(t *testing.T) {
 		t.Fatalf("expected 403 E_KEY_ALREADY_BOUND, got status=%d resp=%+v", st, joinDupKey)
 	}
 
-	// /join 合法綁定 seller（附 Ed25519 PoP 簽章）-> 200 OK
+	// /join valid seller binding (with Ed25519 PoP signature) -> 200 OK
 	var joinSeller a2aSessionJoinResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
 		"session_id":  openResp.SessionID,
@@ -420,7 +420,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 
 	validQuote := map[string]any{"sku": "SKU-001", "qty": 10, "unit_price": 150.00}
 
-	// 未先 /join 綁定角色公鑰就送簽章信封 -> 403 E_PROTOCOL_ROLE_UNBOUND
+	// Sending a signed envelope before binding role public key via /join -> 403 E_PROTOCOL_ROLE_UNBOUND
 	var unboundResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id":       openResp.SessionID,
@@ -430,7 +430,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected 403 E_PROTOCOL_ROLE_UNBOUND, got status=%d resp=%+v", st, unboundResp)
 	}
 
-	// 綁定三個角色公鑰（附 R11 Proof-of-Possession 簽章）
+	// Bind all three role public keys (with R11 Proof-of-Possession signatures)
 	for _, ag := range []busTestAgent{buyer, seller, escrow} {
 		var jr a2aSessionJoinResponse
 		if st := busPostJSON(t, srv.URL, "/v1/a2a/session/join", map[string]any{
@@ -443,7 +443,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		}
 	}
 
-	// 1) 嚴格模式下未帶 AL2A 簽章 -> 403 E_PROTOCOL_ROLE_IMPERSONATION
+	// 1) Missing AL2A signature in strict mode -> 403 E_PROTOCOL_ROLE_IMPERSONATION
 	var unsignedResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -453,7 +453,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected 403 E_PROTOCOL_ROLE_IMPERSONATION for unsigned step, got status=%d resp=%+v", st, unsignedResp)
 	}
 
-	// 2) seller 私鑰冒充 buyer_agent -> 403 E_PROTOCOL_ROLE_IMPERSONATION
+	// 2) Impersonating buyer_agent with seller private key -> 403 E_PROTOCOL_ROLE_IMPERSONATION
 	var spoofResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id":       openResp.SessionID,
@@ -463,7 +463,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected 403 E_PROTOCOL_ROLE_IMPERSONATION for wrong key, got status=%d resp=%+v", st, spoofResp)
 	}
 
-	// 3) 嚴格模式下零 ProtocolHash -> 409 E_PROTOCOL_HASH_MISMATCH
+	// 3) Zero ProtocolHash in strict mode -> 409 E_PROTOCOL_HASH_MISMATCH
 	var zeroHashResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id":       openResp.SessionID,
@@ -473,7 +473,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected 409 E_PROTOCOL_HASH_MISMATCH for zero hash, got status=%d resp=%+v", st, zeroHashResp)
 	}
 
-	// 4) 錯誤 ProtocolHash（含舊版僅名稱雜湊）-> 409 E_PROTOCOL_HASH_MISMATCH
+	// 4) Wrong ProtocolHash (including legacy name-only hash) -> 409 E_PROTOCOL_HASH_MISMATCH
 	var wrongHashResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id":       openResp.SessionID,
@@ -483,7 +483,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected 409 E_PROTOCOL_HASH_MISMATCH for wrong hash, got status=%d resp=%+v", st, wrongHashResp)
 	}
 
-	// 5) 非法 performative -> 400 E_INVALID_PERFORMATIVE
+	// 5) Invalid performative -> 400 E_INVALID_PERFORMATIVE
 	var badPerfResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id":       openResp.SessionID,
@@ -494,13 +494,13 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected 400 E_INVALID_PERFORMATIVE, got status=%d resp=%+v", st, badPerfResp)
 	}
 
-	// 6) 驗證歷經 5 次拒絕後，會話狀態完全未被汙染（turn_count == 0, expected_role == buyer_agent）
+	// 6) Verify session state remains unpolluted after 5 rejections (turn_count == 0, expected_role == buyer_agent)
 	var trBefore a2aSessionTranscriptResponse
 	if st := busGetJSON(t, srv.URL+"/v1/a2a/session/transcript?session_id="+openResp.SessionID, &trBefore); st != http.StatusOK || trBefore.TotalTurns != 0 || len(trBefore.Messages) != 0 {
 		t.Fatalf("expected untouched session state after rejections, got status=%d resp=%+v", st, trBefore)
 	}
 
-	// 7) 合法 buyer_agent 送出 FencingToken=1（HTTP payload 故意放錯，但簽章 bundle 內放合法 QuoteReq，驗證簽章負載權威覆寫）
+	// 7) Valid buyer_agent sends FencingToken=1 (HTTP payload intentionally wrong while signed bundle has valid QuoteReq, verifying signed payload authority)
 	wireBuyer1 := buyer.signBundle(t, protoHash, 1, 1, map[string]any{
 		"performative": "PROPOSE",
 		"payload":      validQuote,
@@ -515,7 +515,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected buyer_agent s1 with signed bundle override to succeed, got status=%d resp=%+v", st, step1)
 	}
 
-	// 8) 獨立每角色 FencingToken：seller_agent 也能以 FencingToken=1 送出 counter 分支（自動 loop_to s1；CRYPTO-7 簽章綁定 session_id 與 branch）
+	// 8) Independent per-role FencingToken: seller_agent can also send FencingToken=1 on counter branch (auto loop_to s1; CRYPTO-7 binds session_id and branch)
 	wireSeller1 := seller.signBundle(t, protoHash, 1, 2, map[string]any{
 		"session_id":   openResp.SessionID,
 		"branch":       "counter",
@@ -532,7 +532,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected seller_agent independent FencingToken=1 counter loop to succeed, got status=%d resp=%+v", st, step2)
 	}
 
-	// 9) buyer_agent 重放舊 FencingToken=1 -> 409 E_STALE_FENCING_TOKEN
+	// 9) buyer_agent replays stale FencingToken=1 -> 409 E_STALE_FENCING_TOKEN
 	var replayBuyer a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id":       openResp.SessionID,
@@ -542,7 +542,7 @@ func TestA2ABusImpersonationHashBindingAndPerRoleFencing(t *testing.T) {
 		t.Fatalf("expected 409 E_STALE_FENCING_TOKEN on buyer replay, got status=%d resp=%+v", st, replayBuyer)
 	}
 
-	// 10) buyer_agent 推進至 FencingToken=2 -> 200 OK
+	// 10) buyer_agent advances to FencingToken=2 -> 200 OK
 	wireBuyer2 := buyer.signBundle(t, protoHash, 2, 3, map[string]any{
 		"performative": "PROPOSE",
 		"payload":      map[string]any{"sku": "SKU-001", "qty": 12, "unit_price": 175.50},
@@ -583,7 +583,7 @@ func TestA2ABusTypedWirePayloadValidation(t *testing.T) {
 	}
 	protoHash := mustDecodeHash32(t, openResp.ProtocolHash)
 
-	// 1) 嚴格模式下缺少 payload（亦無 residual）-> 422 E_PROTOCOL_PAYLOAD_INVALID
+	// 1) Missing payload (and no residual) in strict mode -> 422 E_PROTOCOL_PAYLOAD_INVALID
 	var missingPayload a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id":       openResp.SessionID,
@@ -593,7 +593,7 @@ func TestA2ABusTypedWirePayloadValidation(t *testing.T) {
 		t.Fatalf("expected 422 E_PROTOCOL_PAYLOAD_INVALID for missing payload, got status=%d resp=%+v", st, missingPayload)
 	}
 
-	// 2) 越界整數、過短字串與缺少欄位 -> 422 E_PROTOCOL_PAYLOAD_INVALID + details
+	// 2) Out-of-range int, too-short string, and missing field -> 422 E_PROTOCOL_PAYLOAD_INVALID + details
 	var badPayload a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -606,7 +606,7 @@ func TestA2ABusTypedWirePayloadValidation(t *testing.T) {
 		t.Fatalf("expected 422 E_PROTOCOL_PAYLOAD_INVALID with >=3 details, got status=%d resp=%+v", st, badPayload)
 	}
 
-	// 3) 合法 payload -> 200 OK（注意前面失敗未推進 FencingToken=1，故 FencingToken=1 依然可用！）
+	// 3) Valid payload -> 200 OK (prior failures did not advance FencingToken=1, so it remains usable)
 	var goodPayload a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -668,7 +668,7 @@ func TestA2ABusMandatoryRequiresRulesEnforcement(t *testing.T) {
 	}
 
 	// s2_accept (requires_memory procurement_invariants):
-	// 1) 嚴格模式下省略 rule_inputs -> 409 E_PROTOCOL_RULE_MISSING
+	// 1) Omitting rule_inputs in strict mode -> 409 E_PROTOCOL_RULE_MISSING
 	var missingRule a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -684,7 +684,7 @@ func TestA2ABusMandatoryRequiresRulesEnforcement(t *testing.T) {
 		t.Fatalf("expected 409 E_PROTOCOL_RULE_MISSING, got status=%d resp=%+v", st, missingRule)
 	}
 
-	// 2) rule_inputs 違反 procurement_invariants（單價低於成本 + 折讓超標）-> 409 E_PROTOCOL_RULE_VIOLATED
+	// 2) rule_inputs violating procurement_invariants (price below cost + excessive discount) -> 409 E_PROTOCOL_RULE_VIOLATED
 	var violatedRule a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -707,7 +707,7 @@ func TestA2ABusMandatoryRequiresRulesEnforcement(t *testing.T) {
 		t.Fatalf("expected 409 E_PROTOCOL_RULE_VIOLATED, got status=%d resp=%+v", st, violatedRule)
 	}
 
-	// 3) 合規 rule_inputs 簽章送入 -> 200 OK
+	// 3) Compliant signed rule_inputs -> 200 OK
 	var passedRule a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -730,7 +730,7 @@ func TestA2ABusMandatoryRequiresRulesEnforcement(t *testing.T) {
 		t.Fatalf("expected 200 OK on compliant rule_inputs, got status=%d resp=%+v", st, passedRule)
 	}
 
-	// 4) 驗證當 payload 欄位直接對應 requires_rule 輸入時可自動 fallback 評估
+	// 4) Verify automatic fallback when payload fields directly match requires_rule inputs
 	directRuleSpec := `(module "direct_rule_fallback")
 (type Bid (record (price (int 1 1000)) (qty (int 1 100))))
 (rule bid_floor
@@ -805,7 +805,7 @@ func TestA2ABusFarkasProofVerification(t *testing.T) {
 	}
 	protoHash := mustDecodeHash32(t, openResp.ProtocolHash)
 
-	// 萃取真實的線性 UNSAT Farkas 證明
+	// Extract a real linear UNSAT Farkas proof
 	fp, ok := ExtractFarkasProof("negotiation_price_infeasible", []LinearConstraint{
 		{Label: "buyer_cap", Coeffs: map[string]int64{"price": 2}, RHS: 200},
 		{Label: "seller_floor", Coeffs: map[string]int64{"price": -2}, RHS: -250},
@@ -814,7 +814,7 @@ func TestA2ABusFarkasProofVerification(t *testing.T) {
 		t.Fatalf("ExtractFarkasProof failed")
 	}
 
-	// s1: buyer 提出報價
+	// s1: buyer submits quote
 	var s1 a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -827,7 +827,7 @@ func TestA2ABusFarkasProofVerification(t *testing.T) {
 		t.Fatalf("s1 failed: status=%d resp=%+v", st, s1)
 	}
 
-	// s2_abort 無 requires_rule / requires_memory（R8 / CRYPTO-4）：無論竄改或看似合法的自由 Farkas 證明一律拒收 -> 422 E_INVALID_FARKAS_PROOF
+	// s2_abort has no requires_rule / requires_memory (R8 / CRYPTO-4): reject any freeform Farkas proof -> 422 E_INVALID_FARKAS_PROOF
 	var unconstrainedFPResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -844,7 +844,7 @@ func TestA2ABusFarkasProofVerification(t *testing.T) {
 		t.Fatalf("expected 422 E_INVALID_FARKAS_PROOF on step with no requires_rule, got status=%d resp=%+v", st, unconstrainedFPResp)
 	}
 
-	// R8 合法閉環：宣告 (requires_rule buyer_cap) 之 REFUTE_FARKAS 步驟 + 對等體 ResidualPacket + GenerateFarkasRefutation
+	// R8 valid loop: REFUTE_FARKAS step declaring (requires_rule buyer_cap) + peer ResidualPacket + GenerateFarkasRefutation
 	refuteSpec := `(module "refute_farkas_bus")
 (rule buyer_cap
   (inputs (price (int 0 1000)))
@@ -894,7 +894,7 @@ func TestA2ABusFarkasProofVerification(t *testing.T) {
 		t.Fatalf("refute s1 failed: status=%d resp=%+v", st, rStep1)
 	}
 
-	// 竄改乘子 -> 422 E_INVALID_FARKAS_PROOF
+	// Tampered multipliers -> 422 E_INVALID_FARKAS_PROOF
 	tampered := *realFP
 	tampered.Multipliers = slices.Clone(realFP.Multipliers)
 	tampered.Multipliers[0] = "999"
@@ -915,7 +915,7 @@ func TestA2ABusFarkasProofVerification(t *testing.T) {
 		t.Fatalf("expected 422 E_INVALID_FARKAS_PROOF for tampered multiplier, got status=%d resp=%+v", st, badFPResp)
 	}
 
-	// 真實 GenerateFarkasRefutation + 驗真殘差 -> 200 OK 且 farkas_verified == true
+	// Real GenerateFarkasRefutation + verified residual -> 200 OK with farkas_verified == true
 	var goodFPResp a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openRefute.SessionID,
@@ -966,7 +966,7 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 	}
 	protoHash := mustDecodeHash32(t, openResp.ProtocolHash)
 
-	// 先驗證無新訊息時的短逾時長輪詢正常回傳空訊息清單
+	// Verify short-timeout long poll returns an empty message list when no new messages exist
 	tStart := time.Now()
 	var timeoutInbox a2aSessionInboxResponse
 	if st := busGetJSON(t, fmt.Sprintf("%s/v1/a2a/session/inbox?session_id=%s&role=seller_agent&since_seq=0&wait_ms=80", srv.URL, openResp.SessionID), &timeoutInbox); st != http.StatusOK || !timeoutInbox.Ok || len(timeoutInbox.Messages) != 0 || timeoutInbox.YourTurn {
@@ -976,7 +976,7 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 		t.Fatalf("expected long-poll to wait near 80ms, returned too early in %v", elapsed)
 	}
 
-	// 啟動兩個併發長輪詢 goroutine：seller_agent 與 escrow_verifier 同時等待各自訊息
+	// Launch two concurrent long-poll goroutines: seller_agent and escrow_verifier waiting for their respective messages
 	type inboxOutcome struct {
 		status int
 		resp   a2aSessionInboxResponse
@@ -1013,7 +1013,7 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 		t.Fatalf("s1 failed: status=%d resp=%+v", st, step1)
 	}
 
-	// seller_agent 應立即被喚醒且收到 seq=1，同時 escrow_verifier 尚未被誤喚醒
+	// seller_agent should wake immediately with seq=1 while escrow_verifier is not spuriously woken
 	select {
 	case out := <-sellerCh:
 		if out.status != http.StatusOK || !out.resp.Ok || !out.resp.YourTurn || len(out.resp.Messages) != 1 || out.resp.Messages[0].Seq != 1 || out.resp.Messages[0].FromRole != "buyer_agent" {
@@ -1027,7 +1027,7 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 	case premature := <-escrowCh:
 		t.Fatalf("escrow_verifier woke prematurely before its message/turn: %+v", premature.resp)
 	case <-time.After(40 * time.Millisecond):
-		// 預期仍在等待中
+		// Expected to still be waiting
 	}
 
 	// Turn 2: seller_agent -> escrow_verifier (s2_accept)
@@ -1053,7 +1053,7 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 		t.Fatalf("s2_accept failed: status=%d resp=%+v", st, step2)
 	}
 
-	// escrow_verifier 應立即被喚醒並收到 seq=2
+	// escrow_verifier should wake immediately and receive seq=2
 	select {
 	case out := <-escrowCh:
 		if out.status != http.StatusOK || !out.resp.Ok || !out.resp.YourTurn || len(out.resp.Messages) != 1 || out.resp.Messages[0].Seq != 2 || out.resp.Messages[0].ExecutedBranch != "accept" {
@@ -1063,7 +1063,7 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 		t.Fatalf("escrow_verifier long-poll did not wake up after seller s2_accept")
 	}
 
-	// Turn 3: escrow_verifier -> buyer_agent (s3_settle) -> 完成會話
+	// Turn 3: escrow_verifier -> buyer_agent (s3_settle) -> complete session
 	var step3 a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -1076,7 +1076,7 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 		t.Fatalf("s3_settle failed: status=%d resp=%+v", st, step3)
 	}
 
-	// 取得完整 /transcript 並獨立重算 RFC-6962 Merkle Root 交叉比對
+	// Fetch full /transcript and independently recompute RFC-6962 Merkle Root to cross-check
 	var tr a2aSessionTranscriptResponse
 	if st := busGetJSON(t, srv.URL+"/v1/a2a/session/transcript?session_id="+openResp.SessionID, &tr); st != http.StatusOK || !tr.Ok {
 		t.Fatalf("GET /transcript failed: status=%d resp=%+v", st, tr)
@@ -1088,7 +1088,7 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 		t.Fatalf("unexpected transcript metadata: hash=%s bound=%v strict=%v", tr.ProtocolHash, tr.BoundRoles, tr.RequireSignedAL2A)
 	}
 
-	// 獨立依 RFC-6962 Section 2.1 重算 MTH(D[0:3])：
+	// Independently recompute MTH(D[0:3]) per RFC-6962 Section 2.1:
 	// k = 2 -> interior(interior(leaf0, leaf1), leaf2)
 	leafHashes := make([][32]byte, len(tr.Messages))
 	sumWire := 0
@@ -1109,7 +1109,7 @@ func TestA2ABusLongPollInboxAndTranscriptMerkleRoot(t *testing.T) {
 		t.Fatalf("RFC-6962 transcript_merkle_root mismatch:\ngot:  %s\nwant: %s", tr.TranscriptMerkleRoot, wantRootHex)
 	}
 
-	// 驗證單一欄位竄改必破壞 Merkle Root
+	// Verify tampering with a single field invalidates the Merkle Root
 	tamperedMsg := tr.Messages[1]
 	tamperedMsg.Performative = "PROPOSE"
 	tamperedRaw, _ := json.Marshal(tamperedMsg)

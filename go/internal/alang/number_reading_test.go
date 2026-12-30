@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// 從 JSON 讀進來的數字要照寫的內容判斷，不可以先轉成浮點數：
-// 那樣 0.99999999999999999999 會變成 1，9007199254740993.0 會變成 9007199254740992。
+// Numbers parsed from JSON must be evaluated as written without converting to float first:
+// otherwise 0.99999999999999999999 rounds to 1 and 9007199254740993.0 becomes 9007199254740992.
 func TestJSONNumbersAreReadAsWritten(t *testing.T) {
 	res := Compile(`(module "numbers")
 (rule whole (inputs (n (int -9223372036854775808 9223372036854775807))) (require (!= n 9007199254740993) "E_IS_IT"))
@@ -78,7 +78,7 @@ func TestJSONNumbersAreReadAsWritten(t *testing.T) {
 	}
 }
 
-// 不是 JSON 數字的文字仍然不算數字；很長的數字也要很快讀完。
+// Non-JSON numeric text is still rejected; very long numbers must finish quickly.
 func TestOddNumberTextIsRefused(t *testing.T) {
 	for _, text := range []string{"", "-", "e5", "1e", "1e+", "1e5.5", "abc", "0x10", "1_000", "Infinity", "NaN", " 1"} {
 		if n, ok := toInt64Strict(json.Number(text)); ok {

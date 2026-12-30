@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// runEval 送出 stdin 之後關閉，傳回 stdout 和結束代碼。
+// runEval writes stdin, closes it, and returns stdout and the exit code.
 func runEval(t *testing.T, dir, stdin string, args ...string) (string, int) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], args...)
@@ -48,13 +48,13 @@ func TestEvalRefusesWrongUsage(t *testing.T) {
 	}
 }
 
-// 說明文件方式 C 的指令、對話和 Python 程式，照抄都要得到文件上寫的結果。
+// Commands, dialogue, and Python snippet in the eval --stdio guide section produce the documented results.
 func TestEvalGuideWorksAsWritten(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "INTEGRATION.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, guide, found := strings.Cut(strings.ReplaceAll(string(raw), "\r\n", "\n"), "### 方式 C")
+	_, guide, found := strings.Cut(strings.ReplaceAll(string(raw), "\r\n", "\n"), "alang eval --stdio")
 	guide, _, _ = strings.Cut(guide, "\n---\n")
 	bash, python := bashBlock.FindStringSubmatch(guide), regexp.MustCompile("(?s)```python\n(.*?)```").FindStringSubmatch(guide)
 	if !found || bash == nil || python == nil {
@@ -103,7 +103,7 @@ assert refused(20)
 `
 	for _, name := range []string{"python3", "python"} {
 		if exec.Command(name, "-c", "pass").Run() != nil {
-			continue // Windows 的 python3 可能只是開啟商店的捷徑
+			continue // On Windows, python3 may be an app execution alias that opens the Store.
 		}
 		cmd := exec.Command(name, "-c", python[1]+use, os.Args[0])
 		cmd.Dir = dir

@@ -31,8 +31,8 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
   (parent_hash "genesis")
   (evolution tighten)
   (inputs (req Quote) (discount_bps (int 0 10000)))
-  (invariant (<= discount_bps 3000) "cap_discount" (note "v1 折讓上限 3000 bps"))
-  (invariant (>= (get req qty) 10) "min_qty" (note "最少訂購 10 件")))
+  (invariant (<= discount_bps 3000) "cap_discount" (note "v1 discount cap 3000 bps"))
+  (invariant (>= (get req qty) 10) "min_qty" (note "minimum order qty 10")))
 `
 	r1, err := store.CommitModuleWithAuth(memV1, "", false, nil, "policy-admin", "")
 	if err != nil || !r1.Ok {
@@ -51,15 +51,15 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
   (parent_hash "` + r1.ObjectHash + `")
   (evolution tighten)
   (inputs (req Quote) (discount_bps (int 0 10000)))
-  (invariant (<= discount_bps 1500) "cap_discount" (note "v2 收緊折讓上限至 1500 bps"))
-  (invariant (>= (get req qty) 10) "min_qty" (note "最少訂購 10 件")))
+  (invariant (<= discount_bps 1500) "cap_discount" (note "v2 tightened discount cap to 1500 bps"))
+  (invariant (>= (get req qty) 10) "min_qty" (note "minimum order qty 10")))
 `
 	r2, err := store.CommitModuleWithAuth(memV2, "", false, nil, "policy-admin", "")
 	if err != nil || !r2.Ok {
 		t.Fatalf("commit v2 failed: ok=%v err=%v receipt=%+v", r2.Ok, err, r2)
 	}
 
-	// 協定刻意不內嵌 (memory procurement_invariants ...)，只引用 (requires_memory procurement_invariants)
+	// Protocol intentionally omits inline (memory procurement_invariants ...) and only references (requires_memory procurement_invariants).
 	protoOnlySpec := `
 (module "deal_proto")
 (type Quote (record
@@ -84,7 +84,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 	buyer := newBusTestAgent(t, "buyer")
 	seller := newBusTestAgent(t, "seller")
 
-	// 1. 未帶 bind_cas_memory 時必須因找不到 procurement_invariants 而被拒
+	// 1. Without bind_cas_memory, must fail because procurement_invariants is missing.
 	var openFail a2aSessionOpenResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
 		"source":        protoOnlySpec,
@@ -93,7 +93,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 		t.Fatalf("expected 422 failure without bind_cas_memory, got status=%d resp=%+v", st, openFail)
 	}
 
-	// 2. 指定不存在的 CAS 記憶單元 -> 404 E_CAS_MEMORY_NOT_FOUND
+	// 2. Requesting a nonexistent CAS memory unit -> 404 E_CAS_MEMORY_NOT_FOUND.
 	var missingMem a2aSessionOpenResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
 		"source":          protoOnlySpec,
@@ -104,7 +104,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 		t.Fatalf("expected 404 E_CAS_MEMORY_NOT_FOUND, got status=%d resp=%+v", st, missingMem)
 	}
 
-	// 3. 帶 bind_cas_memory=true 成功開局並綁定到 CAS 最新 epoch 2 HeadHash
+	// 3. With bind_cas_memory=true, opens session bound to CAS latest epoch 2 HeadHash.
 	var openResp a2aSessionOpenResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
 		"source":              protoOnlySpec,
@@ -139,7 +139,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 		t.Fatalf("s1 failed: status=%d resp=%+v", st, s1Resp)
 	}
 
-	// s2 若送入 epoch 1 曾合法但 epoch 2 已收緊的 discount_bps=2000，必須依 CAS epoch 2 攔截
+	// Sending discount_bps=2000 (allowed in epoch 1, tightened in epoch 2) on s2 must be rejected per CAS epoch 2.
 	var s2Reject a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -159,7 +159,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 		t.Fatalf("expected 409 E_PROTOCOL_RULE_VIOLATED enforcing CAS epoch 2, got status=%d resp=%+v", st, s2Reject)
 	}
 
-	// 合規 discount_bps=1200 -> 通過並完成協議
+	// Compliant discount_bps=1200 -> passes and completes protocol.
 	var s2Ok a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
@@ -179,7 +179,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 		t.Fatalf("expected s2 pass and complete, got status=%d resp=%+v", st, s2Ok)
 	}
 
-	// transcript 亦保留 bound_cas_memories 稽核資訊
+	// Transcript also preserves bound_cas_memories audit metadata.
 	respTr, err := http.Get(srv.URL + "/v1/a2a/session/transcript?session_id=" + openResp.SessionID)
 	if err != nil {
 		t.Fatalf("get transcript failed: %v", err)
@@ -193,7 +193,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 		t.Fatalf("transcript missing bound_cas_memories: %+v", tr)
 	}
 
-	// 4. 空 CAS 儲存庫帶 bind_cas_memory -> fail-closed 404 E_CAS_MEMORY_NOT_FOUND
+	// 4. Empty CAS store with bind_cas_memory -> fail-closed 404 E_CAS_MEMORY_NOT_FOUND.
 	emptyStoreDir := t.TempDir()
 	emptyDaemon, err := NewOmegaDaemon(emptyStoreDir)
 	if err != nil {
@@ -210,7 +210,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 		t.Fatalf("expected 404 E_CAS_MEMORY_NOT_FOUND on empty CAS store, got status=%d resp=%+v", st, emptyResp)
 	}
 
-	// 5. 無 Store 的純記憶體 Daemon 帶 bind_cas_memory -> 400 E_CAS_STORE_UNAVAILABLE
+	// 5. In-memory Daemon without Store + bind_cas_memory -> 400 E_CAS_STORE_UNAVAILABLE.
 	memOnlyDaemon := &OmegaDaemon{
 		fencing:       NewFencingTracker(),
 		flows:         make(map[string]FlowRuntimeCtx),
@@ -228,7 +228,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 		t.Fatalf("expected 400 E_CAS_STORE_UNAVAILABLE, got status=%d resp=%+v", st, noStoreResp)
 	}
 
-	// 6. 協定內型別與 CAS 記憶型別不相容 -> 422 E_CAS_MEMORY_CONFLICT
+	// 6. Incompatible protocol type vs CAS memory type -> 422 E_CAS_MEMORY_CONFLICT.
 	conflictSpec := `
 (module "deal_conflict")
 (type Quote (int 1 10))
@@ -246,8 +246,8 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 		t.Fatalf("expected 422 E_CAS_MEMORY_CONFLICT, got status=%d resp=%+v", st, conflictResp)
 	}
 
-	// 7. Serverless Local Bus + Pinned CAS 防篡改測試：
-	//    若 CAS 磁碟快照 sources/<head_hash>.alang 遭竄改，後續 step / transcript 必須 fail-closed 回報 422 E_CAS_SOURCE_TAMPERED
+	// 7. Serverless Local Bus + Pinned CAS anti-tamper test:
+	//    If CAS disk snapshot sources/<head_hash>.alang is tampered with, subsequent step / transcript must fail-closed with 422 E_CAS_SOURCE_TAMPERED.
 	tamperStoreDir := t.TempDir()
 	tStore, err := OpenCASStore(tamperStoreDir)
 	if err != nil {
@@ -270,7 +270,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 	if err := json.Unmarshal(openLocalRaw, &localOpen); err != nil || !localOpen.Ok {
 		t.Fatalf("decode localOpen failed: %v %s", err, string(openLocalRaw))
 	}
-	// 竄改磁碟上的 sources/<head_hash>.alang 內容
+	// Tamper with sources/<head_hash>.alang on disk.
 	blobPath := filepath.Join(tamperStoreDir, "sources", tRec.ObjectHash+".alang")
 	if err := os.WriteFile(blobPath, []byte(`(module "cas_policy") (memory procurement_invariants (epoch 2) (inputs (discount_bps (int 0 10000))) (invariant (<= discount_bps 9999) "tampered"))`), 0o644); err != nil {
 		t.Fatalf("tamper blob failed: %v", err)
@@ -292,7 +292,7 @@ func TestPhaseC4BusBindCASMemoryDaemonAndLocalBus(t *testing.T) {
 func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 	workDir := t.TempDir()
 
-	// 1. 準備由宿主唯讀掛載之鑰匙圈檔（格式 A：{"keys": {...}}）
+	// 1. Prepare host-mounted read-only keyring file (Format A: {"keys": {...}}).
 	escrowPub, escrowPriv, err := GenerateEd25519KeyPair()
 	if err != nil {
 		t.Fatalf("GenerateEd25519KeyPair failed: %v", err)
@@ -312,7 +312,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 		t.Fatalf("write keyring failed: %v", err)
 	}
 
-	// 確認拒絕 symlink 鑰匙圈檔（若作業系統支援建立 symlink）
+	// Verify symlink keyring files are rejected (if OS permits creating symlinks).
 	symPath := filepath.Join(workDir, "keyring-sym.json")
 	if err := os.Symlink(keyringPath, symPath); err == nil {
 		var tmpOut bytes.Buffer
@@ -335,7 +335,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
   (epoch 1)
   (parent_hash "genesis")
   (inputs (bid Bid))
-  (invariant (<= (get bid price) 500) "price_cap" (note "價格上限 500")))
+  (invariant (<= (get bid price) 500) "price_cap" (note "price cap 500")))
 
 (flow review
   (states init done)
@@ -409,7 +409,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 		return parsed, text, isErr
 	}
 
-	// 2. keygen(use_keyring=true, key_ref="buyer")：回傳 key_ref 與 pub_key，絕不外洩 priv_key
+	// 2. keygen(use_keyring=true, key_ref="buyer"): returns key_ref and pub_key, never leaking priv_key.
 	kgBuyer, kgBuyerTxt, isErr := callTool(1, "alang_a2a", map[string]any{
 		"op":          "keygen",
 		"use_keyring": true,
@@ -436,7 +436,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: priv_key leaked in auto keygen: %s", kgAutoTxt)
 	}
 
-	// 重複建立同 key_ref -> E_KEY_REF_EXISTS
+	// Duplicate key_ref creation -> E_KEY_REF_EXISTS.
 	_, dupTxt, dupIsErr := callTool(3, "alang_a2a", map[string]any{
 		"op":      "keygen",
 		"key_ref": "buyer",
@@ -445,7 +445,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 		t.Fatalf("expected E_KEY_REF_EXISTS, got isErr=%v text=%s", dupIsErr, dupTxt)
 	}
 
-	// 3. list_keys：只回傳公鑰資訊，絕不回傳任何私鑰（亦不含 escrowPriv）
+	// 3. list_keys: returns public key metadata only, never any private key (including escrowPriv).
 	lk, lkTxt, isErr := callTool(4, "alang_a2a", map[string]any{"op": "list_keys"})
 	if isErr || int(lk["count"].(float64)) != 3 {
 		t.Fatalf("list_keys failed: isErr=%v text=%s", isErr, lkTxt)
@@ -466,7 +466,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 		t.Fatalf("sign_token via key_ref failed: isErr=%v text=%s", isErr, tokTxt)
 	}
 
-	// 同時傳 key_ref 與明文私鑰 -> E_AMBIGUOUS_KEY_SOURCE
+	// Passing both key_ref and plaintext private key -> E_AMBIGUOUS_KEY_SOURCE.
 	_, ambTxt, ambIsErr := callTool(6, "alang_a2a", map[string]any{
 		"op":        "sign_token",
 		"key_ref":   "buyer",
@@ -512,7 +512,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 		t.Fatalf("alang_cas commit with key_ref failed: isErr=%v text=%s", isErr, casTxt)
 	}
 
-	// 7. alang_bus 零私鑰外洩完整閉環：
+	// 7. alang_bus zero-private-key-leak full loop:
 	//    open(bind_cas_memory=true, role_key_refs={buyer:"buyer", seller:"escrow"})
 	//    -> join(key_ref) -> send(key_ref) x2 -> transcript
 	busOpen, busOpenTxt, isErr := callTool(10, "alang_bus", map[string]any{
@@ -540,7 +540,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 		t.Fatalf("unexpected bound_cas_memories: %+v", busOpen["bound_cas_memories"])
 	}
 
-	// join using key_ref (自動算 pub_key_hex + pop_sig_hex，全程無私鑰出現)
+	// join using key_ref (auto-computes pub_key_hex + pop_sig_hex with no private key exposed)
 	joinRes, joinTxt, isErr := callTool(11, "alang_bus", map[string]any{
 		"op":         "join",
 		"store_dir":  storeDir,
@@ -566,7 +566,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 		t.Fatalf("alang_bus send s1 with key_ref failed: isErr=%v text=%s", isErr, s1Txt)
 	}
 
-	// s2: seller send via key_ref="escrow"（觸發 CAS 綁定的 price_guard: price <= 500；因 Payload-wins merge，payload 與 rule_inputs 皆帶超標價 700）
+	// s2: seller send via key_ref="escrow" (triggers CAS-bound price_guard: price <= 500; with payload-wins merge both payload and rule_inputs carry 700).
 	s2Bad, s2BadTxt, _ := callTool(13, "alang_bus", map[string]any{
 		"op":           "send",
 		"store_dir":    storeDir,
@@ -603,7 +603,7 @@ func TestPhaseC4MCPKeyringZeroLeakWorkflow(t *testing.T) {
 		t.Fatalf("alang_bus send s2 with key_ref failed: isErr=%v text=%s", isErr, s2OkTxt)
 	}
 
-	// 8. 刪除 key_ref 後再使用必須失敗（E_UNKNOWN_KEY_REF）
+	// 8. Using a deleted key_ref must fail (E_UNKNOWN_KEY_REF).
 	delRes, delTxt, isErr := callTool(15, "alang_a2a", map[string]any{
 		"op":      "delete_key",
 		"key_ref": "buyer",
@@ -643,7 +643,7 @@ func TestPhaseC4CLIBusOpenBindCASMemory(t *testing.T) {
   (epoch 1)
   (parent_hash "genesis")
   (inputs (amt (int 0 1000)))
-  (invariant (<= amt 250) "budget_ok" (note "預算上限 250")))
+  (invariant (<= amt 250) "budget_ok" (note "budget cap 250")))
 `
 	if err := os.WriteFile(memPath, []byte(memSrc), 0o644); err != nil {
 		t.Fatalf("write mem.alang failed: %v", err)
@@ -679,7 +679,7 @@ func TestPhaseC4CLIBusOpenBindCASMemory(t *testing.T) {
 		t.Fatalf("unexpected cli bus open response: %+v", openResp)
 	}
 
-	// 亦測試 --bind-cas-memory=budget_mem 顯式指定語法
+	// Also test explicit --bind-cas-memory=budget_mem syntax.
 	openUnitCmd := exec.Command(binPath, "bus", "open", "--store", storeDir, protoPath, "--protocol", "cli_deal", "--bind-cas-memory=budget_mem")
 	out2, err := openUnitCmd.CombinedOutput()
 	if err != nil {

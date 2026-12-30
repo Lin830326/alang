@@ -40,7 +40,7 @@ type verifiableUnit struct {
 	scaleMulOverflows []ScaleMulOverflowObligation
 }
 
-// 測試可注入之 Z3 求解器掛鉤（正式環境預設委派至 defaultZ3Pool）。
+// Test-injectable Z3 solver hook (defaults to defaultZ3Pool in production).
 var (
 	ruleZ3Available = func() bool { return defaultZ3Pool.Available() }
 	ruleZ3Query     = func(script string) (string, bool, error) { return defaultZ3Pool.query(script, false) }
@@ -48,14 +48,14 @@ var (
 
 const (
 	dZero = "ZERO"
-	// 0001-01-01 到 9999-12-31，相對於 2000-01-01 的日數。必須和執行時接受的日期一致：
-	// 證明的範圍比較小，拿掉範圍外的日期限制就會被當成沒有差別
+	// 0001-01-01 to 9999-12-31, days relative to 2000-01-01. Must match the dates accepted at runtime:
+	// if the proof range were narrower, removing out-of-range date constraints would be treated as equivalent.
 	dayMin       = int64(-730119)
 	dayMax       = int64(2921939)
 	maxVecUnroll = int64(32)
 	maxSmtDepth  = 256
-	smtMaxChar   = 0x2FFFF      // SMT-LIB 字串能表示的最大字元
-	epoch2000Off = int64(10957) // 2000-01-01 相對於 1970-01-01 的日數
+	smtMaxChar   = 0x2FFFF      // Maximum character representable in SMT-LIB strings
+	epoch2000Off = int64(10957) // Days from 1970-01-01 to 2000-01-01
 )
 
 func isLeapYear(y int64) bool {
@@ -78,7 +78,7 @@ func daysInMonth(y, m int64) int64 {
 	}
 }
 
-// daysFromCivil 使用 Howard Hinnant 純整數演算法，計算西曆日期相對於 1970-01-01 的精確日數（無 290 年 time.Duration 溢位）。
+// daysFromCivil uses Howard Hinnant's pure-integer algorithm to compute exact days since 1970-01-01 (no 290-year time.Duration overflow).
 func daysFromCivil(y, m, d int64) int64 {
 	if m <= 2 {
 		y--
@@ -99,7 +99,7 @@ func daysFromCivil(y, m, d int64) int64 {
 	return era*146097 + doe - 719468
 }
 
-// civilFromDays 為 daysFromCivil 之純整數反函式，將相對於 1970-01-01 的日數還原為 (year, month, day)。
+// civilFromDays is the pure-integer inverse of daysFromCivil, restoring (year, month, day) from days since 1970-01-01.
 func civilFromDays(z int64) (int64, int64, int64) {
 	z += 719468
 	era := z / 146097
@@ -124,7 +124,7 @@ func civilFromDays(z int64) (int64, int64, int64) {
 	return y, m, d
 }
 
-// ParseIsoDateDays 嚴格驗證 YYYY-MM-DD 西曆日期（年份 0001..9999 且月日真實存在）並回傳相對於 2000-01-01 的精確整數日數。
+// ParseIsoDateDays strictly validates a YYYY-MM-DD civil date (year 0001..9999 and valid month/day) and returns exact integer days relative to 2000-01-01.
 func ParseIsoDateDays(iso string) (int64, bool) {
 	if len(iso) != 10 || iso[4] != '-' || iso[7] != '-' {
 		return 0, false
@@ -170,7 +170,7 @@ func DayToIso(day int64) string {
 	return fmt.Sprintf("%04d-%02d-%02d", y, m, d)
 }
 
-// ---------- 差值約束（Bellman-Ford，全面使用 big.Int 防止 MinInt64 / 大數溢位假負環） ----------
+// ---------- Difference constraints (Bellman-Ford, using big.Int throughout to prevent MinInt64/large-number overflow false negative cycles) ----------
 
 func pow10(scale int) int64 {
 	p := int64(1)
@@ -447,7 +447,7 @@ func cycleInfo(cycle []dEdge) map[string]any {
 	}
 }
 
-// ---------- SMT-LIB2（含無碰撞命名空間、record / opinion / consensus / vec / scale_mul / decay / ensures / promotion） ----------
+// ---------- SMT-LIB2 (collision-free namespaces, record / opinion / consensus / vec / scale_mul / decay / ensures / promotion) ----------
 
 func canSmtElemOpt(e *Expr, allowConsensus bool) bool {
 	if e == nil {
@@ -671,7 +671,7 @@ func canSmtOpt(e *Expr, allowConsensus bool) bool {
 		}
 		return canSmtOpt(e.Args[0], allowConsensus) && canSmtOpt(e.Args[1], allowConsensus)
 	case "expected_prob":
-		// expected_prob = b + floor(u*a/1e6)：僅在 a 為常數時維持線性 QF_LIA
+		// expected_prob = b + floor(u*a/1e6): remains linear QF_LIA only when a is constant
 		if e.Args[0].Kind == ExprCall && e.Args[0].Op == "opinion" && e.Args[0].Args[3].Kind == ExprInt {
 			return canSmtOpt(e.Args[0], allowConsensus)
 		}
@@ -748,9 +748,9 @@ func smtStr(s string) string {
 		case r > smtMaxChar:
 			return smtGiveUp(fmt.Sprintf("the text contains U+%X, and Z3 has no character above U+%X", r, smtMaxChar))
 		case r == '\\' || r < 0x20 || r >= 0x7f:
-			// 反斜線：SMT-LIB 2.6 把 \u{...} 當成跳脫，原樣寫入會讓 \u{61} 等於 "a"。
-			// 控制字元：Ctrl-Z、換行與 NUL 會截斷常駐 Z3 的輸入。
-			// ASCII 以外：Z3 會把原樣寫入的 UTF-8 當成一串位元組，一個中文字算成三個字。
+			// Backslash: SMT-LIB 2.6 treats \u{...} as an escape, so writing it verbatim would make \u{61} equal "a".
+			// Control characters: Ctrl-Z, newline, and NUL would truncate input to the resident Z3 process.
+			// Non-ASCII: Z3 treats raw UTF-8 as a byte sequence, counting one 3-byte UTF-8 character as three characters.
 			fmt.Fprintf(&sb, `\u{%x}`, r)
 		default:
 			sb.WriteRune(r)
@@ -787,8 +787,8 @@ func smtQuoteSym(raw string) string {
 
 type smtPath struct {
 	rootKind string   // "u" | "o"
-	segments []string // 非空路徑段
-	hasVec   bool     // 是否穿越任何向量段（.len 或 .<i>）
+	segments []string // Non-empty path segments
+	hasVec   bool     // Whether the path traverses any vector segment (.len or .<i>)
 }
 
 func smtUserPath(name string) smtPath {
@@ -981,13 +981,13 @@ type smtCtx struct {
 	arrElem    map[string]smtArrElemRef
 	namespaced bool
 	cons       *smtConsensusTable
-	lets       []smtLetBinding // 外層的 let，由外到內
-	loops      []string        // 外層長清單量詞的索引符號
+	lets       []smtLetBinding // Outer let bindings, from outermost to innermost
+	loops      []string        // Index symbols of outer long-list quantifiers
 }
 
 type smtLetBinding struct{ sym, val string }
 
-// closed 把外層 let 的值補進來，讓這段文字離開原本的位置意思也不變。值會隨量詞的變數改變時辦不到。
+// closed wraps outer let bindings around expr so it retains the same meaning outside its original scope; fails if values depend on quantifier loop variables.
 func (c *smtCtx) closed(text string) string {
 	for _, l := range slices.Backward(c.lets) {
 		if strings.Contains(text, l.sym) {
@@ -1098,8 +1098,8 @@ func smtDefaultVal(ty *RType) string {
 	}
 }
 
-// rebind 回傳一份環境，name 的舊綁定全部移除，由呼叫端接著設定新的。
-// let、量詞和暫時變數都可以重複使用外層的名稱；留著舊綁定，運算式就會讀到外層的值。
+// rebind returns a copy of the environment with all old bindings for name removed so the caller can install a new one.
+// let, quantifier, and temporary variables may shadow outer names; keeping old bindings would cause expressions to read outer values.
 func (c *smtCtx) rebind(name string) *smtCtx {
 	nc := c.clone()
 	delete(nc.sym, name)
@@ -1150,7 +1150,7 @@ func resolveVecExprCtx(e *Expr, ctx *smtCtx, depth int) (*Expr, *smtCtx) {
 			continue
 		}
 		if e.Kind == ExprCall && e.Op == "let" && len(e.Args) == 2 {
-			// 若主體並非純量（或為複合結構相等比較），展開 let 閉包讓內層複合型別與變數得以直接解析
+			// If the body is non-scalar (or compares composite structures for equality), expand the let closure so inner composite types and variables resolve directly.
 			if !isSmtScalarExpr(e.Args[1]) || !isSmtScalarExpr(e.Args[0]) {
 				ctx = ctx.withBoundExpr(e.Name, e.Args[0])
 				e = e.Args[1]
@@ -1192,7 +1192,7 @@ func smtExprPathCtx(e *Expr, ctx *smtCtx) (smtPath, bool) {
 	}
 	switch e.Kind {
 	case ExprVar:
-		// let 或量詞綁定的名稱可以和輸入欄位同名，要先看綁定，不可以直接當成輸入欄位
+		// let or quantifier-bound names may shadow input fields; check bindings first instead of treating them directly as input fields.
 		if be, ok := ctx.lookupExpr(e.Name); ok {
 			return smtExprPathCtx(be.e, be.ctx)
 		}
@@ -1323,7 +1323,7 @@ func smtAtFieldAccessWithIdx(vecExpr *Expr, idxSmt string, fields []string, resT
 		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall && v.Op == "if" {
-		// 關鍵：v 已於 vctx 中展開（如輸出同名遮蔽輸入），遞迴兩分支必須傳遞 vctx（而非外層 ctx）並沿用已求值的 idxSmt，徹底避免無限遞迴
+		// Key invariant: v is already expanded in vctx (e.g. output shadowing input); both recursive branches must pass vctx (not outer ctx) and reuse the evaluated idxSmt to prevent infinite recursion.
 		return fmt.Sprintf("(ite %s %s %s)",
 			smtExprCtxD(v.Args[0], vctx, depth+1),
 			smtAtFieldAccessWithIdx(v.Args[1], idxSmt, fields, resTy, vctx, depth+1),
@@ -1482,7 +1482,7 @@ func smtFieldAccessCtx(e *Expr, fields []string, resTy *RType, ctx *smtCtx, dept
 			if !ok {
 				p = smtUserPath(e.Name)
 			}
-			// 若欄位存取鏈尾端進入向量 .len，標記 hasVec 確保與 |v:<path>.len| 精確一致
+			// If the field access chain ends at vector .len, mark hasVec to stay exact with |v:<path>.len|.
 			fp := p.childFields(fields)
 			if len(fields) >= 2 && fields[len(fields)-1] == "len" && e.Ty != nil && smtFieldChainEndsInVec(e.Ty, fields[:len(fields)-1]) {
 				fp.hasVec = true
@@ -1645,7 +1645,7 @@ func smtVecQuantCtx(isForall bool, varName string, vecExpr *Expr, vecCtx *smtCtx
 		return smtNoExactForm()
 	}
 	if v.Kind == ExprCall && v.Op == "if" {
-		// 關鍵：vec 分支走 vctx 避免同名遮蔽無限遞迴，同時保留 bodyCtx 供量詞主體解析其餘輸出變數
+		// Key invariant: vec branch uses vctx to avoid same-name shadowing infinite recursion, while keeping bodyCtx so the quantifier body resolves other output variables.
 		return fmt.Sprintf("(ite %s %s %s)",
 			smtExprCtxD(v.Args[0], vctx, depth+1),
 			smtVecQuantCtx(isForall, varName, v.Args[1], vctx, bodyExpr, bodyCtx, depth+1),
@@ -1792,7 +1792,7 @@ func extractConstOpinionLit(e *Expr) (OpinionVal, bool) {
 	return ov, true
 }
 
-// smtOpinionCompCtx 回傳 opinion 運算式的指定分量（"b" | "d" | "u" | "a"）之 SMT-LIB2 表示。
+// smtOpinionCompCtx returns the SMT-LIB2 representation of the specified component ("b" | "d" | "u" | "a") of an opinion expression.
 func smtOpinionCompCtx(e *Expr, comp string, ctx *smtCtx) string {
 	return smtOpinionCompCtxD(e, comp, ctx, 0)
 }
@@ -1860,7 +1860,7 @@ func smtOpinionCompCtxD(e *Expr, comp string, ctx *smtCtx, depth int) string {
 				}
 			}
 			if ctx != nil && ctx.cons != nil {
-				// 結果宣告在最外層、以文字辨認，所以內容不能依賴這裡才有的名稱
+				// Result is declared at top level and keyed by text, so its content must not depend on locally-scoped names.
 				part := func(arg int, comp string) string {
 					return ctx.closed(smtOpinionCompCtxD(e.Args[arg], comp, ctx, depth+1))
 				}
@@ -1899,7 +1899,7 @@ func smtOpinionCompCtxD(e *Expr, comp string, ctx *smtCtx, depth int) string {
 	return smtNoExactForm()
 }
 
-// smtEqCtx 針對純量、TyVec（含 vec_lit 逐元素展開）、TyRecord（逐欄位）與 TyOpinion（四分量）產生精確的 SMT-LIB2 結構相等約束。
+// smtEqCtx emits exact SMT-LIB2 structural equality constraints for scalars, TyVec (with element-wise vec_lit unrolling), TyRecord (field-wise), and TyOpinion (four components).
 func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
 	if depth >= maxSmtDepth {
 		return smtTooDeep()
@@ -1933,7 +1933,7 @@ func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
 	if ty != nil {
 		switch ty.Kind {
 		case TyVec:
-			// 兩邊皆為 vec_lit 時直接比較長度並逐元素展開
+			// When both sides are vec_lit, compare lengths directly and unroll element-wise.
 			if l.Kind == ExprCall && l.Op == "vec_lit" && r.Kind == ExprCall && r.Op == "vec_lit" {
 				if len(l.Args) != len(r.Args) {
 					return "false"
@@ -2090,7 +2090,7 @@ func smtEqCtx(l, r *Expr, lctx, rctx *smtCtx, depth int) string {
 	return "(= " + smtExprCtxD(l, lctx, depth+1) + " " + smtExprCtxD(r, rctx, depth+1) + ")"
 }
 
-// smtOpinionComp 回傳 opinion 運算式的指定分量（"b" | "d" | "u" | "a"）之 SMT-LIB2 表示。
+// smtOpinionComp returns the SMT-LIB2 representation of the specified component ("b" | "d" | "u" | "a") of an opinion expression.
 func smtOpinionComp(e *Expr, comp string, subst map[string]string) string {
 	return smtOpinionCompCtx(e, comp, newSmtCtx(subst))
 }
@@ -2263,7 +2263,7 @@ func smtExprCtxD(e *Expr, ctx *smtCtx, depth int) string {
 	return smtNoExactForm()
 }
 
-// smtLeafVar 記錄展平後的 SMT 葉節點變數及其所屬型別，供 get-value 還原巢狀結構。
+// smtLeafVar records a flattened SMT leaf variable and its type so get-value can reconstruct nested structures.
 type smtLeafVar struct {
 	smtName string
 	ty      RType
@@ -2556,7 +2556,7 @@ func smtCollectArrayLeafDecls(arrPath smtPath, ty RType, leaves *[]smtLeafVar, m
 	return nil
 }
 
-// smtDeclareInput 宣告一個輸入欄位；型別裡有 Z3 無法表示的列舉文字時回傳錯誤。
+// smtDeclareInput declares an input field; returns an error if the type contains enum strings Z3 cannot represent.
 func smtDeclareInput(f ResolvedField, leaves *[]smtLeafVar) (decls []string, err error) {
 	defer catchSmtGiveUp(&err, "")
 	return smtDeclareLeavesNS(smtUserPath(f.Name), f.Ty, leaves, MaxTypeSmtLeaves)
@@ -2568,7 +2568,7 @@ func smtDeclare(name string, ty RType) []string {
 }
 
 func GenerateSmtLib2(name string, inputs []ResolvedField, requires []RequireClause) string {
-	header := []string{"; alang -> SMT-LIB2：" + sanitizeSmtComment(name), "(set-logic ALL)"}
+	header := []string{"; alang -> SMT-LIB2: " + sanitizeSmtComment(name), "(set-logic ALL)"}
 	var leaves []smtLeafVar
 	for _, f := range inputs {
 		decls, err := smtDeclareInput(f, &leaves)
@@ -2586,7 +2586,7 @@ func GenerateSmtLib2(name string, inputs []ResolvedField, requires []RequireClau
 		if reqSmt, ok := smtClause(req.Expr, inCtx, true); ok {
 			body = append(body, "(assert "+reqSmt+")")
 		} else {
-			body = append(body, "; (runtime_enforced: 含非 SMT 運算子或大向量)")
+			body = append(body, "; (runtime_enforced: contains non-SMT operators or large vectors)")
 		}
 	}
 	lines := append(header, consTbl.declLines()...)
@@ -2595,7 +2595,7 @@ func GenerateSmtLib2(name string, inputs []ResolvedField, requires []RequireClau
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// ---------- Z3 輸出 S-expr 與值反解 ----------
+// ---------- Z3 output S-expr parsing and value decoding ----------
 
 type smtSx struct {
 	atom  string
@@ -2634,7 +2634,7 @@ func parseSmtSx(text string) (smtSx, bool) {
 						break
 					}
 				} else if text[i] == '\\' && i+1 < len(text) && text[i+1] == 'u' {
-					// 解碼 SMT-LIB 2.6 \u{hex} 與 \uXXXX 字串跳脫序列
+					// Decode SMT-LIB 2.6 \u{hex} and \uXXXX string escape sequences.
 					if i+2 < len(text) && text[i+2] == '{' {
 						end := strings.IndexByte(text[i+3:], '}')
 						if end >= 1 && end <= 6 {
@@ -3337,11 +3337,11 @@ func z3OutputHasError(stdout string) (string, bool) {
 	return "", false
 }
 
-// z3Ask 是一個要問 Z3 的問題：在 assume 全部成立時，有沒有符合的輸入。
+// z3Ask represents a single query to Z3: whether there exists a satisfying input when all assumptions hold.
 type z3Ask struct {
 	id     string
 	assume []string
-	model  bool // 要不要順便取回那組輸入
+	model  bool // Whether to also fetch a satisfying model
 }
 
 func (a z3Ask) batchLines(varList string) []string {
@@ -3359,8 +3359,8 @@ func (a z3Ask) lines(check, varList string) []string {
 	return out
 }
 
-// askAlone 只問這一題，把答案寫進 sec；兩種問法都沒有答案就保持 unknown。
-// 直接斷言時 Z3 會用處理乘除與捨入的完整策略，改用假設則走增量求解；各有對方答不出的題，所以依序都試。
+// askAlone asks a single query and writes the answer into sec; remains unknown if both strategies fail.
+// Direct assertions engage Z3's full strategy for multiplication/division/rounding, while assumptions use incremental solving; each handles cases the other cannot, so both are tried in order.
 func (a z3Ask) askAlone(sec map[string]string, preamble, varList string) (string, error) {
 	qKey := "__Q_" + a.id + "__"
 	sec[qKey] = "unknown"
@@ -3385,11 +3385,11 @@ func (a z3Ask) askAlone(sec map[string]string, preamble, varList string) (string
 	return "unknown", nil
 }
 
-// askUnansweredAlone 把整批沒有答案的問題（unknown，或整批逾時）各自單獨再問，步數上限不變。
+// askUnansweredAlone re-runs each unanswered query from the batch (unknown or batch timeout) individually with the same step limit.
 func askUnansweredAlone(sec map[string]string, preamble string, asks []z3Ask, varList string) {
 	for _, a := range asks {
 		if idx, isDom := strings.CutPrefix(a.id, "dom_"); isDom && firstWord(sec["__Q_neg_"+idx+"__"]) == "sat" {
-			continue // 只有死規則才需要看 dom
+			continue // Only dead-rule checks need dom
 		}
 		if ans := firstWord(sec["__Q_"+a.id+"__"]); ans != "" && ans != "unknown" {
 			continue
@@ -3399,7 +3399,7 @@ func askUnansweredAlone(sec map[string]string, preamble string, asks []z3Ask, va
 			sec["__C_main__"] = "(" + strings.Join(minimalConflict(a, preamble), " ") + ")"
 			return
 		}
-		if err != nil { // 連單獨一題都逾時：剩下的不再等，一律當作沒有答案
+		if err != nil { // Even an individual query timed out: stop waiting for the rest and treat them as unanswered.
 			for _, rest := range asks {
 				if key := "__Q_" + rest.id + "__"; sec[key] == "" {
 					sec[key] = "unknown"
@@ -3410,7 +3410,7 @@ func askUnansweredAlone(sec map[string]string, preamble string, asks []z3Ask, va
 	}
 }
 
-// minimalConflict 逐條拿掉條件，留下真正互相矛盾的那幾條。
+// minimalConflict drops conditions one by one to retain only the minimal mutually contradictory subset.
 func minimalConflict(main z3Ask, preamble string) []string {
 	core := main.assume
 	for _, s := range main.assume {
@@ -3860,8 +3860,8 @@ func smtLargeVecOutOfRangeCond(oobIdx int, vecExpr *Expr, target RType, ctx *smt
 func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]bool, hasContradiction bool) (string, *RuleProof) {
 	if !ruleZ3Available() {
 		*diags = append(*diags, makeDiag("E_Z3_UNAVAILABLE", u.unit, u.span,
-			"已啟用 --z3 形式化驗證，但系統找不到可用的 Z3 求解器執行檔（fail-closed）",
-			"安裝 z3 並加入 PATH，或透過絕對路徑環境變數 ALANG_Z3_PATH 指定 z3 執行檔", "error", nil))
+			"Formal verification (--z3) is enabled, but no usable Z3 solver binary was found (fail-closed)",
+			"Install z3 and add it to PATH, or set ALANG_Z3_PATH to the absolute path of the z3 binary", "error", nil))
 		return "unavailable", nil
 	}
 
@@ -3877,8 +3877,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		decls, err := smtDeclareInput(f, &leaves)
 		if err != nil {
 			*diags = append(*diags, makeDiag("E_TYPE_EXPANSION_LIMIT", u.unit, u.span,
-				fmt.Sprintf("單元 %s 的輸入無法展平為 SMT 葉節點（上限 %d）：%v", u.unit, MaxTypeSmtLeaves, err),
-				"減少深層巢狀 record/vec 結構或拆分為較小單元；若原因是文字，改用 Z3 能表示的字元", "error",
+				fmt.Sprintf("Unit %s inputs cannot be flattened to SMT leaf nodes (limit %d): %v", u.unit, MaxTypeSmtLeaves, err),
+				"Reduce deeply nested record/vec structures or split into smaller units; if caused by strings, use Z3-representable characters", "error",
 				map[string]any{"max_leaves": MaxTypeSmtLeaves}))
 			return "error", nil
 		}
@@ -3910,8 +3910,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			allProps = append(allProps, sym)
 		} else if u.kind == "memory" && !meCanCompare(req.Expr) {
 			*diags = append(*diags, makeDiag("E_MEMORY_SMT_UNSUPPORTED", u.unit, req.Span,
-				fmt.Sprintf("memory %s 的 invariant %q 含 Z3 不支援之運算子（或超過 vec 展開上限 %d、巢狀深度上限 %d），無法進行形式化演化驗證", u.unit, req.Code, maxVecUnroll, maxSmtDepth),
-				"將條件改寫為 Z3 可驗證之線性／布林／有界向量 (<=32) 約束，並拆開過深的巢狀", "error", nil))
+				fmt.Sprintf("memory %s invariant %q contains operators unsupported by Z3 (or exceeds vec unroll limit %d / nesting depth limit %d) and cannot be formally verified for evolution", u.unit, req.Code, maxVecUnroll, maxSmtDepth),
+				"Rewrite the condition using Z3-verifiable linear/boolean/bounded-vector (<=32) constraints and flatten excessive nesting", "error", nil))
 		} else {
 			appendRuntimeEnforced(&runtimeEnforced, seenRE, "require:"+req.Code)
 		}
@@ -3970,7 +3970,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		if boundOutputs[o.Name] {
 			allowedEnsVars[o.Name] = true
 		} else {
-			// 若輸出與輸入同名但該輸出無法編碼為 SMT，必須移除輸入遮蔽，避免 ensures / at 誤讀取同名輸入
+			// If an output shadows an input by name but cannot be encoded to SMT, remove the input shadowing so ensures/at do not read the shadowed input by mistake.
 			delete(allowedEnsVars, o.Name)
 		}
 	}
@@ -3996,8 +3996,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		} else {
 			appendRuntimeEnforced(&runtimeEnforced, seenRE, "ensures:"+ens.Code)
 			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, ens.Span,
-				fmt.Sprintf("後置條件 ensures %q 無法編碼為 SMT 約束，Z3 未能證明其成立（將於執行期驗證）", ens.Code),
-				"改寫 ensures 表達式為 Z3 可驗證形式，或補齊可驗證之中間欄位", "warning", nil))
+				fmt.Sprintf("Postcondition ensures %q cannot be encoded as an SMT constraint; Z3 could not prove it holds (will be enforced at runtime)", ens.Code),
+				"Rewrite the ensures expression into a Z3-verifiable form or add verifiable intermediate fields", "warning", nil))
 		}
 	}
 
@@ -4034,13 +4034,13 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		if evidence := p.evidence(); evidence != nil && !exprFreeVarsDefined(evidence, allowedVars) {
 			appendRuntimeEnforced(&runtimeEnforced, seenRE, "promotion:"+p.Kind)
 			*diags = append(*diags, makeDiag("E_UNPROVEN_PROMOTION_GATE", u.unit, p.Span,
-				fmt.Sprintf("promote_%s 的條件用到量詞的迴圈變數，或 Z3 不知道內容的輸出欄位，沒辦法在執行前證明它一定成立", p.Kind),
-				"讓條件只使用輸入欄位，例如把晉升移到 forall_vec / exists_vec 外面", "error", nil))
+				fmt.Sprintf("promote_%s condition references a quantifier loop variable or an output field unknown to Z3, so it cannot be proved ahead of execution", p.Kind),
+				"Restrict the condition to input fields, e.g. move the promotion outside forall_vec / exists_vec", "error", nil))
 			continue
 		}
 		var condSmt string
 		if p.Kind == "quorum" && canSmtOpt(p.OpExpr, allowConsensus) {
-			// 編碼失敗時是空字串，走下面的不支援分支
+			// Empty string on encoding failure; falls through to the unsupported branch below.
 			condSmt, _ = tryEncodeSmt(func() string {
 				b := smtOpinionCompCtx(p.OpExpr, "b", ctxForProm)
 				uc := smtOpinionCompCtx(p.OpExpr, "u", ctxForProm)
@@ -4056,8 +4056,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		} else {
 			appendRuntimeEnforced(&runtimeEnforced, seenRE, "promotion:"+p.Kind)
 			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, p.Span,
-				fmt.Sprintf("認知晉升閘門 promote_%s 條件無法編碼為 SMT 約束，Z3 未能驗證門檻守衛（將於執行期驗證）", p.Kind),
-				"確保 promote_* 條件僅使用 Z3 可驗證之確定性約束", "warning", nil))
+				fmt.Sprintf("Epistemic promotion gate promote_%s condition cannot be encoded as an SMT constraint; Z3 could not verify the threshold guard (will be enforced at runtime)", p.Kind),
+				"Ensure promote_* conditions only use Z3-verifiable deterministic constraints", "warning", nil))
 		}
 	}
 
@@ -4073,7 +4073,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		var oobCond string
 		if canSmtVecLenOpt(ib.VecExpr, allowConsensus) && canSmtOpt(ib.IdxExpr, allowConsensus) &&
 			exprFreeVarsDefined(ib.VecExpr, allowedVars) && exprFreeVarsDefined(ib.IdxExpr, allowedVars) {
-			// 編碼失敗時是空字串，走下面的不支援分支
+			// Empty string on encoding failure; falls through to the unsupported branch below.
 			oobCond, _ = tryEncodeSmt(func() string {
 				idxSmt := smtExprCtx(ib.IdxExpr, ctxForIdx)
 				lenSmt := smtVecLen(ib.VecExpr, ctxForIdx)
@@ -4106,8 +4106,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		} else {
 			appendRuntimeEnforced(&runtimeEnforced, seenRE, "index_bound")
 			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, ib.Span,
-				"向量索引 (at ...) 邊界無法編碼為 SMT 約束，Z3 未能證明不越界（將於執行期驗證）",
-				"將索引與向量長度表達式改為 Z3 可驗證形式", "warning", nil))
+				"Vector index (at ...) bounds cannot be encoded as an SMT constraint; Z3 could not prove in-bounds access (will be enforced at runtime)",
+				"Rewrite the index and vector length expressions into a Z3-verifiable form", "warning", nil))
 		}
 	}
 
@@ -4151,8 +4151,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			ovfChecks = append(ovfChecks, ovfCheck{ob: ob, idx: idx, sym: sym, assump: assumpBase})
 		} else {
 			*diags = append(*diags, makeDiag("W_SMT_UNSUPPORTED_OBLIGATION", u.unit, ob.Span,
-				"乘法／縮放溢位義務無法編碼為 SMT 約束，Z3 未能證明不溢位（將於執行期驗證）",
-				"將運算式改為 Z3 可驗證形式或縮小輸入範圍", "warning", nil))
+				"Multiplication/scaling overflow obligation cannot be encoded as an SMT constraint; Z3 could not prove absence of overflow (will be enforced at runtime)",
+				"Rewrite the expression into a Z3-verifiable form or tighten input ranges", "warning", nil))
 		}
 	}
 
@@ -4234,7 +4234,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		queryLines = append(queryLines, a.batchLines(varList)...)
 	}
 
-	// 組裝最終腳本：input 宣告 -> consensus 單純形宣告 -> scalar output 宣告 -> 義務斷言 -> 查詢
+	// Assemble final script: input declarations -> consensus simplex declarations -> scalar output declarations -> obligation assertions -> queries.
 	lines := make([]string, 0, len(inputDeclLines)+len(consTbl.entries)*10+len(outDeclLines)+len(bodyLines)+len(queryLines))
 	lines = append(lines, inputDeclLines...)
 	lines = append(lines, consTbl.declLines()...)
@@ -4246,24 +4246,24 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	if err != nil && !errors.Is(err, errZ3Timeout) {
 		if errors.Is(err, ErrZ3Unavailable) {
 			*diags = append(*diags, makeDiag("E_Z3_UNAVAILABLE", u.unit, u.span,
-				"Z3 求解器不可用（fail-closed）："+err.Error(),
-				"確認 z3 執行檔存在於 PATH 或 ALANG_Z3_PATH 指向合法絕對路徑", "error", nil))
+				"Z3 solver unavailable (fail-closed): "+err.Error(),
+				"Ensure the z3 binary is in PATH or ALANG_Z3_PATH points to a valid absolute path", "error", nil))
 			return "unavailable", nil
 		}
 		*diags = append(*diags, makeDiag("E_Z3_ERROR", u.unit, u.span,
-			"Z3 求解逾時或基礎設施異常中止（fail-closed）："+err.Error(),
-			"請將過大的單元拆分為多個小單元，或簡化約束條件", "error", nil))
+			"Z3 solver timed out or aborted due to infrastructure error (fail-closed): "+err.Error(),
+			"Split large units into smaller units or simplify the constraints", "error", nil))
 		return "error", nil
 	}
 
 	sec := splitSections(stdout)
 	askUnansweredAlone(sec, preamble, asks, varList)
-	// Fail-Closed：檢查所有前置宣告／斷言區段（sec[""]）與每個查詢區段（__Q_*__）是否含 Z3 (error ...)（CORE-2）；
-	// 同時排除已知批次查詢在 sat 後呼叫 (get-unsat-core) 或 unsat 後呼叫 (get-value) 的預期無模型訊息，僅在 sat 時檢查對應 __V_*__、unsat 時檢查 __C_main__。
+	// Fail-Closed: check the preamble section (sec[""]) and every query section (__Q_*__) for Z3 (error ...) (CORE-2);
+	// exclude expected model-unavailable messages when batch queries call (get-unsat-core) after sat or (get-value) after unsat; only check __V_*__ on sat and __C_main__ on unsat.
 	if errLine, hasErr := z3OutputHasError(sec[""]); hasErr {
 		*diags = append(*diags, makeDiag("E_Z3_ERROR", u.unit, u.span,
-			"Z3 回報求解器錯誤（fail-closed）："+errLine,
-			"檢查是否含無效 SMT 符號或回報編譯器 SMT 編碼缺陷", "error",
+			"Z3 reported a solver error (fail-closed): "+errLine,
+			"Check for invalid SMT symbols or report a compiler SMT encoding defect", "error",
 			map[string]any{"z3_error": errLine}))
 		return "error", nil
 	}
@@ -4271,8 +4271,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		if strings.HasPrefix(k, "__Q_") {
 			if errLine, hasErr := z3OutputHasError(v); hasErr {
 				*diags = append(*diags, makeDiag("E_Z3_ERROR", u.unit, u.span,
-					"Z3 查詢 "+k+" 回報求解器錯誤（fail-closed）："+errLine,
-					"檢查是否含無效 SMT 符號或回報編譯器 SMT 編碼缺陷", "error",
+					"Z3 query "+k+" reported a solver error (fail-closed): "+errLine,
+					"Check for invalid SMT symbols or report a compiler SMT encoding defect", "error",
 					map[string]any{"query": k, "z3_error": errLine}))
 				return "error", nil
 			}
@@ -4282,13 +4282,13 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	reportUnexpectedAns := func(label, ans string, sp Span) {
 		if ans == "unknown" {
 			*diags = append(*diags, makeDiag("E_Z3_UNKNOWN", u.unit, sp,
-				fmt.Sprintf("Z3 查詢 %s 回傳 unknown（可能耗盡 rlimit 步數上限或超出可判定片段，fail-closed）", label),
-				"簡化複雜條件、減少巢狀條件分支，或將單元拆分為較小規格", "error",
+				fmt.Sprintf("Z3 query %s returned unknown (rlimit exhausted or outside decidable fragment, fail-closed)", label),
+				"Simplify complex conditions, reduce nested branches, or split the unit into smaller specs", "error",
 				map[string]any{"query": label, "status": ans}))
 		} else {
 			*diags = append(*diags, makeDiag("E_Z3_ERROR", u.unit, sp,
-				fmt.Sprintf("Z3 查詢 %s 回傳非預期結果 %q（fail-closed）", label, ans),
-				"檢查 Z3 執行環境與版本相容性", "error",
+				fmt.Sprintf("Z3 query %s returned unexpected result %q (fail-closed)", label, ans),
+				"Check Z3 runtime environment and version compatibility", "error",
 				map[string]any{"query": label, "status": ans}))
 		}
 	}
@@ -4305,8 +4305,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	if mainAns == "unsat" {
 		if errLine, hasErr := z3OutputHasError(sec["__C_main__"]); hasErr {
 			*diags = append(*diags, makeDiag("E_Z3_ERROR", u.unit, u.span,
-				"Z3 unsat-core 回報求解器錯誤（fail-closed）："+errLine,
-				"檢查 Z3 版本與求解狀態", "error",
+				"Z3 unsat-core reported a solver error (fail-closed): "+errLine,
+				"Check Z3 version and solver state", "error",
 				map[string]any{"z3_error": errLine}))
 			return "error", nil
 		}
@@ -4327,8 +4327,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		}
 		if !hasContradiction {
 			*diags = append(*diags, makeDiag("E_RULE_CONTRADICTION", u.unit, u.span,
-				u.kind+" "+u.unit+" 的條件互相矛盾（z3 證明為 unsat）：["+strings.Join(coreCodes, ", ")+"]",
-				"刪除或修正衝突的 require / invariant；unsat_core 列出最小衝突子集", "error",
+				u.kind+" "+u.unit+" conditions are mutually contradictory (proved unsat by Z3): ["+strings.Join(coreCodes, ", ")+"]",
+				"Remove or fix conflicting require / invariant clauses; unsat_core lists the minimal conflicting subset", "error",
 				map[string]any{"source": "z3", "unsat_core": coreCodes}))
 		} else {
 			for i := range *diags {
@@ -4352,8 +4352,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 	if len(varNames) > 0 {
 		if errLine, hasErr := z3OutputHasError(sec["__V_main__"]); hasErr {
 			*diags = append(*diags, makeDiag("E_Z3_ERROR", u.unit, u.span,
-				"Z3 get-value 回報求解器錯誤（fail-closed）："+errLine,
-				"檢查是否含未宣告符號或編碼錯誤", "error",
+				"Z3 get-value reported a solver error (fail-closed): "+errLine,
+				"Check for undeclared symbols or encoding errors", "error",
 				map[string]any{"z3_error": errLine}))
 			return "error", nil
 		}
@@ -4384,11 +4384,11 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			domAns := firstWord(sec[fmt.Sprintf("__Q_dom_%d__", r.idx)])
 			if domAns == "unsat" && !tautologyCodes[r.req.Code] {
 				*diags = append(*diags, makeDiag("W_TAUTOLOGY", u.unit, r.req.Span,
-					`require "`+r.req.Code+`" 在型別範圍內永遠為真，不會擋下任何輸入`, "刪除這條條件，或收緊型別範圍", "warning", nil))
+					`require "`+r.req.Code+`" is always true within the type bounds and never rejects any input`, "Remove this condition or tighten the type bounds", "warning", nil))
 			} else if domAns == "sat" {
 				*diags = append(*diags, makeDiag("W_DEAD_REQUIRE", u.unit, r.req.Span,
-					`require "`+r.req.Code+`" 已被其他條件吸收（死規則）：只要前面條件成立，它就永遠不會被觸發`,
-					"刪除這條冗餘的條件，或調整條件範圍讓它獨立把關", "warning", nil))
+					`require "`+r.req.Code+`" is subsumed by other conditions (dead rule): whenever prior conditions hold, it can never trigger`,
+					"Remove this redundant condition or adjust its bounds so it guards independently", "warning", nil))
 			} else if domAns != "unsat" && domAns != "sat" {
 				recordBadSubQuery("dom:"+r.req.Code, domAns, r.req.Span)
 			}
@@ -4405,7 +4405,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		}
 	}
 
-	// 有條件留給執行期檢查時，Z3 沒有看過全部的條件
+	// When some conditions are deferred to runtime checks, Z3 has not seen the full set of conditions.
 	if len(smtReqs) == len(u.requires) {
 		appendProven("all_requires_satisfiable")
 		if !hasDeadOrTaut && len(smtReqs) > 0 {
@@ -4413,7 +4413,7 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 		}
 	}
 
-	// 上層欄位有分支留給執行期檢查時，底下的欄位也還沒全部檢查過
+	// When an ancestor field has branches deferred to runtime checks, child fields are not fully checked either.
 	leftToRuntime := func(field string) bool {
 		for i := 1; i <= len(field); i++ {
 			if (i == len(field) || field[i] == '.' || field[i] == '[') && seenRE["runtime_enforced:emit:"+field[:i]] {
@@ -4438,8 +4438,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 			}
 			if oob.kind == "opinion" {
 				*diags = append(*diags, makeDiag("E_OUTPUT_OUT_OF_RANGE", u.unit, u.span,
-					fmt.Sprintf("輸出欄位 %s 的動態 (opinion ...) 計算結果在合法輸入下可能違反單純形公理（0..1000000 且 b+d+u=1000000）", oob.field),
-					"補上前置條件限制 opinion 分量範圍並確保 b + d + u = 1000000", "error",
+					fmt.Sprintf("Dynamic (opinion ...) computation for output field %s may violate simplex axioms (0..1000000 and b+d+u=1000000) under valid inputs", oob.field),
+					"Add preconditions constraining opinion component ranges and ensuring b + d + u = 1000000", "error",
 					map[string]any{"field": oob.field, "input": badInput}))
 				continue
 			}
@@ -4453,11 +4453,11 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				maxText = strconv.FormatFloat(mx, 'f', -1, 64)
 			}
 			*diags = append(*diags, makeDiag("E_OUTPUT_OUT_OF_RANGE", u.unit, u.span,
-				fmt.Sprintf("輸出欄位 %s 在合法輸入下仍可能超出宣告範圍 [%s..%s]", oob.field, minText, maxText),
-				"補上 (require ...) 限制輸入關係，或放寬 outputs "+oob.field+" 的範圍", "error",
+				fmt.Sprintf("Output field %s may exceed declared bounds [%s..%s] under valid inputs", oob.field, minText, maxText),
+				"Add (require ...) constraints on inputs or widen outputs "+oob.field+" bounds", "error",
 				map[string]any{"field": oob.field, "allowed_range": []any{minShown, maxShown}, "input": badInput}))
 		} else if oobAns == "unsat" {
-			// 所有分支皆須 unsat 且無 runtime_enforced:emit:<field> 降級，才於迴圈後寫入一次 output_within_bounds:<field>
+			// Record output_within_bounds:<field> once after the loop only if all branches are unsat and not downgraded to runtime_enforced:emit:<field>.
 		} else {
 			oobFieldAllProven[oob.field] = false
 			recordBadSubQuery("oob:"+oob.field, oobAns, u.span)
@@ -4484,11 +4484,11 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_ens_%d__", ec.idx)], u.inputs, leafTypes)
 			}
 			*diags = append(*diags, makeDiag("E_POSTCONDITION_VIOLATED", u.unit, ec.ens.Span,
-				fmt.Sprintf(`後置條件 ensures "%s" 無法在所有合法輸入下恆成立（Z3 找到反例）`, ec.ens.Code),
-				"修正 emit 計算邏輯或補齊前置 (require ...) 限制", "error",
+				fmt.Sprintf(`Postcondition ensures "%s" does not hold for all valid inputs (Z3 found a counterexample)`, ec.ens.Code),
+				"Fix emit calculation logic or add preconditions via (require ...)", "error",
 				map[string]any{"postcondition": ec.ens.Code, "input": badInput}))
 		} else if ensAns == "unsat" {
-			// 統一於迴圈後去重寫入
+			// Deduplicate and record once after the loop.
 		} else {
 			ensCodeAllProven[ec.ens.Code] = false
 			recordBadSubQuery("ensures:"+ec.ens.Code, ensAns, ec.ens.Span)
@@ -4515,11 +4515,11 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_prom_%d__", pc.idx)], u.inputs, leafTypes)
 			}
 			*diags = append(*diags, makeDiag("E_UNPROVEN_PROMOTION_GATE", u.unit, pc.prom.Span,
-				fmt.Sprintf("認知晉升閘門 promote_%s 缺乏前置 (require ...) 保證（Z3 證明存在未達門檻卻晉升的反例）", pc.prom.Kind),
-				"補上對應的 (require (and (>= (belief op) min_b) (<= (uncertainty op) max_u)) \"quorum_gate\") 條件", "error",
+				fmt.Sprintf("Epistemic promotion gate promote_%s lacks precondition (require ...) guarantees (Z3 proved a counterexample promoting below threshold)", pc.prom.Kind),
+				"Add a corresponding (require (and (>= (belief op) min_b) (<= (uncertainty op) max_u)) \"quorum_gate\") condition", "error",
 				map[string]any{"promotion_kind": pc.prom.Kind, "input": badInput}))
 		} else if pAns == "unsat" {
-			// 同種 promote_* 全部分支皆證明後才去重寫入
+			// Deduplicate and record only after all branches of the same promote_* kind are proved.
 		} else {
 			promKindAllProven[pc.prom.Kind] = false
 			recordBadSubQuery("promotion:"+pc.prom.Kind, pAns, pc.prom.Span)
@@ -4541,8 +4541,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				badInput = parseGetValueStructured(sec[fmt.Sprintf("__V_idx_%d__", ic.idx)], u.inputs, leafTypes)
 			}
 			*diags = append(*diags, makeDiag("E_INDEX_OUT_OF_BOUNDS", u.unit, ic.ib.Span,
-				"向量索引存取 (at ...) 在合法輸入下可能越界（Z3 證明存在 idx < 0 或 idx >= len(vec) 的反例）",
-				"補上前置條件 (require (and (>= idx 0) (< idx (len vec))) \"idx_in_bounds\") 確保索引在合法範圍內", "error",
+				"Vector index access (at ...) may go out of bounds under valid inputs (Z3 proved a counterexample with idx < 0 or idx >= len(vec))",
+				"Add precondition (require (and (>= idx 0) (< idx (len vec))) \"idx_in_bounds\") to guarantee the index is in bounds", "error",
 				map[string]any{"input": badInput}))
 		} else if idxAns != "unsat" {
 			allIdxProven = false
@@ -4569,8 +4569,8 @@ func runUnitZ3(u verifiableUnit, diags *[]Diagnostic, tautologyCodes map[string]
 				opLabel = "mul_bounded"
 			}
 			*diags = append(*diags, makeDiag("E_INT64_OVERFLOW", u.unit, oc.ob.Span,
-				opLabel+" 計算結果在合法輸入下可能超出 64 位元整數範圍（Z3 找到溢位反例）",
-				"補上 (require ...) 限制輸入上限或縮小乘數避免 int64 溢位", "error",
+				opLabel+" result may overflow 64-bit integer range under valid inputs (Z3 found an overflow counterexample)",
+				"Add (require ...) constraints to cap inputs or reduce multipliers to avoid int64 overflow", "error",
 				map[string]any{"input": badInput}))
 		} else if ovfAns != "unsat" {
 			recordBadSubQuery("scale_mul_overflow", ovfAns, oc.ob.Span)
@@ -4599,11 +4599,11 @@ func VerifyRules(ast ProgramAst, useZ3 bool) ([]Diagnostic, string, []RuleProof)
 		units = append(units, verifiableUnit{unit: m.Name, kind: "memory", span: m.Span, sourceFile: m.SourceFile, inputs: m.Resolved, requires: m.Invariants, promotions: m.Promotions, indexBounds: m.IndexBounds, scaleMulOverflows: m.ScaleMulOverflows})
 	}
 
-	// 若啟用 Z3 但執行環境根本找不到 z3，即使是空單元集也於此明確回報 fail-closed 錯誤
+	// If Z3 is enabled but no z3 binary is found, report an explicit fail-closed error even for an empty unit set.
 	if useZ3 && len(units) > 0 && !ruleZ3Available() {
 		diags = append(diags, makeDiag("E_Z3_UNAVAILABLE", units[0].unit, units[0].span,
-			"已啟用 --z3 形式化驗證，但系統找不到可用的 Z3 求解器執行檔（fail-closed）",
-			"安裝 z3 並加入 PATH，或透過絕對路徑環境變數 ALANG_Z3_PATH 指定 z3 執行檔", "error", nil))
+			"Formal verification (--z3) is enabled, but no usable Z3 solver binary was found (fail-closed)",
+			"Install z3 and add it to PATH, or set ALANG_Z3_PATH to the absolute path of the z3 binary", "error", nil))
 		return diags, "unavailable", proofs
 	}
 
@@ -4627,7 +4627,7 @@ func VerifyRules(ast ProgramAst, useZ3 bool) ([]Diagnostic, string, []RuleProof)
 			if cyc := findNegativeCycle(nodes, combined); cyc != nil {
 				hasContradiction = true
 				diags = append(diags, makeDiag("E_UNSAT_REQUIRE", u.unit, pr.req.Span,
-					`require "`+pr.req.Code+`" 在型別範圍內永遠不可能成立（證明為 UNSAT）`, "放寬型別範圍，或修正這條條件", "error", cycleInfo(cyc)))
+					`require "`+pr.req.Code+`" can never hold within the type bounds (proved UNSAT)`, "Widen the type bounds or fix this condition", "error", cycleInfo(cyc)))
 			}
 		}
 		if !hasContradiction {
@@ -4640,8 +4640,8 @@ func VerifyRules(ast ProgramAst, useZ3 bool) ([]Diagnostic, string, []RuleProof)
 				info := cycleInfo(cyc)
 				codes := info["conflicting_requires"].([]string)
 				diags = append(diags, makeDiag("E_RULE_CONTRADICTION", u.unit, u.span,
-					u.kind+" "+u.unit+" 的條件互相矛盾：不存在任何輸入能同時滿足 ["+strings.Join(codes, ", ")+"]（Bellman-Ford 負環證明）",
-					"刪除或修正衝突的 require；上面的 constraint_cycle 列出矛盾的約束鏈", "error", info))
+					u.kind+" "+u.unit+" conditions are mutually contradictory: no input can simultaneously satisfy ["+strings.Join(codes, ", ")+"] (Bellman-Ford negative cycle proof)",
+					"Remove or fix conflicting require clauses; constraint_cycle above lists the contradictory chain", "error", info))
 			}
 		}
 
@@ -4680,7 +4680,7 @@ func VerifyRules(ast ProgramAst, useZ3 bool) ([]Diagnostic, string, []RuleProof)
 			if findNegativeCycle(nodes, append(slices.Clone(domEdges), neg)) != nil {
 				tautCodes[pr.req.Code] = true
 				diags = append(diags, makeDiag("W_TAUTOLOGY", u.unit, pr.req.Span,
-					`require "`+pr.req.Code+`" 在型別範圍內永遠為真，不會擋下任何輸入`, "刪除這條 require，或收緊型別範圍讓它有意義", "warning", nil))
+					`require "`+pr.req.Code+`" is always true within the type bounds and never rejects any input`, "Remove this require or tighten the type bounds so it is meaningful", "warning", nil))
 			}
 		}
 

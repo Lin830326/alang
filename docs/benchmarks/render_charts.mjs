@@ -1,8 +1,8 @@
 /**
- * A-Lang Ω (v2.2.0) /architect 出版級 SVG 工程圖表渲染引擎
- * 零外部依賴，直接讀取實測 telemetry.json 渲染 5 張高對比工程藍圖 SVG（1200px 寬）。
- * 設計規範：淺色工程紙底 #F8FAFC、深石板墨色 #0F172A、青綠 #0B7285/#0D9488、珊瑚紅 #E11D48，
- * 確保在深色與淺色 Markdown 檢視器中皆具備零重疊、高清晰度可讀性。
+ * A-Lang Omega (v2.2.0) /architect publication-grade SVG engineering chart renderer.
+ * Zero external dependencies: reads telemetry.json and renders 5 high-contrast blueprint SVGs (1200px wide).
+ * Palette: light blueprint paper #F8FAFC, slate ink #0F172A, teal #0B7285/#0D9488, coral #E11D48,
+ * ensuring zero overlap and crisp legibility in both light and dark Markdown viewers.
  */
 
 import { writeFileSync } from 'node:fs';
@@ -92,7 +92,7 @@ function svgFrame(width, height, title, subtitle, badgeText, body) {
 }
 
 // ============================================================================
-// Chart 01: AI 跨 Agent 溝通 A/B 實測 + 三態同構壓縮對照
+// Chart 01: Cross-Agent Communication A/B Benchmark + Tri-Modal Compression
 // ============================================================================
 function renderChart01(t) {
   const ab = t.s1_communication.ab_comparison;
@@ -102,52 +102,52 @@ function renderChart01(t) {
 
   const wireRatio = (nl.wire_bytes / Math.max(1, s2.wire_bytes)).toFixed(1);
 
-  // 左卡片：5 維溝通指標橫向對比
+  // Left card: 5-dimension communication comparison
   const metrics = [
     {
-      label: '總傳輸線框位元組 (Wire Bytes)',
+      label: 'Total Wire Bytes Transmitted',
       nlVal: nl.wire_bytes,
       s2Val: s2.wire_bytes,
       nlText: `${nl.wire_bytes.toLocaleString()} B`,
-      s2Text: `${s2.wire_bytes.toLocaleString()} B (${wireRatio}x 精簡)`,
-      s1Text: `System-1 結晶直通: 0 B (免網路協商)`,
+      s2Text: `${s2.wire_bytes.toLocaleString()} B (${wireRatio}x smaller)`,
+      s1Text: `System-1 crystallized bypass: 0 B (no network negotiation)`,
       max: nl.wire_bytes,
     },
     {
-      label: '協商期 LLM Token 消耗 (Tokens)',
+      label: 'Negotiation LLM Token Consumption',
       nlVal: nl.llm_tokens,
       s2Val: Math.max(1, s2.llm_tokens),
       nlText: `~${nl.llm_tokens.toLocaleString()} tok`,
-      s2Text: `0 tok (符號殘差 + Z3 solve)`,
-      s1Text: `100% 消除 LLM 推論開銷`,
+      s2Text: `0 tok (symbolic residual + Z3 solve)`,
+      s1Text: `100% LLM inference overhead eliminated`,
       max: nl.llm_tokens,
       forceZeroBar: true,
     },
     {
-      label: '收斂至帕雷托最優回合數 (Turns)',
+      label: 'Turns to Pareto-Optimal Settlement',
       nlVal: nl.turns,
       s2Val: s2.turns,
-      nlText: `${nl.turns} 輪 (次優 $84.50)`,
-      s2Text: `${s2.turns} 輪 (最優 $84.00)`,
-      s1Text: `System-1 後續下單: 0 回合`,
+      nlText: `${nl.turns} turns (suboptimal $84.50)`,
+      s2Text: `${s2.turns} turns (optimal $84.00)`,
+      s1Text: `System-1 repeat orders: 0 turns`,
       max: 10,
     },
     {
-      label: '私有底價機密外洩率 (Leakage %)',
+      label: 'Private Cost-Floor Leakage Rate (%)',
       nlVal: nl.secret_leak_risk_pct,
       s2Val: 0,
-      nlText: `100% (NL 理由洩露 $69)`,
-      s2Text: `0.0% (6900 出現 0 次)`,
-      s1Text: `符號投影折疊 (+ 6900 1500) -> 8400`,
+      nlText: `100% (NL rationale leaks $69)`,
+      s2Text: `0.0% (6900 appears 0 times)`,
+      s1Text: `Symbolic folding (+ 6900 1500) -> 8400`,
       max: 100,
       forceZeroBar: true,
     },
     {
-      label: '5 類混沌對抗攻擊攔截率 (Defense %)',
+      label: '5-Class Chaos Attack Block Rate (%)',
       nlVal: nl.attack_block_rate_pct,
       s2Val: s2.attack_block_rate_pct,
-      nlText: `${nl.attack_block_rate_pct}% (僅攔 1/5)`,
-      s2Text: `${s2.attack_block_rate_pct}% (全攔 5/5)`,
+      nlText: `${nl.attack_block_rate_pct}% (blocks 1/5)`,
+      s2Text: `${s2.attack_block_rate_pct}% (blocks 5/5)`,
       s1Text: `Ed25519 + Fencing + Farkas + RFC-6962`,
       max: 100,
       higherIsBetter: true,
@@ -162,21 +162,21 @@ function renderChart01(t) {
     const wS2 = m.forceZeroBar ? 4 : Math.max(8, Math.round((m.s2Val / Math.max(1, m.max)) * barMaxW));
     leftRows += `
       <text x="52" y="${y}" class="t-sans" font-size="13.5" font-weight="700" fill="${PALETTE.ink}">${esc(m.label)}</text>
-      <text x="52" y="${y + 22}" class="t-sans" font-size="11.5" fill="${PALETTE.coral}">無 A-Lang</text>
+      <text x="52" y="${y + 22}" class="t-sans" font-size="11.5" fill="${PALETTE.coral}">No A-Lang</text>
       <rect x="128" y="${y + 10}" width="${barMaxW}" height="15" rx="4" fill="#F1F5F9"/>
       <rect x="128" y="${y + 10}" width="${wNl}" height="15" rx="4" fill="url(#coralBar)"/>
       <text x="${136 + wNl}" y="${y + 22}" class="t-mono" font-size="11" fill="${PALETTE.coral}">${esc(m.nlText)}</text>
 
-      <text x="52" y="${y + 44}" class="t-sans" font-size="11.5" font-weight="700" fill="${PALETTE.teal}">有 A-Lang</text>
+      <text x="52" y="${y + 44}" class="t-sans" font-size="11.5" font-weight="700" fill="${PALETTE.teal}">A-Lang</text>
       <rect x="128" y="${y + 32}" width="${barMaxW}" height="15" rx="4" fill="#F1F5F9"/>
       <rect x="128" y="${y + 32}" width="${wS2}" height="15" rx="4" fill="url(#tealBar)"/>
       <text x="${136 + wS2}" y="${y + 44}" class="t-mono" font-size="11" font-weight="700" fill="${PALETTE.teal}">${esc(m.s2Text)}</text>
 
-      <text x="128" y="${y + 62}" class="t-sans" font-size="10.5" fill="${PALETTE.subtle}">↳ ${esc(m.s1Text)}</text>
+      <text x="128" y="${y + 62}" class="t-sans" font-size="10.5" fill="${PALETTE.subtle}">-> ${esc(m.s1Text)}</text>
     `;
   });
 
-  // 右卡片：S1~S6 規格三態同構壓縮（JSON Baseline vs .alang vs .alir vs .albc Bytes）
+  // Right card: S1-S6 tri-modal isomorphic compression (JSON Baseline vs .alang vs .alir vs .albc Bytes)
   const specs = t.s0_specs_and_ir.specs;
   const maxBytes = Math.max(...specs.map((s) => s.json_baseline_bytes));
   const chartX = 670;
@@ -213,7 +213,7 @@ function renderChart01(t) {
     `;
   });
 
-  // 右下摘要卡片：關鍵密碼學與詞元數據
+  // Bottom-right summary KPIs: key cryptography and token metrics
   const avgTokRed = (
     specs.reduce((a, b) => a + b.token_reduction_vs_alang_pct, 0) / specs.length
   ).toFixed(1);
@@ -222,18 +222,18 @@ function renderChart01(t) {
   ).toFixed(1);
 
   const body = `
-    <!-- 左側卡片 -->
+    <!-- Left card -->
     <rect x="28" y="102" width="568" height="538" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>
-    <text x="52" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">A. 跨 Agent 採購協商 A/B 實測（免 Server AL2A vs NL/JSON）</text>
+    <text x="52" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">A. Cross-Agent Procurement A/B (Serverless AL2A vs NL/JSON)</text>
     <line x1="48" y1="142" x2="576" y2="142" stroke="${PALETTE.grid}"/>
     ${leftRows}
 
-    <!-- 右側卡片 -->
+    <!-- Right card -->
     <rect x="614" y="102" width="558" height="538" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>
-    <text x="636" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">B. S1–S6 三態同構體積壓縮（JSON Schema vs .alang/.alir/.albc）</text>
+    <text x="636" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">B. S1-S6 Tri-Modal Compression (JSON Schema vs .alang/.alir/.albc)</text>
     <line x1="636" y1="142" x2="1152" y2="142" stroke="${PALETTE.grid}"/>
 
-    <!-- 圖例 -->
+    <!-- Legend -->
     <rect x="642" y="152" width="11" height="11" rx="2" fill="#FDA4AF"/>
     <text x="658" y="162" class="t-sans" font-size="11" fill="${PALETTE.muted}">JSON+Prompt</text>
     <rect x="752" y="152" width="11" height="11" rx="2" fill="#6366F1"/>
@@ -246,14 +246,14 @@ function renderChart01(t) {
     ${gridLines}
     ${bars}
 
-    <!-- 右下 KPI 卡 -->
+    <!-- Bottom-right KPI cards -->
     <rect x="636" y="518" width="248" height="102" rx="8" fill="${PALETTE.tealBg}" stroke="#99F6E4"/>
-    <text x="652" y="542" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.teal}">.alir 相較 .alang 詞元精簡</text>
+    <text x="652" y="542" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.teal}">.alir Token Reduction vs .alang</text>
     <text x="652" y="576" class="t-mono" font-size="26" font-weight="700" fill="${PALETTE.ink}">-${avgTokRed}%</text>
-    <text x="652" y="602" class="t-sans" font-size="11" fill="${PALETTE.muted}">括號巢狀深度全數降為 0（零配對幻覺）</text>
+    <text x="652" y="602" class="t-sans" font-size="11" fill="${PALETTE.muted}">Bracket depth reduced to 0 (zero nesting drift)</text>
 
     <rect x="898" y="518" width="254" height="102" rx="8" fill="${PALETTE.indigoBg}" stroke="#C7D2FE"/>
-    <text x="914" y="542" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.indigo}">.albc 相較 JSON 體積精簡</text>
+    <text x="914" y="542" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.indigo}">.albc Byte Reduction vs JSON</text>
     <text x="914" y="576" class="t-mono" font-size="26" font-weight="700" fill="${PALETTE.ink}">-${avgAlbcRed}%</text>
     <text x="914" y="602" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">Farkas RHS: ${esc(t.s1_communication.farkas_contradiction_rhs)} (0 Z3 Verify)</text>
   `;
@@ -261,21 +261,21 @@ function renderChart01(t) {
   return svgFrame(
     1200,
     672,
-    '圖 1：AI 跨 Agent 溝通 A/B 實測對照與三態同構壓縮效益',
-    '實境三方免 Server AL2A 簽章匯流排（Ed25519 + Farkas UNSAT + 符號殘差求解）對決傳統自然語言/JSON A2A',
+    'Chart 1: Cross-Agent Communication A/B & Tri-Modal Compression',
+    'Serverless signed AL2A bus (Ed25519 + Farkas UNSAT + symbolic residual solve) vs natural-language/JSON A2A',
     `AL2A Wire ${wireRatio}x Smaller`,
     body,
   );
 }
 
 // ============================================================================
-// Chart 02: AI 認知記憶抗腐敗曲線與四腦區演化儀表板
+// Chart 02: Cognitive Memory Anti-Rot Curve & Four-Brain Evolution Dashboard
 // ============================================================================
 function renderChart02(t) {
   const m = t.s2_memory;
   const curve = m.compaction_curve;
 
-  // 左側折線圖：0..10 輪 /compact 邊界保真度
+  // Left line chart: boundary fidelity across 0..10 /compact rounds
   const gx = 92;
   const gy = 175;
   const gw = 478;
@@ -304,7 +304,7 @@ function renderChart02(t) {
     }
   });
 
-  // 填滿腐敗風險差距陰影
+  // Shaded area highlighting the memory rot gap
   const areaPoly = `${alangPts.join(' ')} ${[...mdPts].reverse().join(' ')}`;
   const lastMd = curve[curve.length - 1];
 
@@ -320,7 +320,7 @@ function renderChart02(t) {
     }
   });
 
-  // 右側：四腦區演化與抗腐敗實測指標卡
+  // Right side: four-brain evolution and anti-rot empirical cards
   const survivalPct = (Number(m.evolve_tight_survival_ratio || 0) * 100).toFixed(1);
   const prunedPct = (100 - Number(survivalPct)).toFixed(1);
 
@@ -331,23 +331,23 @@ function renderChart02(t) {
         <rect x="638" y="${y}" width="510" height="38" rx="6" fill="#F8FAFC" stroke="${PALETTE.grid}"/>
         <text x="652" y="${y + 23}" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.ink}">${esc(a.name)}</text>
         <rect x="944" y="${y + 7}" width="92" height="24" rx="12" fill="${PALETTE.coralBg}" stroke="#FECDD3"/>
-        <text x="990" y="${y + 23}" text-anchor="middle" class="t-mono" font-size="10.5" fill="${PALETTE.coral}">MD: 漏失</text>
+        <text x="990" y="${y + 23}" text-anchor="middle" class="t-mono" font-size="10.5" fill="${PALETTE.coral}">MD: Missed</text>
         <rect x="1044" y="${y + 7}" width="94" height="24" rx="12" fill="${PALETTE.emeraldBg}" stroke="#A7F3D0"/>
-        <text x="1091" y="${y + 23}" text-anchor="middle" class="t-mono" font-size="10.5" font-weight="700" fill="${PALETTE.emerald}">攔截 100%</text>
+        <text x="1091" y="${y + 23}" text-anchor="middle" class="t-mono" font-size="10.5" font-weight="700" fill="${PALETTE.emerald}">Blocked 100%</text>
       `;
     })
     .join('');
 
   const body = `
-    <!-- 左卡片 -->
+    <!-- Left card -->
     <rect x="28" y="102" width="568" height="538" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>
-    <text x="52" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">A. 10 輪 /compact 上下文壓縮後數值邊界保真度曲線</text>
+    <text x="52" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">A. Numeric Boundary Fidelity Across 10 /compact Rounds</text>
     <line x1="48" y1="142" x2="576" y2="142" stroke="${PALETTE.grid}"/>
 
     <rect x="92" y="150" width="12" height="12" rx="3" fill="${PALETTE.teal}"/>
-    <text x="110" y="160" class="t-sans" font-size="11.5" font-weight="700" fill="${PALETTE.teal}">有 A-Lang (.alang-cas + Z3 不變量)</text>
+    <text x="110" y="160" class="t-sans" font-size="11.5" font-weight="700" fill="${PALETTE.teal}">With A-Lang (.alang-cas + Z3 Invariants)</text>
     <rect x="348" y="150" width="12" height="12" rx="3" fill="${PALETTE.coral}"/>
-    <text x="366" y="160" class="t-sans" font-size="11.5" fill="${PALETTE.coral}">無 A-Lang (純 Markdown 摘要)</text>
+    <text x="366" y="160" class="t-sans" font-size="11.5" fill="${PALETTE.coral}">No A-Lang (Markdown Summary)</text>
 
     ${grid}
     ${xTicks}
@@ -355,41 +355,41 @@ function renderChart02(t) {
     <polyline points="${alangPts.join(' ')}" fill="none" stroke="${PALETTE.teal}" stroke-width="3.2"/>
     <polyline points="${mdPts.join(' ')}" fill="none" stroke="${PALETTE.coral}" stroke-width="3" stroke-dasharray="7 4"/>
     ${dots}
-    <text x="${gx + gw / 2}" y="${gy + gh + 44}" text-anchor="middle" class="t-sans" font-size="12" fill="${PALETTE.muted}">長對話上下文壓縮輪次（/compact Rounds 0 → 10）</text>
+    <text x="${gx + gw / 2}" y="${gy + gh + 44}" text-anchor="middle" class="t-sans" font-size="12" fill="${PALETTE.muted}">Long-Session Context Compaction Rounds (/compact 0 to 10)</text>
 
-    <!-- 差距標註 -->
+    <!-- Gap callout -->
     <rect x="52" y="534" width="522" height="86" rx="8" fill="${PALETTE.amberBg}" stroke="#FDE68A"/>
-    <text x="68" y="558" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.amber}">記憶腐敗效應（Memory Rot）實測洞察</text>
-    <text x="68" y="580" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">第 10 輪壓縮後，非結構化摘要保真度跌至 ${lastMd.markdown_compact_fidelity_pct}%（飄移風險 ${lastMd.markdown_drift_risk_pct}%）；</text>
-    <text x="68" y="600" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">A-Lang Ω 透過小腦 .alang-cas 內容定址與 RFC-6962 驗根，恆定維持 100.0% 零腐敗。</text>
+    <text x="68" y="558" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.amber}">Memory Rot Empirical Insight</text>
+    <text x="68" y="580" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">After 10 compaction rounds, unstructured summary fidelity drops to ${lastMd.markdown_compact_fidelity_pct}% (drift risk ${lastMd.markdown_drift_risk_pct}%);</text>
+    <text x="68" y="600" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">A-Lang Omega maintains 100.0% zero-rot fidelity via content-addressed .alang-cas + RFC-6962.</text>
 
-    <!-- 右卡片 -->
+    <!-- Right card -->
     <rect x="614" y="102" width="558" height="538" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>
-    <text x="638" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">B. 四腦區結晶帳本實測遙測與對抗攔截驗證</text>
+    <text x="638" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">B. Four-Brain Crystallized Ledger Telemetry &amp; Attack Interception</text>
     <line x1="638" y1="142" x2="1150" y2="142" stroke="${PALETTE.grid}"/>
 
-    <!-- 4 個實測 KPI 磚 -->
+    <!-- 4 empirical KPI tiles -->
     <rect x="638" y="158" width="248" height="106" rx="8" fill="${PALETTE.tealBg}" stroke="#99F6E4"/>
-    <text x="654" y="182" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.teal}">小腦進場喚醒延遲 (N=15)</text>
+    <text x="654" y="182" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.teal}">Cerebellar Wake Latency (N=15)</text>
     <text x="654" y="218" class="t-mono" font-size="25" font-weight="700" fill="${PALETTE.ink}">${m.live_cas_wake_latency.p50_ms} ms</text>
     <text x="654" y="244" class="t-mono" font-size="11" fill="${PALETTE.muted}">P95: ${m.live_cas_wake_latency.p95_ms} ms · tree_size=${m.live_cas_tree_size}</text>
 
     <rect x="900" y="158" width="248" height="106" rx="8" fill="${PALETTE.indigoBg}" stroke="#C7D2FE"/>
-    <text x="916" y="182" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.indigo}">Epoch 1→2 單調收緊證明</text>
-    <text x="916" y="218" class="t-mono" font-size="22" font-weight="700" fill="${PALETTE.ink}">${survivalPct}% 存活域</text>
-    <text x="916" y="244" class="t-mono" font-size="11" fill="${PALETTE.muted}">濾除 ${prunedPct}% 無效空間 · ${m.evolve_tight_ms} ms</text>
+    <text x="916" y="182" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.indigo}">Epoch 1->2 Monotonic Tightening</text>
+    <text x="916" y="218" class="t-mono" font-size="22" font-weight="700" fill="${PALETTE.ink}">${survivalPct}% Domain</text>
+    <text x="916" y="244" class="t-mono" font-size="11" fill="${PALETTE.muted}">Pruned ${prunedPct}% space · ${m.evolve_tight_ms} ms</text>
 
     <rect x="638" y="278" width="248" height="106" rx="8" fill="${PALETTE.emeraldBg}" stroke="#A7F3D0"/>
-    <text x="654" y="302" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.emerald}">蜂群半格合併 (Semilattice)</text>
-    <text x="654" y="338" class="t-mono" font-size="23" font-weight="700" fill="${PALETTE.ink}">冗餘消去: ${m.semilattice_merge.eliminated_redundant}</text>
-    <text x="654" y="364" class="t-mono" font-size="11" fill="${PALETTE.muted}">Z3 蘊含裁剪 · ${m.semilattice_merge.elapsed_ms} ms</text>
+    <text x="654" y="302" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.emerald}">Swarm Semilattice Merge</text>
+    <text x="654" y="338" class="t-mono" font-size="23" font-weight="700" fill="${PALETTE.ink}">Pruned: ${m.semilattice_merge.eliminated_redundant}</text>
+    <text x="654" y="364" class="t-mono" font-size="11" fill="${PALETTE.muted}">Z3 entailment · ${m.semilattice_merge.elapsed_ms} ms</text>
 
     <rect x="900" y="278" width="248" height="106" rx="8" fill="#F1F5F9" stroke="${PALETTE.border}"/>
-    <text x="916" y="302" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.slateDark}">E-Graph 結構壓縮合成</text>
+    <text x="916" y="302" class="t-sans" font-size="12" font-weight="700" fill="${PALETTE.slateDark}">E-Graph Structural Synthesis</text>
     <text x="916" y="338" class="t-mono" font-size="23" font-weight="700" fill="${PALETTE.ink}">-${m.egraph_synthesize.total_saved_tokens} Tokens</text>
-    <text x="916" y="364" class="t-mono" font-size="11" fill="${PALETTE.muted}">E-Classes: ${m.egraph_synthesize.eclasses} · 原語: ${m.egraph_synthesize.primitives_found}</text>
+    <text x="916" y="364" class="t-mono" font-size="11" fill="${PALETTE.muted}">E-Classes: ${m.egraph_synthesize.eclasses} · Primitives: ${m.egraph_synthesize.primitives_found}</text>
 
-    <text x="638" y="438" class="t-sans" font-size="13.5" font-weight="700" fill="${PALETTE.ink}">前額葉 / ACC 記憶治理對抗攔截驗證（實機執行）</text>
+    <text x="638" y="438" class="t-sans" font-size="13.5" font-weight="700" fill="${PALETTE.ink}">PFC / ACC Memory Governance Adversarial Verification (Live)</text>
     ${attackRows}
 
     <text x="638" y="618" class="t-mono" font-size="10.5" fill="${PALETTE.subtle}">Epoch 3 Merkle Root: ${esc(String(m.cas_merkle_root_epoch3 || '').slice(0, 44))}...</text>
@@ -398,21 +398,21 @@ function renderChart02(t) {
   return svgFrame(
     1200,
     672,
-    '圖 2：AI 認知記憶 A/B 實測——抗壓縮腐敗曲線與四腦區結晶帳本',
-    '對比純 Markdown /compact 摘要記憶退化 vs A-Lang Ω .alang-cas（Z3 單調演化 + 半格合併 + E-Graph + RFC-6962）',
+    'Chart 2: Cognitive Memory A/B — Anti-Compaction Rot & Crystallized Ledger',
+    'Markdown /compact summary decay vs A-Lang Omega .alang-cas (Z3 monotonic evolution + semilattice + E-Graph + RFC-6962)',
     `Wake P50 ${m.live_cas_wake_latency.p50_ms} ms · 0% Rot`,
     body,
   );
 }
 
 // ============================================================================
-// Chart 03: 六大關鍵情境（S1~S6）缺陷攔截矩陣 + S3 1,000組五端定點精度
+// Chart 03: Six-Scenario (S1-S6) Defect Matrix + S3 1,000-Vector 5-Runtime Parity
 // ============================================================================
 function renderChart03(t) {
   const mat = t.scenario_matrix;
   const s3 = t.s3_fixed_point;
 
-  // 上半：6 大情境橫向分組柱狀圖
+  // Top: 6-scenario horizontal grouped bar chart
   let upperBars = '';
   mat.forEach((s, idx) => {
     const y = 160 + idx * 42;
@@ -432,22 +432,22 @@ function renderChart03(t) {
       <text x="${338 + wB}" y="${y + 22}" class="t-mono" font-size="10.5" fill="${PALETTE.coral}">Baseline: ${s.baseline_pct}%</text>
 
       <rect x="980" y="${y}" width="164" height="24" rx="12" fill="${PALETTE.emeraldBg}" stroke="#A7F3D0"/>
-      <text x="1062" y="${y + 16}" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="${PALETTE.emerald}">${s.total_cases}/${s.total_cases} 對抗全攔截</text>
+      <text x="1062" y="${y + 16}" text-anchor="middle" class="t-mono" font-size="11" font-weight="700" fill="${PALETTE.emerald}">${s.total_cases}/${s.total_cases} Blocked</text>
     `;
   });
 
-  // 下半：S3 工程計價 1,000 組測試向量——五端 100% 位元對齊 vs IEEE-754 float64 尾差
+  // Bottom: S3 billing 1,000 test vectors — 5-runtime 100% bit-exact vs IEEE-754 float64 drift
   const runtimes = [
     { name: 'W3C WASM (.wasm 1.3KB)', exact: 1000, drift: 0, note: `${s3.wasm_in_process_ops_per_sec.toLocaleString()} ops/s (${s3.wasm_in_process_avg_us} µs)` },
-    { name: 'TypeScript (Node v24)', exact: s3.parity.ts_exact, drift: 1000 - s3.parity.ts_exact, note: '128-bit scale_mul 銀行家捨入' },
-    { name: 'Python 3.12 (stdlib)', exact: s3.parity.python_exact, drift: 1000 - s3.parity.python_exact, note: '0 外部依賴精確整數縮放' },
-    { name: 'Go 1.27 (native)', exact: s3.parity.go_exact, drift: 1000 - s3.parity.go_exact, note: 'int64/128-bit 歐幾里得除法' },
-    { name: 'Native Go VM (alang run)', exact: 1000, drift: 0, note: `抽樣 ${s3.parity.native_vm_sample_exact} 100% 一致` },
+    { name: 'TypeScript (Node v24)', exact: s3.parity.ts_exact, drift: 1000 - s3.parity.ts_exact, note: '128-bit scale_mul banker\'s rounding' },
+    { name: 'Python 3.12 (stdlib)', exact: s3.parity.python_exact, drift: 1000 - s3.parity.python_exact, note: 'Zero-dep exact integer scaling' },
+    { name: 'Go 1.27 (native)', exact: s3.parity.go_exact, drift: 1000 - s3.parity.go_exact, note: 'int64/128-bit Euclidean division' },
+    { name: 'Native Go VM (alang run)', exact: 1000, drift: 0, note: `Sample ${s3.parity.native_vm_sample_exact} 100% exact` },
     {
-      name: '對照組：IEEE-754 float64',
+      name: 'Baseline: IEEE-754 float64',
       exact: 1000 - s3.ieee754_float64_baseline.drift_cases,
       drift: s3.ieee754_float64_baseline.drift_cases,
-      note: `${s3.ieee754_float64_baseline.drift_cases} 筆尾差 (${s3.ieee754_float64_baseline.drift_rate_pct}%) · 累積偏差 ${s3.ieee754_float64_baseline.cumulative_bias_cents} cents`,
+      note: `${s3.ieee754_float64_baseline.drift_cases} drifts (${s3.ieee754_float64_baseline.drift_rate_pct}%) · cumulative bias ${s3.ieee754_float64_baseline.cumulative_bias_cents} cents`,
       isBaseline: true,
     },
   ];
@@ -467,15 +467,15 @@ function renderChart03(t) {
   });
 
   const body = `
-    <!-- 上半卡片 -->
+    <!-- Top card -->
     <rect x="28" y="102" width="1144" height="322" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>
-    <text x="52" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">A. 六大高價值生產情境（S1–S6）共 ${t.meta.total_adversarial_and_parity_checks} 項致命地雷／混沌對抗攔截率矩陣</text>
+    <text x="52" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">A. Six High-Value Production Scenarios (S1-S6): ${t.meta.total_adversarial_and_parity_checks} Adversarial Checks Matrix</text>
     <line x1="48" y1="142" x2="1152" y2="142" stroke="${PALETTE.grid}"/>
     ${upperBars}
 
-    <!-- 下半卡片 -->
+    <!-- Bottom card -->
     <rect x="28" y="440" width="1144" height="270" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>
-    <text x="52" y="468" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">B. S3 工程估驗計價 1,000 組邊界向量：A-Lang 五大執行環境位元一致 vs IEEE-754 浮點尾差</text>
+    <text x="52" y="468" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">B. S3 Billing 1,000 Boundary Vectors: 5-Runtime Bit Parity vs IEEE-754 Float64 Drift</text>
     <line x1="48" y1="480" x2="1152" y2="480" stroke="${PALETTE.grid}"/>
     ${parityRows}
   `;
@@ -483,85 +483,85 @@ function renderChart03(t) {
   return svgFrame(
     1200,
     740,
-    '圖 3：六大應用情境（S1–S6）對抗攔截率與跨五端 128-bit 定點位元一致實測',
-    '實測覆蓋 A2A 匯流排、認知記憶、工程定點計價、反回音室認知格、主體簽核自動機與有界向量／受約束解碼',
+    'Chart 3: Six Scenarios (S1-S6) Attack Block Rate & 5-Runtime 128-Bit Fixed-Point Parity',
+    'Covers A2A bus, cognitive memory, fixed-point billing, anti-echo-chamber lattice, principal-bound gates & constrained decoding',
     `21/21 Blocked · 0 Penny Drift`,
     body,
   );
 }
 
 // ============================================================================
-// Chart 04: 對數座標（Log10）全鏈路延遲（P50 / P95）與數量級加速對比
+// Chart 04: Log10 Full-Stack Latency (P50 / P95) & Order-of-Magnitude Speedup
 // ============================================================================
 function renderChart04(t) {
   const items = [
     {
-      label: 'W3C WASM 記憶體內定點計價 (S3)',
+      label: 'W3C WASM In-Process Fixed-Point Billing (S3)',
       p50: Math.max(0.0005, t.s3_fixed_point.wasm_in_process_avg_us / 1000),
       p95: Math.max(0.001, (t.s3_fixed_point.wasm_in_process_avg_us * 1.6) / 1000),
       display: `${t.s3_fixed_point.wasm_in_process_avg_us} µs (${t.s3_fixed_point.wasm_in_process_ops_per_sec.toLocaleString()} ops/s)`,
-      tier: 'System-1 反射層',
+      tier: 'System-1 Reflex',
       color: '#059669',
     },
     {
-      label: '受約束解碼前綴自動機 (alang complete)',
+      label: 'Constrained Decoding Prefix Automaton (alang complete)',
       p50: t.s6_vector_constrained.prefix_automaton.latency.p50_ms,
       p95: t.s6_vector_constrained.prefix_automaton.latency.p95_ms,
       display: `P50 ${t.s6_vector_constrained.prefix_automaton.latency.p50_ms} ms / P95 ${t.s6_vector_constrained.prefix_automaton.latency.p95_ms} ms`,
-      tier: 'Edge 接入層',
+      tier: 'Edge Layer',
       color: '#0B7285',
     },
     {
-      label: '小腦結晶記憶喚醒 (alang cas status)',
+      label: 'Cerebellar Crystallized Memory Wakeup (alang cas status)',
       p50: t.s2_memory.live_cas_wake_latency.p50_ms,
       p95: t.s2_memory.live_cas_wake_latency.p95_ms,
       display: `P50 ${t.s2_memory.live_cas_wake_latency.p50_ms} ms / P95 ${t.s2_memory.live_cas_wake_latency.p95_ms} ms`,
-      tier: 'System-1 喚醒',
+      tier: 'System-1 Wake',
       color: '#0D9488',
     },
     {
-      label: '零 Z3 信任 Farkas 憑證重驗 (cert verify)',
+      label: 'Zero-Z3 Farkas Certificate Verification (cert verify)',
       p50: t.s3_fixed_point.farkas_certificate.zero_z3_verify_latency.p50_ms,
       p95: t.s3_fixed_point.farkas_certificate.zero_z3_verify_latency.p95_ms,
       display: `P50 ${t.s3_fixed_point.farkas_certificate.zero_z3_verify_latency.p50_ms} ms / P95 ${t.s3_fixed_point.farkas_certificate.zero_z3_verify_latency.p95_ms} ms`,
-      tier: '零信任驗簽',
+      tier: 'Zero-Trust Cert',
       color: '#0284C7',
     },
     {
-      label: '原生 Go 暫存器 VM 執行 (alang run)',
+      label: 'Native Go Register VM Execution (alang run)',
       p50: t.s3_fixed_point.vm_cli_latency.p50_ms,
       p95: t.s3_fixed_point.vm_cli_latency.p95_ms,
-      display: `P50 ${t.s3_fixed_point.vm_cli_latency.p50_ms} ms / P95 ${t.s3_fixed_point.vm_cli_latency.p95_ms} ms (含進程啟動)`,
+      display: `P50 ${t.s3_fixed_point.vm_cli_latency.p50_ms} ms / P95 ${t.s3_fixed_point.vm_cli_latency.p95_ms} ms (incl. spawn)`,
       tier: 'System-1 VM',
       color: '#2563EB',
     },
     {
-      label: 'Z3 --strict 全量形式化證明 (S1–S6)',
+      label: 'Z3 --strict Full Formal Verification (S1-S6)',
       p50: t.s0_specs_and_ir.z3_overall_stats.p50_ms,
       p95: t.s0_specs_and_ir.z3_overall_stats.p95_ms,
       display: `P50 ${t.s0_specs_and_ir.z3_overall_stats.p50_ms} ms / P95 ${t.s0_specs_and_ir.z3_overall_stats.p95_ms} ms`,
-      tier: '前額葉/ACC',
+      tier: 'PFC / ACC',
       color: '#4338CA',
     },
     {
-      label: '免 Server AL2A 簽章單步交接 (bus send)',
+      label: 'Serverless Signed AL2A Step Handoff (bus send)',
       p50: t.s1_communication.bus_step_latency.p50_ms,
       p95: t.s1_communication.bus_step_latency.p95_ms,
       display: `P50 ${t.s1_communication.bus_step_latency.p50_ms} ms / P95 ${t.s1_communication.bus_step_latency.p95_ms} ms`,
-      tier: '零信任匯流排',
+      tier: 'Zero-Trust Bus',
       color: '#7C3AED',
     },
     {
-      label: '對照組：傳統 8 輪 NL LLM 協商推理',
+      label: 'Baseline: Traditional 8-Turn NL LLM Negotiation',
       p50: t.s1_communication.ab_comparison.without_alang_nl.estimated_wall_clock_ms,
       p95: 65000,
-      display: `~42,000 ms (P95 ~65,000 ms · 含多輪 LLM 生成)`,
-      tier: '無 A-Lang 對照',
+      display: `~42,000 ms (P95 ~65,000 ms · multi-turn LLM)`,
+      tier: 'No A-Lang',
       color: '#E11D48',
     },
   ];
 
-  // Log10 X 軸：從 10^-3 ms (1 µs) 到 10^5 ms (100 s)，共 8 個數量級
+  // Log10 X-axis: 10^-3 ms (1 µs) to 10^5 ms (100 s), spanning 8 orders of magnitude
   const minLog = -3.5;
   const maxLog = 5.0;
   const x0 = 315;
@@ -619,154 +619,154 @@ function renderChart04(t) {
 
   const body = `
     <rect x="28" y="102" width="1144" height="540" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>
-    <text x="48" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">全鏈路操作延遲對數剖析（Log10 Scale · 橫條 = P50、黑點 = P95）</text>
+    <text x="48" y="130" class="t-sans" font-size="15.5" font-weight="700" fill="${PALETTE.ink}">Full-Stack Operation Latency Profile (Log10 Scale · Bar = P50, Dot = P95)</text>
     <line x1="48" y1="142" x2="1152" y2="142" stroke="${PALETTE.grid}"/>
     ${grid}
     ${rows}
 
     <rect x="48" y="596" width="540" height="32" rx="6" fill="${PALETTE.emeraldBg}" stroke="#A7F3D0"/>
-    <text x="64" y="616" class="t-mono" font-size="11.5" font-weight="700" fill="${PALETTE.emerald}">System-1 WASM 反射 vs 傳統多輪 LLM：${speedupWasmVsNl.toLocaleString()}x 延遲縮減</text>
+    <text x="64" y="616" class="t-mono" font-size="11.5" font-weight="700" fill="${PALETTE.emerald}">System-1 WASM Reflex vs Multi-Turn LLM: ${speedupWasmVsNl.toLocaleString()}x Latency Reduction</text>
 
     <rect x="606" y="596" width="546" height="32" rx="6" fill="${PALETTE.tealBg}" stroke="#99F6E4"/>
-    <text x="622" y="616" class="t-mono" font-size="11.5" font-weight="700" fill="${PALETTE.teal}">System-2 免 Server 5 步 AL2A 實境協商 vs 傳統 NL：${speedupBusVsNl.toLocaleString()}x 加速</text>
+    <text x="622" y="616" class="t-mono" font-size="11.5" font-weight="700" fill="${PALETTE.teal}">System-2 Serverless 5-Step AL2A Bus vs NL: ${speedupBusVsNl.toLocaleString()}x Speedup</text>
   `;
 
   return svgFrame(
     1200,
     672,
-    '圖 4：A-Lang Ω 全鏈路延遲（P50 / P95）與吞吐量對數剖析圖',
-    '橫跨 8 個數量級（1 µs → 100 s）：由 W3C WASM 微秒級肌肉反射、毫秒級 Z3/CAS/AL2A 至傳統 LLM 推理耗時對照',
+    'Chart 4: A-Lang Omega Full-Stack Latency (P50 / P95) & Throughput Log Profile',
+    'Spanning 8 orders of magnitude (1 µs to 100 s): W3C WASM reflexes, ms-level Z3/CAS/AL2A, vs multi-turn LLM reasoning',
     `WASM ${t.s3_fixed_point.wasm_in_process_ops_per_sec.toLocaleString()} ops/s`,
     body,
   );
 }
 
 // ============================================================================
-// Chart 05: /architect 終極目標態全端四腦區與全球多活零信任架構藍圖
+// Chart 05: /architect End-State Four-Brain & Global Active-Active Zero-Trust Blueprint
 // ============================================================================
 function renderChart05(t) {
   const body = `
-    <!-- Layer 1: Edge / Anycast Constrained Decoding 接入層 -->
+    <!-- Layer 1: Edge / Anycast Constrained Decoding Layer -->
     <rect x="28" y="100" width="1144" height="92" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.indigo}" stroke-width="1.5"/>
     <rect x="28" y="100" width="210" height="92" rx="10" fill="${PALETTE.indigoBg}"/>
-    <text x="44" y="132" class="t-sans" font-size="13.5" font-weight="700" fill="${PALETTE.indigo}">L1 全球接入與受約束解碼層</text>
+    <text x="44" y="132" class="t-sans" font-size="13.5" font-weight="700" fill="${PALETTE.indigo}">L1 Edge &amp; Constrained Decode</text>
     <text x="44" y="154" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">Edge / Anycast / GBNF &amp; Lark</text>
-    <text x="44" y="172" class="t-mono" font-size="10.5" fill="${PALETTE.indigo}">詞表剪枝 ${t.s6_vector_constrained.prefix_automaton.vocab_pruning_pct}%</text>
+    <text x="44" y="172" class="t-mono" font-size="10.5" fill="${PALETTE.indigo}">Vocab pruning ${t.s6_vector_constrained.prefix_automaton.vocab_pruning_pct}%</text>
 
     <rect x="256" y="114" width="275" height="64" rx="8" fill="#F8FAFC" stroke="${PALETTE.border}"/>
-    <text x="272" y="138" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">多模型推論叢集 + Logit Mask</text>
+    <text x="272" y="138" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">Multi-Model Cluster + Logit Mask</text>
     <text x="272" y="158" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">alang grammar (GBNF / Lark / Schema)</text>
-    <text x="272" y="172" class="t-mono" font-size="10" fill="${PALETTE.teal}">Token 採樣期 100% 阻斷非法語法</text>
+    <text x="272" y="172" class="t-mono" font-size="10" fill="${PALETTE.teal}">100% illegal syntax blocked at sampling</text>
 
     <rect x="550" y="114" width="290" height="64" rx="8" fill="#F8FAFC" stroke="${PALETTE.border}"/>
-    <text x="566" y="138" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">型別堆疊前綴自動機 (ALIR)</text>
+    <text x="566" y="138" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">Type-Stack Prefix Automaton (ALIR)</text>
     <text x="566" y="158" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">alang complete · P50 ${t.s6_vector_constrained.prefix_automaton.latency.p50_ms} ms</text>
-    <text x="566" y="172" class="t-mono" font-size="10" fill="${PALETTE.teal}">Depth=0 無括號 SSA · 即時型別過濾</text>
+    <text x="566" y="172" class="t-mono" font-size="10" fill="${PALETTE.teal}">Depth=0 bracketless SSA · live type filter</text>
 
     <rect x="858" y="114" width="296" height="64" rx="8" fill="#F8FAFC" stroke="${PALETTE.border}"/>
-    <text x="874" y="138" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">原生 LSP &amp; 13-Tool MCP 閘口</text>
+    <text x="874" y="138" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">Native LSP &amp; 13-Tool MCP Gateway</text>
     <text x="874" y="158" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">JSON-RPC 2.0 (alang lsp / alang mcp)</text>
-    <text x="874" y="172" class="t-mono" font-size="10" fill="${PALETTE.teal}">人機協作與 IDE 即時 Z3 紅線診斷</text>
+    <text x="874" y="172" class="t-mono" font-size="10" fill="${PALETTE.teal}">Live IDE Z3 diagnostics &amp; agent tools</text>
 
-    <!-- 箭頭 L1 -> L2 -->
+    <!-- Arrow L1 -> L2 -->
     <line x1="600" y1="192" x2="600" y2="218" stroke="${PALETTE.teal}" stroke-width="2" marker-end="url(#arrowTeal)"/>
 
-    <!-- Layer 2: 零信任網關與 AL2A 治理層 -->
+    <!-- Layer 2: Zero-Trust Gateway & AL2A Governance Layer -->
     <rect x="28" y="220" width="1144" height="92" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.teal}" stroke-width="1.5"/>
     <rect x="28" y="220" width="210" height="92" rx="10" fill="${PALETTE.tealBg}"/>
-    <text x="44" y="252" class="t-sans" font-size="13.5" font-weight="700" fill="${PALETTE.teal}">L2 零信任安全與協定治理層</text>
+    <text x="44" y="252" class="t-sans" font-size="13.5" font-weight="700" fill="${PALETTE.teal}">L2 Zero-Trust Protocol Layer</text>
     <text x="44" y="274" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">AL2A 128B Envelope / MPST</text>
-    <text x="44" y="292" class="t-mono" font-size="10.5" fill="${PALETTE.teal}">對抗攔截 100% (Ed25519)</text>
+    <text x="44" y="292" class="t-mono" font-size="10.5" fill="${PALETTE.teal}">100% Attack Block (Ed25519)</text>
 
     <rect x="256" y="234" width="280" height="64" rx="8" fill="#F8FAFC" stroke="${PALETTE.border}"/>
-    <text x="272" y="258" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">角色公鑰釘選 &amp; Fencing Token</text>
+    <text x="272" y="258" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">Role Key Pinning &amp; Fencing Token</text>
     <text x="272" y="278" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">Ed25519 Role Pinning + Monotonic Seq</text>
-    <text x="272" y="292" class="t-mono" font-size="10" fill="${PALETTE.coral}">阻斷跨角色冒充與網路重放風暴</text>
+    <text x="272" y="292" class="t-mono" font-size="10" fill="${PALETTE.coral}">Blocks impersonation &amp; replay storms</text>
 
     <rect x="552" y="234" width="290" height="64" rx="8" fill="#F8FAFC" stroke="${PALETTE.border}"/>
-    <text x="568" y="258" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">零 Z3 信任 Farkas 代數驗證器</text>
+    <text x="568" y="258" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">Zero-Z3 Farkas Algebraic Verifier</text>
     <text x="568" y="278" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">λ ≥ 0, λᵀA = 0, λᵀb &lt; 0 (math/big)</text>
-    <text x="568" y="292" class="t-mono" font-size="10" fill="${PALETTE.teal}">P50 ${t.s3_fixed_point.farkas_certificate.zero_z3_verify_latency.p50_ms} ms 獨立重驗 · 免依賴 Z3</text>
+    <text x="568" y="292" class="t-mono" font-size="10" fill="${PALETTE.teal}">P50 ${t.s3_fixed_point.farkas_certificate.zero_z3_verify_latency.p50_ms} ms verify · no Z3 required</text>
 
     <rect x="858" y="234" width="296" height="64" rx="8" fill="#F8FAFC" stroke="${PALETTE.border}"/>
-    <text x="874" y="258" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">主體綁定 Capability Token 閘門</text>
-    <text x="874" y="278" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">human / verifier / agent 嚴格分權</text>
-    <text x="874" y="292" class="t-mono" font-size="10" fill="${PALETTE.coral}">物理禁止 AI 自簽高風險人間閘門</text>
+    <text x="874" y="258" class="t-sans" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">Principal-Bound Capability Gates</text>
+    <text x="874" y="278" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">Strict human / verifier / agent split</text>
+    <text x="874" y="292" class="t-mono" font-size="10" fill="${PALETTE.coral}">Physically blocks AI self-signing gates</text>
 
-    <!-- 箭頭 L2 -> L3 -->
+    <!-- Arrow L2 -> L3 -->
     <line x1="600" y1="312" x2="600" y2="338" stroke="${PALETTE.teal}" stroke-width="2" marker-end="url(#arrowTeal)"/>
 
-    <!-- Layer 3: 四腦區認知核心與多 Agent 編排層 -->
+    <!-- Layer 3: Four-Brain Cognitive Core & Multi-Agent Orchestration -->
     <rect x="28" y="340" width="1144" height="224" rx="10" fill="${PALETTE.card}" stroke="${PALETTE.slateDark}" stroke-width="1.5"/>
-    <text x="48" y="366" class="t-sans" font-size="14.5" font-weight="700" fill="${PALETTE.ink}">L3 四腦區認知記憶閉環與多 Agent 編排核心（Neocortex → Hippocampus → PFC/ACC → Cerebellum）</text>
+    <text x="48" y="366" class="t-sans" font-size="14.5" font-weight="700" fill="${PALETTE.ink}">L3 Four-Brain Cognitive Memory Loop &amp; Multi-Agent Core (Neocortex -> Hippocampus -> PFC/ACC -> Cerebellum)</text>
     <line x1="48" y1="378" x2="1152" y2="378" stroke="${PALETTE.grid}"/>
 
-    <!-- 腦區 1：新皮質 -->
+    <!-- Brain 1: Neocortex -->
     <rect x="48" y="394" width="246" height="150" rx="8" fill="#FFFBEB" stroke="#FCD34D"/>
-    <text x="64" y="418" class="t-sans" font-size="13" font-weight="700" fill="#92400E">1. 大腦新皮質 (Neocortex)</text>
+    <text x="64" y="418" class="t-sans" font-size="13" font-weight="700" fill="#92400E">1. Neocortex (Narrative)</text>
     <text x="64" y="438" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">.md / SKILL.md / explain.md</text>
-    <text x="64" y="462" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 語意敘事、業務背景與品味</text>
-    <text x="64" y="482" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 人類可讀驗收書與架構脈絡</text>
-    <text x="64" y="502" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 探索期自由討論與原型發想</text>
-    <text x="64" y="528" class="t-mono" font-size="10" fill="#B45309">不直接承載數值紅線與簽核鎖</text>
+    <text x="64" y="462" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• Semantic context &amp; design taste</text>
+    <text x="64" y="482" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• Human-readable specs &amp; docs</text>
+    <text x="64" y="502" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• Exploratory brainstorming</text>
+    <text x="64" y="528" class="t-mono" font-size="10" fill="#B45309">Never holds hard numeric locks</text>
 
-    <!-- 腦區 2：海馬迴 -->
+    <!-- Brain 2: Hippocampus -->
     <rect x="318" y="394" width="246" height="150" rx="8" fill="#EEF2FF" stroke="#A5B4FC"/>
-    <text x="334" y="418" class="t-sans" font-size="13" font-weight="700" fill="${PALETTE.indigo}">2. 海馬迴 (Hippocampus)</text>
+    <text x="334" y="418" class="t-sans" font-size="13" font-weight="700" fill="${PALETTE.indigo}">2. Hippocampus (Graph)</text>
     <text x="334" y="438" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">CodeGraph / graphify</text>
-    <text x="334" y="462" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 空間拓撲地圖與呼叫鏈索引</text>
-    <text x="334" y="482" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• DAG 模組匯入依賴與影響範圍</text>
-    <text x="334" y="502" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 跨檔案語義路由與事件索引</text>
-    <text x="334" y="528" class="t-mono" font-size="10" fill="${PALETTE.indigo}">O(log N) 定位受影響規格單元</text>
+    <text x="334" y="462" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• Spatial topology &amp; call graphs</text>
+    <text x="334" y="482" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• DAG import &amp; blast-radius map</text>
+    <text x="334" y="502" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• Cross-file semantic routing</text>
+    <text x="334" y="528" class="t-mono" font-size="10" fill="${PALETTE.indigo}">O(log N) affected-unit lookup</text>
 
-    <!-- 腦區 3：前額葉/ACC -->
+    <!-- Brain 3: PFC/ACC -->
     <rect x="588" y="394" width="272" height="150" rx="8" fill="#FFF1F2" stroke="#FDA4AF"/>
-    <text x="604" y="418" class="t-sans" font-size="13" font-weight="700" fill="${PALETTE.coral}">3. 前額葉 + ACC (System-2)</text>
+    <text x="604" y="418" class="t-sans" font-size="13" font-weight="700" fill="${PALETTE.coral}">3. PFC + ACC (System-2)</text>
     <text x="604" y="438" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">Z3 SMT / Flow / MPST / Lattice</text>
-    <text x="604" y="462" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 衝突偵測 (unsat_core / evolve)</text>
-    <text x="604" y="482" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 乘積自動機 S × 2^|G| × 2^|R|</text>
-    <text x="604" y="502" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• Jøsang 防回音室 &amp; 符號殘差求解</text>
-    <text x="604" y="528" class="t-mono" font-size="10" fill="${PALETTE.coral}">Z3 P50 ${t.s0_specs_and_ir.z3_overall_stats.p50_ms} ms · rlimit=500k 鎖定</text>
+    <text x="604" y="462" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• Conflict checks (unsat_core/evolve)</text>
+    <text x="604" y="482" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• Product automaton S x 2^|G| x 2^|R|</text>
+    <text x="604" y="502" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• Anti-echo-chamber &amp; residual solve</text>
+    <text x="604" y="528" class="t-mono" font-size="10" fill="${PALETTE.coral}">Z3 P50 ${t.s0_specs_and_ir.z3_overall_stats.p50_ms} ms · rlimit=500k</text>
 
-    <!-- 腦區 4：小腦/基底核 -->
+    <!-- Brain 4: Cerebellum/Basal Ganglia -->
     <rect x="884" y="394" width="268" height="150" rx="8" fill="#ECFDF5" stroke="#6EE7B7"/>
-    <text x="900" y="418" class="t-sans" font-size="13" font-weight="700" fill="${PALETTE.emerald}">4. 小腦 + 基底核 (System-1)</text>
+    <text x="900" y="418" class="t-sans" font-size="13" font-weight="700" fill="${PALETTE.emerald}">4. Cerebellum (System-1)</text>
     <text x="900" y="438" class="t-mono" font-size="10.5" fill="${PALETTE.muted}">.alang-cas / .albc / .wasm / VM</text>
-    <text x="900" y="462" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 結晶記憶喚醒 ${t.s2_memory.live_cas_wake_latency.p50_ms} ms 零腐敗</text>
-    <text x="900" y="482" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• WASM 定點反射 ${t.s3_fixed_point.wasm_in_process_avg_us} µs 零幻覺</text>
-    <text x="900" y="502" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 五大執行環境 100% 位元一致</text>
-    <text x="900" y="528" class="t-mono" font-size="10" fill="${PALETTE.emerald}">0 LLM Token · 永久肌肉記憶</text>
+    <text x="900" y="462" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• CAS wake ${t.s2_memory.live_cas_wake_latency.p50_ms} ms, zero rot</text>
+    <text x="900" y="482" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• WASM reflex ${t.s3_fixed_point.wasm_in_process_avg_us} µs, 0 drift</text>
+    <text x="900" y="502" class="t-sans" font-size="11.5" fill="${PALETTE.ink}">• 5-runtime 100% bit-exact parity</text>
+    <text x="900" y="528" class="t-mono" font-size="10" fill="${PALETTE.emerald}">0 LLM Tokens · permanent reflex</text>
 
-    <!-- 腦區流向箭頭 -->
+    <!-- Inter-brain flow arrows -->
     <line x1="294" y1="468" x2="316" y2="468" stroke="${PALETTE.muted}" stroke-width="2" marker-end="url(#arrowSlate)"/>
     <line x1="564" y1="468" x2="586" y2="468" stroke="${PALETTE.muted}" stroke-width="2" marker-end="url(#arrowSlate)"/>
     <line x1="860" y1="468" x2="882" y2="468" stroke="${PALETTE.teal}" stroke-width="2.5" marker-end="url(#arrowTeal)"/>
 
-    <!-- 箭頭 L3 -> L4 -->
+    <!-- Arrow L3 -> L4 -->
     <line x1="600" y1="564" x2="600" y2="590" stroke="${PALETTE.teal}" stroke-width="2" marker-end="url(#arrowTeal)"/>
 
-    <!-- Layer 4: 全球多活分散式資料與透明稽核底座 -->
+    <!-- Layer 4: Global Active-Active Distributed Data & Transparency Audit Base -->
     <rect x="28" y="592" width="1144" height="110" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
-    <text x="48" y="618" class="t-sans" font-size="14" font-weight="700" fill="#5EEAD4">L4 全球 Active-Active 半格記憶同步與 RFC-6962 不可竄改透明稽核底座</text>
+    <text x="48" y="618" class="t-sans" font-size="14" font-weight="700" fill="#5EEAD4">L4 Global Active-Active Semilattice Sync &amp; RFC-6962 Transparency Audit Foundation</text>
 
     <rect x="48" y="632" width="346" height="54" rx="6" fill="#1E293B" stroke="#334155"/>
-    <text x="64" y="654" class="t-sans" font-size="12" font-weight="700" fill="#FFFFFF">無協調 CRDT 記憶半格合併</text>
-    <text x="64" y="674" class="t-mono" font-size="10" fill="#94A3B8">alang memory merge · 跨區網路分區後自動收斂</text>
+    <text x="64" y="654" class="t-sans" font-size="12" font-weight="700" fill="#FFFFFF">Coordination-Free CRDT Semilattice Merge</text>
+    <text x="64" y="674" class="t-mono" font-size="10" fill="#94A3B8">alang memory merge · auto-converges across partitions</text>
 
     <rect x="414" y="632" width="356" height="54" rx="6" fill="#1E293B" stroke="#334155"/>
     <text x="430" y="654" class="t-sans" font-size="12" font-weight="700" fill="#FFFFFF">RFC-6962 Merkle Transparency Log</text>
-    <text x="430" y="674" class="t-mono" font-size="10" fill="#94A3B8">O(log N) Inclusion / Consistency Proof · 單字節防竄改</text>
+    <text x="430" y="674" class="t-mono" font-size="10" fill="#94A3B8">O(log N) Inclusion / Consistency Proof · tamper-evident</text>
 
     <rect x="790" y="632" width="362" height="54" rx="6" fill="#1E293B" stroke="#334155"/>
-    <text x="806" y="654" class="t-sans" font-size="12" font-weight="700" fill="#FFFFFF">零常駐程序 Serverless Local &amp; TCP Bus</text>
-    <text x="806" y="674" class="t-mono" font-size="10" fill="#94A3B8">.alang-cas 原子鎖 / alang serve 高併發多活切換</text>
+    <text x="806" y="654" class="t-sans" font-size="12" font-weight="700" fill="#FFFFFF">Daemonless Serverless Local &amp; TCP Bus</text>
+    <text x="806" y="674" class="t-mono" font-size="10" fill="#94A3B8">.alang-cas atomic locks / alang serve multi-active mode</text>
   `;
 
   return svgFrame(
     1200,
     736,
-    '圖 5：/architect 終極目標態全端四腦區與零信任多 Agent 架構藍圖',
-    '整合 Edge 受約束解碼、AL2A 零信任網關、神經科學四腦區認知閉環與全球 Active-Active 半格透明稽核底座',
+    'Chart 5: /architect End-State Four-Brain & Zero-Trust Multi-Agent Blueprint',
+    'Unifying Edge constrained decoding, AL2A zero-trust gateway, four-brain cognitive loop & global Active-Active audit base',
     'End-State Blueprint v2.2',
     body,
   );
@@ -783,7 +783,7 @@ export function renderAllCharts(telemetry, chartsDir) {
   const paths = [];
   for (const [name, svg] of outputs) {
     if (svg.includes('NaN') || svg.includes('undefined')) {
-      throw new Error(`SVG ${name} 偵測到無效數值 NaN / undefined！`);
+      throw new Error(`Invalid numeric value NaN / undefined detected in SVG ${name}`);
     }
     const fullPath = join(chartsDir, name);
     writeFileSync(fullPath, svg, 'utf8');

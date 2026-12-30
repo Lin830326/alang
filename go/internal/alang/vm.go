@@ -17,20 +17,20 @@ import (
 	"unicode/utf8"
 )
 
-// VMEvalResult 為規則（rule）或結晶記憶（memory）於直譯 VM 執行的結果。
+// VMEvalResult is the result of evaluating a rule or crystallized memory in the interpreter VM.
 type VMEvalResult struct {
 	Ok     bool     `json:"ok"`
 	Errors []string `json:"errors,omitempty"`
 }
 
-// VMTransformResult 為資料轉換（transform）於直譯 VM 執行的結果。
+// VMTransformResult is the result of evaluating a transform in the interpreter VM.
 type VMTransformResult struct {
 	Ok     bool           `json:"ok"`
 	Value  map[string]any `json:"value,omitempty"`
 	Errors []string       `json:"errors,omitempty"`
 }
 
-// FlowRuntimeCtx 為狀態機（flow）直譯執行期的不可變上下文快照。
+// FlowRuntimeCtx is an immutable runtime context snapshot for flow execution in the VM.
 type FlowRuntimeCtx struct {
 	State       string           `json:"state"`
 	PassedGates []string         `json:"passedGates"`
@@ -39,7 +39,7 @@ type FlowRuntimeCtx struct {
 	LastFencing uint64           `json:"lastFencing,omitempty"`
 }
 
-// VMFlowStepResult 為狀態機單步推進（StepFlowVM）的回傳結果。
+// VMFlowStepResult is the result of a single flow transition step (StepFlowVM).
 type VMFlowStepResult struct {
 	Ok         bool           `json:"ok"`
 	Ctx        FlowRuntimeCtx `json:"ctx,omitempty"`
@@ -48,7 +48,7 @@ type VMFlowStepResult struct {
 	RuleErrors []string       `json:"ruleErrors,omitempty"`
 }
 
-// ---------- 輸入／輸出嚴格型別與範圍驗證 ----------
+// ---------- Strict Input/Output Type and Range Validation ----------
 
 func isIsoDateVM(v string) bool {
 	if len(v) != 10 || v[4] != '-' || v[7] != '-' || v[:5] == "0000-" {
@@ -69,13 +69,13 @@ func isIsoDateVM(v string) bool {
 	return t.Format("2006-01-02") == v
 }
 
-// plainJSONNumber 把 JSON 數字改寫成沒有指數、小數結尾沒有 0 的樣子，值不變：1.250e1 變成 12.5，5.0 變成 5。
-// 不可以先轉成浮點數再判斷：0.99999999999999999999 會變成 1。不是數字時原樣傳回。
+// plainJSONNumber rewrites a JSON number without exponent or trailing fractional zeros, preserving its value: 1.250e1 -> 12.5, 5.0 -> 5.
+// Never convert to float first: 0.99999999999999999999 would round to 1. Non-numbers are returned unchanged.
 func plainJSONNumber(raw string) string {
 	mantissa, exp := raw, int64(0)
 	if i := strings.IndexAny(raw, "eE"); i >= 0 {
 		var err error
-		exp, err = strconv.ParseInt(raw[i+1:], 10, 32) // 太大時得到 32 位元的上下限
+		exp, err = strconv.ParseInt(raw[i+1:], 10, 32) // Clamped to 32-bit bounds on overflow
 		if err != nil && !errors.Is(err, strconv.ErrRange) {
 			return raw
 		}
@@ -87,9 +87,9 @@ func plainJSONNumber(raw string) string {
 	body, negative := strings.CutPrefix(mantissa, "-")
 	whole, frac, _ := strings.Cut(body, ".")
 	digits := strings.TrimLeft(whole+frac, "0")
-	point := int64(len(digits)-len(frac)) + exp // 小數點在 digits 的第幾個字後面
+	point := int64(len(digits)-len(frac)) + exp // Decimal point position after this many digits
 	digits = strings.TrimRight(digits, "0")
-	const far = 64 // 補這麼多 0 就一定超出任何型別的範圍或位數，不必照指數全補
+	const far = 64 // Padding this many zeros already exceeds any type's range or scale without expanding huge exponents
 	switch n := int64(len(digits)); {
 	case n == 0:
 		return "0"
@@ -580,7 +580,7 @@ func validateVMValue(raw any, fieldPath string, ty RType, errs *[]string) any {
 		}
 		n := rv.Len()
 		if int64(n) < ty.Min || int64(n) > ty.Max {
-			push("bad_length") // 不再看裡面的元素，和產生的程式碼相同；很長的清單才不會用掉大量記憶體
+			push("bad_length") // Skip inspecting elements, matching generated code so huge lists do not consume excessive memory
 			return []any{}
 		}
 		elems := make([]any, n)
@@ -689,7 +689,7 @@ func validateInternalOutputVM(internalVal, externalVal any, fieldPath string, ty
 	}
 }
 
-// ---------- AST 運算式直譯引擎 ----------
+// ---------- AST Expression Interpreter Engine ----------
 
 func vmEqual(a, b any) bool {
 	switch va := a.(type) {
@@ -934,7 +934,7 @@ func evalBinaryPairVM(e0, e1 *Expr, env map[string]any) (any, any, error) {
 
 func evalCallVM(e *Expr, env map[string]any) (any, error) {
 	switch e.Op {
-	// 短路邏輯與條件分支
+	// Short-circuit logic and conditional branches
 	case "if":
 		if len(e.Args) != 3 {
 			return nil, fmt.Errorf("if expects 3 args")
@@ -989,7 +989,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		}
 		return evalBoolVM(e.Args[1], env)
 
-	// 比較與成員測試
+	// Comparisons and membership tests
 	case "=":
 		l, r, err := evalBinaryPairVM(e.Args[0], e.Args[1], env)
 		if err != nil {
@@ -1040,7 +1040,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		}
 		return false, nil
 
-	// 整數／定點小數算術（含 64-bit 有號溢位防護）
+	// Integer / fixed-point decimal arithmetic (with signed 64-bit overflow protection)
 	case "let":
 		val, err := evalExprVM(e.Args[0], env)
 		if err != nil {
@@ -1160,7 +1160,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		}
 		return scaleMulChecked(val, num, denom, e.RoundMode)
 
-	// 字串與向量運算
+	// String and vector operations
 	case "len":
 		v, err := evalExprVM(e.Args[0], env)
 		if err != nil {
@@ -1200,7 +1200,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		}
 		return strings.ToLower(s), nil
 
-	// 日期運算
+	// Date operations
 	case "date":
 		s, err := evalStrVM(e.Args[0], env)
 		if err != nil {
@@ -1222,7 +1222,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		}
 		return IsoToDay(a) - IsoToDay(b), nil
 
-	// 複合結構 Record
+	// Composite record operations
 	case "get":
 		v, err := evalExprVM(e.Args[0], env)
 		if err != nil {
@@ -1249,7 +1249,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		}
 		return rec, nil
 
-	// 向量代數與有界量詞運算子
+	// Vector algebra and bounded quantifiers
 	case "vec_lit":
 		elems := make([]any, len(e.Args))
 		for i, a := range e.Args {
@@ -1373,7 +1373,7 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 		}
 		return false, nil
 
-	// 主觀邏輯與認知晉升運算子
+	// Subjective logic and cognitive promotion operators
 	case "opinion":
 		bVal, err := evalIntVM(e.Args[0], env)
 		if err != nil {
@@ -1494,9 +1494,9 @@ func evalCallVM(e *Expr, env map[string]any) (any, error) {
 	}
 }
 
-// ---------- 規則、結晶記憶與轉換直譯執行入口 ----------
+// ---------- Rule, Memory, and Transform Evaluation Entry Points ----------
 
-// failedClause 是一條不成立的條件；err 不是 nil 時，代表算到一半出錯。
+// failedClause represents a clause that evaluated to false; non-nil err indicates a runtime evaluation error.
 type failedClause struct {
 	*RequireClause
 	err error
@@ -1524,7 +1524,7 @@ func evalClausesVM(clauses []RequireClause, env map[string]any) []string {
 	return errs
 }
 
-// EvalRuleVM 在直譯 VM 中執行指定 rule 的型別驗證與全部 require 條件檢核。
+// EvalRuleVM evaluates type validation and all require conditions for the given rule in the interpreter VM.
 func EvalRuleVM(ast ProgramAst, unit string, input map[string]any) VMEvalResult {
 	var rule *RuleDecl
 	for i := range ast.Rules {
@@ -1546,7 +1546,7 @@ func EvalRuleVM(ast ProgramAst, unit string, input map[string]any) VMEvalResult 
 	return VMEvalResult{Ok: true}
 }
 
-// EvalMemoryVM 在直譯 VM 中執行指定結晶記憶（memory）的型別驗證與全部 invariant 檢核。
+// EvalMemoryVM evaluates type validation and all invariant conditions for the given crystallized memory in the interpreter VM.
 func EvalMemoryVM(ast ProgramAst, unit string, input map[string]any) VMEvalResult {
 	var mem *MemoryDecl
 	for i := range ast.Memories {
@@ -1568,7 +1568,7 @@ func EvalMemoryVM(ast ProgramAst, unit string, input map[string]any) VMEvalResul
 	return VMEvalResult{Ok: true}
 }
 
-// EvalTransformVM 在直譯 VM 中執行指定 transform 的輸入驗證、require 檢核、emit 計算、輸出範圍檢查與 ensures 檢核。
+// EvalTransformVM evaluates input validation, require checks, emit computation, output bounds checks, and ensures checks for the given transform in the interpreter VM.
 func EvalTransformVM(ast ProgramAst, unit string, input map[string]any) VMTransformResult {
 	var tr *TransformDecl
 	for i := range ast.Transforms {
@@ -1634,9 +1634,9 @@ func EvalTransformVM(ast ProgramAst, unit string, input map[string]any) VMTransf
 	return VMTransformResult{Ok: true, Value: externalOut}
 }
 
-// ---------- 狀態機（Flow）直譯執行與主體綁定閘門 ----------
+// ---------- Flow Execution and Principal-Bound Gates ----------
 
-// CreateFlowCtxVM 建立指定 flow 的初始執行上下文。
+// CreateFlowCtxVM creates the initial runtime context for the given flow.
 func CreateFlowCtxVM(ast ProgramAst, flowName string) (FlowRuntimeCtx, error) {
 	for i := range ast.Flows {
 		if ast.Flows[i].Name == flowName {
@@ -1677,7 +1677,7 @@ func evalFlowRequiredUnitVM(ast ProgramAst, unit string, input map[string]any) (
 	return false, []string{"unknown_rule:" + unit}
 }
 
-// StepFlowVM 在直譯 VM 中推進一步狀態機轉換，強制驗證迴圈上限、共用預算、規則／記憶／轉換檢核、主體綁定能力憑證與單調遞增 FencingToken。
+// StepFlowVM advances a flow by one transition in the VM, enforcing loop limits, shared budgets, rule/memory/transform checks, principal-bound capability tokens, and monotonic FencingToken.
 func StepFlowVM(ast ProgramAst, flowName string, ctx FlowRuntimeCtx, action string, ruleInputs map[string]map[string]any, capToken *CapabilityToken, fencing *FencingTracker) VMFlowStepResult {
 	var flow *FlowDecl
 	for i := range ast.Flows {
@@ -1717,7 +1717,7 @@ func StepFlowVM(ast ProgramAst, flowName string, ctx FlowRuntimeCtx, action stri
 		}
 	}
 
-	// 1. 檢核主體綁定閘門（Principal-Bound Gates）能力憑證（無狀態簽章與授權檢查）
+	// 1. Verify principal-bound gate capability tokens (stateless signature and authorization check)
 	needsPrincipalCap := false
 	for _, g := range edge.Passes {
 		principal := flow.GatePrincipals[g]
@@ -1741,7 +1741,7 @@ func StepFlowVM(ast ProgramAst, flowName string, ctx FlowRuntimeCtx, action stri
 		}
 	}
 
-	// 2. 檢核邊上的 requires_rule（同時支援 Rule、Memory 與 Transform）
+	// 2. Evaluate edge requires_rule checks (supporting Rule, Memory, and Transform)
 	for _, rn := range edge.RequiresRules {
 		var inp map[string]any
 		var hasInput bool
@@ -1764,7 +1764,7 @@ func StepFlowVM(ast ProgramAst, flowName string, ctx FlowRuntimeCtx, action stri
 		}
 	}
 
-	// 3. 嚴格轉移語意：先清除舊憑證 -> 再加入本邊新通過憑證
+	// 3. Strict transition semantics: clear old credentials first -> add newly passed credentials on this edge
 	gates := make([]string, 0, len(ctx.PassedGates)+len(edge.Passes))
 	for _, g := range ctx.PassedGates {
 		if !slices.Contains(edge.ClearsGates, g) {
@@ -1789,7 +1789,7 @@ func StepFlowVM(ast ProgramAst, flowName string, ctx FlowRuntimeCtx, action stri
 		}
 	}
 
-	// 4. 驗證所有副作用的必經閘門與規則憑證
+	// 4. Verify required gate and rule credentials for all triggered effects
 	for _, eff := range edge.Effects {
 		for _, rg := range flow.RequireGates {
 			if rg.Effect == eff && !slices.Contains(gates, rg.Gate) {
@@ -1803,7 +1803,7 @@ func StepFlowVM(ast ProgramAst, flowName string, ctx FlowRuntimeCtx, action stri
 		}
 	}
 
-	// 5. 確認所有條件均已通過後，推進單調遞增 FencingToken 防止重放攻擊
+	// 5. After all checks pass, advance monotonic FencingToken to prevent replay attacks
 	nextFencing := ctx.LastFencing
 	if needsPrincipalCap && capToken != nil {
 		if fencing != nil {
@@ -1838,9 +1838,9 @@ func StepFlowVM(ast ProgramAst, flowName string, ctx FlowRuntimeCtx, action stri
 	}
 }
 
-// ---------- 並行批次規則／記憶評估 ----------
+// ---------- Parallel Batch Rule/Memory Evaluation ----------
 
-// EvalBatchParallelVM 以有界 Worker Pool 並行評估整批輸入，保持輸出順序與輸入完全一致且無資料競爭。
+// EvalBatchParallelVM evaluates a batch of inputs concurrently using a bounded worker pool, preserving input order without data races.
 func EvalBatchParallelVM(ast ProgramAst, unit string, inputs []map[string]any) []VMEvalResult {
 	n := len(inputs)
 	if n == 0 {

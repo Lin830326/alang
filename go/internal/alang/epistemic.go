@@ -9,12 +9,12 @@ import (
 	"strings"
 )
 
-// ErrInt64Overflow 表示定點或整數精確計算結果超出 int64 範圍（禁止靜默截斷）。
+// ErrInt64Overflow indicates an exact fixed-point or integer calculation overflowed int64 (silent truncation is forbidden).
 var ErrInt64Overflow = errors.New("E_INT64_OVERFLOW: integer result overflows int64")
 
-// EpistemicLevel 表示五階認知安全格（Epistemic Security Lattice）：
+// EpistemicLevel represents the five-level Epistemic Security Lattice:
 // EpAxiom (0) < EpVerified (1) < EpGrounded (2) < EpClaim (3) < EpUntrusted (4)
-// 數值越小代表可信度越高；純運算的輸出認知等級為所有輸入之 Join（最大值）。
+// Smaller values indicate higher trust; the output epistemic level of a pure operation is the join (maximum) of all inputs.
 type EpistemicLevel uint8
 
 const (
@@ -59,7 +59,7 @@ func ParseEpistemicLevel(s string) (EpistemicLevel, bool) {
 	}
 }
 
-// EpistemicJoin 計算安全格上的上確界（取較不可信者）。
+// EpistemicJoin computes the least upper bound on the security lattice (returning the less trusted level).
 func EpistemicJoin(a, b EpistemicLevel) EpistemicLevel {
 	if a >= b {
 		return a
@@ -67,10 +67,10 @@ func EpistemicJoin(a, b EpistemicLevel) EpistemicLevel {
 	return b
 }
 
-// OpinionScale 為 Jøsang 主觀邏輯意見元組的定點分母（1,000,000 = 1.000000）。
+// OpinionScale is the fixed-point denominator for Josang subjective logic opinion tuples (1,000,000 = 1.000000).
 const OpinionScale int64 = 1_000_000
 
-// OpinionVal 為執行期與驗證期的主觀邏輯意見值：(b, d, u, a) 皆在 [0..1_000_000] 且 b+d+u = 1_000_000。
+// OpinionVal is a runtime and verification subjective logic opinion value: (b, d, u, a) are all in [0..1_000_000] and b+d+u = 1_000_000.
 type OpinionVal struct {
 	B        int64  `json:"b"`
 	D        int64  `json:"d"`
@@ -86,14 +86,14 @@ func (o OpinionVal) Valid() bool {
 	return o.B+o.D+o.U == OpinionScale
 }
 
-// ExpectedProb 回傳期望機率投影 P(w) = b + floor((u * a) / 1_000_000)。
+// ExpectedProb returns the projected probability expectation P(w) = b + floor((u * a) / 1_000_000).
 func (o OpinionVal) ExpectedProb() int64 {
 	ua := new(big.Int).Mul(big.NewInt(o.U), big.NewInt(o.A))
 	q := new(big.Int).Div(ua, big.NewInt(OpinionScale))
 	return o.B + q.Int64()
 }
 
-// OpinionDecay 以常數衰減係數 factorPPM (0..1_000_000) 將信任與不信任衰減轉回無知度 u。
+// OpinionDecay decays belief and disbelief into uncertainty u using constant decay factorPPM (0..1_000_000).
 func OpinionDecay(o OpinionVal, factorPPM int64) OpinionVal {
 	if factorPPM < 0 {
 		factorPPM = 0
@@ -110,19 +110,19 @@ func OpinionDecay(o OpinionVal, factorPPM int64) OpinionVal {
 	return OpinionVal{B: nb, D: nd, U: nu, A: o.A, Ancestry: o.Ancestry}
 }
 
-// OpinionConsensus 實作 Jøsang 累積共識算子 w1 ⊕ w2，並強制檢查證據祖先位元集不相交（防女巫回音室）。
+// OpinionConsensus implements Josang's cumulative consensus operator w1 (+) w2, enforcing disjoint evidence ancestry bitmasks to prevent Sybil echo chambers.
 func OpinionConsensus(w1, w2 OpinionVal) (OpinionVal, error) {
 	if w1.Ancestry != 0 && w2.Ancestry != 0 && (w1.Ancestry&w2.Ancestry) != 0 {
 		return OpinionVal{}, fmt.Errorf("E_EPISTEMIC_ECHO_CHAMBER: overlapping evidence ancestry mask (0x%x & 0x%x)", w1.Ancestry, w2.Ancestry)
 	}
 	anc := w1.Ancestry | w2.Ancestry
 	if w1.U == 0 && w2.U == 0 {
-		// 雙邊皆完全確定：取等權平均（無不確定度極限）
+		// Both sides are dogmatic (u == 0): take equal-weight average (zero-uncertainty limit).
 		b := (w1.B + w2.B) / 2
 		d := OpinionScale - b
 		return OpinionVal{B: b, D: d, U: 0, A: (w1.A + w2.A) / 2, Ancestry: anc}, nil
 	}
-	// κ = u1*S + u2*S - u1*u2 (皆以 big.Int 精確計算避免 int64 溢位)
+	// kappa = u1*S + u2*S - u1*u2 (computed with big.Int to avoid int64 overflow)
 	S := big.NewInt(OpinionScale)
 	u1 := big.NewInt(w1.U)
 	u2 := big.NewInt(w2.U)
@@ -156,7 +156,7 @@ func OpinionConsensus(w1, w2 OpinionVal) (OpinionVal, error) {
 	return OpinionVal{B: nb, D: nd, U: nu, A: na, Ancestry: anc}, nil
 }
 
-// ScaleMulBig 以任意精度 big.Int 執行歐幾里得除法與確定性捨入，回傳未截斷的精確整數結果。
+// ScaleMulBig performs arbitrary-precision big.Int Euclidean division and deterministic rounding, returning the untruncated exact integer result.
 func ScaleMulBig(val, num, denom int64, mode string) (*big.Int, error) {
 	if denom <= 0 {
 		return nil, fmt.Errorf("scale_mul denom must be > 0, got %d", denom)
@@ -164,7 +164,7 @@ func ScaleMulBig(val, num, denom int64, mode string) (*big.Int, error) {
 	p := new(big.Int).Mul(big.NewInt(val), big.NewInt(num))
 	d := big.NewInt(denom)
 	q, r := new(big.Int), new(big.Int)
-	// big.Int.DivMod 採歐幾里得除法：當 d > 0 時，0 <= r < d 且 p = q*d + r。
+	// big.Int.DivMod uses Euclidean division: when d > 0, 0 <= r < d and p = q*d + r.
 	q.DivMod(p, d, r)
 	switch mode {
 	case "round_floor":
@@ -180,7 +180,7 @@ func ScaleMulBig(val, num, denom int64, mode string) (*big.Int, error) {
 		if cmp > 0 {
 			q.Add(q, big.NewInt(1))
 		} else if cmp == 0 {
-			// 若 q 為奇數則進位至偶數（銀行家捨入）
+			// If q is odd, round up to even (banker's rounding).
 			if q.Bit(0) == 1 {
 				q.Add(q, big.NewInt(1))
 			}
@@ -191,7 +191,7 @@ func ScaleMulBig(val, num, denom int64, mode string) (*big.Int, error) {
 	}
 }
 
-// ScaleMulExactChecked 執行任意精度定點乘法並嚴格檢查結果是否超出 int64 範圍，若溢位則回傳 ErrInt64Overflow。
+// ScaleMulExactChecked performs arbitrary-precision fixed-point multiplication and strictly checks whether the result fits in int64, returning ErrInt64Overflow on overflow.
 func ScaleMulExactChecked(val, num, denom int64, mode string) (int64, error) {
 	q, err := ScaleMulBig(val, num, denom, mode)
 	if err != nil {
@@ -203,9 +203,9 @@ func ScaleMulExactChecked(val, num, denom int64, mode string) (int64, error) {
 	return q.Int64(), nil
 }
 
-// ScaleMulExact 以任意精度 big.Int 執行歐幾里得除法與確定性捨入，
-// 保證與 Z3 SMT-LIB2 (div/mod)、TypeScript BigInt 及 Python // % 在正負數與 .5 銀行家捨入上 100% 位元一致；
-// 若最終商超出 int64 範圍則飽和至 MaxInt64/MinInt64（絕不靜默位元截斷或變號），精確錯誤偵測請使用 ScaleMulExactChecked。
+// ScaleMulExact performs arbitrary-precision big.Int Euclidean division and deterministic rounding,
+// guaranteeing 100% bit-exact parity with Z3 SMT-LIB2 (div/mod), TypeScript BigInt, and Python // % on signed values and .5 banker's rounding;
+// if the final quotient exceeds int64 range it saturates to MaxInt64/MinInt64 (never silently truncating or flipping sign); use ScaleMulExactChecked for exact overflow detection.
 func ScaleMulExact(val, num, denom int64, mode string) int64 {
 	q, err := ScaleMulBig(val, num, denom, mode)
 	if err != nil {
@@ -303,7 +303,7 @@ func sourcePathsOverlap(p1, p2 string) bool {
 	return true
 }
 
-// sourcesOverlap 檢查兩組主觀邏輯證據來源是否存在相同或可能別名（如 vec[*] 與 vec[0]）之祖先。
+// sourcesOverlap checks whether two subjective logic evidence source sets share any identical or potentially aliased ancestor (e.g., vec[*] and vec[0]).
 func sourcesOverlap(a, b []string) []string {
 	if len(a) == 0 || len(b) == 0 {
 		return nil

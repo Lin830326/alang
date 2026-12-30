@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// rustKeywords 列出 Rust 2021 保留字（不含不可 r# 跳脫的 self / Self / super / crate）。
+// rustKeywords lists Rust 2021 keywords (excluding self / Self / super / crate which cannot be raw-escaped with r#).
 var rustKeywords = map[string]bool{
 	"as": true, "async": true, "await": true, "break": true, "const": true,
 	"continue": true, "dyn": true, "else": true, "enum": true, "extern": true,
@@ -17,7 +17,7 @@ var rustKeywords = map[string]bool{
 	"move": true, "mut": true, "pub": true, "ref": true, "return": true,
 	"static": true, "struct": true, "trait": true, "true": true, "type": true,
 	"unsafe": true, "use": true, "where": true, "while": true,
-	// 預留關鍵字
+	// Reserved keywords
 	"abstract": true, "become": true, "box": true, "do": true, "final": true,
 	"macro": true, "override": true, "priv": true, "try": true, "typeof": true,
 	"unsized": true, "virtual": true, "yield": true, "gen": true,
@@ -47,7 +47,7 @@ func rustTypeIdent(name string) string {
 	return p
 }
 
-// rustStrLit 產生 100% 合法的 Rust 字串字面量（避免 Go json.Marshal 輸出 Rust 不支援的 \u003c 語法）。
+// rustStrLit produces a 100% valid Rust string literal (avoiding Go json.Marshal \u003c escapes unsupported by Rust).
 func rustStrLit(s string) string {
 	var sb strings.Builder
 	sb.WriteByte('"')
@@ -128,7 +128,7 @@ func rustTypeSig(ty RType) string {
 	}
 }
 
-// rustFieldIdentMap 為 Rust struct 欄位分配無碰撞的識別字（解決 self 與 self_ 同時存在等碰撞）。
+// rustFieldIdentMap assigns collision-free identifiers for Rust struct fields (resolving collisions such as self and self_ coexisting).
 func rustFieldIdentMap(fields []ResolvedField) map[string]string {
 	used := make(map[string]bool, len(fields))
 	res := make(map[string]string, len(fields))
@@ -305,7 +305,7 @@ func isRustStrLike(ty *RType) bool {
 	return ty.Kind == TyStr || ty.Kind == TyEnum || ty.Kind == TyDate
 }
 
-// rustNormAncestryExpr 為輸入中的 AlangOpinion 遞迴補齊 V8 預設 ancestry 位元遮罩（非破壞性複製，對齊 VM）。
+// rustNormAncestryExpr recursively fills in V8 default ancestry bitmasks for AlangOpinion values in input (non-destructive copy, matching VM).
 func rustNormAncestryExpr(valRef string, ty RType, reg *rustAnonRegistry, seq *int) string {
 	if !typeHasKind(ty, TyOpinion) {
 		if rustTypeIsCopy(&ty) {
@@ -475,7 +475,7 @@ func rustExprModeCtx(e *Expr, bound, boundRef, inFields map[string]string, seq *
 			return fmt.Sprintf("(%s).iter().any(|%s| { %s%s })", vecRs, param, prefix, bodyRs)
 		}
 
-		// 借用優先的零配置快路徑（避免對 String / Vec / Record 進行多餘 .clone()）
+		// Borrow-first zero-allocation fast path (avoids unnecessary .clone() on String / Vec / Record)
 		switch e.Op {
 		case "=", "!=", "<", "<=", ">", ">=":
 			if len(e.Args) == 2 && isRustStrLike(e.Args[0].Ty) {
@@ -698,7 +698,7 @@ func rustExprModeCtx(e *Expr, bound, boundRef, inFields map[string]string, seq *
 	return "false"
 }
 
-// rustTypeChecksDyn 針對指向待驗證值的參考 varRef（型別 &T）產生零借用衝突的邊界檢核程式碼。
+// rustTypeChecksDyn generates borrow-conflict-free bounds checking code for a reference varRef (type &T) to the value being validated.
 func rustTypeChecksDyn(varRef, label string, labelIsDyn bool, varID string, ty RType, captureVar string, reg *rustAnonRegistry, seq *int) []string {
 	push := func(r string) string {
 		if !labelIsDyn {
@@ -839,18 +839,18 @@ func rustStaticStrSlice(items []string) string {
 	return "&[" + strings.Join(parts, ", ") + "]"
 }
 
-// RustEmitOptions 控制 Rust 目標程式碼生成選項（Phase C3）。
+// RustEmitOptions controls Rust target code generation options (Phase C3).
 type RustEmitOptions struct {
-	// Serde 為 true 時在所有公開 struct / enum 上附加 #[derive(::serde::Serialize, ::serde::Deserialize)] 與欄位 rename 屬性。
+	// When Serde is true, attach #[derive(::serde::Serialize, ::serde::Deserialize)] and field rename attributes to all public structs and enums.
 	Serde bool
 }
 
-// EmitRust 將通過檢查的 A-Lang AST 編譯為零外部依賴（純 std、Rust 2021）的 .rs 檔案。
+// EmitRust compiles a checked A-Lang AST into a zero-dependency (std-only, Rust 2021) .rs file.
 func EmitRust(ast ProgramAst, sourceName string) string {
 	return EmitRustWithOptions(ast, sourceName, RustEmitOptions{})
 }
 
-// EmitRustWithOptions 支援 --rust-serde 等擴展選項編譯 Rust 2021 模組。
+// EmitRustWithOptions compiles a Rust 2021 module with extended options such as --rust-serde.
 func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions) string {
 	serdeDerive := func(base string) string {
 		if !opts.Serde {
@@ -892,7 +892,7 @@ func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions
 		reg.usedTypes["RuleResult"] = true
 	}
 
-	// 先為所有單元保留無衝突型別前綴（常規 spec 保持純 PascalCase）
+	// Reserve collision-free type prefixes for all units first (standard specs keep pure PascalCase)
 	unitPrefix := map[string]string{}
 	allocUnitPrefix := func(name string, suffixes []string) string {
 		base := rustTypeIdent(name)
@@ -1049,11 +1049,11 @@ func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions
 
 	modNote := ""
 	if ast.Module != "" {
-		modNote = "（module " + sanitizeCommentText(ast.Module) + "）"
+		modNote = " (module " + sanitizeCommentText(ast.Module) + ")"
 	}
 	out := []string{
 		"// Code generated by alang. DO NOT EDIT.",
-		"// 來源：" + sanitizeCommentText(sourceName) + modNote,
+		"// Source: " + sanitizeCommentText(sourceName) + modNote,
 		"#![allow(unused_parens, dead_code, unused_variables, unreachable_code)]",
 		"",
 	}
@@ -1377,7 +1377,7 @@ func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions
 		)
 	}
 
-	// 匿名內嵌 record（依出現順序先宣告）
+	// Anonymous inline records (declared first in order of appearance)
 	for _, rec := range reg.order {
 		fm := reg.anonFields[rec.Name]
 		out = append(out, serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]"), "pub struct "+rec.Name+" {")
@@ -1386,7 +1386,7 @@ func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions
 		}
 		out = append(out, "}", "")
 	}
-	// 具名 record
+	// Named records
 	for _, rec := range namedRecs {
 		fm := reg.recordFields[rec.Name]
 		out = append(out, serdeDerive("#[derive(::std::fmt::Debug, ::std::clone::Clone, ::std::cmp::PartialEq)]"), "pub struct "+reg.recordRustName(rec.Name)+" {")
@@ -1830,7 +1830,7 @@ func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions
 			out = append(out, "        _ => ::std::option::Option::None,", "    }", "}", "")
 		}
 
-		// Gate principals helper（鍵排序以確保輸出完全決定性）
+		// Gate principals helper (sorted keys for deterministic output)
 		if len(flow.GatePrincipals) == 0 {
 			out = append(out,
 				"fn alang_"+safeFlow+"_gate_principal(_gate: &str) -> &'static str {",
@@ -1852,7 +1852,7 @@ func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions
 			out = append(out, "        _ => \"any\",", "    }", "}", "")
 		}
 
-		// Effect gates helper（鍵排序以確保輸出完全決定性）
+		// Effect gates helper (sorted keys for deterministic output)
 		gatesByEff := map[string][]string{}
 		for _, rg := range flow.RequireGates {
 			gatesByEff[rg.Effect] = append(gatesByEff[rg.Effect], rg.Gate)
@@ -1878,7 +1878,7 @@ func EmitRustWithOptions(ast ProgramAst, sourceName string, opts RustEmitOptions
 			out = append(out, "        _ => &[],", "    }", "}", "")
 		}
 
-		// Effect rules helper（鍵排序以確保輸出完全決定性）
+		// Effect rules helper (sorted keys for deterministic output)
 		rulesByEff := map[string][]string{}
 		for _, rr := range flow.RequireRules {
 			rulesByEff[rr.Effect] = append(rulesByEff[rr.Effect], rr.Rule)

@@ -1,9 +1,9 @@
 /**
- * 狀態機驗證器（圖論 / 模型檢查，毫秒級）：
- *  - 可達性：任何從 start 到不了的狀態 → E_UNREACHABLE_STATE
- *  - 無死胡同：可達但永遠走不到 ends 的狀態 → E_DEAD_END_STATE
- *  - 無窮迴圈：拿掉有 max_loops 的邊後仍有環 → E_UNBOUNDED_LOOP（附循環路徑）
- *  - 閘門安全性：require_gate 的副作用若有一條不經閘門的路徑可觸發 → E_GATE_BYPASS（附繞過路徑）
+ * State-machine verifier (graph theory / model checking, millisecond-scale):
+ *  - Reachability: any state unreachable from start -> E_UNREACHABLE_STATE
+ *  - No dead ends: reachable state that can never reach ends -> E_DEAD_END_STATE
+ *  - No unbounded loops: cycle remaining after removing edges with max_loops -> E_UNBOUNDED_LOOP (with cycle path)
+ *  - Gate safety: effect protected by require_gate triggered along a path bypassing the gate -> E_GATE_BYPASS (with bypass path)
  */
 
 import { diag } from './diag.ts';
@@ -21,7 +21,7 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
   for (const s of flow.states) out.set(s, []);
   for (const e of flow.edges) (out.get(e.from) as EdgeDecl[]).push(e);
 
-  // 1. 可達性
+  // 1. Reachability
   const reach = new Set<string>([flow.start]);
   const queue = [flow.start];
   while (queue.length > 0) {
@@ -40,8 +40,8 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
           'E_UNREACHABLE_STATE',
           unit,
           flow.stateSpans[s] ?? flow.span,
-          '狀態 ' + s + ' 從 start (' + flow.start + ') 永遠走不到',
-          '補上通往它的 edge，或刪除這個孤兒狀態',
+          'State ' + s + ' is unreachable from start (' + flow.start + ')',
+          'Add an edge leading to it, or remove this orphan state',
           'error',
           { state: s },
         ),
@@ -49,7 +49,7 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
     }
   }
 
-  // 2. 無死胡同：反向傳播「能走到 ends」
+  // 2. No dead ends: reverse-propagate states that can reach ends
   const canEnd = new Set<string>(flow.ends);
   let changed = true;
   while (changed) {
@@ -68,8 +68,8 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
           'E_DEAD_END_STATE',
           unit,
           flow.stateSpans[s] ?? flow.span,
-          '狀態 ' + s + ' 可以走到，但之後永遠無法抵達任何 ends 狀態',
-          '補上通往 ends 的 edge，或把它加進 (ends ...)',
+          'State ' + s + ' is reachable, but can never reach any end state in ends',
+          'Add an edge leading toward ends, or include it in (ends ...)',
           'error',
           { state: s },
         ),
@@ -77,7 +77,7 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
     }
   }
 
-  // 3. 無窮迴圈：只看沒有 max_loops 的邊
+  // 3. Unbounded loops: consider only edges without max_loops or uses_budget
   const color = new Map<string, number>(flow.states.map((s) => [s, 0]));
   const stack: string[] = [];
   const seenCycles = new Set<string>();
@@ -98,8 +98,8 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
               'E_UNBOUNDED_LOOP',
               unit,
               e.span,
-              '存在沒有上限的循環：' + cycle.join(' -> '),
-              '在循環中至少一條邊加上 (max_loops N) 或 (uses_budget 名稱)',
+              'Unbounded cycle detected: ' + cycle.join(' -> '),
+              'Add (max_loops N) or (uses_budget name) to at least one edge in the cycle',
               'error',
               { cycle },
             ),
@@ -114,7 +114,7 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
   };
   for (const s of flow.states) if (color.get(s) === 0) dfs(s);
 
-  // 4. 閘門與規則安全性：從 start（以及所有清除該閘門/規則的邊之後）禁走任何滿足條件的邊，看能不能觸發副作用
+  // 4. Gate and rule safety: starting from start (and after any edge that clears the gate/rule), avoid satisfying edges and check whether the effect can still be triggered
   const findBypassFrom = (startState: string, effect: string, satisfied: (e: EdgeDecl) => boolean): { path: string[]; edge: EdgeDecl } | null => {
     const parent = new Map<string, string | null>([[startState, null]]);
     const q = [startState];
@@ -163,8 +163,8 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
           'E_GATE_BYPASS',
           unit,
           found.edge.span,
-          '副作用 ' + rg.effect + ' 可以不經過閘門 ' + rg.gate + ' 就被觸發：' + found.path.join(' -> '),
-          '讓通往這個副作用的所有路徑都經過帶有 (passes ' + rg.gate + ') 的 edge',
+          'Effect ' + rg.effect + ' can be triggered without passing gate ' + rg.gate + ': ' + found.path.join(' -> '),
+          'Ensure every path to this effect passes through an edge with (passes ' + rg.gate + ')',
           'error',
           { effect: rg.effect, missing_gate: rg.gate, bypass_path: found.path, via_action: found.edge.action },
         ),
@@ -194,8 +194,8 @@ function verifyFlow(flow: FlowDecl, diags: Diagnostic[]): void {
           'E_RULE_BYPASS',
           unit,
           found.edge.span,
-          '副作用 ' + rr.effect + ' 可以不經過規則 ' + rr.rule + ' 檢核就被觸發：' + found.path.join(' -> '),
-          '讓通往這個副作用的所有路徑都經過帶有 (requires_rule ' + rr.rule + ') 的 edge',
+          'Effect ' + rr.effect + ' can be triggered without passing rule ' + rr.rule + ': ' + found.path.join(' -> '),
+          'Ensure every path to this effect passes through an edge with (requires_rule ' + rr.rule + ')',
           'error',
           { effect: rr.effect, missing_rule: rr.rule, bypass_path: found.path, via_action: found.edge.action },
         ),

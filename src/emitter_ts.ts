@@ -1,6 +1,6 @@
 /**
- * TypeScript 轉譯器：把已通過驗證的程式編成零依賴、強型別的純 TypeScript。
- * 輸出也遵守 Node 原生 type stripping 規範（不用 enum / namespace / 參數屬性）。
+ * TypeScript emitter: compiles verified programs into zero-dependency, strongly typed pure TypeScript.
+ * Output conforms to Node native type stripping (no enum, namespace, or parameter properties).
  */
 
 import { CASE_TABLE_NOTE, LOWER_TABLE, UPPER_TABLE, WHITE_SPACE_ESC, usesOp } from './case_table.ts';
@@ -15,12 +15,12 @@ const pascal = (name: string): string =>
 
 const q = (s: string): string => JSON.stringify(s);
 
-/** 淨化單行註解文字，移除控制字元與 Unicode 行分隔符（EMIT-2 縱深防禦）。 */
+/** Sanitize single-line comment text by replacing control chars and Unicode line separators (EMIT-2 defense-in-depth). */
 function sanitizeCommentText(s: string): string {
   return s.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, ' ');
 }
 
-/** 運算式 → JS。變數一律從 input 取，無隱式轉換。 */
+/** Expression -> JS. Variables always come from input with no implicit casts. */
 function js(e: Expr): string {
   switch (e.kind) {
     case 'int':
@@ -106,7 +106,7 @@ function tsType(ty: RType): string {
   }
 }
 
-/** 單一欄位的型別檢查（範圍 / 長度 / 日期 / enum），錯誤碼格式：<欄位>:<原因> 或 output:<欄位>:<原因>。 */
+/** Single-field type checks (range / length / date / enum); error code format: <field>:<reason> or output:<field>:<reason>. */
 function typeChecks(prefix: string, name: string, ty: RType, errPrefix = '', captureDec = false): string[] {
   const v = prefix + name;
   const push = (reason: string): string => 'errors.push(' + q(errPrefix + name + ':' + reason) + ');';
@@ -147,7 +147,7 @@ function emitRule(rule: RuleDecl, out: string[]): void {
   const P = pascal(rule.name);
   out.push('');
   out.push('// ---------- rule ' + sanitizeCommentText(rule.name) + ' ----------');
-  out.push('// 已證明：條件在型別範圍內可滿足、彼此不矛盾（見 alang verify）。');
+  out.push('// Proven: conditions are satisfiable and non-contradictory within type bounds (see alang verify).');
   out.push('export interface ' + P + 'Input {');
   for (const { name, ty } of rule.resolved ?? []) out.push('  ' + name + ': ' + tsType(ty) + ';');
   out.push('}');
@@ -157,10 +157,10 @@ function emitRule(rule: RuleDecl, out: string[]): void {
   for (const { name, ty } of rule.resolved ?? []) {
     if (ty.kind === 'decimal') out.push('  let _dec_' + name + ' = 0;');
   }
-  out.push('  // 1) 輸入型別檢查（不通過就不再往下判斷，避免對壞資料做運算）');
+  out.push('  // 1) Input type checks (stop early on invalid data)');
   for (const { name, ty } of rule.resolved ?? []) for (const line of typeChecks('input.', name, ty, '', true)) out.push('  ' + line);
   out.push('  if (errors.length > 0) return { ok: false, errors };');
-  out.push('  // 2) 業務規則（每條 require 對應一個錯誤碼）');
+  out.push('  // 2) Business rules (one error code per require clause)');
   for (const req of rule.requires) out.push('  if (!' + js(req.expr) + ') errors.push(' + q(req.code) + ');');
   out.push('  return errors.length === 0 ? { ok: true } : { ok: false, errors };');
   out.push('}');
@@ -170,7 +170,7 @@ function emitTransform(tr: TransformDecl, out: string[]): void {
   const P = pascal(tr.name);
   out.push('');
   out.push('// ---------- transform ' + sanitizeCommentText(tr.name) + ' ----------');
-  out.push('// 已證明：輸入驗證通過後才會計算輸出，且同時檢查輸出契約。');
+  out.push('// Proven: outputs are computed only after input validation passes, and output contracts are checked.');
   out.push('export interface ' + P + 'Input {');
   for (const { name, ty } of tr.resolvedInputs ?? []) out.push('  ' + name + ': ' + tsType(ty) + ';');
   out.push('}');
@@ -186,13 +186,13 @@ function emitTransform(tr: TransformDecl, out: string[]): void {
   for (const { name, ty } of tr.resolvedInputs ?? []) {
     if (ty.kind === 'decimal') out.push('  let _dec_' + name + ' = 0;');
   }
-  out.push('  // 1) 輸入型別檢查');
+  out.push('  // 1) Input type checks');
   for (const { name, ty } of tr.resolvedInputs ?? []) for (const line of typeChecks('input.', name, ty, '', true)) out.push('  ' + line);
   out.push('  if (errors.length > 0) return { ok: false, errors };');
-  out.push('  // 2) 前置條件檢查');
+  out.push('  // 2) Precondition checks');
   for (const req of tr.requires) out.push('  if (!' + js(req.expr) + ') errors.push(' + q(req.code) + ');');
   out.push('  if (errors.length > 0) return { ok: false, errors };');
-  out.push('  // 3) 顯式轉換計算');
+  out.push('  // 3) Explicit transform computation');
   const outTypes = new Map((tr.resolvedOutputs ?? []).map((o) => [o.name, o.ty]));
   out.push('  const value: ' + P + 'Output = {');
   for (const em of tr.emits) {
@@ -201,7 +201,7 @@ function emitTransform(tr: TransformDecl, out: string[]): void {
     out.push('    ' + em.field + ': ' + body + ',');
   }
   out.push('  };');
-  out.push('  // 4) 輸出契約雙重檢查');
+  out.push('  // 4) Output contract double-check');
   for (const { name, ty } of tr.resolvedOutputs ?? []) for (const line of typeChecks('value.', name, ty, 'output:')) out.push('  ' + line);
   out.push('  return errors.length === 0 ? { ok: true, value } : { ok: false, errors };');
   out.push('}');
@@ -217,7 +217,7 @@ function emitFlow(flow: FlowDecl, ast: ProgramAst, out: string[]): void {
 
   out.push('');
   out.push('// ---------- flow ' + sanitizeCommentText(flow.name) + ' ----------');
-  out.push('// 已證明：無死循環（循環皆有 max_loops）、無孤兒/死胡同狀態、受控副作用必經閘門與規則。');
+  out.push('// Proven: no unbounded loops (all cycles have max_loops), no orphan/dead-end states, gated effects require gates and rules.');
   out.push('export type ' + P + 'State = ' + flow.states.map(q).join(' | ') + ';');
   out.push('');
   out.push('export interface ' + P + 'Context {');
@@ -267,7 +267,7 @@ function emitFlow(flow: FlowDecl, ast: ProgramAst, out: string[]): void {
   out.push('const ' + U + '_BUDGETS: Record<string, number> = ' + JSON.stringify(budgetLimits) + ';');
   const gatesByEffect: Record<string, string[]> = {};
   for (const rg of flow.requireGates) (gatesByEffect[rg.effect] ??= []).push(rg.gate);
-  out.push('/** 副作用 → 必須先通過的閘門（執行期再擋一次，雙保險）。 */');
+  out.push('/** Effect -> required gates (enforced again at runtime as defense-in-depth). */');
   out.push('const ' + U + '_EFFECT_GATES: Record<string, string[]> = ' + JSON.stringify(gatesByEffect) + ';');
   const rulesByEffect: Record<string, string[]> = {};
   for (const rr of flow.requireRules) (rulesByEffect[rr.effect] ??= []).push(rr.rule);
@@ -285,7 +285,7 @@ function emitFlow(flow: FlowDecl, ast: ProgramAst, out: string[]): void {
   out.push('  return { state: ' + q(flow.start) + ', passedGates: [], passedRules: [], loopCounts: {}, history: [] };');
   out.push('}');
   out.push('');
-  out.push('/** 純函式：不修改傳入的 ctx，回傳新的 ctx 或錯誤碼。 */');
+  out.push('/** Pure function: does not mutate ctx; returns a new ctx or an error code. */');
   out.push('export function step_' + flow.name + '(ctx: ' + P + 'Context, action: string, ruleInputs?: Record<string, unknown>): ' + P + 'Step {');
   out.push('  const edge = ' + U + '_EDGES.find((e) => e.from === ctx.state && e.action === action);');
   out.push("  if (!edge) return { ok: false, error: 'illegal_transition' };");
@@ -375,9 +375,9 @@ function emitTextHelpers(ast: ProgramAst, out: string[]): void {
 
 export function emitTypeScript(ast: ProgramAst, sourceName: string): string {
   const out: string[] = [];
-  out.push('// 由 alang 自動產生，請勿手動修改。');
-  out.push('// 來源：' + sanitizeCommentText(sourceName) + (ast.module ? '（module ' + sanitizeCommentText(ast.module) + '）' : ''));
-  out.push('// 此檔已通過 alang 靜態檢查與形式化驗證；零外部依賴。');
+  out.push('// Auto-generated by alang; do not edit manually.');
+  out.push('// Source: ' + sanitizeCommentText(sourceName) + (ast.module ? ' (module ' + sanitizeCommentText(ast.module) + ')' : ''));
+  out.push('// Statically checked and formally verified by alang; zero external dependencies.');
   out.push('');
   out.push('const codePoints = (s: string): number => Array.from(s).length;');
   out.push('');
@@ -412,7 +412,7 @@ export function emitTypeScript(ast: ProgramAst, sourceName: string): string {
   return out.join('\n');
 }
 
-/** flow → Mermaid stateDiagram-v2（給人偶爾看一眼用）。 */
+/** flow -> Mermaid stateDiagram-v2 (for human inspection). */
 export function emitMermaid(ast: ProgramAst): string {
   const out: string[] = [];
   for (const flow of ast.flows) {

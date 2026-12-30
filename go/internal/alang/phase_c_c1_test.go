@@ -10,8 +10,8 @@ import (
 )
 
 // ============================================================================
-// Phase C1 測試套件：(let ...) 區域綁定、多元 (+ a b c ...) 與安全有界乘 (mul_bounded a b)
-// 涵蓋：Parser / Checker / Z3 / Memory Evolution / VM / ALIR+ALBC VM / TS / Py / Go / Rust / WASM
+// Phase C1 test suite: (let ...) local bindings, variadic (+ a b c ...), and safe bounded (mul_bounded a b)
+// Coverage: Parser / Checker / Z3 / Memory Evolution / VM / ALIR+ALBC VM / TS / Py / Go / Rust / WASM
 // ============================================================================
 
 func hasDiagCode(diags []Diagnostic, code string) bool {
@@ -91,7 +91,7 @@ func TestPhaseC1_SyntaxCheckerAndZ3Verification(t *testing.T) {
 	})
 
 	t.Run("z3_catches_contradiction_and_overflow_in_mul_bounded_and_let", func(t *testing.T) {
-		// 1. 透過 let + 多元 + + mul_bounded 形成矛盾
+		// 1. Contradiction formed via let + variadic + + mul_bounded
 		contraSpec := `(rule contra_let
   (inputs (x (int 1 10)) (y (int 1 10)) (z (int 1 10)))
   (require (let ((s (+ x y z)) (p (mul_bounded s 2))) (> p 60)) "impossible"))`
@@ -100,7 +100,7 @@ func TestPhaseC1_SyntaxCheckerAndZ3Verification(t *testing.T) {
 			t.Fatalf("expected E_RULE_CONTRADICTION for impossible let+mul_bounded, got: %+v", rContra.Diagnostics)
 		}
 
-		// 2. mul_bounded 無守衛可溢位 int64 -> Z3 必報 E_INT64_OVERFLOW
+		// 2. Unguarded mul_bounded can overflow int64 -> Z3 must report E_INT64_OVERFLOW
 		ovfSpec := `(rule ovf_mul
   (inputs (a (int 0 10000000000)) (b (int 0 10000000000)))
   (require (>= (mul_bounded a b) 0) "nonneg"))`
@@ -109,7 +109,7 @@ func TestPhaseC1_SyntaxCheckerAndZ3Verification(t *testing.T) {
 			t.Fatalf("expected E_INT64_OVERFLOW for unguarded huge mul_bounded, got: %+v", rOvf.Diagnostics)
 		}
 
-		// 3. 補上 require 限制後 -> Z3 證明無溢位通過
+		// 3. Adding require bounds -> Z3 proves no overflow and passes
 		safeSpec := `(rule safe_mul
   (inputs (a (int 0 10000000000)) (b (int 0 10000000000)))
   (require (<= a 1000000) "cap_a")
@@ -122,7 +122,7 @@ func TestPhaseC1_SyntaxCheckerAndZ3Verification(t *testing.T) {
 	})
 
 	t.Run("shadowing_inside_if_does_not_bypass_at_bounds_check", func(t *testing.T) {
-		// 外層 (if (> a 0) ...) 的 path guard 不可被內層 (let ((a -1)) ...) 污染成假 UNSAT 而放行越界索引
+		// Outer (if (> a 0) ...) path guard must not be polluted by inner (let ((a -1)) ...) into a fake UNSAT that hides out-of-bounds indexing.
 		spec := `(rule shadow_oob
   (inputs (a (int -5 5)) (xs (vec (int 0 10) 1 4)))
   (require (if (> a 0)
@@ -287,7 +287,7 @@ func TestPhaseC1_EightBackendRuntimeParity(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(tmp, "mod.ts"), []byte(tsCode), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		// 也驗證 BigInt 區間 mul_bounded + variadic + + let
+		// Also verify BigInt range mul_bounded + variadic + + let.
 		bigSpec := `(rule big_ok
   (inputs (a (int 0 100000000)) (b (int 0 100000000)) (c (int 0 100000000)))
   (require (let ((s (+ a b c)) (p (mul_bounded s 100000000))) (>= p 0)) "big_nonneg"))`
@@ -402,7 +402,7 @@ func TestC1Parity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("EmitWasmBinary failed: %v", err)
 		}
-		// 也測試 mul_bounded 執行期 int64 溢位在 WASM 中回傳 0（不 trap）
+		// Also verify mul_bounded runtime int64 overflow returns 0 in WASM (no trap).
 		ovfSpec := `(rule mul_ovf_rt
   (inputs (a (int -9223372036854775808 9223372036854775807)) (b (int -10 10)))
   (require (>= (mul_bounded a b) -9223372036854775808) "ok"))`
@@ -455,7 +455,7 @@ assert.equal(oe.check_mul_ovf_rt(9223372036854775807n, 2n), 0);
 }
 
 func TestPhaseC1_EdgeCasesAndSurfaces(t *testing.T) {
-	// 1. let 綁定無 suffix 小數字面量 1.5 與 (decimal ... 2) 統一，跨 Z3 / AST VM / ALIR+ALBC VM / TS / Py / Go / WASM 一致
+	// 1. Un-suffixed decimal literal 1.5 in let unifies with (decimal ... 2) consistently across Z3 / AST VM / ALIR+ALBC VM / TS / Py / Go / WASM.
 	decSpec := `(module "c1_dec_let")
 (transform add_surcharge
   (inputs (price (decimal 0.00 500.00 2)) (qty (int 1 10)))
@@ -510,7 +510,7 @@ assert.equal(instance.exports.transform_add_surcharge__total(1000n, 2n), 2300n);
 		}
 	}
 
-	// 2. let 傳遞 opinion 必須保留 Ancestry 防 echo-chamber 與 taint 檢查
+	// 2. Passing opinion through let must preserve ancestry for echo-chamber and taint checks.
 	opSpec := `(rule opinion_let_echo
   (inputs (op1 opinion))
   (require (let ((alias op1)) (>= (belief (consensus op1 alias)) 0)) "ok"))`
@@ -527,7 +527,7 @@ assert.equal(instance.exports.transform_add_surcharge__total(1000n, 2n), 2300n);
 		t.Fatalf("expected untrusted let-wrapped promote_verified (> y 0) to fail unproven gate, got ok")
 	}
 
-	// 3. mul_bounded 執行期溢位在 AST VM / ALIR VM / TS / Py / Go 一致回報 E_INT64_OVERFLOW
+	// 3. Runtime mul_bounded overflow reports E_INT64_OVERFLOW consistently across AST VM / ALIR VM / TS / Py / Go.
 	ovfSpec := `(rule mul_ovf
   (inputs (a (int -9223372036854775808 9223372036854775807)) (b (int -10 10)))
   (require (>= (mul_bounded a b) 0) "ok"))`
@@ -561,9 +561,9 @@ assert.equal(r.errors[0], 'E_INT64_OVERFLOW');
 		}
 	}
 
-	// 4. Explain 與 Constrained Decoder (GBNF / Lark / JSON Schema / Prefix Automaton) 支援 let + mul_bounded
+	// 4. Explain and Constrained Decoder (GBNF / Lark / JSON Schema / Prefix Automaton) support let + mul_bounded.
 	md := EmitExplain(decRes, "dec_let.alang")
-	if !strings.Contains(md, "設 x =") || !strings.Contains(md, "×") {
+	if !strings.Contains(md, "x =") || !strings.Contains(md, "*") {
 		t.Fatalf("expected EmitExplain to format let and mul_bounded, got:\n%s", md)
 	}
 	gbnf, err := ExportConstrainedGrammar("gbnf", &decRes.Ast)

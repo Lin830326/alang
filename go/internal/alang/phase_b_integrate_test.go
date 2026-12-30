@@ -80,12 +80,12 @@ func TestPhaseB_Integrate_AudienceAudit_CLIAndMCP(t *testing.T) {
 (world site_handoff
   (epoch 1)
   (entity subcontractor (kind Org))
-  (fact internal_reserve "內部保留預算上限五百萬" (keywords "內部保留預算,五百萬"))
+  (fact internal_reserve "Internal reserve budget cap of 5M" (keywords "internal reserve budget,five million"))
   (lens subcontractor (blind_to internal_reserve))
   (handoff shift_note
-    (goal "內部與外部交接分流")
+    (goal "Separate internal and external handoff")
     (forbid_leak subcontractor internal_reserve "E_LEAK_RESERVE")))`
-	docText := "交接備忘：內部保留預算為五百萬，僅供內部核對。"
+	docText := "Handoff memo: internal reserve budget is five million, for internal review only."
 	_ = os.WriteFile(worldFile, []byte(worldSrc), 0o644)
 	_ = os.WriteFile(docFile, []byte(docText), 0o644)
 

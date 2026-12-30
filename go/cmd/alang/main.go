@@ -152,7 +152,7 @@ func commonPrefixLen(a, b string) int {
 	return i
 }
 
-// suggestClosestFlag 為拼錯或近似的 CLI 旗標（如 --go-package -> --go-pkg）找出最合理的修正建議。
+// suggestClosestFlag finds the most likely correction for a misspelled or similar CLI flag (e.g. --go-package -> --go-pkg).
 func suggestClosestFlag(badFlag string, candidates []string) string {
 	norm := func(s string) string {
 		s = strings.TrimLeft(strings.ToLower(strings.TrimSpace(s)), "-")
@@ -183,7 +183,7 @@ func suggestClosestFlag(badFlag string, candidates []string) string {
 
 func unknownFlagPayload(cmd, badFlag string, allowedFlags []string) map[string]any {
 	suggestion := suggestClosestFlag(badFlag, allowedFlags)
-	msg := fmt.Sprintf("命令 %s 不支援旗標 %s", cmd, badFlag)
+	msg := fmt.Sprintf("command %s does not support flag %s", cmd, badFlag)
 	payload := map[string]any{
 		"ok":            false,
 		"error":         "unknown_flag",
@@ -193,13 +193,13 @@ func unknownFlagPayload(cmd, badFlag string, allowedFlags []string) map[string]a
 	}
 	if suggestion != "" {
 		payload["did_you_mean"] = suggestion
-		msg += fmt.Sprintf("（您是否要使用 %s？）", suggestion)
+		msg += fmt.Sprintf(" (did you mean %s?)", suggestion)
 	}
 	payload["message"] = msg
 	return payload
 }
 
-// parseStrictArgs 嚴格檢查未知/拼錯旗標、布林旗標誤附值與值旗標缺值，避免靜默忽略旗標造成誤判或預設回退。
+// parseStrictArgs strictly checks unknown/misspelled flags, boolean flags given =value, and value flags missing arguments, avoiding silent fallback.
 func parseStrictArgs(cmd string, args []string, valFlags, boolFlags map[string]bool) ([]string, map[string]any) {
 	allFlags := make([]string, 0, len(valFlags)+len(boolFlags))
 	for k := range valFlags {
@@ -236,7 +236,7 @@ func parseStrictArgs(cmd string, args []string, valFlags, boolFlags map[string]b
 						"error":   "flag_takes_no_value",
 						"command": cmd,
 						"flag":    name,
-						"message": fmt.Sprintf("命令 %s 的布林旗標 %s 不接受 =value 賦值", cmd, name),
+						"message": fmt.Sprintf("boolean flag %s for command %s does not accept =value", name, cmd),
 					}
 				}
 				return nil, unknownFlagPayload(cmd, name, allFlags)
@@ -248,7 +248,7 @@ func parseStrictArgs(cmd string, args []string, valFlags, boolFlags map[string]b
 						"error":   "missing_flag_value",
 						"command": cmd,
 						"flag":    a,
-						"message": fmt.Sprintf("命令 %s 的旗標 %s 缺少必要參數值", cmd, a),
+						"message": fmt.Sprintf("flag %s for command %s is missing its required value", a, cmd),
 					}
 				}
 				i++
@@ -283,7 +283,7 @@ func isALBCFile(path string, raw []byte) bool {
 	return strings.HasSuffix(strings.ToLower(path), ".albc") || (len(raw) >= 4 && string(raw[:4]) == "ALBC")
 }
 
-// readSpecSource 讀取 .alang / .alir / .albc 規格；若為 .albc 則驗證 SHA-256 並無損投影回 .alang。
+// readSpecSource reads an .alang / .alir / .albc spec; for .albc it verifies SHA-256 and projects losslessly back to .alang.
 func readSpecSource(path string) (string, bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -303,7 +303,7 @@ func stripUTF8BOM(b []byte) []byte {
 	return bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 }
 
-// readJSONArg 統一解析 CLI JSON 參數：同時支援 inline JSON、@file 與裸檔案路徑，並自動剝除 Windows UTF-8 BOM（F20）。
+// readJSONArg parses a CLI JSON argument uniformly: supports inline JSON, @file, and bare file paths, stripping Windows UTF-8 BOM (F20).
 func readJSONArg(raw string) ([]byte, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -312,7 +312,7 @@ func readJSONArg(raw string) ([]byte, error) {
 	if strings.HasPrefix(trimmed, "@") {
 		filePath := strings.TrimSpace(trimmed[1:])
 		if filePath == "" {
-			return nil, fmt.Errorf("空的 @file 路徑")
+			return nil, fmt.Errorf("empty @file path")
 		}
 		b, err := os.ReadFile(filePath)
 		if err != nil {
@@ -340,7 +340,7 @@ func decodeNumberJSON(data []byte, dst any) error {
 	return dec.Decode(dst)
 }
 
-// decodeRuleInputsFriendly 解碼巢狀 rule_inputs，若使用者誤傳扁平 JSON 物件則回報明確修正指引（F22）。
+// decodeRuleInputsFriendly decodes nested rule_inputs and reports clear guidance if the user passed a flat JSON object (F22).
 func decodeRuleInputsFriendly(data []byte) (map[string]map[string]any, error) {
 	clean := bytes.TrimSpace(stripUTF8BOM(data))
 	if len(clean) == 0 {
@@ -350,18 +350,18 @@ func decodeRuleInputsFriendly(data []byte) (map[string]map[string]any, error) {
 	if err := decodeNumberJSON(clean, &nested); err != nil {
 		var flat map[string]any
 		if flatErr := decodeNumberJSON(clean, &flat); flatErr == nil && len(flat) > 0 {
-			return nil, fmt.Errorf("--rule-inputs 必須為依規則名稱分組的巢狀 JSON 物件，例如 {\"<rule_name>\": {\"field\": 123}}（偵測到扁平物件）")
+			return nil, fmt.Errorf("--rule-inputs must be a nested JSON object grouped by rule name, e.g. {\"<rule_name>\": {\"field\": 123}} (detected flat object)")
 		}
 		return nil, err
 	}
 	return nested, nil
 }
 
-// parseAndValidateCapabilityToken 支援直接物件與 {"token": {...}} 外殼並驗證必要欄位（F20）。
+// parseAndValidateCapabilityToken supports both direct objects and {"token": {...}} wrappers and validates required fields (F20).
 func parseAndValidateCapabilityToken(data []byte) (*alang.CapabilityToken, error) {
 	clean := bytes.TrimSpace(stripUTF8BOM(data))
 	if len(clean) == 0 {
-		return nil, fmt.Errorf("空的 CapabilityToken 內容")
+		return nil, fmt.Errorf("empty CapabilityToken content")
 	}
 	var wrapper struct {
 		Token *alang.CapabilityToken `json:"token"`
@@ -373,12 +373,12 @@ func parseAndValidateCapabilityToken(data []byte) (*alang.CapabilityToken, error
 		return nil, err
 	}
 	if strings.TrimSpace(tok.PrincipalKind) == "" || strings.TrimSpace(tok.PubKeyHex) == "" || strings.TrimSpace(tok.SigHex) == "" {
-		return nil, fmt.Errorf("無效的 CapabilityToken：缺少必要欄位（principal_kind / pub_key / sig），請確認傳入由 alang a2a sign-token 產出的完整憑證 JSON")
+		return nil, fmt.Errorf("invalid CapabilityToken: missing required fields (principal_kind / pub_key / sig); ensure you pass the full token JSON produced by alang a2a sign-token")
 	}
 	return &tok, nil
 }
 
-// safeWriteFileNoSymlink 拒絕透過既有軟連結覆寫目標檔案，並確保父目錄安全建立（R2-SURF-1 / R2-SURF-8）。
+// safeWriteFileNoSymlink refuses to overwrite an existing symlink and ensures parent directories are created safely (R2-SURF-1 / R2-SURF-8).
 func safeWriteFileNoSymlink(dest string, data []byte, perm fs.FileMode) error {
 	parent := filepath.Dir(dest)
 	if parent != "" && parent != "." {
@@ -419,7 +419,7 @@ func collectAlFiles(targetPath string) (bool, []string, error) {
 		if wErr != nil {
 			return wErr
 		}
-		// R2-SURF-1：批次目錄掃描拒絕跟隨軟連結規格檔
+		// R2-SURF-1: batch directory scan refuses to follow symlinked spec files
 		if d.Type()&fs.ModeSymlink != 0 {
 			if hasSpecExt(d.Name()) {
 				return fmt.Errorf("refusing symlink spec file in directory scan: %s", p)
@@ -605,7 +605,7 @@ func runIRCmd(args []string) {
 		}
 	}
 	if toArg != "alir" && toArg != "alang" && toArg != "albc" {
-		printJSON(map[string]any{"ok": false, "error": "unsupported_to", "to": toArg, "message": "--to 僅支援 alir | alang | albc"})
+		printJSON(map[string]any{"ok": false, "error": "unsupported_to", "to": toArg, "message": "--to only supports alir | alang | albc"})
 		os.Exit(2)
 	}
 
@@ -698,7 +698,7 @@ func runVMCmd(args []string) {
 	filePath := pos[0]
 	unit := strings.TrimSpace(argVal(args, "--unit"))
 	if unit == "" {
-		printJSON(map[string]any{"ok": false, "error": "missing_unit", "message": "alang run 必須指定 --unit <name>"})
+		printJSON(map[string]any{"ok": false, "error": "missing_unit", "message": "alang run requires --unit <name>"})
 		os.Exit(2)
 	}
 	inputRaw := argVal(args, "--input")
@@ -908,7 +908,7 @@ func runMemoryCmd(args []string) {
 			newFile = pos[1]
 		}
 		if oldFile == "" || newFile == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_files", "message": "用法：alang memory evolve --old <f1> --new <f2> [--unit <name>] [--human-authorized]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_files", "message": "usage: alang memory evolve --old <f1> --new <f2> [--unit <name>] [--human-authorized]"})
 			os.Exit(2)
 		}
 		unit := argVal(rest, "--unit")
@@ -946,7 +946,7 @@ func runMemoryCmd(args []string) {
 			fileB = pos[1]
 		}
 		if fileA == "" || fileB == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_files", "message": "用法：alang memory merge --a <f1> --b <f2> [--unit <name>] [--out <file>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_files", "message": "usage: alang memory merge --a <f1> --b <f2> [--unit <name>] [--out <file>]"})
 			os.Exit(2)
 		}
 		unit := argVal(rest, "--unit")
@@ -990,7 +990,7 @@ func runMemoryCmd(args []string) {
 			filePath = pos[0]
 		}
 		if filePath == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_file", "message": "用法：alang memory query <file> --obs <json>"})
+			printJSON(map[string]any{"ok": false, "error": "missing_file", "message": "usage: alang memory query <file> --obs <json>"})
 			os.Exit(2)
 		}
 		obsRaw := argVal(rest, "--obs")
@@ -1033,7 +1033,7 @@ func runMemoryCmd(args []string) {
 			filePath = pos[0]
 		}
 		if filePath == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_file", "message": "用法：alang memory synthesize <file>"})
+			printJSON(map[string]any{"ok": false, "error": "missing_file", "message": "usage: alang memory synthesize <file>"})
 			os.Exit(2)
 		}
 		src, _, err := readSpecSource(filePath)
@@ -1085,7 +1085,7 @@ func runA2ACmd(args []string) {
 			filePath = pos[0]
 		}
 		if filePath == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_file", "message": "用法：alang a2a partial-eval <file> [--unit <name>] --known <json> [--redact-known | --keep-known] [--out <file>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_file", "message": "usage: alang a2a partial-eval <file> [--unit <name>] --known <json> [--redact-known | --keep-known] [--out <file>]"})
 			os.Exit(2)
 		}
 		unit := argVal(rest, "--unit")
@@ -1124,7 +1124,7 @@ func runA2ACmd(args []string) {
 				printJSON(map[string]any{"ok": false, "error": "marshal_failed", "message": err.Error()})
 				os.Exit(1)
 			}
-			// R2-SURF-8：殘差檔可能含協商門檻資訊，改以 0600 寫入且不吞錯
+			// R2-SURF-8: residual files may contain negotiation threshold info; write with 0600 and never swallow errors
 			if wErr := safeWriteFileNoSymlink(outFile, buf.Bytes(), 0o600); wErr != nil {
 				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
 				os.Exit(2)
@@ -1141,7 +1141,7 @@ func runA2ACmd(args []string) {
 		}
 		residualRaw := argVal(rest, "--residual")
 		if peerFile == "" || residualRaw == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": `用法：alang a2a solve --peer <file> [--unit <name>] [--known <json>] --residual <json_or_file> [--objective '{"price":"minimize"}'] [--priority price,lead_days]`})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": `usage: alang a2a solve --peer <file> [--unit <name>] [--known <json>] --residual <json_or_file> [--objective '{"price":"minimize"}'] [--priority price,lead_days]`})
 			os.Exit(2)
 		}
 		unit := argVal(rest, "--unit")
@@ -1225,7 +1225,7 @@ func runA2ACmd(args []string) {
 				printJSON(map[string]any{"ok": false, "error": "marshal_failed", "message": err.Error()})
 				os.Exit(1)
 			}
-			// F20 + R2-SURF-8：以 0600 寫入無 BOM UTF-8 私鑰 JSON
+			// F20 + R2-SURF-8: write BOM-free UTF-8 private key JSON with 0600 permissions
 			if wErr := safeWriteFileNoSymlink(outFile, buf.Bytes(), 0o600); wErr != nil {
 				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
 				os.Exit(2)
@@ -1244,7 +1244,7 @@ func runA2ACmd(args []string) {
 				os.Exit(2)
 			}
 			if k == "" {
-				printJSON(map[string]any{"ok": false, "error": "missing_priv_key_in_key_file", "file": keyFile, "message": "key-file 缺少 priv_key / priv_hex 欄位"})
+				printJSON(map[string]any{"ok": false, "error": "missing_priv_key_in_key_file", "file": keyFile, "message": "key-file is missing priv_key / priv_hex field"})
 				os.Exit(2)
 			}
 			privHex = k
@@ -1258,11 +1258,11 @@ func runA2ACmd(args []string) {
 		outFile := strings.TrimSpace(argVal(rest, "--out"))
 
 		if privHex == "" || principal == "" || pid == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang a2a sign-token (--priv <hex> | --key-file <json>) --principal <human|verifier|agent> --id <id> --gates <g1,g2> [--fencing <n>] [--spec-hash <h>] [--ttl-sec <sec>] [--out <token.json>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang a2a sign-token (--priv <hex> | --key-file <json>) --principal <human|verifier|agent> --id <id> --gates <g1,g2> [--fencing <n>] [--spec-hash <h>] [--ttl-sec <sec>] [--out <token.json>]"})
 			os.Exit(2)
 		}
 		if principal != "human" && principal != "verifier" && principal != "agent" {
-			printJSON(map[string]any{"ok": false, "error": "invalid_principal", "message": "--principal 必須為 human | verifier | agent"})
+			printJSON(map[string]any{"ok": false, "error": "invalid_principal", "message": "--principal must be human | verifier | agent"})
 			os.Exit(2)
 		}
 		var gates []string
@@ -1280,7 +1280,7 @@ func runA2ACmd(args []string) {
 			}
 			fencing = v
 		}
-		// R2-SURF-4：強制有限有效期，阻斷負數／0／int64 溢位產生永不過期憑證
+		// R2-SURF-4: enforce finite TTL, blocking negative / 0 / int64 overflow that would produce immortal tokens
 		ttlSec := int64(alang.DefaultCapabilityTTLSec)
 		if ttlRaw != "" {
 			sec, err := strconv.ParseInt(ttlRaw, 10, 64)
@@ -1318,7 +1318,7 @@ func runA2ACmd(args []string) {
 				printJSON(map[string]any{"ok": false, "error": "marshal_failed", "message": err.Error()})
 				os.Exit(1)
 			}
-			// F20 + R2-SURF-8：以 0600 寫入無 BOM UTF-8 憑證 JSON
+			// F20 + R2-SURF-8: write BOM-free UTF-8 token JSON with 0600 permissions
 			if wErr := safeWriteFileNoSymlink(outFile, buf.Bytes(), 0o600); wErr != nil {
 				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": wErr.Error()})
 				os.Exit(2)
@@ -1338,7 +1338,7 @@ func runA2ACmd(args []string) {
 		}
 		residualRaw := strings.TrimSpace(argVal(rest, "--residual"))
 		if filePath == "" || residualRaw == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang a2a refute <file> [--unit <name>] --residual <json|@file|file> [--out <farkas.json>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang a2a refute <file> [--unit <name>] --residual <json|@file|file> [--out <farkas.json>]"})
 			os.Exit(2)
 		}
 		unit := strings.TrimSpace(argVal(rest, "--unit"))
@@ -1444,7 +1444,7 @@ func busDoHTTP(method string, baseURL *url.URL, pathAndQuery string, reqBody any
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-	// SURF-5：僅向回環位址或明確受信任同源主機附帶 ALANG_DAEMON_TOKEN
+	// SURF-5: attach ALANG_DAEMON_TOKEN only to loopback addresses or explicitly trusted same-origin hosts
 	if tok := strings.TrimSpace(os.Getenv("ALANG_DAEMON_TOKEN")); tok != "" && alang.ShouldSendDaemonToken(baseURL) {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
@@ -1512,7 +1512,7 @@ func runBusCmd(args []string) {
 		}
 		protoName := strings.TrimSpace(argVal(rest, "--protocol"))
 		if filePath == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus open [--store <dir> | --server <url>] --file <spec.alang> --protocol <name> [--require-signed] [--bind-cas-memory[=u1,u2]] [--cas-memory <u1,u2>] [--role-key role=hex ...]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang bus open [--store <dir> | --server <url>] --file <spec.alang> --protocol <name> [--require-signed] [--bind-cas-memory[=u1,u2]] [--cas-memory <u1,u2>] [--role-key role=hex ...]"})
 			os.Exit(2)
 		}
 		src, isAlbc, err := readSpecSource(filePath)
@@ -1560,7 +1560,7 @@ func runBusCmd(args []string) {
 				}
 				eq := strings.IndexByte(part, '=')
 				if eq <= 0 || eq >= len(part)-1 {
-					printJSON(map[string]any{"ok": false, "error": "invalid_role_key", "message": "無效的 --role-key 格式，應為 role=hex：" + part})
+					printJSON(map[string]any{"ok": false, "error": "invalid_role_key", "message": "invalid --role-key format, expected role=hex: " + part})
 					os.Exit(2)
 				}
 				rName := strings.TrimSpace(part[:eq])
@@ -1580,7 +1580,7 @@ func runBusCmd(args []string) {
 				reqBody["bind_cas_units"] = bindCASUnits
 			}
 		}
-		// R2-SURF-8：僅對本地或本機回環匯流排傳送 base_dir，避免向遠端伺服器洩漏本機絕對路徑
+		// R2-SURF-8: send base_dir only to local or loopback bus to avoid leaking local absolute paths to remote servers
 		if isTrustedBus {
 			reqBody["base_dir"] = baseDir
 		}
@@ -1626,7 +1626,7 @@ func runBusCmd(args []string) {
 		if privHex != "" {
 			privBytes, err := hex.DecodeString(privHex)
 			if err != nil || len(privBytes) != ed25519.PrivateKeySize {
-				printJSON(map[string]any{"ok": false, "error": "invalid_priv_key", "message": "priv 必須為 128-hex (64-byte) Ed25519 私鑰"})
+				printJSON(map[string]any{"ok": false, "error": "invalid_priv_key", "message": "priv must be a 128-hex (64-byte) Ed25519 private key"})
 				os.Exit(2)
 			}
 			priv := ed25519.PrivateKey(privBytes)
@@ -1634,16 +1634,16 @@ func runBusCmd(args []string) {
 			if pubHex == "" {
 				pubHex = derivedPub
 			} else if !strings.EqualFold(pubHex, derivedPub) {
-				printJSON(map[string]any{"ok": false, "error": "pub_priv_mismatch", "message": "--pub 與私鑰對應之公鑰不一致"})
+				printJSON(map[string]any{"ok": false, "error": "pub_priv_mismatch", "message": "--pub does not match the public key derived from the private key"})
 				os.Exit(2)
 			}
-			// R11：只要具備私鑰即自動計算並附帶 Join Proof-of-Possession 簽章（零額外參數負擔）
+			// R11: automatically compute and attach Join Proof-of-Possession signature whenever a private key is available (zero extra flags)
 			if popSigHex == "" && sessionID != "" && role != "" {
 				popSigHex = alang.SignJoinPoP(sessionID, role, priv)
 			}
 		}
 		if sessionID == "" || role == "" || pubHex == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus join [--store <dir> | --server <url>] --session <id> --role <role> (--pub <64-hex> | --priv <128-hex> | --key-file <json>)"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang bus join [--store <dir> | --server <url>] --session <id> --role <role> (--pub <64-hex> | --priv <128-hex> | --key-file <json>)"})
 			os.Exit(2)
 		}
 		reqBody := map[string]any{
@@ -1690,7 +1690,7 @@ func runBusCmd(args []string) {
 		kindRaw := strings.TrimSpace(argVal(rest, "--kind"))
 
 		if sessionID == "" || role == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus send --server <url> --session <id> --role <role> [--branch <bname>] [--performative <p>] [--payload <json|@file>] [--residual <json|@file>] [--farkas <json|@file>] [--rule-inputs <json|@file>] [--priv <128-hex> | --key-file <json>] [--fencing <uint64>] [--turn <uint16>] [--proto-hash <64-hex>] [--kind <0..3>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang bus send --server <url> --session <id> --role <role> [--branch <bname>] [--performative <p>] [--payload <json|@file>] [--residual <json|@file>] [--farkas <json|@file>] [--rule-inputs <json|@file>] [--priv <128-hex> | --key-file <json>] [--fencing <uint64>] [--turn <uint16>] [--proto-hash <64-hex>] [--kind <0..3>]"})
 			os.Exit(2)
 		}
 
@@ -1742,9 +1742,9 @@ func runBusCmd(args []string) {
 				printJSON(map[string]any{"ok": false, "error": "cannot_read_key_file", "file": keyFile, "message": err.Error()})
 				os.Exit(2)
 			}
-			// R2-SURF-2：--key-file 缺少私鑰必 Fail-Closed，絕不靜默降級為無簽章明文
+			// R2-SURF-2: missing private key in --key-file must fail closed; never silently downgrade to unsigned plaintext
 			if k == "" {
-				printJSON(map[string]any{"ok": false, "error": "missing_priv_key_in_key_file", "file": keyFile, "message": "指定的 --key-file 缺少 priv_key / priv_hex / priv_key_hex 欄位，拒絕靜默降級為未簽章送出"})
+				printJSON(map[string]any{"ok": false, "error": "missing_priv_key_in_key_file", "file": keyFile, "message": "specified --key-file is missing priv_key / priv_hex / priv_key_hex; refusing to silently downgrade to unsigned send"})
 				os.Exit(2)
 			}
 			privHex = k
@@ -1788,7 +1788,7 @@ func runBusCmd(args []string) {
 		if privHex != "" {
 			privBytes, err := hex.DecodeString(privHex)
 			if err != nil || len(privBytes) != ed25519.PrivateKeySize {
-				printJSON(map[string]any{"ok": false, "error": "invalid_priv_key", "message": "priv 必須為 128-hex (64-byte) Ed25519 私鑰"})
+				printJSON(map[string]any{"ok": false, "error": "invalid_priv_key", "message": "priv must be a 128-hex (64-byte) Ed25519 private key"})
 				os.Exit(2)
 			}
 			var fencing uint64 = 1
@@ -1802,8 +1802,8 @@ func runBusCmd(args []string) {
 				fencing = v
 			}
 
-			// F21 + R2-SURF-2：僅於本機／受信任回環匯流排查詢 inbox 自動補齊省略之 proto_hash、next_fencing、turn_counter 與 state_id；
-			// 非回環遠端未顯式指定 --turn 時將 turnCounter 維持 0（避免第 2 輪起觸發 E_TURN_MISMATCH），絕不信任遠端標頭篡改簽章內容。
+			// F21 + R2-SURF-2: query inbox to auto-fill omitted proto_hash, next_fencing, turn_counter, and state_id only on local/trusted loopback buses;
+			// on non-loopback remotes without explicit --turn, keep turnCounter 0 (avoiding E_TURN_MISMATCH from turn 2) and never trust remote headers to alter signed content.
 			var stateID uint16
 			var turnCounter uint16
 			hasExplicitTurn := turnRaw != ""
@@ -1887,7 +1887,7 @@ func runBusCmd(args []string) {
 						}
 					}
 				}
-				// 首輪尚無歷史訊息或舊版 inbox 未帶頂層 protocol_hash 時，向受信任匯流排 transcript 補查 protocol_hash
+				// On turn 1 with no prior messages or legacy inbox without top-level protocol_hash, fetch protocol_hash from trusted bus transcript
 				if protoHashHex == "" {
 					tq := "/v1/a2a/session/transcript?session_id=" + url.QueryEscape(sessionID)
 					if trCode, trBytes, trErr := busDispatch(http.MethodGet, tq, nil, 0, 10*time.Second); trErr == nil && trCode < 400 {
@@ -1905,7 +1905,7 @@ func runBusCmd(args []string) {
 			if protoHashHex != "" {
 				hb, err := hex.DecodeString(protoHashHex)
 				if err != nil || len(hb) != 32 {
-					printJSON(map[string]any{"ok": false, "error": "invalid_proto_hash", "message": "--proto-hash 必須為 64-hex (32-byte) SHA-256"})
+					printJSON(map[string]any{"ok": false, "error": "invalid_proto_hash", "message": "--proto-hash must be a 64-hex (32-byte) SHA-256"})
 					os.Exit(2)
 				}
 				copy(protoHash[:], hb)
@@ -1917,7 +1917,7 @@ func runBusCmd(args []string) {
 			if kindRaw != "" {
 				kv, err := strconv.ParseUint(kindRaw, 10, 16)
 				if err != nil || kv > 3 {
-					printJSON(map[string]any{"ok": false, "error": "invalid_kind", "message": "--kind 必須為 0..3 整數"})
+					printJSON(map[string]any{"ok": false, "error": "invalid_kind", "message": "--kind must be an integer in 0..3"})
 					os.Exit(2)
 				}
 				kind = uint16(kv)
@@ -2002,7 +2002,7 @@ func runBusCmd(args []string) {
 		}
 		waitMsRaw := strings.TrimSpace(argVal(rest, "--wait-ms"))
 		if sessionID == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus inbox [--store <dir> | --server <url>] --session <id> [--role <role>] [--since <seq>] [--wait-ms <ms>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang bus inbox [--store <dir> | --server <url>] --session <id> [--role <role>] [--since <seq>] [--wait-ms <ms>]"})
 			os.Exit(2)
 		}
 		if parsedServer == nil {
@@ -2053,7 +2053,7 @@ func runBusCmd(args []string) {
 		sessionID := strings.TrimSpace(argVal(rest, "--session"))
 		outFile := strings.TrimSpace(argVal(rest, "--out"))
 		if sessionID == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang bus transcript --server <url> --session <id> [--out <file.json>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang bus transcript --server <url> --session <id> [--out <file.json>]"})
 			os.Exit(2)
 		}
 		if parsedServer == nil {
@@ -2075,7 +2075,7 @@ func runBusCmd(args []string) {
 			if okJSON {
 				writeBytes = pretty
 			}
-			// R2-SURF-8：對話紀錄改以 0600 權限寫出並拒絕軟連結覆寫
+			// R2-SURF-8: write transcript with 0600 permissions and refuse symlink overwrites
 			if err := safeWriteFileNoSymlink(outFile, writeBytes, 0o600); err != nil {
 				printJSON(map[string]any{"ok": false, "error": "write_failed", "out": outFile, "message": err.Error()})
 				os.Exit(2)
@@ -2251,12 +2251,12 @@ func runCertCmd(args []string) {
 			specFile = pos[0]
 		}
 		if specFile == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_spec", "message": "用法：alang cert issue <spec_file> [--out <cert.json>] [--priv <hex>] [--allow-warnings]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_spec", "message": "usage: alang cert issue <spec_file> [--out <cert.json>] [--priv <hex>] [--allow-warnings]"})
 			os.Exit(2)
 		}
 		outFile := argVal(rest, "--out")
 		privHex := argVal(rest, "--priv")
-		// R15 / SURF-10：預設啟用嚴格模式（Strict=true），須顯式傳入 --allow-warnings 才允許含警告簽發
+		// R15 / SURF-10: strict mode (Strict=true) is enabled by default; explicit --allow-warnings is required to issue with warnings
 		strict := !hasFlag(rest, "--allow-warnings")
 
 		src, isAlbc, err := readSpecSource(specFile)
@@ -2322,7 +2322,7 @@ func runCertCmd(args []string) {
 			certRaw = pos[1]
 		}
 		if specFile == "" || certRaw == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cert verify <spec_file> --cert <cert.json> [--require-sig] [--trust-pub <64-hex>] [--strict-complete]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang cert verify <spec_file> --cert <cert.json> [--require-sig] [--trust-pub <64-hex>] [--strict-complete]"})
 			os.Exit(2)
 		}
 		requireSig := hasFlag(rest, "--require-sig")
@@ -2438,7 +2438,7 @@ func runCASCmd(args []string) {
 			filePath = pos[0]
 		}
 		if filePath == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cas commit [--store <dir>] --file <spec> [--human-authorized] [--cap-token <json|@file>] [--author <name>] [--priv <hex>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang cas commit [--store <dir>] --file <spec> [--human-authorized] [--cap-token <json|@file>] [--author <name>] [--priv <hex>]"})
 			os.Exit(2)
 		}
 		humanAuth := hasFlag(rest, "--human-authorized")
@@ -2500,7 +2500,7 @@ func runCASCmd(args []string) {
 			pubHex = p
 		}
 		if pubHex == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_pub", "message": "用法：alang cas init-trust [--store <dir>] (--pub <64-hex> | --key-file <json>)"})
+			printJSON(map[string]any{"ok": false, "error": "missing_pub", "message": "usage: alang cas init-trust [--store <dir>] (--pub <64-hex> | --key-file <json>)"})
 			os.Exit(2)
 		}
 		store, err := alang.OpenCASStore(storeDir)
@@ -2544,13 +2544,13 @@ func runCASCmd(args []string) {
 			oldPrivHex = k
 		}
 		if newPubHex == "" || (oldSigHex == "" && oldPrivHex == "") {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cas rotate-trust [--store <dir>] (--new-pub <64-hex> | --new-key-file <json>) (--old-sig <128-hex> | --old-priv <128-hex> | --old-key-file <json>) [--author <name>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang cas rotate-trust [--store <dir>] (--new-pub <64-hex> | --new-key-file <json>) (--old-sig <128-hex> | --old-priv <128-hex> | --old-key-file <json>) [--author <name>]"})
 			os.Exit(2)
 		}
 		if oldSigHex == "" && oldPrivHex != "" {
 			privBytes, err := hex.DecodeString(oldPrivHex)
 			if err != nil || len(privBytes) != ed25519.PrivateKeySize {
-				printJSON(map[string]any{"ok": false, "error": "invalid_old_priv", "message": "--old-priv 必須為 128-hex (64-byte) Ed25519 私鑰"})
+				printJSON(map[string]any{"ok": false, "error": "invalid_old_priv", "message": "--old-priv must be a 128-hex (64-byte) Ed25519 private key"})
 				os.Exit(2)
 			}
 			oldPriv := ed25519.PrivateKey(privBytes)
@@ -2597,12 +2597,12 @@ func runCASCmd(args []string) {
 			privHex = k
 		}
 		if privHex == "" || (filePath == "" && specHash == "") {
-			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "用法：alang cas authorize-relax (--file <spec> | --spec-hash <64-hex>) (--priv <128-hex> | --key-file <json>) [--gates <g1,g2>] [--id <id>] [--ttl-sec <sec>] [--out <token.json>]"})
+			printJSON(map[string]any{"ok": false, "error": "missing_args", "message": "usage: alang cas authorize-relax (--file <spec> | --spec-hash <64-hex>) (--priv <128-hex> | --key-file <json>) [--gates <g1,g2>] [--id <id>] [--ttl-sec <sec>] [--out <token.json>]"})
 			os.Exit(2)
 		}
 		privBytes, err := hex.DecodeString(privHex)
 		if err != nil || len(privBytes) != ed25519.PrivateKeySize {
-			printJSON(map[string]any{"ok": false, "error": "invalid_priv_key", "message": "priv 必須為 128-hex (64-byte) Ed25519 私鑰"})
+			printJSON(map[string]any{"ok": false, "error": "invalid_priv_key", "message": "priv must be a 128-hex (64-byte) Ed25519 private key"})
 			os.Exit(2)
 		}
 		if filePath != "" {
@@ -2783,7 +2783,7 @@ func runCASCmd(args []string) {
 			proofRaw = pos[0]
 		}
 		if proofRaw == "" {
-			printJSON(map[string]any{"ok": false, "error": "missing_proof", "message": "用法：alang cas verify-proof --proof <json_or_file>"})
+			printJSON(map[string]any{"ok": false, "error": "missing_proof", "message": "usage: alang cas verify-proof --proof <json_or_file>"})
 			os.Exit(2)
 		}
 		proofBytes, err := readJSONOrFile(proofRaw)
@@ -2833,7 +2833,7 @@ func runLensCmd(args []string) {
 	evolveFrom := strings.TrimSpace(argVal(args, "--evolve-from"))
 	audience := strings.ToLower(strings.TrimSpace(argVal(args, "--audience")))
 	if audience != "" && audience != "internal" && audience != "external" {
-		printJSON(map[string]any{"ok": false, "error": "invalid_audience", "audience": audience, "message": "--audience 僅支援 internal | external"})
+		printJSON(map[string]any{"ok": false, "error": "invalid_audience", "audience": audience, "message": "--audience only supports internal | external"})
 		os.Exit(2)
 	}
 	compact := hasFlag(args, "--compact")
@@ -2854,7 +2854,7 @@ func runLensCmd(args []string) {
 		os.Exit(1)
 	}
 	if len(res.Ast.Worlds) == 0 {
-		printJSON(map[string]any{"ok": false, "error": "no_world_declared", "file": filepath.ToSlash(filePath), "message": "檔案內未宣告任何 (world ...) 單元"})
+		printJSON(map[string]any{"ok": false, "error": "no_world_declared", "file": filepath.ToSlash(filePath), "message": "no (world ...) unit declared in file"})
 		os.Exit(1)
 	}
 	targetWorld := res.Ast.Worlds[0]
@@ -2923,7 +2923,7 @@ func runLensCmd(args []string) {
 	fmt.Print(alang.FormatWorldLens(targetWorld, actor, false))
 }
 
-// runDiffCmd 比較兩份規格。結束代碼 0 是沒有變鬆，1 是有單元變鬆、被刪除或看不出來，2 是沒有比較。
+// runDiffCmd compares two specs. Exit code 0 means no relaxation, 1 means a unit was relaxed/removed/undecidable, 2 means comparison failed.
 func runDiffCmd(args []string) {
 	if wantsHelp(args) {
 		printHelpAndExit("diff")
@@ -2943,7 +2943,7 @@ func runDiffCmd(args []string) {
 		fail(flagErr)
 	}
 	if len(files) != 2 {
-		fail(map[string]any{"error": "missing_files", "message": "用法是 alang diff <old> <new> [--json]，要剛好兩個檔案"})
+		fail(map[string]any{"error": "missing_files", "message": "usage: alang diff <old> <new> [--json] (requires exactly two files)"})
 	}
 	var specs [2]alang.ProgramAst
 	for i, file := range files {
@@ -2957,10 +2957,10 @@ func runDiffCmd(args []string) {
 		}
 		res := alang.Compile(src, alang.CompileOptions{SourceName: filepath.Base(file), BaseDir: filepath.Dir(file)})
 		if !res.Ok {
-			message := file + " 沒有通過檢查"
+			message := file + " failed validation"
 			for _, d := range res.Diagnostics {
 				if d.Severity == "error" {
-					message += fmt.Sprintf("\n  %s %s：%s", d.Code, d.Unit, d.Message)
+					message += fmt.Sprintf("\n  %s %s: %s", d.Code, d.Unit, d.Message)
 				}
 			}
 			fail(map[string]any{"error": "check_failed", "file": file, "message": message, "diagnostics": res.Diagnostics})
@@ -2993,7 +2993,7 @@ func runEvalCmd(args []string) {
 	}
 	roots := argVals(args, "--allow-root")
 	if len(pos) > 0 || len(roots) != 1 || !hasFlag(args, "--stdio") {
-		fmt.Fprintln(os.Stderr, "alang eval error: 用法是 alang eval --stdio --allow-root <dir>，資料夾要剛好一個")
+		fmt.Fprintln(os.Stderr, "alang eval error: usage is alang eval --stdio --allow-root <dir> (requires exactly one directory)")
 		os.Exit(2)
 	}
 	if err := alang.ServeEval(os.Stdin, os.Stdout, roots[0]); err != nil {
@@ -3066,7 +3066,7 @@ func main() {
 		}
 		text := alang.AlangGuideTopic(topic)
 		if out := argVal(args[1:], "--out"); out != "" {
-			if strings.HasPrefix(text, "未知主題") {
+			if strings.HasPrefix(text, "Unknown topic") {
 				printJSON(map[string]any{"ok": false, "error": "unknown_topic", "message": text})
 				os.Exit(2)
 			}
@@ -3099,7 +3099,7 @@ func main() {
 			os.Exit(2)
 		}
 		if len(mcpPos) > 0 {
-			fmt.Fprintf(os.Stderr, "alang mcp error: 不接受多餘的位置參數：%s\n", strings.Join(mcpPos, " "))
+			fmt.Fprintf(os.Stderr, "alang mcp error: unexpected positional arguments: %s\n", strings.Join(mcpPos, " "))
 			os.Exit(2)
 		}
 		allowRoots := argVals(args[1:], "--allow-root")
@@ -3188,7 +3188,7 @@ func main() {
 	if wantsHelp(args[1:]) {
 		printHelpAndExit(cmd)
 	}
-	// SURF-12 + 嚴格旗標白名單：按命令嚴格驗證旗標並支援前置旗標，避免拼錯旗標（如 --go-package）靜默忽略回退預設值
+	// SURF-12 + strict flag allowlist: strictly validate flags per command and support leading flags so typos like --go-package never silently fall back to defaults
 	var cmdValFlags, cmdBoolFlags map[string]bool
 	switch cmd {
 	case "check":
@@ -3240,7 +3240,7 @@ func main() {
 			"error":   "unexpected_arguments",
 			"command": cmd,
 			"extra":   topPos[1:],
-			"message": fmt.Sprintf("命令 %s 僅接受 1 個目標路徑參數，發現多餘參數：%s", cmd, strings.Join(topPos[1:], " ")),
+			"message": fmt.Sprintf("command %s accepts only 1 target path argument, found extra arguments: %s", cmd, strings.Join(topPos[1:], " ")),
 		})
 		os.Exit(2)
 	}
@@ -3249,7 +3249,7 @@ func main() {
 	if projectRoot != "" {
 		st, rErr := os.Stat(projectRoot)
 		if rErr != nil || !st.IsDir() {
-			printJSON(map[string]any{"ok": false, "error": "invalid_project_root", "root": projectRoot, "message": "--root 必須指向已存在的專案根目錄"})
+			printJSON(map[string]any{"ok": false, "error": "invalid_project_root", "root": projectRoot, "message": "--root must point to an existing project root directory"})
 			os.Exit(2)
 		}
 	}
@@ -3349,7 +3349,7 @@ func main() {
 			}
 		}
 		if (emitTestsFile != "" || emitTestsDir != "") && target != alang.TargetTS && target != alang.TargetPy && target != alang.TargetGo && target != alang.TargetRust {
-			printJSON(map[string]any{"ok": false, "error": "emit_tests_unsupported_target", "message": "--emit-tests 目前支援 --target ts|py|go|rust"})
+			printJSON(map[string]any{"ok": false, "error": "emit_tests_unsupported_target", "message": "--emit-tests currently supports --target ts|py|go|rust"})
 			os.Exit(2)
 		}
 		defaultTestName := func(relNoExt string) string {
@@ -3371,7 +3371,7 @@ func main() {
 		}
 		wantStub := emitHTTPStubFile != "" || emitHTTPStubDir != "" || emitMCPStubFile != "" || emitMCPStubDir != ""
 		if wantStub && target != alang.TargetTS && target != alang.TargetPy && target != alang.TargetGo {
-			printJSON(map[string]any{"ok": false, "error": "emit_stub_unsupported_target", "message": "--emit-http-stub / --emit-mcp-stub 目前支援 --target ts|py|go"})
+			printJSON(map[string]any{"ok": false, "error": "emit_stub_unsupported_target", "message": "--emit-http-stub / --emit-mcp-stub currently support --target ts|py|go"})
 			os.Exit(2)
 		}
 		defaultStubName := func(baseNoExt string, kind string) string {
@@ -3588,21 +3588,21 @@ func main() {
 			usage()
 		}
 		if emitHTTPStubFile != "" && emitHTTPStubDir == "" {
-			printJSON(map[string]any{"ok": false, "error": "invalid_batch_flag", "message": "批次建置資料夾時請使用 --emit-http-stub-dir <dir>，不可使用單檔旗標 --emit-http-stub"})
+			printJSON(map[string]any{"ok": false, "error": "invalid_batch_flag", "message": "use --emit-http-stub-dir <dir> for batch directory builds instead of single-file --emit-http-stub"})
 			os.Exit(2)
 		}
 		if emitMCPStubFile != "" && emitMCPStubDir == "" {
-			printJSON(map[string]any{"ok": false, "error": "invalid_batch_flag", "message": "批次建置資料夾時請使用 --emit-mcp-stub-dir <dir>，不可使用單檔旗標 --emit-mcp-stub"})
+			printJSON(map[string]any{"ok": false, "error": "invalid_batch_flag", "message": "use --emit-mcp-stub-dir <dir> for batch directory builds instead of single-file --emit-mcp-stub"})
 			os.Exit(2)
 		}
-		// R2-SURF-1：批次輸出衝突與穿越檢查表（大小寫折疊防跨平台與多副檔名 .alang/.alir/.albc 靜默覆寫）
+		// R2-SURF-1: batch output collision and traversal check table (case-folded to prevent cross-platform and multi-extension .alang/.alir/.albc silent overwrites)
 		seenDests := map[string]string{}
 		checkNoCollision := func(kind, srcFile, dst string) {
 			if dst == "" {
 				return
 			}
 			if sameFilePath(srcFile, dst) {
-				printJSON(map[string]any{"ok": false, "error": "output_overwrites_source", "file": filepath.ToSlash(srcFile), "out": filepath.ToSlash(dst), "message": "輸出路徑與來源規格檔相同，拒絕覆毀原始檔"})
+				printJSON(map[string]any{"ok": false, "error": "output_overwrites_source", "file": filepath.ToSlash(srcFile), "out": filepath.ToSlash(dst), "message": "output path equals source spec file; refusing to overwrite source"})
 				os.Exit(2)
 			}
 			key := kind + ":" + strings.ToLower(filepath.Clean(dst))
@@ -3613,7 +3613,7 @@ func main() {
 					"file":    filepath.ToSlash(srcFile),
 					"prev":    filepath.ToSlash(prev),
 					"out":     filepath.ToSlash(dst),
-					"message": fmt.Sprintf("批次輸出檔名衝突：%s 與 %s 皆映射至 %s", filepath.ToSlash(prev), filepath.ToSlash(srcFile), filepath.ToSlash(dst)),
+					"message": fmt.Sprintf("batch output filename collision: both %s and %s map to %s", filepath.ToSlash(prev), filepath.ToSlash(srcFile), filepath.ToSlash(dst)),
 				})
 				os.Exit(2)
 			}
@@ -3626,7 +3626,7 @@ func main() {
 		for _, f := range files {
 			relPath, relErr := filepath.Rel(targetPath, f)
 			if relErr != nil || strings.HasPrefix(relPath, "..") || filepath.IsAbs(relPath) {
-				printJSON(map[string]any{"ok": false, "error": "invalid_relative_path", "file": filepath.ToSlash(f), "message": "無法安全計算相對於來源目錄之輸出路徑"})
+				printJSON(map[string]any{"ok": false, "error": "invalid_relative_path", "file": filepath.ToSlash(f), "message": "failed to safely compute output path relative to source directory"})
 				os.Exit(2)
 			}
 			dest := outDir

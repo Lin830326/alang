@@ -1,4 +1,4 @@
-// 逐一執行產生的 TypeScript、技能腳本或 WASM，把結果寫成 JSON。用法：node run.mjs <ts|skill|wasm> <規格數>
+// Run generated TypeScript, skill scripts, or WASM modules one by one and write results as JSON. Usage: node run.mjs <ts|skill|wasm> <spec_count>
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const target = process.argv[2];
@@ -10,18 +10,18 @@ const load = {
 const plain = (_, v) => (typeof v === 'bigint' ? Number(v) : v);
 
 const mods = [];
-for (let i = 0; i < Number(process.argv[3]); i++) mods.push(await load(i)); // 沒有單元的規格也要能載入
+for (let i = 0; i < Number(process.argv[3]); i++) mods.push(await load(i)); // Specs without units must still load
 const out = [];
 for (const unit of JSON.parse(readFileSync('cases.json', 'utf8'))) {
   const fn = mods[unit.spec][unit.fn];
-  if (target === 'wasm' && !fn) { out.push(null); continue; } // 含文字或陣列的單元不輸出成 WASM
+  if (target === 'wasm' && !fn) { out.push(null); continue; } // Units with strings or arrays are not emitted to WASM
   out.push(unit.cases.map((input) => {
     if (target !== 'wasm') return fn(input);
     try {
       const got = fn(input);
       return typeof got === 'boolean' ? { ok: got } : got;
     } catch (e) {
-      if (e instanceof TypeError || e instanceof RangeError) return { ok: false }; // 外層包裝拒絕格式不對的輸入
+      if (e instanceof TypeError || e instanceof RangeError) return { ok: false }; // Outer wrapper rejects malformed input
       throw e;
     }
   }));

@@ -1,9 +1,9 @@
 /**
- * S-expression 解析器 + 程式結構解析。
- * 設計：
- *  - 語法只有括號、原子、字串、整數；沒有語法糖。
- *  - 禁止 quote / quasiquote（' ` ,）與任何巨集、全域可變狀態的頂層形式。
- *  - 錯誤不丟例外，而是收集成 Diagnostic，讓 AI 一次看到所有問題。
+ * S-expression parser and program AST builder.
+ * Design:
+ *  - Syntax has only parentheses, atoms, strings, and numbers; no syntactic sugar.
+ *  - Forbids quote/quasiquote (' ` ,), macros, and top-level mutable global state.
+ *  - Collects errors as Diagnostics instead of throwing so AI agents see all issues at once.
  */
 
 import { diag } from './diag.ts';
@@ -38,7 +38,7 @@ const MACRO_HEADS = new Set(['macro', 'defmacro', 'define-syntax', 'let-syntax',
 const GLOBAL_HEADS = new Set(['var', 'set!', 'global', 'define', 'setq']);
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** 運算子與參數個數。 */
+/** Operators and their arity bounds. */
 const OPS = new Map<string, { min: number; max: number }>([
   ['=', { min: 2, max: 2 }],
   ['!=', { min: 2, max: 2 }],
@@ -65,7 +65,7 @@ const OPS = new Map<string, { min: number; max: number }>([
   ['abs', { min: 1, max: 1 }],
 ]);
 
-// ---------- 詞法 ----------
+// ---------- Lexer ----------
 
 export function tokenize(source: string, diags: Diagnostic[]): Token[] {
   const tokens: Token[] = [];
@@ -107,8 +107,8 @@ export function tokenize(source: string, diags: Diagnostic[]): Token[] {
           'E_MACRO_FORBIDDEN',
           'top',
           span,
-          '禁止使用 quote / quasiquote 符號 ' + c + '（本語言沒有巨集與程式碼即資料）',
-          '刪除該符號；所有值都必須明確寫出',
+          'Quote / quasiquote symbol ' + c + ' is forbidden (no macros or code-as-data)',
+          'Remove this symbol; all values must be written explicitly',
         ),
       );
       continue;
@@ -130,14 +130,14 @@ export function tokenize(source: string, diags: Diagnostic[]): Token[] {
           else if (e === 't') text += '\t';
           else if (e === '"' || e === '\\') text += e;
           else {
-            diags.push(diag('E_SYNTAX', 'top', span, '字串內不支援的跳脫序列 \\' + e, '只支援 \\n \\t \\" \\\\'));
+            diags.push(diag('E_SYNTAX', 'top', span, 'Unsupported escape sequence \\' + e + ' in string', 'Only \\n \\t \\" \\\\ are supported'));
             text += e;
           }
           continue;
         }
         text += ch;
       }
-      if (!closed) diags.push(diag('E_SYNTAX', 'top', span, '字串沒有結尾的雙引號', '補上結尾的 "'));
+      if (!closed) diags.push(diag('E_SYNTAX', 'top', span, 'Unterminated string literal', 'Add the closing "'));
       tokens.push({ t: 'str', v: text, n: 0, line: span.line, col: span.col });
       continue;
     }
@@ -145,7 +145,7 @@ export function tokenize(source: string, diags: Diagnostic[]): Token[] {
     while (i < source.length && !/[\s()";'`,]/.test(source[i] as string)) text += adv();
     if (/^-?\d+$/.test(text)) {
       const n = Number(text);
-      if (!Number.isSafeInteger(n)) diags.push(diag('E_SYNTAX', 'top', span, '整數超出安全範圍：' + text));
+      if (!Number.isSafeInteger(n)) diags.push(diag('E_SYNTAX', 'top', span, 'Integer exceeds safe range: ' + text));
       tokens.push({ t: 'num', v: text, n, line: span.line, col: span.col });
     } else if (/^-?\d+\.\d+$/.test(text)) {
       tokens.push({ t: 'dec', v: text, n: 0, line: span.line, col: span.col });
@@ -170,7 +170,7 @@ export function parseSExprs(tokens: Token[], diags: Diagnostic[]): SExpr[] {
     if (tok.t === 'num') return { kind: 'num', value: tok.n, span };
     if (tok.t === 'dec') return { kind: 'dec', value: tok.v, span };
     if (tok.t === 'rp') {
-      diags.push(diag('E_SYNTAX', 'top', span, '多餘的右括號 )', '刪除多餘的 )'));
+      diags.push(diag('E_SYNTAX', 'top', span, 'Unexpected closing parenthesis )', 'Remove the extra )'));
       return null;
     }
     const items: SExpr[] = [];
@@ -179,7 +179,7 @@ export function parseSExprs(tokens: Token[], diags: Diagnostic[]): SExpr[] {
       if (it) items.push(it);
     }
     if (pos >= tokens.length) {
-      diags.push(diag('E_SYNTAX', 'top', span, '這個左括號沒有對應的右括號', '補上缺少的 )'));
+      diags.push(diag('E_SYNTAX', 'top', span, 'Unclosed opening parenthesis', 'Add the missing )'));
     } else {
       pos++;
     }
@@ -194,7 +194,7 @@ export function parseSExprs(tokens: Token[], diags: Diagnostic[]): SExpr[] {
   return out;
 }
 
-// ---------- 輔助 ----------
+// ---------- Helpers ----------
 
 function headOf(sx: SExpr): string | null {
   if (sx.kind !== 'list' || sx.items.length === 0) return null;
@@ -202,12 +202,12 @@ function headOf(sx: SExpr): string | null {
   return first.kind === 'atom' ? first.value : null;
 }
 
-/** 把一串原子取出成名稱清單；遇到非原子就報錯。 */
+/** Extract a list of atoms as identifier names, reporting diagnostics for non-atoms. */
 function atomList(items: SExpr[], unit: string, what: string, diags: Diagnostic[]): { name: string; span: Span }[] {
   const out: { name: string; span: Span }[] = [];
   for (const it of items) {
     if (it.kind !== 'atom') {
-      diags.push(diag('E_SYNTAX', unit, it.span, '(' + what + ' ...) 內只能放名稱（不加引號的識別字）'));
+      diags.push(diag('E_SYNTAX', unit, it.span, '(' + what + ' ...) only accepts identifier names (unquoted atoms)'));
       continue;
     }
     out.push({ name: it.value, span: it.span });
@@ -215,7 +215,7 @@ function atomList(items: SExpr[], unit: string, what: string, diags: Diagnostic[
   return out;
 }
 
-// ---------- 型別 ----------
+// ---------- Types ----------
 
 function parseTypeRef(sx: SExpr, unit: string, diags: Diagnostic[]): TypeRef | null {
   if (sx.kind === 'atom') {
@@ -227,12 +227,12 @@ function parseTypeRef(sx: SExpr, unit: string, diags: Diagnostic[]): TypeRef | n
           'E_TYPE_RANGE_REQUIRED',
           unit,
           sx.span,
-          sx.value + ' 必須明確寫出範圍',
+          sx.value + ' requires explicit bounds',
           sx.value === 'int'
-            ? '寫成 (int 最小值 最大值)'
+            ? 'Write (int min max)'
             : sx.value === 'str'
-              ? '寫成 (str 最小長度 最大長度)'
-              : '寫成 (decimal 最小值 最大值 小數位數)',
+              ? 'Write (str min_len max_len)'
+              : 'Write (decimal min max scale)',
         ),
       );
       return null;
@@ -245,7 +245,7 @@ function parseTypeRef(sx: SExpr, unit: string, diags: Diagnostic[]): TypeRef | n
       const a = sx.items[1];
       const b = sx.items[2];
       if (sx.items.length !== 3 || !a || !b || a.kind !== 'num' || b.kind !== 'num') {
-        diags.push(diag('E_SYNTAX', unit, sx.span, '(' + h + ' 最小 最大) 需要兩個整數'));
+        diags.push(diag('E_SYNTAX', unit, sx.span, '(' + h + ' min max) requires two integers'));
         return null;
       }
       return { kind: 'inline', spec: { kind: h, min: a.value, max: b.value }, span: sx.span };
@@ -259,7 +259,7 @@ function parseTypeRef(sx: SExpr, unit: string, diags: Diagnostic[]): TypeRef | n
       const minRaw = numRaw(a);
       const maxRaw = numRaw(b);
       if (sx.items.length !== 4 || minRaw === null || maxRaw === null || !s || s.kind !== 'num') {
-        diags.push(diag('E_SYNTAX', unit, sx.span, '(decimal 最小 最大 小數位數) 需要兩個數值與一個整數小數位數'));
+        diags.push(diag('E_SYNTAX', unit, sx.span, '(decimal min max scale) requires two numbers and an integer scale'));
         return null;
       }
       return { kind: 'inline', spec: { kind: 'decimal', minRaw, maxRaw, scale: s.value }, span: sx.span };
@@ -268,7 +268,7 @@ function parseTypeRef(sx: SExpr, unit: string, diags: Diagnostic[]): TypeRef | n
       const values: string[] = [];
       for (const it of sx.items.slice(1)) {
         if (it.kind !== 'str') {
-          diags.push(diag('E_SYNTAX', unit, it.span, 'enum 的成員必須是雙引號字串'));
+          diags.push(diag('E_SYNTAX', unit, it.span, 'enum members must be double-quoted strings'));
           return null;
         }
         values.push(it.value);
@@ -276,11 +276,11 @@ function parseTypeRef(sx: SExpr, unit: string, diags: Diagnostic[]): TypeRef | n
       return { kind: 'inline', spec: { kind: 'enum', values }, span: sx.span };
     }
   }
-  diags.push(diag('E_SYNTAX', unit, sx.span, '無法辨識的型別寫法', '可用：bool、date、(int 最小 最大)、(str 最小長 最大長)、(enum "a" "b")、或已宣告的型別名'));
+  diags.push(diag('E_SYNTAX', unit, sx.span, 'Unrecognized type syntax', 'Allowed: bool, date, (int min max), (str min_len max_len), (enum "a" "b"), or a declared type name'));
   return null;
 }
 
-// ---------- 運算式 ----------
+// ---------- Expressions ----------
 
 function parseExpr(sx: SExpr, unit: string, diags: Diagnostic[]): Expr | null {
   switch (sx.kind) {
@@ -297,11 +297,11 @@ function parseExpr(sx: SExpr, unit: string, diags: Diagnostic[]): Expr | null {
     case 'list': {
       const h = headOf(sx);
       if (h === null) {
-        diags.push(diag('E_SYNTAX', unit, sx.span, '運算式必須是 (運算子 參數...)'));
+        diags.push(diag('E_SYNTAX', unit, sx.span, 'Expression must be of the form (operator arg...)'));
         return null;
       }
       if (MACRO_HEADS.has(h)) {
-        diags.push(diag('E_MACRO_FORBIDDEN', unit, sx.span, '禁止巨集：' + h));
+        diags.push(diag('E_MACRO_FORBIDDEN', unit, sx.span, 'Macros are forbidden: ' + h));
         return null;
       }
       const arity = OPS.get(h);
@@ -311,8 +311,8 @@ function parseExpr(sx: SExpr, unit: string, diags: Diagnostic[]): Expr | null {
             'E_UNKNOWN_OPERATOR',
             unit,
             sx.span,
-            '未知的運算子 ' + h,
-            '可用運算子：' + [...OPS.keys()].join(' '),
+            'Unknown operator ' + h,
+            'Available operators: ' + [...OPS.keys()].join(' '),
           ),
         );
         return null;
@@ -321,14 +321,14 @@ function parseExpr(sx: SExpr, unit: string, diags: Diagnostic[]): Expr | null {
       if (rawArgs.length < arity.min || rawArgs.length > arity.max) {
         const hint =
           (h === '+' || h === '-') && rawArgs.length > 2
-            ? '本語言的 ' + h + ' 嚴格為二元，請改用巢狀寫法，例如 (' + h + ' a (' + h + ' b c))'
+            ? 'Operator ' + h + ' is strictly binary; nest calls instead, e.g. (' + h + ' a (' + h + ' b c))'
             : undefined;
         diags.push(
           diag(
             'E_ARITY',
             unit,
             sx.span,
-            h + ' 需要 ' + (arity.min === arity.max ? String(arity.min) : arity.min + ' 個以上') + ' 個參數，實際 ' + rawArgs.length + ' 個',
+            h + ' expects ' + (arity.min === arity.max ? String(arity.min) : 'at least ' + arity.min) + ' argument(s), got ' + rawArgs.length,
             hint,
           ),
         );
@@ -345,7 +345,7 @@ function parseExpr(sx: SExpr, unit: string, diags: Diagnostic[]): Expr | null {
       if (h === 'date') {
         const lit = args[0] as Expr;
         if (lit.kind !== 'str' || !ISO_DATE.test(lit.value)) {
-          diags.push(diag('E_BAD_DATE_LITERAL', unit, sx.span, '(date "YYYY-MM-DD") 需要 ISO 日期字串字面量'));
+          diags.push(diag('E_BAD_DATE_LITERAL', unit, sx.span, '(date "YYYY-MM-DD") requires an ISO date string literal'));
           return null;
         }
       }
@@ -354,7 +354,7 @@ function parseExpr(sx: SExpr, unit: string, diags: Diagnostic[]): Expr | null {
   }
 }
 
-// ---------- rule / transform 共用欄位解析 ----------
+// ---------- Shared rule / transform field parsing ----------
 
 function parseFieldDecls(item: ListExpr, what: string, unit: string, diags: Diagnostic[]): InputDecl[] {
   const out: InputDecl[] = [];
@@ -362,7 +362,7 @@ function parseFieldDecls(item: ListExpr, what: string, unit: string, diags: Diag
     const nameAtom = entry.kind === 'list' ? entry.items[0] : undefined;
     const typeSx = entry.kind === 'list' ? entry.items[1] : undefined;
     if (entry.kind !== 'list' || entry.items.length !== 2 || !nameAtom || nameAtom.kind !== 'atom' || !typeSx) {
-      diags.push(diag('E_SYNTAX', unit, entry.span, what + ' 內每項必須是 (名稱 型別)'));
+      diags.push(diag('E_SYNTAX', unit, entry.span, 'Each entry in ' + what + ' must be (name type)'));
       continue;
     }
     const ref = parseTypeRef(typeSx, unit, diags);
@@ -375,7 +375,7 @@ function parseRequireClause(item: ListExpr, unit: string, diags: Diagnostic[]): 
   const exprSx = item.items[1];
   const codeSx = item.items[2];
   if (item.items.length !== 3 || !exprSx || !codeSx || codeSx.kind !== 'str') {
-    diags.push(diag('E_SYNTAX', unit, item.span, '(require <條件> "<錯誤碼>") 需要一個條件與一個字串錯誤碼'));
+    diags.push(diag('E_SYNTAX', unit, item.span, '(require <condition> "<error_code>") requires a condition and a string error code'));
     return null;
   }
   const expr = parseExpr(exprSx, unit, diags);
@@ -387,7 +387,7 @@ function parseRequireClause(item: ListExpr, unit: string, diags: Diagnostic[]): 
 function parseRule(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
   const nameSx = form.items[1];
   if (!nameSx || nameSx.kind !== 'atom') {
-    diags.push(diag('E_SYNTAX', 'top', form.span, '(rule <名稱> ...) 缺少名稱'));
+    diags.push(diag('E_SYNTAX', 'top', form.span, '(rule <name> ...) is missing a name'));
     return;
   }
   const unit = nameSx.value;
@@ -396,21 +396,21 @@ function parseRule(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
   for (const item of form.items.slice(2)) {
     const h = headOf(item);
     if (item.kind !== 'list' || h === null) {
-      diags.push(diag('E_SYNTAX', unit, item.span, 'rule 內只允許 (inputs ...) 與 (require ...)'));
+      diags.push(diag('E_SYNTAX', unit, item.span, 'rule only allows (inputs ...) and (require ...)'));
       continue;
     }
     if (h === 'inputs') {
-      if (sawInputs) diags.push(diag('E_SYNTAX', unit, item.span, 'rule 只能有一個 (inputs ...)'));
+      if (sawInputs) diags.push(diag('E_SYNTAX', unit, item.span, 'rule can only have one (inputs ...)'));
       sawInputs = true;
       rule.inputs.push(...parseFieldDecls(item, 'inputs', unit, diags));
     } else if (h === 'require') {
       const req = parseRequireClause(item, unit, diags);
       if (req) rule.requires.push(req);
     } else {
-      diags.push(diag('E_SYNTAX', unit, item.span, 'rule 內只允許 (inputs ...) 與 (require ...)，不認得 ' + h));
+      diags.push(diag('E_SYNTAX', unit, item.span, 'rule only allows (inputs ...) and (require ...); unrecognized ' + h));
     }
   }
-  if (!sawInputs) diags.push(diag('E_SYNTAX', unit, form.span, 'rule 必須宣告 (inputs ...)（沒有輸入也要寫 (inputs)）'));
+  if (!sawInputs) diags.push(diag('E_SYNTAX', unit, form.span, 'rule must declare (inputs ...) (use (inputs) if none)'));
   ast.rules.push(rule);
 }
 
@@ -419,7 +419,7 @@ function parseRule(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
 function parseTransform(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
   const nameSx = form.items[1];
   if (!nameSx || nameSx.kind !== 'atom') {
-    diags.push(diag('E_SYNTAX', 'top', form.span, '(transform <名稱> ...) 缺少名稱'));
+    diags.push(diag('E_SYNTAX', 'top', form.span, '(transform <name> ...) is missing a name'));
     return;
   }
   const unit = nameSx.value;
@@ -429,15 +429,15 @@ function parseTransform(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): v
   for (const item of form.items.slice(2)) {
     const h = headOf(item);
     if (item.kind !== 'list' || h === null) {
-      diags.push(diag('E_SYNTAX', unit, item.span, 'transform 內只允許 (inputs ...) (outputs ...) (require ...) (emit ...)'));
+      diags.push(diag('E_SYNTAX', unit, item.span, 'transform only allows (inputs ...) (outputs ...) (require ...) (emit ...)'));
       continue;
     }
     if (h === 'inputs') {
-      if (sawInputs) diags.push(diag('E_SYNTAX', unit, item.span, 'transform 只能有一個 (inputs ...)'));
+      if (sawInputs) diags.push(diag('E_SYNTAX', unit, item.span, 'transform can only have one (inputs ...)'));
       sawInputs = true;
       tr.inputs.push(...parseFieldDecls(item, 'inputs', unit, diags));
     } else if (h === 'outputs') {
-      if (sawOutputs) diags.push(diag('E_SYNTAX', unit, item.span, 'transform 只能有一個 (outputs ...)'));
+      if (sawOutputs) diags.push(diag('E_SYNTAX', unit, item.span, 'transform can only have one (outputs ...)'));
       sawOutputs = true;
       tr.outputs.push(...parseFieldDecls(item, 'outputs', unit, diags));
     } else if (h === 'require') {
@@ -447,17 +447,17 @@ function parseTransform(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): v
       const fieldSx = item.items[1];
       const exprSx = item.items[2];
       if (item.items.length !== 3 || !fieldSx || fieldSx.kind !== 'atom' || !exprSx) {
-        diags.push(diag('E_SYNTAX', unit, item.span, '(emit <欄位> <運算式>) 需要一個輸出欄位名與一個運算式'));
+        diags.push(diag('E_SYNTAX', unit, item.span, '(emit <field> <expr>) requires an output field name and an expression'));
         continue;
       }
       const expr = parseExpr(exprSx, unit, diags);
       if (expr) tr.emits.push({ field: fieldSx.value, expr, span: item.span } as EmitClause);
     } else {
-      diags.push(diag('E_SYNTAX', unit, item.span, 'transform 內不認得 ' + h));
+      diags.push(diag('E_SYNTAX', unit, item.span, 'Unrecognized clause in transform: ' + h));
     }
   }
-  if (!sawInputs) diags.push(diag('E_SYNTAX', unit, form.span, 'transform 必須宣告 (inputs ...)'));
-  if (!sawOutputs) diags.push(diag('E_SYNTAX', unit, form.span, 'transform 必須宣告 (outputs ...)'));
+  if (!sawInputs) diags.push(diag('E_SYNTAX', unit, form.span, 'transform must declare (inputs ...)'));
+  if (!sawOutputs) diags.push(diag('E_SYNTAX', unit, form.span, 'transform must declare (outputs ...)'));
   ast.transforms.push(tr);
 }
 
@@ -467,7 +467,7 @@ function parseEdge(clause: ListExpr, unit: string, diags: Diagnostic[]): EdgeDec
   const from = clause.items[1];
   const to = clause.items[2];
   if (!from || !to || from.kind !== 'atom' || to.kind !== 'atom') {
-    diags.push(diag('E_SYNTAX', unit, clause.span, '(edge <來源狀態> <目標狀態> ...) 前兩項必須是狀態名'));
+    diags.push(diag('E_SYNTAX', unit, clause.span, '(edge <from_state> <to_state> ...) first two items must be state names'));
     return null;
   }
   const edge: EdgeDecl = {
@@ -492,7 +492,7 @@ function parseEdge(clause: ListExpr, unit: string, diags: Diagnostic[]): EdgeDec
           'E_SYNTAX',
           unit,
           c.span,
-          'edge 內只允許 (action ...) (passes ...) (clears_gates ...) (clears_rules ...) (effects ...) (requires_rule ...) (uses_budget ...) (max_loops N)',
+          'edge only allows (action ...) (passes ...) (clears_gates ...) (clears_rules ...) (effects ...) (requires_rule ...) (uses_budget ...) (max_loops N)',
         ),
       );
       continue;
@@ -500,7 +500,7 @@ function parseEdge(clause: ListExpr, unit: string, diags: Diagnostic[]): EdgeDec
     if (h === 'action') {
       const a = c.items[1];
       if (c.items.length !== 2 || !a || a.kind !== 'str') {
-        diags.push(diag('E_SYNTAX', unit, c.span, '(action "<名稱>") 需要一個字串'));
+        diags.push(diag('E_SYNTAX', unit, c.span, '(action "<name>") requires a string'));
       } else {
         edge.action = a.value;
         hasAction = true;
@@ -520,22 +520,22 @@ function parseEdge(clause: ListExpr, unit: string, diags: Diagnostic[]): EdgeDec
     } else if (h === 'max_loops') {
       const n = c.items[1];
       if (c.items.length !== 2 || !n || n.kind !== 'num') {
-        diags.push(diag('E_SYNTAX', unit, c.span, '(max_loops N) 需要一個整數'));
+        diags.push(diag('E_SYNTAX', unit, c.span, '(max_loops N) requires an integer'));
       } else {
         edge.maxLoops = n.value;
       }
     } else {
-      diags.push(diag('E_SYNTAX', unit, c.span, 'edge 內不認得 ' + h));
+      diags.push(diag('E_SYNTAX', unit, c.span, 'Unrecognized clause in edge: ' + h));
     }
   }
-  if (!hasAction) diags.push(diag('E_SYNTAX', unit, clause.span, 'edge 必須有 (action "<名稱>")'));
+  if (!hasAction) diags.push(diag('E_SYNTAX', unit, clause.span, 'edge must have (action "<name>")'));
   return edge;
 }
 
 function parseFlow(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
   const nameSx = form.items[1];
   if (!nameSx || nameSx.kind !== 'atom') {
-    diags.push(diag('E_SYNTAX', 'top', form.span, '(flow <名稱> ...) 缺少名稱'));
+    diags.push(diag('E_SYNTAX', 'top', form.span, '(flow <name> ...) is missing a name'));
     return;
   }
   const unit = nameSx.value;
@@ -557,12 +557,12 @@ function parseFlow(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
   for (const clause of form.items.slice(2)) {
     const h = headOf(clause);
     if (clause.kind !== 'list' || h === null) {
-      diags.push(diag('E_SYNTAX', unit, clause.span, 'flow 內每個子句必須是 (關鍵字 ...)'));
+      diags.push(diag('E_SYNTAX', unit, clause.span, 'Each clause in flow must be (keyword ...)'));
       continue;
     }
     const args = clause.items.slice(1);
     if (h === 'states' || h === 'ends' || h === 'effects' || h === 'gates' || h === 'start') {
-      if (seen.has(h)) diags.push(diag('E_SYNTAX', unit, clause.span, '(' + h + ' ...) 只能出現一次'));
+      if (seen.has(h)) diags.push(diag('E_SYNTAX', unit, clause.span, '(' + h + ' ...) can only appear once'));
       seen.add(h);
     }
     if (h === 'states') {
@@ -579,18 +579,18 @@ function parseFlow(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
       const bName = clause.items[1];
       const bLim = clause.items[2];
       if (clause.items.length !== 3 || !bName || bName.kind !== 'atom' || !bLim || bLim.kind !== 'num') {
-        diags.push(diag('E_SYNTAX', unit, clause.span, '(budget <名稱> <次數>) 需要一個名稱與一個整數'));
+        diags.push(diag('E_SYNTAX', unit, clause.span, '(budget <name> <limit>) requires a name and an integer'));
       } else {
         flow.budgets.push({ name: bName.value, limit: bLim.value, span: clause.span });
       }
     } else if (h === 'start') {
       const names = atomList(args, unit, 'start', diags);
-      if (names.length !== 1) diags.push(diag('E_SYNTAX', unit, clause.span, '(start <狀態>) 需要剛好一個狀態'));
+      if (names.length !== 1) diags.push(diag('E_SYNTAX', unit, clause.span, '(start <state>) requires exactly one state'));
       else flow.start = (names[0] as { name: string }).name;
     } else if (h === 'require_gate') {
       const names = atomList(args, unit, 'require_gate', diags);
       if (names.length !== 2) {
-        diags.push(diag('E_SYNTAX', unit, clause.span, '(require_gate <副作用> <閘門>) 需要兩個名稱'));
+        diags.push(diag('E_SYNTAX', unit, clause.span, '(require_gate <effect> <gate>) requires two names'));
       } else {
         flow.requireGates.push({
           effect: (names[0] as { name: string }).name,
@@ -601,7 +601,7 @@ function parseFlow(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
     } else if (h === 'require_rule') {
       const names = atomList(args, unit, 'require_rule', diags);
       if (names.length !== 2) {
-        diags.push(diag('E_SYNTAX', unit, clause.span, '(require_rule <副作用> <規則>) 需要兩個名稱'));
+        diags.push(diag('E_SYNTAX', unit, clause.span, '(require_rule <effect> <rule>) requires two names'));
       } else {
         flow.requireRules.push({
           effect: (names[0] as { name: string }).name,
@@ -613,16 +613,16 @@ function parseFlow(form: ListExpr, ast: ProgramAst, diags: Diagnostic[]): void {
       const edge = parseEdge(clause, unit, diags);
       if (edge) flow.edges.push(edge);
     } else {
-      diags.push(diag('E_SYNTAX', unit, clause.span, 'flow 內不認得 ' + h));
+      diags.push(diag('E_SYNTAX', unit, clause.span, 'Unrecognized clause in flow: ' + h));
     }
   }
-  if (!seen.has('states')) diags.push(diag('E_SYNTAX', unit, form.span, 'flow 缺少 (states ...)'));
-  if (!seen.has('start')) diags.push(diag('E_SYNTAX', unit, form.span, 'flow 缺少 (start ...)'));
-  if (!seen.has('ends')) diags.push(diag('E_SYNTAX', unit, form.span, 'flow 缺少 (ends ...)'));
+  if (!seen.has('states')) diags.push(diag('E_SYNTAX', unit, form.span, 'flow is missing (states ...)'));
+  if (!seen.has('start')) diags.push(diag('E_SYNTAX', unit, form.span, 'flow is missing (start ...)'));
+  if (!seen.has('ends')) diags.push(diag('E_SYNTAX', unit, form.span, 'flow is missing (ends ...)'));
   ast.flows.push(flow);
 }
 
-// ---------- 入口 ----------
+// ---------- Entry ----------
 
 export function parseProgram(source: string): { ast: ProgramAst; diagnostics: Diagnostic[] } {
   const diagnostics: Diagnostic[] = [];
@@ -633,13 +633,13 @@ export function parseProgram(source: string): { ast: ProgramAst; diagnostics: Di
     const h = headOf(form);
     if (form.kind !== 'list' || h === null) {
       diagnostics.push(
-        diag('E_UNKNOWN_TOPLEVEL', 'top', form.span, '頂層只能是 (module ...) (type ...) (rule ...) (transform ...) (flow ...)'),
+        diag('E_UNKNOWN_TOPLEVEL', 'top', form.span, 'Top-level forms must be (module ...) (type ...) (rule ...) (transform ...) or (flow ...)'),
       );
       continue;
     }
     if (MACRO_HEADS.has(h)) {
       diagnostics.push(
-        diag('E_MACRO_FORBIDDEN', 'top', form.span, '禁止巨集：' + h, '改成明確寫出每一條 rule / transform / flow，不要用程式碼產生程式碼'),
+        diag('E_MACRO_FORBIDDEN', 'top', form.span, 'Macros are forbidden: ' + h, 'Write each rule / transform / flow explicitly instead of generating code'),
       );
       continue;
     }
@@ -649,8 +649,8 @@ export function parseProgram(source: string): { ast: ProgramAst; diagnostics: Di
           'E_GLOBAL_STATE_FORBIDDEN',
           'top',
           form.span,
-          '禁止全域可變狀態：' + h,
-          '把值改成 rule / transform 的 (inputs ...) 參數，或 flow 的狀態',
+          'Global mutable state is forbidden: ' + h,
+          'Pass values via (inputs ...) in rule / transform, or model them as flow states',
         ),
       );
       continue;
@@ -659,7 +659,7 @@ export function parseProgram(source: string): { ast: ProgramAst; diagnostics: Di
       case 'module': {
         const m = form.items[1];
         if (form.items.length !== 2 || !m || (m.kind !== 'str' && m.kind !== 'atom')) {
-          diagnostics.push(diag('E_SYNTAX', 'top', form.span, '(module "名稱") 需要一個名稱'));
+          diagnostics.push(diag('E_SYNTAX', 'top', form.span, '(module "name") requires a name'));
         } else {
           ast.module = m.value;
         }
@@ -669,7 +669,7 @@ export function parseProgram(source: string): { ast: ProgramAst; diagnostics: Di
         const n = form.items[1];
         const r = form.items[2];
         if (form.items.length !== 3 || !n || n.kind !== 'atom' || !r) {
-          diagnostics.push(diag('E_SYNTAX', 'top', form.span, '(type <名稱> <型別>) 格式錯誤'));
+          diagnostics.push(diag('E_SYNTAX', 'top', form.span, 'Invalid (type <name> <type>) syntax'));
           break;
         }
         const ref = parseTypeRef(r, n.value, diagnostics);
@@ -687,7 +687,7 @@ export function parseProgram(source: string): { ast: ProgramAst; diagnostics: Di
         break;
       default:
         diagnostics.push(
-          diag('E_UNKNOWN_TOPLEVEL', 'top', form.span, '未知的頂層形式 ' + h, '頂層只能是 module / type / rule / transform / flow'),
+          diag('E_UNKNOWN_TOPLEVEL', 'top', form.span, 'Unknown top-level form ' + h, 'Top-level forms can only be module / type / rule / transform / flow'),
         );
     }
   }

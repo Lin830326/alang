@@ -20,13 +20,13 @@ import (
 )
 
 // ============================================================================
-// Phase A (W2 fix-crypto) 完整回歸測試套件
-// 覆蓋：R2-CORE-5, CRYPTO-2/6/7/8/9/10/11/14, R2-CRYPTO-1/2/3/4/5(b)(c),
+// Phase A (W2 fix-crypto) full regression test suite
+// Covers: R2-CORE-5, CRYPTO-2/6/7/8/9/10/11/14, R2-CRYPTO-1/2/3/4/5(b)(c),
 //       R2-SURF-4, F2, F19, F22, F23, F24, F25
 // ============================================================================
 
 func TestPhaseA_R2Core5_MergeMemoriesRecordBoundsAndNonSMT(t *testing.T) {
-	// 1. 具名 Record 兩分支各自收緊不同上下界，合併結果必須保留交集 [200..800]（不可回退為 untightened 具名型別）
+	// 1. Two branches tighten different bounds on a named Record; merged result must preserve intersection [200..800] (never reverting to untightened named type).
 	branchA := `(module "rec_merge")
 (type Quote (record (price (int 100 800)) (qty (int 1 100))))
 (memory m_rec
@@ -49,7 +49,7 @@ func TestPhaseA_R2Core5_MergeMemoriesRecordBoundsAndNonSMT(t *testing.T) {
 	if !mergedComp.Ok {
 		t.Fatalf("merged alang failed to compile: %+v\n%s", mergedComp.Diagnostics, rep.MergedAlang)
 	}
-	// price=150 低於交集下界 200，price=900 高於交集上界 800，皆須被攔截
+	// price=150 is below intersection lower bound 200 and price=900 is above upper bound 800; both must be rejected.
 	resLow := EvalMemoryVM(mergedComp.Ast, "m_rec", map[string]any{"q": map[string]any{"price": int64(150), "qty": int64(10)}})
 	if resLow.Ok {
 		t.Fatalf("expected merged memory to reject price=150 (< 200), merged:\n%s", rep.MergedAlang)
@@ -63,7 +63,7 @@ func TestPhaseA_R2Core5_MergeMemoriesRecordBoundsAndNonSMT(t *testing.T) {
 		t.Fatalf("expected merged memory to accept price=500, errs=%v", resMid.Errors)
 	}
 
-	// 2. 互相矛盾的非 SMT 子句（trim）必須 Fail-Closed 回傳錯誤，不可靜默跳過回報 Ok=true
+	// 2. Contradictory non-SMT clauses (trim) must fail-closed with an error rather than silently returning Ok=true.
 	nonSMTA := `(module "nsmt")
 (memory m_str
   (epoch 1) (parent_hash "g") (evolution tighten)
@@ -96,7 +96,7 @@ func TestPhaseA_Crypto2_EmptyModuleMemoryLaunderingBlocked(t *testing.T) {
 		t.Fatalf("commit v1 failed: err=%v rec=%+v", err, rec)
 	}
 
-	// Step 1 企圖省略 (module "...") 將已歸屬 corp_policy 的記憶漂白為空模組名
+	// Step 1 attempts to omit (module "...") to launder memory owned by corp_policy into an empty module name.
 	blankMod := `(memory deal_floor
   (epoch 2) (parent_hash "genesis") (evolution tighten)
   (inputs (price (int 100 20000)))
@@ -110,7 +110,7 @@ func TestPhaseA_Crypto2_EmptyModuleMemoryLaunderingBlocked(t *testing.T) {
 		t.Fatalf("expected E_MEMORY_ILLEGAL_DELETION when clearing module name, got %+v", recBlank)
 	}
 
-	// 另測匿名 genesis 記憶也不可透過提交另一匿名規格被省略刪除
+	// Also verify anonymous genesis memory cannot be dropped by committing another anonymous spec.
 	storeAnon, err := OpenCASStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestPhaseA_Crypto6_DaemonRejectsUntrustedClientBaseDir(t *testing.T) {
 (rule r (inputs (p Price)) (require (>= p 10) "E_MIN"))
 (protocol p (roles a b) (step s1 (from a) (to b) (msg PROPOSE Price)))`
 
-	// 1. POST /v1/cas/commit 帶未授權 base_dir -> 403 E_FORBIDDEN_BASE_DIR
+	// 1. POST /v1/cas/commit with unauthorized base_dir -> 403 E_FORBIDDEN_BASE_DIR
 	var casResp CASCommitReceipt
 	if st := busPostJSON(t, srv.URL, "/v1/cas/commit", map[string]any{
 		"source":   specWithImport,
@@ -160,7 +160,7 @@ func TestPhaseA_Crypto6_DaemonRejectsUntrustedClientBaseDir(t *testing.T) {
 		t.Fatalf("expected 403 E_FORBIDDEN_BASE_DIR on /v1/cas/commit, got status=%d resp=%+v", st, casResp)
 	}
 
-	// 2. POST /v1/a2a/session/open 帶未授權 base_dir -> 403 E_FORBIDDEN_BASE_DIR
+	// 2. POST /v1/a2a/session/open with unauthorized base_dir -> 403 E_FORBIDDEN_BASE_DIR
 	var openResp a2aSessionOpenResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/open", map[string]any{
 		"source":        specWithImport,
@@ -170,7 +170,7 @@ func TestPhaseA_Crypto6_DaemonRejectsUntrustedClientBaseDir(t *testing.T) {
 		t.Fatalf("expected 403 E_FORBIDDEN_BASE_DIR on /v1/a2a/session/open, got status=%d resp=%+v", st, openResp)
 	}
 
-	// 3. 伺服器端顯式 AllowImportRoot 後才允許
+	// 3. Allowed only after server explicitly registers AllowImportRoot
 	daemon.AllowImportRoot(externalDir)
 	var casOk CASCommitReceipt
 	if st := busPostJSON(t, srv.URL, "/v1/cas/commit", map[string]any{
@@ -221,7 +221,7 @@ func TestPhaseA_Crypto7_AL2ASessionBranchTurnReplayAndOverflowScrub(t *testing.T
 	sessB := openSess()
 	protoHash := mustDecodeHash32(t, sessA.ProtocolHash)
 
-	// 1. 標頭 SessionHash 不符 -> 409 E_SESSION_MISMATCH
+	// 1. Header SessionHash mismatch -> 409 E_SESSION_MISMATCH
 	rawBundle, _ := json.Marshal(map[string]any{
 		"_al2a_bundle": true,
 		"performative": "PROPOSE",
@@ -248,7 +248,7 @@ func TestPhaseA_Crypto7_AL2ASessionBranchTurnReplayAndOverflowScrub(t *testing.T
 		t.Fatalf("expected 409 E_SESSION_MISMATCH on header SessionHash mismatch, got status=%d resp=%+v", st, badSessHdr)
 	}
 
-	// 2. TurnCounter 跳號 -> 409 E_TURN_MISMATCH
+	// 2. Skipped TurnCounter -> 409 E_TURN_MISMATCH
 	var badTurn a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": sessA.SessionID,
@@ -262,7 +262,7 @@ func TestPhaseA_Crypto7_AL2ASessionBranchTurnReplayAndOverflowScrub(t *testing.T
 		t.Fatalf("expected 409 E_TURN_MISMATCH, got status=%d resp=%+v", st, badTurn)
 	}
 
-	// 3. 非 bundle 空負載不可回退使用未簽章 HTTP payload/residual -> 400 E_INVALID_A2A_SIGNATURE
+	// 3. Non-bundle empty payload must not fall back to unsigned HTTP payload/residual -> 400 E_INVALID_A2A_SIGNATURE
 	emptyWire, _ := EncodeA2AEnvelope(A2AEnvelope{
 		FencingToken:   1,
 		ProtocolHash:   protoHash,
@@ -280,8 +280,8 @@ func TestPhaseA_Crypto7_AL2ASessionBranchTurnReplayAndOverflowScrub(t *testing.T
 		t.Fatalf("expected 400 E_INVALID_A2A_SIGNATURE on empty strict payload, got status=%d resp=%+v", st, emptyResp)
 	}
 
-	// 4. 合法 s1 於 sessA 同時驗證未簽章外溢欄位（peer_source/objective/residual）被強制淨空
-	//    使用未帶 session_id 之舊版 bundle，以額外測試全域已用信封表阻擋跨會話重放
+	// 4. Valid s1 on sessA also verifies unsigned spillover fields (peer_source/objective/residual) are scrubbed.
+	//    Uses legacy bundle without session_id to also test global spent-envelope replay blocking across sessions.
 	wireS1 := buyer.signBundle(t, protoHash, 1, 1, map[string]any{
 		"performative": "PROPOSE",
 		"payload":      map[string]any{"price": 500},
@@ -298,7 +298,7 @@ func TestPhaseA_Crypto7_AL2ASessionBranchTurnReplayAndOverflowScrub(t *testing.T
 		t.Fatalf("expected s1 OK with scrubbed overflow fields, got status=%d resp=%+v", st, okS1)
 	}
 
-	// 5. 跨會話重放：將 sessA 已消耗的 wireS1 重放到 sessB -> 409 E_STALE_FENCING_TOKEN
+	// 5. Cross-session replay: replaying wireS1 spent in sessA onto sessB -> 409 E_STALE_FENCING_TOKEN
 	var crossReplay a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id":       sessB.SessionID,
@@ -308,7 +308,7 @@ func TestPhaseA_Crypto7_AL2ASessionBranchTurnReplayAndOverflowScrub(t *testing.T
 		t.Fatalf("expected 409 E_STALE_FENCING_TOKEN on cross-session replay, got status=%d resp=%+v", st, crossReplay)
 	}
 
-	// 6. 嚴格模式下 choice 省略簽章內 branch（僅送 HTTP branch）-> 409 E_PROTOCOL_BRANCH_REQUIRED
+	// 6. Strict mode choice omitting signed branch (HTTP branch only) -> 409 E_PROTOCOL_BRANCH_REQUIRED
 	var unsignedBranch a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": sessA.SessionID,
@@ -323,7 +323,7 @@ func TestPhaseA_Crypto7_AL2ASessionBranchTurnReplayAndOverflowScrub(t *testing.T
 		t.Fatalf("expected 409 E_PROTOCOL_BRANCH_REQUIRED for unsigned choice branch, got status=%d resp=%+v", st, unsignedBranch)
 	}
 
-	// 7. HTTP branch 與簽章內 branch 衝突（企圖把 reject 翻轉成 accept）-> 409 E_SIGNED_FIELD_MISMATCH
+	// 7. HTTP branch conflicts with signed branch (attempting to flip reject into accept) -> 409 E_SIGNED_FIELD_MISMATCH
 	var flipBranch a2aSessionStepResponse
 	if st := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id": sessA.SessionID,
@@ -373,7 +373,7 @@ func TestPhaseA_Crypto8_DaemonVMRunHardening(t *testing.T) {
 
 	futureExp := time.Now().Add(time.Hour).UnixMicro()
 
-	// 1. 無狀態 ctx 瞬移至非 start 狀態 "approved" -> 403 E_FORBIDDEN_CTX_OVERRIDE
+	// 1. Stateless ctx teleporting to non-start state "approved" -> 403 E_FORBIDDEN_CTX_OVERRIDE
 	var teleportResp vmRunResponse
 	if st := busPostJSON(t, srv.URL, "/v1/vm/run", map[string]any{
 		"source": flowSpec,
@@ -384,7 +384,7 @@ func TestPhaseA_Crypto8_DaemonVMRunHardening(t *testing.T) {
 		t.Fatalf("expected 403 E_FORBIDDEN_CTX_OVERRIDE on stateless state teleport, got status=%d resp=%+v", st, teleportResp)
 	}
 
-	// 2. 自簽假 human 憑證（非釘選 human.pub）必被拒
+	// 2. Self-signed fake human token (not pinned human.pub) must be rejected
 	rogueTok, _ := SignCapabilityToken(CapabilityToken{
 		PrincipalKind:    "human",
 		PrincipalID:      "fake-cfo",
@@ -403,7 +403,7 @@ func TestPhaseA_Crypto8_DaemonVMRunHardening(t *testing.T) {
 		t.Fatalf("expected E_PRINCIPAL_UNAUTHORIZED for unpinned human key, got status=%d resp=%+v", st, rogueResp)
 	}
 
-	// 3. Per-session fencing：Session A 使用 MaxUint64 不可癱瘓 Session B
+	// 3. Per-session fencing: Session A using MaxUint64 must not DoS Session B
 	maxTok, _ := SignCapabilityToken(CapabilityToken{
 		PrincipalKind:    "human",
 		PrincipalID:      "cfo",
@@ -439,7 +439,7 @@ func TestPhaseA_Crypto8_DaemonVMRunHardening(t *testing.T) {
 		t.Fatalf("session B should not be bricked by session A MaxUint64 fencing, got %+v", sessBResp)
 	}
 
-	// 4. 併發 TOCTOU 競態：10 個 goroutine 同時搶觸發 max_loops 1 的 pay 副作用，最多僅 1 次成功
+	// 4. Concurrent TOCTOU race: 10 goroutines racing to trigger max_loops=1 pay effect; at most 1 may succeed
 	var okCount int32
 	var wg sync.WaitGroup
 	for g := 0; g < 10; g++ {
@@ -464,7 +464,7 @@ func TestPhaseA_Crypto8_DaemonVMRunHardening(t *testing.T) {
 }
 
 func TestPhaseA_Crypto9_And_F25_EvolveMemoryVecAndInputRefactor(t *testing.T) {
-	// 1. CRYPTO-9: TyVec 元素值域放寬必須偵測為 E_MEMORY_ILLEGAL_RELAXATION（不可誤報 EQUIVALENT_NOOP）
+	// 1. CRYPTO-9: Relaxing TyVec element domain must report E_MEMORY_ILLEGAL_RELAXATION (not EQUIVALENT_NOOP)
 	vecOld := `(module "vec_mem")
 (memory m_vec
   (epoch 1) (parent_hash "g") (evolution tighten)
@@ -483,7 +483,7 @@ func TestPhaseA_Crypto9_And_F25_EvolveMemoryVecAndInputRefactor(t *testing.T) {
 		t.Fatalf("expected E_MEMORY_ILLEGAL_RELAXATION on vec element widening, got %+v", repWiden)
 	}
 
-	// 2. CRYPTO-9: forall_vec 嚴格收緊不可因缺 elem 宣告觸發 Z3 error 或假失敗
+	// 2. CRYPTO-9: Strict tightening of forall_vec must not hit Z3 error or false failure due to missing elem decl
 	vecTight := `(module "vec_mem")
 (memory m_vec
   (epoch 2) (parent_hash "e1") (evolution tighten)
@@ -494,7 +494,7 @@ func TestPhaseA_Crypto9_And_F25_EvolveMemoryVecAndInputRefactor(t *testing.T) {
 		t.Fatalf("expected STRICT_TIGHTENING for forall_vec tightening, got err=%v rep=%+v", err, repTight)
 	}
 
-	// 3. F25(a): 合法新增輸入欄位＋不變量不可誤報 W_OVERCONSTRAINED_COLLAPSE (0.0000)
+	// 3. F25(a): Legitimately adding an input field + invariant must not falsely warn W_OVERCONSTRAINED_COLLAPSE (0.0000)
 	baseMem := `(module "f25_add")
 (memory bid
   (epoch 1) (parent_hash "g") (evolution tighten)
@@ -514,7 +514,7 @@ func TestPhaseA_Crypto9_And_F25_EvolveMemoryVecAndInputRefactor(t *testing.T) {
 		t.Fatalf("expected healthy DomainSurvivalRatio (>=0.10) and no W_OVERCONSTRAINED_COLLAPSE, got %+v", repAdd)
 	}
 
-	// 4. F25(b): 移除未被任何舊不變量引用的遺留輸入 -> EQUIVALENT_NOOP（不誤報放寬）
+	// 4. F25(b): Removing an unused legacy input referenced by no old invariant -> EQUIVALENT_NOOP (not relaxation)
 	withUnused := `(module "f25_drop")
 (memory bid
   (epoch 1) (parent_hash "g") (evolution tighten)
@@ -524,7 +524,7 @@ func TestPhaseA_Crypto9_And_F25_EvolveMemoryVecAndInputRefactor(t *testing.T) {
 	if err != nil || !repDropUnused.Ok || repDropUnused.Status != MemEvoNoop {
 		t.Fatalf("expected EQUIVALENT_NOOP when dropping unused legacy input, got err=%v rep=%+v", err, repDropUnused)
 	}
-	// 但若舊欄位有被舊不變量約束，移除它仍必報 E_MEMORY_ILLEGAL_RELAXATION
+	// If the old field was constrained by an old invariant, removing it must still report E_MEMORY_ILLEGAL_RELAXATION.
 	withUsed := `(module "f25_drop")
 (memory bid
   (epoch 1) (parent_hash "g") (evolution tighten)
@@ -538,7 +538,7 @@ func TestPhaseA_Crypto9_And_F25_EvolveMemoryVecAndInputRefactor(t *testing.T) {
 }
 
 func TestPhaseA_Crypto10_LinearFoldingAndDaemonSanitizeResidual(t *testing.T) {
-	// 1. 減法形式 (>= (- unit_price cost_floor) min_margin) 必須摺疊常數，不可洩露原始 22000 / 2500
+	// 1. Subtraction form (>= (- unit_price cost_floor) min_margin) must fold constants without leaking raw 22000 / 2500.
 	subSpec := `(module "sub_fold")
 (rule seller_floor
   (inputs
@@ -562,7 +562,7 @@ func TestPhaseA_Crypto10_LinearFoldingAndDaemonSanitizeResidual(t *testing.T) {
 		t.Fatalf("expected folded threshold 24500 in ResidualAlang:\n%s", pkt.ResidualAlang)
 	}
 
-	// 2. Daemon 匯流排收到含 KeepKnown=true 之 ResidualPacket 時，落盤前必須淨空 Known
+	// 2. Daemon bus receiving ResidualPacket with KeepKnown=true must scrub Known before persisting.
 	pktWithSecret, err := PartialEvalResidualWithOptions(subSpec, "seller_floor", map[string]any{
 		"cost_floor": int64(22000),
 		"min_margin": int64(2500),
@@ -608,7 +608,7 @@ func TestPhaseA_Crypto10_LinearFoldingAndDaemonSanitizeResidual(t *testing.T) {
 
 func TestPhaseA_Crypto11_AncestryMaskUnconditionalOR(t *testing.T) {
 	opType := RType{Kind: TyOpinion}
-	// 攻擊者預先塞入非零 ancestry=0x80 企圖規避發送方 roleBit=0x01
+	// Attacker pre-populates non-zero ancestry=0x80 to try to evade sender roleBit=0x01.
 	inMap := map[string]any{"b": int64(600000), "d": int64(200000), "u": int64(200000), "a": int64(500000), "ancestry": uint64(0x80)}
 	outVal, mask := propagatePayloadOpinionAncestry(inMap, opType, 0x01, 0x04)
 	if mask != (0x80 | 0x01 | 0x04) {
@@ -626,7 +626,7 @@ func TestPhaseA_Crypto11_AncestryMaskUnconditionalOR(t *testing.T) {
 }
 
 func TestPhaseA_Crypto14_NewlineSanitizeLocalBusAuthAndNonStrictRules(t *testing.T) {
-	// 1. FormatHistoryCompact 換行注入淨化
+	// 1. FormatHistoryCompact newline injection sanitization
 	histRep := CASHistoryReport{
 		Ok:       true,
 		StoreDir: "store\n# FAKE",
@@ -650,7 +650,7 @@ func TestPhaseA_Crypto14_NewlineSanitizeLocalBusAuthAndNonStrictRules(t *testing
 		}
 	}
 
-	// 2. ExecuteLocalBus 於 ALANG_DAEMON_TOKEN 設定時不可回傳 401
+	// 2. ExecuteLocalBus must not return 401 when ALANG_DAEMON_TOKEN is set
 	t.Setenv("ALANG_DAEMON_TOKEN", "prod-secret-token-xyz")
 	storeDir := t.TempDir()
 	spec := `(module "local_auth")
@@ -667,11 +667,11 @@ func TestPhaseA_Crypto14_NewlineSanitizeLocalBusAuthAndNonStrictRules(t *testing
 	var openResp a2aSessionOpenResponse
 	_ = json.Unmarshal(raw, &openResp)
 
-	// 3. 非嚴格模式也必須強制檢核 requires_rule（含單一 record 參數自動綁定 payload 與缺少輸入報 E_PROTOCOL_RULE_MISSING）
+	// 3. Non-strict mode must still enforce requires_rule (including single-record auto-binding from payload and E_PROTOCOL_RULE_MISSING on missing input).
 	stBad, rawBad, _ := ExecuteLocalBus(storeDir, http.MethodPost, "/v1/a2a/session/step", map[string]any{
 		"session_id": openResp.SessionID,
 		"role":       "a",
-		"payload":    map[string]any{"price": 900}, // 超過 500，必被 quote_guard 攔截
+		"payload":    map[string]any{"price": 900}, // Exceeds 500; must be rejected by quote_guard
 	}, 0)
 	var stepBad a2aSessionStepResponse
 	_ = json.Unmarshal(rawBad, &stepBad)
@@ -710,7 +710,7 @@ func TestPhaseA_R2Crypto1_And_R2Crypto4_CASConcurrencySourceIntegrityAndAtomicAu
 		t.Fatalf("commit e1 failed: %v %+v", err, rec1)
 	}
 
-	// 透過第二個獨立 handle（模擬另一進程）併發提交收緊與非法放寬
+	// Concurrent tightening and illegal relaxation commits through a second independent handle (simulating another process).
 	e2Tight := `(module "conc_pol")
 (memory cap_mem
   (epoch 2) (parent_hash "e1") (evolution tighten)
@@ -742,14 +742,14 @@ func TestPhaseA_R2Crypto1_And_R2Crypto4_CASConcurrencySourceIntegrityAndAtomicAu
 		t.Fatalf("expected cross-handle relax commit to be rejected, got err=%v rec=%+v", relaxErr, relaxRec)
 	}
 
-	// SnapshotAudit 原子一致性
+	// SnapshotAudit atomic consistency
 	leaves, root := s1.SnapshotAudit()
 	st, err := s1.Status()
 	if err != nil || !st.IntegrityOk || st.TreeSize != 2 || len(leaves) < 1 || root == "" {
 		t.Fatalf("expected healthy cross-process status: err=%v st=%+v", err, st)
 	}
 
-	// R2-CRYPTO-4: 竄改 sources/<hash>.alang 後，GetSource 必報 E_CAS_SOURCE_TAMPERED 且 Status().IntegrityOk == false
+	// R2-CRYPTO-4: Tampering sources/<hash>.alang must trigger E_CAS_SOURCE_TAMPERED in GetSource and Status().IntegrityOk == false.
 	tamperPath := s1.sourcePath(tightRec.ObjectHash)
 	origBytes, err := os.ReadFile(tamperPath)
 	if err != nil {
@@ -762,7 +762,7 @@ func TestPhaseA_R2Crypto1_And_R2Crypto4_CASConcurrencySourceIntegrityAndAtomicAu
 	if _, err := s1.GetSource(tightRec.ObjectHash); err == nil || !strings.Contains(err.Error(), "E_CAS_SOURCE_TAMPERED") {
 		t.Fatalf("expected E_CAS_SOURCE_TAMPERED from GetSource, got %v", err)
 	}
-	// 即使刪除 .sha256 sidecar，ALBC 重算雜湊仍必擋下竄改
+	// Even if .sha256 sidecar is deleted, ALBC recomputed hash must still catch tampering.
 	_ = os.Remove(s1.sourceHashPath(tightRec.ObjectHash))
 	if _, err := s1.GetSource(tightRec.ObjectHash); err == nil || !strings.Contains(err.Error(), "E_CAS_SOURCE_TAMPERED") {
 		t.Fatalf("expected E_CAS_SOURCE_TAMPERED even without .sha256 sidecar, got %v", err)
@@ -772,7 +772,7 @@ func TestPhaseA_R2Crypto1_And_R2Crypto4_CASConcurrencySourceIntegrityAndAtomicAu
 		t.Fatalf("expected Status().IntegrityOk == false after source tampering, got err=%v st=%+v", err, stTampered)
 	}
 
-	// R2-CRYPTO-1: 寫入重複 AuditIndex 必被 loadAuditLogLocked / Status 偵測
+	// R2-CRYPTO-1: Duplicate AuditIndex entries must be detected by loadAuditLogLocked / Status.
 	_ = os.WriteFile(tamperPath, origBytes, 0o644)
 	f, err := os.OpenFile(s1.auditLogPath(), os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -791,7 +791,7 @@ func TestPhaseA_R2Crypto1_And_R2Crypto4_CASConcurrencySourceIntegrityAndAtomicAu
 }
 
 func TestPhaseA_R2Crypto2_AtomicDirLockOwnerTokenAndSaveErrorPropagation(t *testing.T) {
-	// 1. 確定性過期鎖級聯測試：Holder A 逾時被 B 接管後退出，絕不可刪除 B 的活鎖（C 必須等待 B 釋放）
+	// 1. Deterministic stale-lock cascade test: after Holder A expires and B takes over, A's exit must not delete B's live lock (C must wait for B).
 	prevStale := localBusLockStaleAge
 	localBusLockStaleAge = 500 * time.Millisecond
 	defer func() { localBusLockStaleAge = prevStale }()
@@ -813,7 +813,7 @@ func TestPhaseA_R2Crypto2_AtomicDirLockOwnerTokenAndSaveErrorPropagation(t *test
 		})
 	}()
 	<-aEntered
-	// 將 A 的 owner.json 時間回調使其超過 staleAge
+	// Backdate A's owner.json timestamp past staleAge.
 	oldTime := time.Now().Add(-2 * time.Second)
 	_ = os.Chtimes(filepath.Join(lockDir, "owner.json"), oldTime, oldTime)
 	_ = os.Chtimes(lockDir, oldTime, oldTime)
@@ -828,18 +828,18 @@ func TestPhaseA_R2Crypto2_AtomicDirLockOwnerTokenAndSaveErrorPropagation(t *test
 		})
 	}()
 	<-bEntered
-	// A 退出；舊實作會 defer os.RemoveAll(lockDir) 誤刪 B 的活鎖！
+	// A exits; old implementation called defer os.RemoveAll(lockDir) and mistakenly deleted B's live lock.
 	close(aCanExit)
 	time.Sleep(40 * time.Millisecond)
 
-	// 嘗試啟動 C：B 仍持鎖期間 C 絕不可搶入
+	// Attempt to start C: C must not acquire the lock while B still holds it.
 	cDone := make(chan struct{})
 	go func() {
 		defer close(cDone)
 		_ = withLocalBusLock(storeDir, func() error {
 			select {
 			case <-bCanExit:
-				// B 已準備釋放，正常進入
+				// B is ready to release; proceed normally.
 			default:
 				cEnteredWhileBHeld.Store(true)
 			}
@@ -854,7 +854,7 @@ func TestPhaseA_R2Crypto2_AtomicDirLockOwnerTokenAndSaveErrorPropagation(t *test
 		t.Fatalf("holder A's defer deleted holder B's live lock, allowing C to enter concurrently!")
 	}
 
-	// 2. saveSessionLocked 寫檔失敗不可吞錯：必回 HTTP 500 E_SESSION_PERSIST_FAILED 且回滾記憶體狀態與 FencingToken
+	// 2. saveSessionLocked write failure must not be swallowed: return HTTP 500 E_SESSION_PERSIST_FAILED and roll back in-memory state and FencingToken.
 	d2, err := NewOmegaDaemon(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -870,7 +870,7 @@ func TestPhaseA_R2Crypto2_AtomicDirLockOwnerTokenAndSaveErrorPropagation(t *test
 	}, &openResp); st != http.StatusOK || !openResp.Ok {
 		t.Fatalf("open failed: %+v", openResp)
 	}
-	// 以同名目錄替換會話檔路徑，迫使 os.Rename 失敗
+	// Replace session file path with a directory of the same name to force os.Rename failure.
 	sessPath := d2.sessionFilePath(openResp.SessionID)
 	_ = os.Remove(sessPath)
 	if err := os.MkdirAll(sessPath, 0o755); err != nil {
@@ -884,7 +884,7 @@ func TestPhaseA_R2Crypto2_AtomicDirLockOwnerTokenAndSaveErrorPropagation(t *test
 	}, &failStep); st != http.StatusInternalServerError || failStep.Code != "E_SESSION_PERSIST_FAILED" {
 		t.Fatalf("expected 500 E_SESSION_PERSIST_FAILED on persist failure, got status=%d resp=%+v", st, failStep)
 	}
-	// 確認會話狀態已回滾（turn_count == 0）
+	// Confirm session state was rolled back (turn_count == 0).
 	var tr a2aSessionTranscriptResponse
 	if st := busGetJSON(t, srv.URL+"/v1/a2a/session/transcript?session_id="+openResp.SessionID, &tr); st != http.StatusOK || tr.TotalTurns != 0 {
 		t.Fatalf("expected session state rollback to turn 0 after persist error, got %+v", tr)
@@ -903,21 +903,21 @@ func TestPhaseA_R2Crypto3_ResidualWorldHashCoversAlangAndVerified(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 竄改 ResidualAlang（8400 -> 100）而保留舊 ResidualAlir 與舊 WorldHash
+	// Tamper ResidualAlang (8400 -> 100) while keeping old ResidualAlir and WorldHash.
 	tampered := pkt
 	tampered.ResidualAlang = strings.ReplaceAll(pkt.ResidualAlang, "8400", "100")
 
 	if _, err := SolveResidualA2A(buyerSrc, "b_rule", tampered, map[string]string{"price": "minimize"}); err == nil || !strings.Contains(err.Error(), "E_RESIDUAL_HASH_MISMATCH") {
 		t.Fatalf("expected E_RESIDUAL_HASH_MISMATCH on tampered ResidualAlang, got %v", err)
 	}
-	// 剝除 WorldHash 後仍必被 ALANG/ALIR 分歧檢查擋下
+	// Stripping WorldHash must still be caught by ALANG/ALIR divergence check.
 	stripped := tampered
 	stripped.WorldHash = ""
 	if _, err := SolveResidualA2A(buyerSrc, "b_rule", stripped, nil); err == nil {
 		t.Fatalf("expected tampered residual with stripped WorldHash to be rejected")
 	}
 
-	// Farkas 驗證器亦須同步拒絕竄改殘差
+	// Farkas verifier must also reject tampered residuals.
 	fp, ok := ExtractFarkasProof("t", []LinearConstraint{
 		{Label: "c1", Coeffs: map[string]int64{"price": 1}, RHS: 100},
 		{Label: "c2", Coeffs: map[string]int64{"price": -1}, RHS: -200},
@@ -931,7 +931,7 @@ func TestPhaseA_R2Crypto3_ResidualWorldHashCoversAlangAndVerified(t *testing.T) 
 }
 
 func TestPhaseA_R2Crypto5bc_And_R2Surf4_MerkleFarkasCapToken(t *testing.T) {
-	// 1. R2-CRYPTO-5(b): VerifyMerkleConsistency(0 -> 5) 不可接受 emptyRoot 作為 NewRoot
+	// 1. R2-CRYPTO-5(b): VerifyMerkleConsistency(0 -> 5) must reject emptyRoot as NewRoot.
 	empty := merkleEmptyRoot()
 	emptyHex := hex.EncodeToString(empty[:])
 	if VerifyMerkleConsistency(MerkleConsistencyProof{
@@ -942,7 +942,7 @@ func TestPhaseA_R2Crypto5bc_And_R2Surf4_MerkleFarkasCapToken(t *testing.T) {
 	}) {
 		t.Fatalf("VerifyMerkleConsistency(0 -> 5) must reject emptyRoot as NewRoot")
 	}
-	// 0 -> 0 with emptyRoot 仍應合法
+	// 0 -> 0 with emptyRoot remains valid.
 	if !VerifyMerkleConsistency(MerkleConsistencyProof{
 		OldSize: 0,
 		NewSize: 0,
@@ -952,7 +952,7 @@ func TestPhaseA_R2Crypto5bc_And_R2Surf4_MerkleFarkasCapToken(t *testing.T) {
 		t.Fatalf("VerifyMerkleConsistency(0 -> 0) with emptyRoot should succeed")
 	}
 
-	// 2. R2-CRYPTO-5(c): 超大位數 big.Int 乘子必須立即被拒絕（防 CPU/RAM 放大 DoS）
+	// 2. R2-CRYPTO-5(c): Oversized big.Int multipliers must be rejected immediately (CPU/RAM DoS protection).
 	hugeMul := "1" + strings.Repeat("0", 500)
 	hugeFP := FarkasProof{
 		Theorem:   "dos",
@@ -968,7 +968,7 @@ func TestPhaseA_R2Crypto5bc_And_R2Surf4_MerkleFarkasCapToken(t *testing.T) {
 		t.Fatalf("expected VerifyFarkasProof to reject oversized 500-digit multiplier")
 	}
 
-	// 3. R2-SURF-4: 負數 ExpiresUnixMicro 必被 VerifyCapabilityToken 拒絕
+	// 3. R2-SURF-4: Negative ExpiresUnixMicro must be rejected by VerifyCapabilityToken.
 	_, privHex, err := GenerateEd25519KeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -989,7 +989,7 @@ func TestPhaseA_R2Crypto5bc_And_R2Surf4_MerkleFarkasCapToken(t *testing.T) {
 }
 
 func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
-	// ---- F2: BaseDir 傳遞至 EvolveMemory / MergeMemoriesSemilattice / PartialEvalResidual / SolveResidualA2A ----
+	// ---- F2: Propagate BaseDir to EvolveMemory / MergeMemoriesSemilattice / PartialEvalResidual / SolveResidualA2A ----
 	impDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(impDir, "types.alang"), []byte(`(module "t")(type Money (int 100 50000))`), 0o644); err != nil {
 		t.Fatal(err)
@@ -1017,7 +1017,7 @@ func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
 		t.Fatalf("F2 SolveResidualA2AWithBaseDir failed: err=%v sol=%+v", err, solImp)
 	}
 
-	// ---- F24: PublicProposal 排除呼叫方私密 secret_cap，保留公開報價 p ----
+	// ---- F24: PublicProposal excludes caller's private secret_cap while preserving public quote p ----
 	if _, leaked := solImp.PublicProposal["secret_cap"]; leaked {
 		t.Fatalf("F24 PublicProposal leaked private peerKnown key secret_cap: %+v", solImp.PublicProposal)
 	}
@@ -1025,22 +1025,22 @@ func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
 		t.Fatalf("F24 expected PublicProposal[p]=6000, got %+v", solImp.PublicProposal)
 	}
 
-	// ---- F19: World Lens --compact 含 FACTS/RELATIONS/HANDOFF 相關實體且不印空 EPISTEMIC_LENS ----
+	// ---- F19: World Lens --compact includes FACTS/RELATIONS/HANDOFF entities and omits empty EPISTEMIC_LENS ----
 	worldSpec := `(module "w_f19")
 (world site
   (epoch 1) (parent "e0")
   (entity site_lead (kind Role) (attr shift "day"))
   (entity crane_b (kind Equipment) (attr status "locked_out"))
-  (fact owner_cap "業主預算底線 26500" (keywords "26500"))
-  (rel Supervises site_lead crane_b (note "確認掛牌"))
+  (fact owner_cap "Owner reserve cap 26500" (keywords "26500"))
+  (rel Supervises site_lead crane_b (note "Confirm lockout tag"))
   (lens crane_b (blind_to owner_cap))
-  (handoff h1 (goal "維持掛牌") (must_keep crane_b.status "locked_out")))`
+  (handoff h1 (goal "Maintain lockout") (must_keep crane_b.status "locked_out")))`
 	wComp := Compile(worldSpec, CompileOptions{Z3: false, Strict: true})
 	if !wComp.Ok {
 		t.Fatalf("world compile failed: %+v", wComp.Diagnostics)
 	}
 	card := FormatWorldLens(wComp.Ast.Worlds[0], "site_lead", true)
-	for _, want := range []string{"FACTS:", "owner_cap: 業主預算底線 26500", "RELATIONS:", "Supervises: site_lead -> crane_b", "crane_b(Equipment): status=locked_out"} {
+	for _, want := range []string{"FACTS:", "owner_cap: Owner reserve cap 26500", "RELATIONS:", "Supervises: site_lead -> crane_b", "crane_b(Equipment): status=locked_out"} {
 		if !strings.Contains(card, want) {
 			t.Fatalf("F19 FormatWorldLens compact missing %q:\n%s", want, card)
 		}
@@ -1055,7 +1055,7 @@ func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// F23: 純 E_SYNTAX 筆誤不應寫入 audit/rejected.jsonl
+	// F23: Pure E_SYNTAX typos must not be appended to audit/rejected.jsonl.
 	badSyntaxRec, err := st.CommitModule(`(module "bad"`, false, "dev", "")
 	if err != nil || badSyntaxRec.Ok {
 		t.Fatalf("expected syntax failure, got %v %+v", err, badSyntaxRec)
@@ -1065,7 +1065,7 @@ func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
 		t.Fatalf("F23 expected pure E_SYNTAX typo not to pollute audit/rejected.jsonl, got %+v", hist0.RejectedEvents)
 	}
 
-	// 提交含 protocol + world 的 Epoch 1 與 Epoch 2
+	// Commit Epoch 1 and Epoch 2 containing protocol + world.
 	fullE1 := `(module "site_full")
 (type Bid (record (price (int 100 50000))))
 (protocol deal (roles buyer seller) (step s1 (from buyer) (to seller) (msg PROPOSE Bid)))
@@ -1073,7 +1073,7 @@ func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
   (epoch 1) (parent "e0")
   (entity crane_b (kind Equipment) (attr status "locked_out"))
   (thread repair (status active) (must_resolve_by 3))
-  (forbid "不可啟動" "E_CRANE" (keywords "啟動")))`
+  (forbid "Do not start crane" "E_CRANE" (keywords "start_crane")))`
 	fullE2 := `(module "site_full")
 (type Bid (record (price (int 100 50000))))
 (protocol deal (roles buyer seller) (step s1 (from buyer) (to seller) (msg PROPOSE Bid)))
@@ -1081,7 +1081,7 @@ func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
   (epoch 2) (parent "e1")
   (entity crane_b (kind Equipment) (attr status "repaired"))
   (thread repair (status resolved) (must_resolve_by 3))
-  (forbid "不可啟動" "E_CRANE" (keywords "啟動")))`
+  (forbid "Do not start crane" "E_CRANE" (keywords "start_crane")))`
 	if r1, err := st.CommitModule(fullE1, false, "day", ""); err != nil || !r1.Ok {
 		t.Fatalf("commit fullE1: %v %+v", err, r1)
 	}
@@ -1097,7 +1097,7 @@ func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
 		t.Fatalf("F23 expected World evolution diff in cas history:\n%s", histCompact)
 	}
 
-	// 開啟 Bus session -> 檢查 cas status --compact 含 @protocol 與 @bus，以及 inbox 含 protocol_hash/next_fencing_by_role/next_step_schema
+	// Open Bus session -> verify cas status --compact includes @protocol and @bus, and inbox includes protocol_hash/next_fencing_by_role/next_step_schema.
 	d, err := NewOmegaDaemon(storeDir)
 	if err != nil {
 		t.Fatal(err)
@@ -1129,7 +1129,7 @@ func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
 		t.Fatalf("F19 inbox missing protocol_hash / next_fencing_by_role / next_step_schema: %+v", inbox)
 	}
 
-	// F22: E_INVALID_PERFORMATIVE 須列出合法原語清單
+	// F22: E_INVALID_PERFORMATIVE must list valid performatives.
 	var badPerf a2aSessionStepResponse
 	if code := busPostJSON(t, srv.URL, "/v1/a2a/session/step", map[string]any{
 		"session_id":   openBus.SessionID,
@@ -1139,7 +1139,7 @@ func TestPhaseA_Func_F2_F19_F22_F23_F24(t *testing.T) {
 		t.Fatalf("F22 expected E_INVALID_PERFORMATIVE to list valid performatives, got status=%d resp=%+v", code, badPerf)
 	}
 
-	// 確保 ed25519 import 與 fmt 使用完整（若未來精簡測試仍不報 unused）
+	// Keep ed25519 and fmt imports referenced even if tests are trimmed later.
 	_ = ed25519.PublicKeySize
 	_ = fmt.Sprintf("%s", openBus.SessionID)
 }

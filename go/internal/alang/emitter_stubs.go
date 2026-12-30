@@ -8,13 +8,13 @@ import (
 	"strings"
 )
 
-// stubGateReq 記錄 flow 轉移邊所要求的主體閘門授權。
+// stubGateReq records the principal gate authorization required by a flow transition edge.
 type stubGateReq struct {
 	Gate      string `json:"gate"`
 	Principal string `json:"principal"`
 }
 
-// stubGoPrefix 為 Go Stub 產生唯一識別前綴，確保多份規格編入同一個 Go package 時不發生符號衝突。
+// stubGoPrefix generates a unique identifier prefix for Go stubs so multiple specs compiled into the same Go package never collide.
 func stubGoPrefix(ast ProgramAst, sourceName string) string {
 	base := strings.TrimSpace(ast.Module)
 	if base == "" {
@@ -130,7 +130,7 @@ func flowUsedRuleNames(flow FlowDecl) []string {
 	return names
 }
 
-// rtypeToJSONSchema 將 A-Lang 精確型別投影為標準 JSON Schema（供 MCP tools/list inputSchema 使用）。
+// rtypeToJSONSchema projects an exact A-Lang type into a standard JSON Schema (for MCP tools/list inputSchema).
 func rtypeToJSONSchema(ty RType) map[string]any {
 	switch ty.Kind {
 	case TyInt:
@@ -145,7 +145,7 @@ func rtypeToJSONSchema(ty RType) map[string]any {
 			"type":        "number",
 			"minimum":     float64(ty.Min) / div,
 			"maximum":     float64(ty.Max) / div,
-			"description": fmt.Sprintf("固定小數位數 decimal（scale=%d）", ty.Scale),
+			"description": fmt.Sprintf("Fixed-scale decimal (scale=%d)", ty.Scale),
 		}
 	case TyStr:
 		return map[string]any{
@@ -161,7 +161,7 @@ func rtypeToJSONSchema(ty RType) map[string]any {
 		return map[string]any{
 			"type":        "string",
 			"pattern":     `^\d{4}-\d{2}-\d{2}$`,
-			"description": "ISO-8601 日期（YYYY-MM-DD）",
+			"description": "ISO-8601 date (YYYY-MM-DD)",
 		}
 	case TyEnum:
 		vals := make([]string, len(ty.Values))
@@ -183,7 +183,7 @@ func rtypeToJSONSchema(ty RType) map[string]any {
 				"a":        ppm,
 				"ancestry": map[string]any{"type": "integer", "minimum": 0},
 			},
-			"description": "Jøsang 主觀邏輯意見元組（b+d+u=1000000）",
+			"description": "Josang subjective logic opinion tuple (b+d+u=1000000)",
 		}
 	case TyRecord:
 		props := map[string]any{}
@@ -242,21 +242,21 @@ func buildStubMCPToolDefs(ast ProgramAst) []map[string]any {
 	for _, r := range ast.Rules {
 		tools = append(tools, map[string]any{
 			"name":        "check_" + r.Name,
-			"description": fmt.Sprintf("執行 A-Lang 業務規則檢核 rule %s（已通過 Z3 驗證）", r.Name),
+			"description": fmt.Sprintf("Run A-Lang business rule check: rule %s (Z3 verified)", r.Name),
 			"inputSchema": unitSchemas[r.Name],
 		})
 	}
 	for _, m := range ast.Memories {
 		tools = append(tools, map[string]any{
 			"name":        "check_" + m.Name,
-			"description": fmt.Sprintf("執行 A-Lang 結晶記憶不變量檢核 memory %s（epoch %d）", m.Name, m.Epoch),
+			"description": fmt.Sprintf("Run A-Lang crystallized memory invariant check: memory %s (epoch %d)", m.Name, m.Epoch),
 			"inputSchema": unitSchemas[m.Name],
 		})
 	}
 	for _, tr := range ast.Transforms {
 		tools = append(tools, map[string]any{
 			"name":        "transform_" + tr.Name,
-			"description": fmt.Sprintf("執行 A-Lang 精準資料轉換 transform %s（128-bit 定點與型別守衛）", tr.Name),
+			"description": fmt.Sprintf("Run A-Lang exact data transform: transform %s (128-bit fixed-point and type guards)", tr.Name),
 			"inputSchema": unitSchemas[tr.Name],
 		})
 	}
@@ -269,7 +269,7 @@ func buildStubMCPToolDefs(ast ProgramAst) []map[string]any {
 		}
 		actionSchema := map[string]any{
 			"type":        "string",
-			"description": "欲執行的轉移動作（省略或傳 __create__ 則建立新工作階段並回傳初始狀態）",
+			"description": "Transition action to execute (omit or pass __create__ to start a new session and return initial state)",
 		}
 		if acts := flowActionList(fl); len(acts) > 0 {
 			actionSchema["enum"] = append([]string{"__create__"}, acts...)
@@ -277,31 +277,31 @@ func buildStubMCPToolDefs(ast ProgramAst) []map[string]any {
 		props := map[string]any{
 			"session_id": map[string]any{
 				"type":        "string",
-				"description": "狀態機工作階段識別碼（建立時可選填，推進時與 ctx_token 擇一提供）",
+				"description": "Flow session ID (optional on create; provide either session_id or ctx_token when stepping)",
 			},
 			"action": actionSchema,
 			"ctx_token": map[string]any{
 				"type":        "string",
-				"description": "選填：無狀態單步推進時傳入由伺服器 HMAC-SHA256 簽章的 ctx_token（裸未簽章 ctx 將被拒收）",
+				"description": "Optional: server HMAC-SHA256-signed ctx_token for stateless stepping (raw unsigned ctx is rejected)",
 			},
 			"rule_inputs": map[string]any{
 				"type":        "object",
-				"description": "此轉移邊所需之規則／記憶／轉換輸入對照表",
+				"description": "Rule/memory/transform inputs map required by this transition edge",
 				"properties":  ruleInputProps,
 			},
 			"principal_kind": map[string]any{
 				"type":        "string",
 				"enum":        []string{"human", "verifier", "agent"},
-				"description": "呼叫端主體類型（僅搭配 principal_verifier 或 allow_insecure_dev_mode 驗證）",
+				"description": "Caller principal kind (verified only with principal_verifier or allow_insecure_dev_mode)",
 			},
 			"token": map[string]any{
 				"type":        "object",
-				"description": "選填：供 principal_verifier 驗證之能力憑證物件",
+				"description": "Optional: capability token object verified by principal_verifier",
 			},
 		}
 		tools = append(tools, map[string]any{
 			"name":        "step_" + fl.Name,
-			"description": fmt.Sprintf("推進 A-Lang 乘積自動機 flow %s（起點 %s；自動把關主體閘門與循環預算）", fl.Name, fl.Start),
+			"description": fmt.Sprintf("Advance A-Lang product automaton flow %s (start %s; enforces principal gates and loop budgets)", fl.Name, fl.Start),
 			"inputSchema": map[string]any{
 				"type":       "object",
 				"properties": props,
@@ -314,7 +314,7 @@ func buildStubMCPToolDefs(ast ProgramAst) []map[string]any {
 	return tools
 }
 
-// EmitHTTPStub 依目標語言產出零外部依賴的 HTTP Router／Dispatcher 膠水層樣板。
+// EmitHTTPStub generates a zero-dependency HTTP router/dispatcher glue template for the target language.
 func EmitHTTPStub(ast ProgramAst, target TargetLang, sourceName, coreImportPath, goPkg string) string {
 	if strings.TrimSpace(coreImportPath) == "" {
 		coreImportPath = stubCoreImportDefault(sourceName, target)
@@ -329,7 +329,7 @@ func EmitHTTPStub(ast ProgramAst, target TargetLang, sourceName, coreImportPath,
 	}
 }
 
-// EmitMCPStub 依目標語言產出零外部依賴的 MCP Tool Schema + JSON-RPC 2.0 Stdio Server 樣板。
+// EmitMCPStub generates a zero-dependency MCP Tool Schema + JSON-RPC 2.0 Stdio Server template for the target language.
 func EmitMCPStub(ast ProgramAst, target TargetLang, sourceName, coreImportPath, goPkg string) string {
 	if strings.TrimSpace(coreImportPath) == "" {
 		coreImportPath = stubCoreImportDefault(sourceName, target)
@@ -359,9 +359,9 @@ func emitPyStubLoaderLines(coreImportPath string) []string {
 		"        return sys.modules[mod_name]",
 		"    spec = importlib.util.spec_from_file_location(mod_name, str(core_path))",
 		"    if spec is None or spec.loader is None:",
-		`        raise ImportError(f"無法載入 A-Lang 核心模組：{core_path}")`,
+		`        raise ImportError(f"failed to load A-Lang core module: {core_path}")`,
 		"    mod = importlib.util.module_from_spec(spec)",
-		"    # 必須先註冊進 sys.modules 再 exec_module，確保 Python 3.12 @dataclass 解析不失敗",
+		"    # Must register in sys.modules before exec_module so Python 3.12 @dataclass resolution succeeds",
 		"    sys.modules[mod_name] = mod",
 		"    spec.loader.exec_module(mod)",
 		"    return mod",
@@ -548,9 +548,9 @@ func emitPyHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 	}
 
 	out := []string{
-		"# 由 alang --emit-http-stub 自動產生，請勿手動修改。",
-		"# 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
-		"# 零外部依賴：內建標準庫 HTTP Server、Starlette 路由與 FastAPI Router 轉接器。",
+		"# Auto-generated by alang --emit-http-stub; do not edit manually.",
+		"# Source: " + sanitizeCommentText(sourceName) + " (module " + modName + ")",
+		"# Zero external dependencies: includes stdlib HTTP Server, Starlette routes, and FastAPI Router adapter.",
 		"from __future__ import annotations",
 		"",
 		"import base64",
@@ -814,9 +814,9 @@ func emitPyMCPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 	modName := stubModuleName(ast, sourceName)
 	toolsJSON := jsonQ(buildStubMCPToolDefs(ast))
 	out := []string{
-		"# 由 alang --emit-mcp-stub 自動產生，請勿手動修改。",
-		"# 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
-		"# 零外部依賴：內建 MCP Tool Schema、in-process 派發器與 JSON-RPC 2.0 Stdio Server。",
+		"# Auto-generated by alang --emit-mcp-stub; do not edit manually.",
+		"# Source: " + sanitizeCommentText(sourceName) + " (module " + modName + ")",
+		"# Zero external dependencies: includes MCP Tool Schema, in-process dispatcher, and JSON-RPC 2.0 Stdio Server.",
 		"from __future__ import annotations",
 		"",
 		"import base64",
@@ -1102,9 +1102,9 @@ func emitTSHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 	}
 
 	out := []string{
-		"// 由 alang --emit-http-stub 自動產生，請勿手動修改。",
-		"// 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
-		"// 零外部依賴：提供框架無關派發器、Web Fetch Handler（Workers/Bun/Deno/Next）與 Node.js http Listener。",
+		"// Auto-generated by alang --emit-http-stub; do not edit manually.",
+		"// Source: " + sanitizeCommentText(sourceName) + " (module " + modName + ")",
+		"// Zero external dependencies: provides framework-agnostic dispatcher, Web Fetch Handler (Workers/Bun/Deno/Next), and Node.js http Listener.",
 		"import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';",
 		"import type { IncomingMessage, ServerResponse } from 'node:http';",
 		"import * as spec from " + jsonQ(coreImportPath) + ";",
@@ -1282,9 +1282,9 @@ func emitTSHTTPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 func emitTSMCPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 	modName := stubModuleName(ast, sourceName)
 	out := []string{
-		"// 由 alang --emit-mcp-stub 自動產生，請勿手動修改。",
-		"// 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
-		"// 零外部依賴：內建 MCP Tool Schema、in-process 派發器與 JSON-RPC 2.0 Stdio Server。",
+		"// Auto-generated by alang --emit-mcp-stub; do not edit manually.",
+		"// Source: " + sanitizeCommentText(sourceName) + " (module " + modName + ")",
+		"// Zero external dependencies: includes MCP Tool Schema, in-process dispatcher, and JSON-RPC 2.0 Stdio Server.",
 		"import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';",
 		"import * as spec from " + jsonQ(coreImportPath) + ";",
 		"",
@@ -1366,7 +1366,7 @@ func emitTSMCPStub(ast ProgramAst, sourceName, coreImportPath string) string {
 }
 
 // ============================================================================
-// Go HTTP & MCP Stubs（同 Package 多檔零衝突、零未使用 import）
+// Go HTTP & MCP Stubs (collision-free across multiple files in the same package, zero unused imports)
 // ============================================================================
 
 func stubInputsUseVec(ast ProgramAst) bool {
@@ -1396,7 +1396,7 @@ func stubInputsUseVec(ast ProgramAst) bool {
 	return false
 }
 
-// emitGoStrictDecodeValue 針對任意巢狀 RType 產生大小寫精確、必填無預設補零、拒收 null 元素的嚴格 JSON 解碼碼。
+// emitGoStrictDecodeValue generates strict JSON decoding code for any nested RType: case-exact keys, required fields without zero-value defaults, and rejecting null elements.
 func emitGoStrictDecodeValue(rawVar, dstExpr, pathExpr string, pathIsLit bool, ty RType, seq *int, ind string) []string {
 	appendErr := func(suffix string) string {
 		if pathIsLit {
@@ -1765,7 +1765,7 @@ func emitGoHTTPStub(ast ProgramAst, sourceName, pkgName string) string {
 
 	out := []string{
 		"// Code generated by alang --emit-http-stub. DO NOT EDIT.",
-		"// 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
+		"// Source: " + sanitizeCommentText(sourceName) + " (module " + modName + ")",
 		"package " + pkgName,
 		"",
 		"import (",
@@ -1775,7 +1775,7 @@ func emitGoHTTPStub(ast ProgramAst, sourceName, pkgName string) string {
 	}
 	out = append(out, ")", "")
 
-	// 嚴格 JSON 解碼輔助函式（每個 unit 各自一份，帶前綴防衝突）
+	// Strict JSON decode helpers (one per unit, prefixed to avoid collisions)
 	decPfx := "alang" + P + "HTTPDecode"
 	for _, r := range ast.Rules {
 		out = append(out, emitGoStrictDecodeFunc(decPfx+pascal(r.Name), pascal(r.Name)+"Input", r.Resolved)...)
@@ -2072,7 +2072,7 @@ func emitGoMCPStub(ast ProgramAst, sourceName, pkgName string) string {
 
 	out := []string{
 		"// Code generated by alang --emit-mcp-stub. DO NOT EDIT.",
-		"// 來源：" + sanitizeCommentText(sourceName) + "（module " + modName + "）",
+		"// Source: " + sanitizeCommentText(sourceName) + " (module " + modName + ")",
 		"package " + pkgName,
 		"",
 		"import (",

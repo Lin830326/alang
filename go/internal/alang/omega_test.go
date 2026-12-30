@@ -79,7 +79,7 @@ func TestOmegaTriModalAndACCanonicalization(t *testing.T) {
 			t.Fatalf("AC-canonical ALBC byte payloads differ")
 		}
 
-		// R21: and / or 必須保留左到右短路求值順序，不可被視為可交換運算子而重排
+		// R21: and / or must preserve left-to-right short-circuit order and must not be reordered as commutative.
 		scA := Compile(`(module "sc")(rule r (inputs (a (int 0 10)) (b (int 0 10))) (require (and (= a 1) (= b 2)) "c"))`, CompileOptions{})
 		scB := Compile(`(module "sc")(rule r (inputs (a (int 0 10)) (b (int 0 10))) (require (and (= b 2) (= a 1)) "c"))`, CompileOptions{})
 		alScA, _ := CompileToALIR(scA.Ast)
@@ -316,9 +316,9 @@ func TestOmegaEpistemicBorrowAndEchoChamber(t *testing.T) {
 
 func TestOmegaProductAutomatonAndMPST(t *testing.T) {
 	t.Run("interleaved_two_gate_diamond_bypass_caught_with_exact_path", func(t *testing.T) {
-		// 路徑 A (合法): s0 -> s1 (passes g1) -> s2 (passes g2) -> merge -> done (effects fire)
-		// 路徑 B (繞過): s0 -> s1 (passes g1) -> s2 (passes g2) -> detour (clears_gates g1) -> merge -> done (effects fire)
-		// 兩條路徑匯合於 merge；無狀態檢查會誤判 merge 已具備 g1/g2，唯有乘積自動機 S × 2^|G| 能精確抓出。
+		// Path A (valid): s0 -> s1 (passes g1) -> s2 (passes g2) -> merge -> done (effects fire)
+		// Path B (bypass): s0 -> s1 (passes g1) -> s2 (passes g2) -> detour (clears_gates g1) -> merge -> done (effects fire)
+		// Both paths converge at merge; stateless checks mistakenly assume merge has g1/g2, while product automaton S x 2^|G| catches it.
 		src := `(flow diamond_two_gate
   (states s0 s1 s2 detour merge done)
   (start s0)
@@ -449,13 +449,13 @@ func TestOmegaProofCertificateTamperDetection(t *testing.T) {
 		if bad.Witness == nil {
 			bad.Witness = map[string]any{}
 		}
-		bad.Witness["discount_bps"] = int64(4999) // 超過 3500 門檻且竄改見證
+		bad.Witness["discount_bps"] = int64(4999) // Exceeds 3500 cap; tampered witness
 		err := VerifyProofCertificate(bad, res.Ast)
 		if err == nil || !strings.Contains(err.Error(), "E_INVALID_PROOF_CERTIFICATE") {
 			t.Fatalf("expected E_INVALID_PROOF_CERTIFICATE on tampered witness, got %v", err)
 		}
 
-		// 即使攻擊者移除簽章並重算摘要，VM 回放仍必須攔截違法 Witness
+		// Even if an attacker strips the signature and recomputes the digest, VM replay must reject the invalid witness.
 		unsignedBad := cloneCert(target)
 		unsignedBad.PubKeyHex = ""
 		unsignedBad.SignatureHex = ""
@@ -1003,21 +1003,21 @@ func TestOmegaA2AResidualAndCapabilityFencing(t *testing.T) {
 			var unitPrice float64
 			var disc int64
 			switch i % 4 {
-			case 0: // 合法
+			case 0: // Valid
 				unitPrice = cost + 25.00
 				disc = 1500
 				wantOk[i] = true
-			case 1: // 單價低於成本
+			case 1: // Price below cost
 				unitPrice = cost - 5.00
 				disc = 1000
 				wantOk[i] = false
 				wantErrs[i] = []string{"price_below_cost"}
-			case 2: // 折讓超限
+			case 2: // Discount exceeds cap
 				unitPrice = cost + 10.00
 				disc = 4000
 				wantOk[i] = false
 				wantErrs[i] = []string{"discount_exceeds_cap"}
-			case 3: // 雙重違規
+			case 3: // Both violations
 				unitPrice = cost - 1.00
 				disc = 4500
 				wantOk[i] = false
@@ -1087,7 +1087,7 @@ func canonicalParityJSON(t *testing.T, v parityBundleResult) string {
 	if err != nil {
 		t.Fatalf("marshal parity result: %v", err)
 	}
-	// 反序列化為通用 JSON 結構再重新序列化，確保 int64/float64 與鍵順序 100% 正規化一致
+	// Unmarshal to generic JSON and re-marshal to normalize int64/float64 and key ordering.
 	var norm any
 	if err := json.Unmarshal(b, &norm); err != nil {
 		t.Fatalf("unmarshal norm: %v", err)
@@ -1101,7 +1101,7 @@ func canonicalParityJSON(t *testing.T, v parityBundleResult) string {
 
 func TestOmegaFiveTargetBitExactParityAndSkillE2E(t *testing.T) {
 	paritySpec := `(module "omega_parity")
-(skill "omega-parity" (when "跨五目標位元級對齊測試：定點銀行家捨入、record、opinion、memory 與 flow"))
+(skill "omega-parity" (when "Cross-target bit-level parity test: fixed-point banker's rounding, record, opinion, memory, and flow"))
 
 (type ItemRec (record (sku (str 2 16)) (val (int -1000 1000)) (price (decimal -1000.00 1000.00 2))))
 
@@ -1156,7 +1156,7 @@ func TestOmegaFiveTargetBitExactParityAndSkillE2E(t *testing.T) {
 		t.Fatalf("compile supplySpec failed: %+v", supplyRes.Diagnostics)
 	}
 
-	// 共用測試輸入向量：涵蓋正負 .5 銀行家捨入邊界 val ∈ {1, 3, 5, -1, -3, -5} 及對應小數 0.01, 0.03, 0.05, -0.01, -0.03, -0.05
+	// Shared input vectors covering positive/negative .5 banker's rounding ties: val in {1, 3, 5, -1, -3, -5} and matching decimals 0.01..0.05.
 	type roundCase struct {
 		SKU   string
 		Val   int64
@@ -1172,7 +1172,7 @@ func TestOmegaFiveTargetBitExactParityAndSkillE2E(t *testing.T) {
 		{SKU: "T6", Val: -5, Price: -0.05, Op: OpinionVal{B: 850000, D: 100000, U: 50000, A: 500000}},
 	}
 
-	// 先驗證銀行家捨入數學預期值本身（確保不是五個目標一起算錯！）
+	// Verify expected banker's rounding results directly first so all five targets cannot agree on a wrong value.
 	expectedHalfEven := []int64{0, 2, 2, 0, -2, -2}
 	expectedFloor := []int64{0, 1, 2, -1, -2, -3}
 	expectedCeil := []int64{1, 2, 3, 0, -1, -2}
@@ -1272,7 +1272,7 @@ func TestOmegaFiveTargetBitExactParityAndSkillE2E(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(goDir, "go.mod"), []byte("module paritygo\n\ngo 1.27\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 分兩個套件避免同名 AlangOpinion 符號衝突
+	// Use two packages to avoid duplicate AlangOpinion symbol collisions.
 	goParityDir := filepath.Join(goDir, "p1")
 	goSupplyDir := filepath.Join(goDir, "p2")
 	_ = os.MkdirAll(goParityDir, 0o755)
@@ -1602,7 +1602,7 @@ print(json.dumps(out))
 		t.Fatalf("WriteSkillBundle(supply): %v", err)
 	}
 
-	// 驗證技能包所有三態檔案皆已寫出且 .albc 通過 SHA-256 驗證
+	// Verify all three-state files are written and .albc passes SHA-256 integrity verification.
 	for _, dir := range []string{pSkillDir, sSkillDir} {
 		for _, rel := range []string{"SKILL.md", "memory.alang", "memory.alir", "memory.albc", filepath.Join("scripts", "guard.mjs")} {
 			if st, err := os.Stat(filepath.Join(dir, rel)); err != nil || st.Size() == 0 {
@@ -1773,7 +1773,7 @@ print(json.dumps(out))
 		}
 
 		ss1, sst1 := stepGuard(sSkillDir, "order_execution", "init", "submit_quote", mustJSON(map[string]any{"procurement_invariants": supplyMemGood}))
-		// R14: 無簽章憑證時 guard.mjs step 必須 fail-closed
+		// R14: Without a signed token, guard.mjs step must fail-closed.
 		if denyRaw, denyCode := runGuard(sSkillDir, "step", "order_execution", string(ss1.Ctx), "verify_finance"); denyCode == 0 || !strings.Contains(string(denyRaw), "principal_forbidden:fin_verify:requires_verifier") {
 			t.Fatalf("expected guard.mjs fail-closed without token, got exit=%d raw=%s", denyCode, denyRaw)
 		}
@@ -1793,7 +1793,7 @@ print(json.dumps(out))
 		t.Fatalf("Target 5 (Skill guard.mjs) parity mismatch!\nVM:    %s\nSkill: %s", wantJSON, skillJSON)
 	}
 
-	// 最後做一次全五目標兩兩等價確認
+	// Final pairwise equivalence check across all five targets.
 	allTargets := []string{wantJSON, goJSON, tsJSON, pyJSON, skillJSON}
 	for i := 1; i < len(allTargets); i++ {
 		if !reflect.DeepEqual(allTargets[0], allTargets[i]) {

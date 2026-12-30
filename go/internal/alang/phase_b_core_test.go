@@ -120,7 +120,7 @@ func TestPhaseB_R1_CollisionFreeSmtNamespacesAndReservedWords(t *testing.T) {
 			t.Fatalf("expected witness with as > xor, got %#v", w)
 		}
 
-		// 違反 ensures 時仍須精確捕捉 E_POSTCONDITION_VIOLATED（絕不可因 SMT 保留字語法錯誤 fail-open）
+		// Violating ensures must still catch E_POSTCONDITION_VIOLATED (never fail-open due to SMT reserved-word syntax error).
 		srcBad := `(module "r1_smt_reserved_bad")
 (transform kw_bad
   (inputs (as (int 0 100)) (xor (int 0 100)))
@@ -132,7 +132,7 @@ func TestPhaseB_R1_CollisionFreeSmtNamespacesAndReservedWords(t *testing.T) {
 			t.Fatalf("expected E_POSTCONDITION_VIOLATED with as/xor inputs, got ok=%v diags=%+v", resBad.Ok, resBad.Diagnostics)
 		}
 
-		// GenerateSmtLib2 亦應產出無碰撞引用符號
+		// GenerateSmtLib2 must also emit collision-free quoted symbols.
 		smt := GenerateSmtLib2("kw_transform", res.Ast.Transforms[0].ResolvedInputs, res.Ast.Transforms[0].Requires)
 		for _, wantSym := range []string{"|u:as|", "|u:xor|", "|f:rec.as|", "|f:rec.xor|"} {
 			if !strings.Contains(smt, wantSym) {
@@ -180,7 +180,7 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
   (emit y (+ x 1))
   (ensures (> y x) "E_INC"))`
 
-		// 1. main 查詢回傳 unknown（模擬 rlimit 耗盡）
+		// 1. Main query returns unknown (simulating rlimit exhaustion)
 		ruleZ3Query = func(script string) (string, bool, error) {
 			return "__Q_main__\nunknown\n", false, nil
 		}
@@ -189,7 +189,7 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 			t.Fatalf("expected E_Z3_UNKNOWN error on main unknown, got ok=%v diags=%+v", resUnkMain.Ok, resUnkMain.Diagnostics)
 		}
 
-		// 2. 子查詢（ensures）回傳 unknown -> 絕不可靜默放行
+		// 2. Sub-query (ensures) returns unknown -> must never silently pass
 		ruleZ3Query = func(script string) (string, bool, error) {
 			return strings.Join([]string{
 				"__Q_main__\nsat",
@@ -207,7 +207,7 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 			t.Fatalf("expected E_Z3_UNKNOWN error on ensures unknown, got ok=%v diags=%+v", resUnkSub.Ok, resUnkSub.Diagnostics)
 		}
 
-		// 3. Z3 前置輸出 (error "unknown constant ...") -> 必報 E_Z3_ERROR
+		// 3. Z3 leading output (error "unknown constant ...") -> must report E_Z3_ERROR
 		ruleZ3Query = func(script string) (string, bool, error) {
 			return `(error "line 4 column 10: unknown constant ghost_sym")` + "\n__Q_main__\nsat\n", false, nil
 		}
@@ -244,7 +244,7 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 			t.Fatalf("expected epistemic_promotion_proven:quorum in proofs, got %+v", res.Proofs)
 		}
 
-		// 若門檻不足仍須捕捉 E_UNPROVEN_PROMOTION_GATE（防 fail-open）
+		// Insufficient threshold must still catch E_UNPROVEN_PROMOTION_GATE (prevent fail-open).
 		srcWeak := `(module "r2_consensus_weak")
 (transform weak_quote
   (inputs
@@ -300,8 +300,8 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 		if !slices.Contains(p.ProvenProperties, "postcondition_proven:E_COUNT_EQ") {
 			t.Fatalf("expected postcondition_proven:E_COUNT_EQ, got %+v", p.ProvenProperties)
 		}
-		// 非 SMT 條款須誠實記錄於 RuntimeEnforced，絕不可混入 ProvenProperties；
-		// 100 筆 vec 的 forall_vec / at 自 Phase C2 起已由 Z3 Array Theory 正式證明，不再降級為 RuntimeEnforced。
+		// Non-SMT clauses must be recorded honestly in RuntimeEnforced, never mixed into ProvenProperties;
+		// 100-element vec forall_vec / at is formally proven by Z3 Array Theory since Phase C2 and no longer downgraded to RuntimeEnforced.
 		for _, wantRE := range []string{
 			"runtime_enforced:require:E_CODE_NONEMPTY",
 			"runtime_enforced:emit:norm_code",
@@ -320,7 +320,7 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 	})
 
 	t.Run("composite_record_lit_and_vec_lit_emit_range_checks_and_scale_mul_overflow", func(t *testing.T) {
-		// 1. record_lit 欄位超界 -> E_OUTPUT_OUT_OF_RANGE
+		// 1. Out-of-bounds record_lit field -> E_OUTPUT_OUT_OF_RANGE
 		srcRecOob := `(module "r2_core8_rec")
 (type Box (record (val (int 0 10))))
 (transform bad_rec
@@ -332,7 +332,7 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 			t.Fatalf("expected E_OUTPUT_OUT_OF_RANGE on overflowing record_lit field, got ok=%v diags=%+v", resRec.Ok, resRec.Diagnostics)
 		}
 
-		// 2. vec_lit 元素超界 -> E_OUTPUT_OUT_OF_RANGE
+		// 2. Out-of-bounds vec_lit element -> E_OUTPUT_OUT_OF_RANGE
 		srcVecOob := `(module "r2_core8_vec")
 (transform bad_vec
   (inputs (x (int 0 100)))
@@ -343,7 +343,7 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 			t.Fatalf("expected E_OUTPUT_OUT_OF_RANGE on overflowing vec_lit element, got ok=%v diags=%+v", resVec.Ok, resVec.Diagnostics)
 		}
 
-		// 3. 合法受限 record_lit / vec_lit 正常通過
+		// 3. Valid bounded record_lit / vec_lit passes
 		srcCompOk := `(module "r2_core8_ok")
 (type Box (record (val (int 0 10))))
 (transform ok_comp
@@ -357,7 +357,7 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 			t.Fatalf("expected valid record_lit/vec_lit to pass --z3 --strict, got diags=%+v", resCompOk.Diagnostics)
 		}
 
-		// 4. ScaleMulExact / ScaleMulExactChecked 64-bit 溢位偵測（絕不靜默截斷變號）
+		// 4. ScaleMulExact / ScaleMulExactChecked 64-bit overflow detection (never silently wrap sign)
 		if _, err := ScaleMulExactChecked(math.MaxInt64, 10, 1, "round_floor"); !errors.Is(err, ErrInt64Overflow) {
 			t.Fatalf("expected ErrInt64Overflow on MaxInt64*10/1, got err=%v", err)
 		}
@@ -374,7 +374,7 @@ func TestPhaseB_R2_FailClosedZ3AndSemanticNonSmtAndCompositeEmits(t *testing.T) 
 			t.Fatalf("expected ScaleMulExact negative overflow to clamp to MinInt64, got %d", clamped)
 		}
 
-		// 5. Z3 符號級 scale_mul int64 溢位攔截
+		// 5. Z3 symbolic scale_mul int64 overflow detection
 		srcOvf := `(module "r2_scale_ovf")
 (rule ovf_rule
   (inputs (x (int 0 9223372036854775807)))
@@ -402,7 +402,7 @@ func TestPhaseB_R3_ProjectRootOpenRootAndSymbolConflict(t *testing.T) {
 		if err := os.MkdirAll(svcDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		// 放置 alang.root 專案根標記
+		// Place alang.root project root marker
 		if err := os.WriteFile(filepath.Join(repo, "alang.root"), []byte(""), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -417,7 +417,7 @@ func TestPhaseB_R3_ProjectRootOpenRootAndSymbolConflict(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// 1. 專案根內之 ../shared 相對匯入合法通過（自動偵測 alang.root）
+		// 1. Relative import ../shared within project root succeeds (auto-detecting alang.root)
 		mainOk := `(module "order_svc")
 (import "../../shared/types.alang")
 (rule price_check
@@ -428,7 +428,7 @@ func TestPhaseB_R3_ProjectRootOpenRootAndSymbolConflict(t *testing.T) {
 			t.Fatalf("expected legitimate monorepo ../../shared/types.alang import to pass, got %+v", resOk.Diagnostics)
 		}
 
-		// 2. 跳出專案根目錄之 ../../../secret.alang 必被 E_IMPORT_PATH_ESCAPE 阻斷
+		// 2. Escaping project root via ../../../secret.alang must be blocked with E_IMPORT_PATH_ESCAPE
 		mainEsc := `(module "order_esc")
 (import "../../../secret.alang")
 (rule r (inputs (x (int 0 10))) (require (>= x 1) "E_X"))`
@@ -437,7 +437,7 @@ func TestPhaseB_R3_ProjectRootOpenRootAndSymbolConflict(t *testing.T) {
 			t.Fatalf("expected E_IMPORT_PATH_ESCAPE escaping projectRoot, got ok=%v diags=%+v", resEsc.Ok, resEsc.Diagnostics)
 		}
 
-		// 3. 顯式 ResolveImportsWithRoot 指定更緊根目錄（svcDir）亦阻斷 ../shared
+		// 3. Explicit ResolveImportsWithRoot with tighter root (svcDir) also blocks ../shared
 		astTight, pDiags := ParseProgram(mainOk)
 		if HasError(pDiags) {
 			t.Fatal(pDiags)
@@ -447,7 +447,7 @@ func TestPhaseB_R3_ProjectRootOpenRootAndSymbolConflict(t *testing.T) {
 			t.Fatalf("expected tight ResolveImportsWithRoot to block ../../shared escape, got %+v", tightDiags)
 		}
 
-		// 4. 驗證 .git 專案根自動偵測（不依賴 alang.root）
+		// 4. Verify .git project root auto-detection (without alang.root)
 		gitRepo := filepath.Join(outer, "git_repo")
 		gitShared := filepath.Join(gitRepo, "shared")
 		gitSvc := filepath.Join(gitRepo, "svc")
@@ -534,7 +534,7 @@ func TestPhaseB_R3_ProjectRootOpenRootAndSymbolConflict(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// 1. 菱形匯入同一實體檔案 -> os.SameFile 去重成功，無衝突
+		// 1. Diamond import of the same physical file -> deduplicated via os.SameFile without conflict
 		diamondMain := `(module "diamond")
 (import "mods/a.alang")
 (import "mods/b.alang")
@@ -545,7 +545,7 @@ func TestPhaseB_R3_ProjectRootOpenRootAndSymbolConflict(t *testing.T) {
 			t.Fatalf("expected diamond import of same physical file to succeed, got %+v", resDiamond.Diagnostics)
 		}
 
-		// 2. 未釘選惡意檔案企圖遮蔽 SHA-256 釘選檔案之同名 rule/type -> E_IMPORT_SYMBOL_CONFLICT
+		// 2. Unpinned malicious file attempting to shadow a SHA-256 pinned rule/type -> E_IMPORT_SYMBOL_CONFLICT
 		pinnedBytes := []byte(`(module "pinned")
 (type Money (int 1 100))
 (rule policy (inputs (x Money)) (require (<= x 50) "E_CAP"))`)
@@ -568,7 +568,7 @@ func TestPhaseB_R3_ProjectRootOpenRootAndSymbolConflict(t *testing.T) {
 			t.Fatalf("expected E_IMPORT_SYMBOL_CONFLICT blocking unpinned shadowing of pinned import, got ok=%v diags=%+v", resShadow.Ok, resShadow.Diagnostics)
 		}
 
-		// 3. 主檔宣告同名 flow / protocol / world 覆蓋匯入檔 -> E_IMPORT_SYMBOL_CONFLICT
+		// 3. Main file declaring same-named flow / protocol / world overriding imported file -> E_IMPORT_SYMBOL_CONFLICT
 		extraImp := `(module "extra_imp")
 (flow f_dup (states a b) (start a) (ends b) (edge a b (action "go")))
 (protocol p_dup (roles r1 r2) (step s1 (from r1) (to r2) (msg Ping (int 0 1))))
@@ -593,7 +593,7 @@ func TestPhaseB_R3_ProjectRootOpenRootAndSymbolConflict(t *testing.T) {
 func TestPhaseB_R4_EpistemicTaintAndEchoChamberComplete(t *testing.T) {
 	requireZ3ForTest(t)
 
-	// Path 1: record / vec 內部欄位或元素含 untrusted，傳入乾淨輸出必遭攔截
+	// Path 1: untrusted nested record field or vec element flowing into clean output must be rejected.
 	t.Run("record_and_vec_inner_taint_cannot_launder_to_clean_output", func(t *testing.T) {
 		srcRec := `(module "r4_rec_launder")
 (type DirtyRec (record (x (untrusted (int 0 100)))))
@@ -639,7 +639,7 @@ func TestPhaseB_R4_EpistemicTaintAndEchoChamberComplete(t *testing.T) {
 		}
 	})
 
-	// Path 2: if 兩分支皆須傳播內部 record/vec 污點（else 分支絕不可遺失）
+	// Path 2: Both branches of if must propagate nested record/vec taint (else branch must not drop it).
 	t.Run("if_propagates_else_branch_record_and_vec_taint", func(t *testing.T) {
 		srcIfRec := `(module "r4_if_rec")
 (type CleanRec (record (x (int 0 100))))
@@ -664,7 +664,7 @@ func TestPhaseB_R4_EpistemicTaintAndEchoChamberComplete(t *testing.T) {
 		}
 	})
 
-	// Path 3: memory 不變量不可透過複合結構相等偷渡未晉升污點
+	// Path 3: Memory invariants must not smuggle unpromoted taint via composite structural equality.
 	t.Run("memory_invariant_blocks_composite_taint", func(t *testing.T) {
 		srcMem := `(module "r4_mem_rec")
 (type DirtyRec (record (x (untrusted (int 0 100)))))
@@ -679,7 +679,7 @@ func TestPhaseB_R4_EpistemicTaintAndEchoChamberComplete(t *testing.T) {
 		}
 	})
 
-	// Path 4 & 5: 拒絕 literal true、literal (opinion ...)、裸 untrusted bool 守衛；同時允許 untrusted 數值經具體邊界檢查晉升
+	// Path 4 & 5: Reject literal true, literal (opinion ...), bare untrusted bool guard; allow untrusted numeric values promoted after concrete bounds checks.
 	t.Run("reject_fake_promotion_guards_but_allow_numeric_bound_promotion", func(t *testing.T) {
 		badCases := []struct {
 			name string
@@ -745,7 +745,7 @@ func TestPhaseB_R4_EpistemicTaintAndEchoChamberComplete(t *testing.T) {
 			}
 		}
 
-		// 合法案例：untrusted 數值在具體邊界檢查後 promote_verified -> 必通過 --z3 --strict
+		// Valid case: untrusted numeric value with promote_verified after concrete bounds check -> must pass --z3 --strict.
 		legitSrc := `(module "r4_legit_num_promo")
 (transform sanitize_price
   (inputs (raw_price (int 0 100000) (epistemic untrusted)))
@@ -758,7 +758,7 @@ func TestPhaseB_R4_EpistemicTaintAndEchoChamberComplete(t *testing.T) {
 		}
 	})
 
-	// Path 6: 巢狀 get / at / record_lit / vec_lit 回音室祖先追蹤
+	// Path 6: Echo-chamber ancestry tracking across nested get / at / record_lit / vec_lit.
 	t.Run("echo_chamber_tracked_through_nested_get_and_at", func(t *testing.T) {
 		nestedGetEcho := `(module "r4_echo_get")
 (type Inner (record (op opinion)))
@@ -796,7 +796,7 @@ func TestPhaseB_R4_EpistemicTaintAndEchoChamberComplete(t *testing.T) {
 			t.Fatalf("expected E_EPISTEMIC_ECHO_CHAMBER on (get (at items 0) op), got ok=%v diags=%+v", r.Ok, r.Diagnostics)
 		}
 
-		// 合法：不同索引 (at ops 0) 與 (at ops 1) 之共識應允許通過
+		// Valid: consensus of distinct indices (at ops 0) and (at ops 1) must be allowed.
 		atDistinctOk := `(module "r4_at_distinct_ok")
 (rule r
   (inputs (ops (vec opinion 2 4)))
@@ -848,20 +848,20 @@ func TestPhaseB_R5_DynamicBitsetFlowAndDosCaps(t *testing.T) {
 			return sb.String()
 		}
 
-		// 1. 合法 70 閘門（獨立快速路徑）-> PASS
+		// 1. Valid 70-gate flow (independent fast path) -> PASS
 		if r := Compile(buildFlow70(-1, false), CompileOptions{Strict: true}); !r.Ok {
 			t.Fatalf("expected valid 70-gate independent flow to pass, got %+v", r.Diagnostics)
 		}
-		// 2. 略過第 68 號閘門（> 64！）-> 必報 E_GATE_BYPASS（絕無 64 位元截斷漏檢）
+		// 2. Bypassing gate #68 (> 64) -> must report E_GATE_BYPASS (no 64-bit truncation miss)
 		rBypassIndep := Compile(buildFlow70(68, false), CompileOptions{})
 		if rBypassIndep.Ok || !phaseBDiagCodes(rBypassIndep.Diagnostics)["E_GATE_BYPASS"] {
 			t.Fatalf("expected E_GATE_BYPASS for missing gate #68 (independent), got ok=%v diags=%+v", rBypassIndep.Ok, rBypassIndep.Diagnostics)
 		}
-		// 3. 合法 70 閘門且含 clears_gates 重置迴圈（動態 []uint64 乘積自動機路徑）-> PASS
+		// 3. Valid 70-gate flow with clears_gates reset loop (dynamic []uint64 product automaton path) -> PASS
 		if r := Compile(buildFlow70(-1, true), CompileOptions{Strict: true}); !r.Ok {
 			t.Fatalf("expected valid 70-gate coupled flow (with clears_gates) to pass, got %+v", r.Diagnostics)
 		}
-		// 4. 含 clears_gates 的 70 閘門略過第 68 號閘門 -> 必報 E_GATE_BYPASS
+		// 4. 70-gate flow with clears_gates bypassing gate #68 -> must report E_GATE_BYPASS
 		rBypassCoupled := Compile(buildFlow70(68, true), CompileOptions{})
 		if rBypassCoupled.Ok || !phaseBDiagCodes(rBypassCoupled.Diagnostics)["E_GATE_BYPASS"] {
 			t.Fatalf("expected E_GATE_BYPASS for missing gate #68 (coupled []uint64), got ok=%v diags=%+v", rBypassCoupled.Ok, rBypassCoupled.Diagnostics)
@@ -869,7 +869,7 @@ func TestPhaseB_R5_DynamicBitsetFlowAndDosCaps(t *testing.T) {
 	})
 
 	t.Run("coupled_flow_state_explosion_hits_250k_cap", func(t *testing.T) {
-		// 20 個耦合閘門在單一樞紐狀態上可任意切換開關（2^20 = 1,048,576 > 250,000）-> 必觸發 E_FLOW_STATE_LIMIT
+		// 20 coupled gates toggling freely at one hub state (2^20 = 1,048,576 > 250,000) -> must trigger E_FLOW_STATE_LIMIT.
 		var sb strings.Builder
 		sb.WriteString(`(module "flow_bomb")` + "\n(flow explode\n  (states hub done)\n  (start hub)\n  (ends done)\n  (effects fire)\n  (budget b 100)\n  (gates ")
 		for i := 0; i < 20; i++ {
@@ -896,7 +896,7 @@ func TestPhaseB_R5_DynamicBitsetFlowAndDosCaps(t *testing.T) {
 			t.Fatalf("expected E_PARSE_DEPTH_EXCEEDED for depth 600, got %+v", diags)
 		}
 
-		// 極深惡意括號亦不可堆疊溢位
+		// Deeply nested malicious parentheses must not stack-overflow.
 		huge := strings.Repeat("(", 20000) + "x" + strings.Repeat(")", 20000)
 		_, diagsHuge := ParseProgram(huge)
 		if !phaseBDiagCodes(diagsHuge)["E_PARSE_DEPTH_EXCEEDED"] {
@@ -905,7 +905,7 @@ func TestPhaseB_R5_DynamicBitsetFlowAndDosCaps(t *testing.T) {
 	})
 
 	t.Run("type_expansion_limit_blocks_billion_laughs_and_nested_vec_but_allows_100_field_erp", func(t *testing.T) {
-		// 1. Billion Laughs T0..T25 (2^26 葉節點) -> 毫秒級 E_TYPE_EXPANSION_LIMIT
+		// 1. Billion Laughs T0..T25 (2^26 leaf nodes) -> E_TYPE_EXPANSION_LIMIT in milliseconds
 		var bl strings.Builder
 		bl.WriteString(`(module "billion_laughs")` + "\n")
 		bl.WriteString("(type T0 (record (a (int 0 1)) (b (int 0 1))))\n")
@@ -918,7 +918,7 @@ func TestPhaseB_R5_DynamicBitsetFlowAndDosCaps(t *testing.T) {
 			t.Fatalf("expected E_TYPE_EXPANSION_LIMIT for Billion Laughs T0..T25, got ok=%v diags=%+v", resBL.Ok, resBL.Diagnostics)
 		}
 
-		// 2. 32^5 巢狀 vec -> E_TYPE_EXPANSION_LIMIT
+		// 2. 32^5 nested vec -> E_TYPE_EXPANSION_LIMIT
 		vecBomb := `(module "vec_bomb")
 (type V1 (vec (int 0 1) 0 32))
 (type V2 (vec V1 0 32))
@@ -931,7 +931,7 @@ func TestPhaseB_R5_DynamicBitsetFlowAndDosCaps(t *testing.T) {
 			t.Fatalf("expected E_TYPE_EXPANSION_LIMIT for 32^5 nested vec, got ok=%v diags=%+v", resVB.Ok, resVB.Diagnostics)
 		}
 
-		// 3. 合法 100 欄位 ERP record -> 輕鬆通過 --z3 --strict
+		// 3. Valid 100-field ERP record -> passes --z3 --strict easily
 		requireZ3ForTest(t)
 		var erp strings.Builder
 		erp.WriteString(`(module "erp_100_fields")` + "\n(type ErpOrder (record\n")

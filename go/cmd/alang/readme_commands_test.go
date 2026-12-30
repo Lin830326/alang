@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// 以環境變數讓測試程式本身扮演 alang 執行檔，不必另外編譯。
+// Re-exec the test binary as the alang CLI via env var to avoid a separate build.
 func TestMain(m *testing.M) {
 	if os.Getenv("ALANG_TEST_RUN_MAIN") == "1" {
 		main()
@@ -71,7 +71,7 @@ var (
 	wordRe     = regexp.MustCompile(`'([^']*)'|(\S+)`)
 )
 
-// 說明文件裡用到 examples/ 的指令，照抄都要能成功。
+// Every command in the docs referencing examples/ must succeed as written.
 func TestDocumentedCommandsRun(t *testing.T) {
 	if _, err := exec.LookPath("z3"); err != nil {
 		t.Skip("z3 not available")
@@ -92,7 +92,7 @@ func TestDocumentedCommandsRun(t *testing.T) {
 			for _, block := range bashBlock.FindAllStringSubmatch(string(raw), -1) {
 				for _, line := range strings.Split(block[1], "\n") {
 					line, _, _ = strings.Cut(strings.TrimSpace(line), " #")
-					// bus 需要先有對方的金鑰和會話，不能單獨執行
+					// bus requires peer keys and an active session and cannot run standalone.
 					if !strings.HasPrefix(line, "alang ") || !strings.Contains(line, "examples/") || strings.HasPrefix(line, "alang bus") {
 						continue
 					}

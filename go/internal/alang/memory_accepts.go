@@ -7,13 +7,13 @@ import (
 	"strings"
 )
 
-// 直譯器算到一半出錯（整數溢位、索引超出範圍、意見的分量不合法、晉升條件不成立）時，不會收下這筆輸入。
-// Z3 的運算沒有「出錯」，只編碼條件的值會把這種輸入當成收下，放寬就會被看成沒有差別。
-// 這個檔案把「算得出來」也寫成條件。一定算得出來的運算式不會多出任何內容，多數規則都是這樣。
+// When the interpreter errors mid-evaluation (integer overflow, out-of-bounds index, invalid opinion components, failed promotion guard), it rejects the input.
+// Z3 arithmetic has no runtime "error"; encoding only the condition's value would treat such inputs as accepted, making relaxations appear equivalent.
+// This file encodes "definedness" as conditions as well. Always-defined expressions add nothing, which covers most rules.
 
 const smtTrue = "true"
 
-// meAllOf 把條件用 and 接起來，略過一定成立的。
+// meAllOf joins conditions with and, skipping trivially true ones.
 func meAllOf(parts ...string) string {
 	kept := make([]string, 0, len(parts))
 	for _, p := range parts {
@@ -24,7 +24,7 @@ func meAllOf(parts ...string) string {
 	return meAndExpr(kept)
 }
 
-// meOnlyIf 是「cond 成立時才需要 then」。
+// meOnlyIf encodes "then is required only when cond holds".
 func meOnlyIf(cond, then string) string {
 	if then == smtTrue {
 		return smtTrue
@@ -32,7 +32,7 @@ func meOnlyIf(cond, then string) string {
 	return "(=> " + cond + " " + then + ")"
 }
 
-// meSmtAccepts 編碼「直譯器算得出 e，而且結果是 true」。
+// meSmtAccepts encodes "the interpreter evaluates e without error and the result is true".
 func meSmtAccepts(e *Expr, env *meSmtEnv, depth int) string {
 	if depth >= maxSmtDepth {
 		return smtTooDeep()
@@ -70,7 +70,7 @@ func meSmtAccepts(e *Expr, env *meSmtEnv, depth int) string {
 	return meAllOf(meSmtDefined(e, env, depth), meSmtExprD(e, env, depth))
 }
 
-// meSmtDefined 編碼「直譯器算得出 e」。求值順序和短路方式要跟 evalCallVM 相同。
+// meSmtDefined encodes "the interpreter evaluates e without error". Evaluation order and short-circuiting must match evalCallVM.
 func meSmtDefined(e *Expr, env *meSmtEnv, depth int) string {
 	if e == nil {
 		return smtNoExactForm()
@@ -157,7 +157,7 @@ func meEitherBranch(cond *Expr, env *meSmtEnv, depth int, yes, no string) string
 	return "(ite " + meSmtExprD(cond, env, depth+1) + " " + yes + " " + no + ")"
 }
 
-// meSmtVecQuantDefined：量詞從第一個元素依序往後算，結果確定就停，所以停下來之前的每一個元素都要算得出來。
+// meSmtVecQuantDefined: quantifiers evaluate elements sequentially from the first and stop once determined, so every element up to the stopping point must be defined.
 func meSmtVecQuantDefined(isForall bool, varName string, vecExpr *Expr, vecEnv *meSmtEnv, bodyExpr *Expr, bodyEnv *meSmtEnv, depth int) string {
 	if depth >= maxSmtDepth {
 		return smtTooDeep()
@@ -230,7 +230,7 @@ func meSmtOpinionIsValid(e *Expr, env *meSmtEnv, depth int) string {
 		comps[i] = meSmtIntValue(arg, env, depth)
 	}
 	if allLiteral {
-		return smtTrue // 編譯時已經檢查過
+		return smtTrue // Already checked at compile time
 	}
 	parts := make([]string, 0, 5)
 	for _, c := range comps {
@@ -239,12 +239,12 @@ func meSmtOpinionIsValid(e *Expr, env *meSmtEnv, depth int) string {
 	return meAllOf(append(parts, fmt.Sprintf("(= (+ %s %s %s) %d)", comps[0], comps[1], comps[2], OpinionScale))...)
 }
 
-// ---------- int64 範圍 ----------
+// ---------- int64 bounds ----------
 
-// 字串長度、日期差、意見分量這類結果遠小於這個值
+// Results such as string length, date diff, and opinion components are far below this bound
 var meSmallResult = big.NewInt(1 << 40)
 
-// meOwnAndComparisonScale 回傳運算式自己的小數位數，以及編碼時不會掉位數的小數位數。
+// meOwnAndComparisonScale returns the expression's own decimal scale and the scale needed for lossless encoding.
 func meOwnAndComparisonScale(e *Expr, env *meSmtEnv, depth int) (own, at int) {
 	if e.Ty != nil {
 		own = meTypeScale(*e.Ty)
@@ -252,14 +252,14 @@ func meOwnAndComparisonScale(e *Expr, env *meSmtEnv, depth int) (own, at int) {
 	return own, max(own, meMaxScaleInExpr(e, env, depth))
 }
 
-// meSmtFitsInt64：value 已經乘上 10^extraScale，邊界也要乘。
+// meSmtFitsInt64: value is already multiplied by 10^extraScale, so the bounds must be scaled too.
 func meSmtFitsInt64(value string, extraScale int) string {
 	return fmt.Sprintf("(and (>= %s %s) (<= %s %s))",
 		value, meSmtBigInt(meMulPow10(math.MinInt64, extraScale)),
 		value, meSmtBigInt(meMulPow10(math.MaxInt64, extraScale)))
 }
 
-// meSmtRunningSumsFit：直譯器從左到右累加，每一步都要在範圍內。
+// meSmtRunningSumsFit: the interpreter accumulates left to right, and every intermediate sum must fit in range.
 func meSmtRunningSumsFit(terms []string, extraScale int) string {
 	parts := make([]string, 0, len(terms))
 	for i := 2; i <= len(terms); i++ {
@@ -302,7 +302,7 @@ func meSmtVecSumFits(sum, vecExpr *Expr, env *meSmtEnv, depth int) string {
 	return meSmtRunningSumsFit(meVecSumTerms(v, venv, sum.Name, at, depth), at-own)
 }
 
-// meSumBounds 是累加途中任何一步可能的最小與最大值。
+// meSumBounds returns the minimum and maximum possible values at any step during accumulation.
 type meSumBounds struct{ lo, hi *big.Int }
 
 func newMeSumBounds() *meSumBounds { return &meSumBounds{new(big.Int), new(big.Int)} }
@@ -318,7 +318,7 @@ func (s *meSumBounds) add(lo, hi *big.Int) {
 
 func (s *meSumBounds) fits() bool { return s.lo.IsInt64() && s.hi.IsInt64() }
 
-// meVecSumBounds：v 已經解析過，不是 let 也不是 if。
+// meVecSumBounds: v is already resolved and is neither let nor if.
 func meVecSumBounds(v *Expr, venv *meSmtEnv, field string, depth int) *meSumBounds {
 	total := newMeSumBounds()
 	if v.Kind == ExprCall && v.Op == "vec_lit" {
@@ -343,7 +343,7 @@ func meVecSumBounds(v *Expr, venv *meSmtEnv, field string, depth int) *meSumBoun
 	return total
 }
 
-// meElemField 是清單元素的一個欄位；field 是空白就是元素本身。
+// meElemField accesses a field of a list element; an empty field refers to the element itself.
 func meElemField(elem *Expr, field string) *Expr {
 	if field == "" {
 		return elem
@@ -362,8 +362,8 @@ func meFieldType(ty *RType, field string) *RType {
 	return nil
 }
 
-// meReadsInput 判斷 e 是不是直接讀輸入。輸入進來時檢查過範圍，可以相信宣告的型別；
-// 規則裡組出來的 record 和 vec 沒有檢查過。
+// meReadsInput checks whether e directly reads an input. Inputs are range-checked on entry so their declared types can be trusted;
+// records and vecs constructed inside rules are not range-checked.
 func meReadsInput(e *Expr, env *meSmtEnv, depth int) bool {
 	for ; e != nil && depth < maxSmtDepth; depth++ {
 		if e.Kind == ExprVar {
@@ -387,8 +387,8 @@ func meReadsInput(e *Expr, env *meSmtEnv, depth int) bool {
 	return false
 }
 
-// meIntBounds 回傳 e 算得出來時的值域，以 e 自己的小數位數計。
-// 不確定就回傳整個 int64：呼叫端只會多寫條件，不會少寫。
+// meIntBounds returns the value range of e when statically determinable, in e's own decimal scale.
+// When uncertain it returns the full int64 range: callers only add extra checks, never drop required ones.
 func meIntBounds(e *Expr, env *meSmtEnv, depth int) (lo, hi *big.Int) {
 	lo, hi = meIntBoundsUnclamped(e, env, depth)
 	return big.NewInt(clampBigInt64(lo)), big.NewInt(clampBigInt64(hi))

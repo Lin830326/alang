@@ -56,8 +56,8 @@ func resolveCanonDir(dir string) (string, error) {
 	return canon, nil
 }
 
-// detectProjectRoot 從 baseDir 向上尋找專案根標記（.git 或 alang.root），
-// 若皆不存在則退回 baseDir 本身（確保單獨暫存目錄測試與隔離目錄維持最小權限邊界）。
+// detectProjectRoot searches upward from baseDir for a project root marker (.git or alang.root),
+// falling back to baseDir itself if none is found (preserving least-privilege boundaries for isolated/temp directories).
 func detectProjectRoot(baseDir string) string {
 	baseCanon, err := resolveCanonDir(baseDir)
 	if err != nil {
@@ -114,7 +114,7 @@ func isRootOpenEscapeError(rootCanon, relPath string, openErr error) bool {
 	if strings.Contains(lower, "escape") || strings.Contains(lower, "symlink") || strings.Contains(lower, "reparse") || strings.Contains(lower, "loop") {
 		return true
 	}
-	// 額外檢查沿路元件是否存在指向 rootCanon 外部的 symlink / Windows NTFS Junction
+	// Also check intermediate path components for symlinks / Windows NTFS Junctions pointing outside rootCanon
 	parts := strings.Split(filepath.ToSlash(relPath), "/")
 	cur := rootCanon
 	for _, part := range parts {
@@ -133,7 +133,7 @@ func isRootOpenEscapeError(rootCanon, relPath string, openErr error) bool {
 	return false
 }
 
-// canonicalImportPath 將相對匯入路徑正規化為實體路徑與去重鍵值，並強制限制不得透過絕對路徑、.. 或 symlink 逸出 baseDir。
+// canonicalImportPath normalizes a relative import path to its physical path and deduplication key, enforcing that it cannot escape baseDir via absolute paths, .., or symlinks.
 func canonicalImportPath(baseDir, relPath string) (string, string, error) {
 	if baseDir == "" {
 		baseDir = "."
@@ -167,8 +167,8 @@ func canonicalImportPath(baseDir, relPath string) (string, string, error) {
 	return canon, key, nil
 }
 
-// ResolveImports 遞迴解析 ProgramAst.Imports 中的 .alang / .alir 模組，
-// 自動向上偵測專案根目錄（.git / alang.root，找不到則退回 baseDir）並委派至 ResolveImportsWithRoot。
+// ResolveImports recursively resolves .alang / .alir modules in ProgramAst.Imports,
+// auto-detecting the project root (.git / alang.root, falling back to baseDir) and delegating to ResolveImportsWithRoot.
 func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 	if ast == nil || len(ast.Imports) == 0 {
 		return nil
@@ -179,13 +179,13 @@ func ResolveImports(ast *ProgramAst, baseDir string) []Diagnostic {
 	return ResolveImportsWithRoot(ast, baseDir, detectProjectRoot(baseDir))
 }
 
-// ResolveImportsWithRoot 以 Go 1.24+ os.OpenRoot(projectRoot) 作為作業系統核心級邊界，
-// 遞迴解析 ProgramAst.Imports 中的 .alang / .alir 模組：
-// 1. 允許 monorepo 專案根內之合法相對匯入（如 ../shared/types.alang）；
-// 2. 100% 阻斷跳脫 projectRoot 之相對路徑、絕對路徑、symlink 與 Windows NTFS Junction（mklink /J）；
-// 3. 以 os.SameFile 進行實體檔案循環偵測（E_IMPORT_CYCLE）與菱形匯入去重；
-// 4. 強制驗證 (sha256 "...") 釘選雜湊（E_IMPORT_HASH_MISMATCH）；
-// 5. 禁止跨檔案同名符號覆寫／遮蔽（type / rule / transform / memory / flow / protocol / world -> E_IMPORT_SYMBOL_CONFLICT）。
+// ResolveImportsWithRoot uses Go 1.24+ os.OpenRoot(projectRoot) as an OS kernel-level boundary
+// to recursively resolve .alang / .alir modules in ProgramAst.Imports:
+// 1. Allows valid relative imports within the monorepo project root (e.g. ../shared/types.alang);
+// 2. 100% blocks relative paths escaping projectRoot, absolute paths, symlinks, and Windows NTFS Junctions (mklink /J);
+// 3. Performs physical file cycle detection (E_IMPORT_CYCLE) and diamond deduplication via os.SameFile;
+// 4. Enforces (sha256 "...") pinned hashes (E_IMPORT_HASH_MISMATCH);
+// 5. Forbids cross-file symbol shadowing/conflicts (type / rule / transform / memory / flow / protocol / world -> E_IMPORT_SYMBOL_CONFLICT).
 func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diagnostic {
 	if ast == nil || len(ast.Imports) == 0 {
 		return nil
@@ -200,26 +200,26 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 	baseCanon, err := resolveCanonDir(baseDir)
 	if err != nil {
 		return []Diagnostic{makeDiag("E_IMPORT_NOT_FOUND", "import", ast.Imports[0].Span,
-			fmt.Sprintf("無法解析模組基準目錄 %q：%v", baseDir, err),
-			"確認 baseDir 路徑有效", "error", nil)}
+			fmt.Sprintf("failed to resolve module base directory %q: %v", baseDir, err),
+			"ensure baseDir is a valid path", "error", nil)}
 	}
 	rootCanon, err := resolveCanonDir(projectRoot)
 	if err != nil {
 		return []Diagnostic{makeDiag("E_IMPORT_NOT_FOUND", "import", ast.Imports[0].Span,
-			fmt.Sprintf("無法解析專案根目錄 %q：%v", projectRoot, err),
-			"確認 projectRoot 路徑有效", "error", nil)}
+			fmt.Sprintf("failed to resolve project root directory %q: %v", projectRoot, err),
+			"ensure projectRoot is a valid path", "error", nil)}
 	}
 	if !isPathInsideDir(rootCanon, baseCanon) {
 		return []Diagnostic{makeDiag("E_IMPORT_PATH_ESCAPE", "import", ast.Imports[0].Span,
-			fmt.Sprintf("模組目錄 %q 不在指定的專案根目錄 %q 之內", baseDir, projectRoot),
-			"請將 --root 設定為包含目前模組之共同專案根目錄", "error", nil)}
+			fmt.Sprintf("module directory %q is outside specified project root %q", baseDir, projectRoot),
+			"set --root to a common project root containing the current module", "error", nil)}
 	}
 
 	rootFS, err := os.OpenRoot(rootCanon)
 	if err != nil {
 		return []Diagnostic{makeDiag("E_IMPORT_NOT_FOUND", "import", ast.Imports[0].Span,
-			fmt.Sprintf("無法開啟專案根目錄 %q：%v", rootCanon, err),
-			"確認專案根目錄存在且可讀取", "error", nil)}
+			fmt.Sprintf("failed to open project root directory %q: %v", rootCanon, err),
+			"ensure the project root directory exists and is readable", "error", nil)}
 	}
 	defer rootFS.Close()
 
@@ -284,7 +284,7 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 		protoOrigins := map[string]symOrigin{}
 		worldOrigins := map[string]symOrigin{}
 
-		// 追蹤本模組內已宣告之別名（禁止同模組內重複使用相同別名）
+		// Track aliases declared in this module (forbid reusing the same alias within a module)
 		usedAliases := map[string]string{}
 
 		localFileTag := curFile
@@ -292,7 +292,7 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 			localFileTag = rootMainFile
 		}
 
-		// 預先收集本模組自身宣告（用於跨檔衝突檢查）
+		// Pre-collect declarations from this module (for cross-file conflict checks)
 		localTypes := map[string]Span{}
 		for _, td := range modAst.Types {
 			if _, ok := localTypes[td.Name]; !ok {
@@ -346,13 +346,13 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 			}
 		}
 
-		// 回傳 (shouldAppend bool)：若為跨檔衝突則報錯並回傳 false；若為同檔菱形重複則去重回傳 false；若為同檔內原生重複則保留交由 CheckProgram 報 E_DUPLICATE
+		// Returns (shouldAppend bool): reports error and returns false on cross-file conflict; deduplicates and returns false on diamond same-file duplicate; preserves same-file native duplicates for CheckProgram to report E_DUPLICATE
 		mergeSymbol := func(origins map[string]symOrigin, name, kind, srcFile string, span Span, fromSameFileDupAllowed bool) bool {
 			if prev, exists := origins[name]; exists {
 				if prev.file != srcFile {
 					d := makeDiag("E_IMPORT_SYMBOL_CONFLICT", name, span,
-						fmt.Sprintf("跨檔案符號衝突：%s %q 已於 %s 定義，禁止在 %s 重複定義或遮蔽匯入符號", kind, name, prev.file, srcFile),
-						"重新命名衝突符號或改用命名空間匯入 (import \"...\" (as alias))", "error",
+						fmt.Sprintf("cross-file symbol conflict: %s %q is already defined in %s and cannot be redefined or shadowed in %s", kind, name, prev.file, srcFile),
+						"rename the conflicting symbol or use a namespaced import: (import \"...\" (as alias))", "error",
 						map[string]any{"symbol": name, "kind": kind, "first_file": prev.file, "conflict_file": srcFile})
 					if srcFile != rootMainFile {
 						d.File = srcFile
@@ -377,58 +377,58 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 			if imp.Alias != "" {
 				if !isValidImportAlias(imp.Alias) {
 					appendImportDiag(makeDiag("E_BAD_IDENTIFIER", "import", imp.Span,
-						fmt.Sprintf("命名空間別名 %q 不合法（必須為小寫英數底線且不可為保留字）", imp.Alias),
-						"改用小寫英數底線識別字", "error", nil))
+						fmt.Sprintf("invalid namespace alias %q (must be lowercase alphanumeric/underscore and not a reserved keyword)", imp.Alias),
+						"use a lowercase alphanumeric/underscore identifier", "error", nil))
 					continue
 				}
 				if prevPath, dup := usedAliases[imp.Alias]; dup {
 					appendImportDiag(makeDiag("E_IMPORT_SYMBOL_CONFLICT", imp.Alias, imp.Span,
-						fmt.Sprintf("重複的匯入命名空間別名 %q（先前已綁定至 %q，禁止重複綁定至 %q）", imp.Alias, prevPath, imp.Path),
-						"為不同匯入模組指定不重複的 (as <別名>)", "error",
+						fmt.Sprintf("duplicate import namespace alias %q (already bound to %q; cannot rebind to %q)", imp.Alias, prevPath, imp.Path),
+						"assign a unique (as <alias>) to each imported module", "error",
 						map[string]any{"alias": imp.Alias, "first_path": prevPath, "conflict_path": imp.Path}))
 					continue
 				}
 				usedAliases[imp.Alias] = imp.Path
 			}
 
-			// 1. 禁止絕對路徑、磁碟機前綴、UNC 與 NUL 字元
+			// 1. Forbid absolute paths, drive prefixes, UNC paths, and NUL characters
 			if isForbiddenImportPathSyntax(imp.Path) {
 				appendImportDiag(makeDiag(
 					"E_IMPORT_PATH_ESCAPE", "import", imp.Span,
-					fmt.Sprintf("禁止使用絕對路徑或非法匯入路徑 %q（匯入必須位於專案根目錄內）", imp.Path),
-					"改用相對於目前檔案且位於專案根目錄內的路徑", "error", nil,
+					fmt.Sprintf("absolute or invalid import path %q is forbidden (imports must stay inside the project root)", imp.Path),
+					"use a path relative to the current file within the project root", "error", nil,
 				))
 				continue
 			}
 
-			// 2. 計算相對於 projectRoot 的乾淨路徑並驗證不跳脫 root
+			// 2. Compute clean path relative to projectRoot and ensure it does not escape root
 			joinedRel := filepath.Clean(filepath.Join(curRelDir, filepath.FromSlash(imp.Path)))
 			if joinedRel == "." || joinedRel == ".." ||
 				strings.HasPrefix(joinedRel, ".."+string(filepath.Separator)) ||
 				filepath.IsAbs(joinedRel) || filepath.VolumeName(joinedRel) != "" {
 				appendImportDiag(makeDiag(
 					"E_IMPORT_PATH_ESCAPE", "import", imp.Span,
-					fmt.Sprintf("匯入路徑 %q 跳脫專案根目錄 %q", imp.Path, rootCanon),
-					"匯入路徑必須位於專案根目錄（含 .git / alang.root 或指定 --root）之內", "error", nil,
+					fmt.Sprintf("import path %q escapes project root %q", imp.Path, rootCanon),
+					"import paths must remain within the project root (containing .git / alang.root or specified via --root)", "error", nil,
 				))
 				continue
 			}
 
-			// 3. 嚴格透過 os.Root.Open 開啟（核心層 100% 阻斷 Windows NTFS Junction / mklink /J 與外部 symlink 跳脫，零 TOCTOU）
+			// 3. Strictly open via os.Root.Open (OS-level 100% block on Windows NTFS Junction / mklink /J and external symlinks, zero TOCTOU)
 			f, err := rootFS.Open(joinedRel)
 			if err != nil {
 				code := "E_IMPORT_NOT_FOUND"
-				hint := "確認匯入路徑相對於目前模組目錄是否正確"
+				hint := "verify the import path relative to the current module directory"
 				if isRootOpenEscapeError(rootCanon, joinedRel, err) {
 					code = "E_IMPORT_PATH_ESCAPE"
-					hint = "禁止透過 symlink 或 Windows NTFS Junction (mklink /J) 跳脫專案根目錄"
+					hint = "escaping the project root via symlinks or Windows NTFS Junctions (mklink /J) is forbidden"
 				} else if !errors.Is(err, os.ErrNotExist) && strings.Contains(strings.ToLower(err.Error()), "invalid") {
 					code = "E_IMPORT_PATH_ESCAPE"
-					hint = "匯入路徑不合法或試圖跳脫專案根目錄"
+					hint = "import path is invalid or attempts to escape the project root"
 				}
 				appendImportDiag(makeDiag(
 					code, "import", imp.Span,
-					fmt.Sprintf("無法開啟匯入檔案 %q：%v", imp.Path, err),
+					fmt.Sprintf("failed to open import file %q: %v", imp.Path, err),
 					hint, "error", nil,
 				))
 				continue
@@ -439,15 +439,15 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 				_ = f.Close()
 				appendImportDiag(makeDiag(
 					"E_IMPORT_NOT_FOUND", "import", imp.Span,
-					fmt.Sprintf("匯入目標 %q 不是可讀取的檔案", imp.Path),
-					"確認匯入路徑指向有效的 .alang 或 .alir 檔案", "error", nil,
+					fmt.Sprintf("import target %q is not a readable file", imp.Path),
+					"ensure the import path points to a valid .alang or .alir file", "error", nil,
 				))
 				continue
 			}
 
 			relFile := displayImportFile(joinedRel, imp.Path)
 
-			// 4. 以實體檔案身分（os.SameFile）偵測循環匯入
+			// 4. Detect import cycles using physical file identity (os.SameFile)
 			cycleHit := false
 			for i, af := range activeStack {
 				if os.SameFile(fi, af.info) {
@@ -459,8 +459,8 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 					cycle = append(cycle, relFile)
 					appendImportDiag(makeDiag(
 						"E_IMPORT_CYCLE", "import", imp.Span,
-						fmt.Sprintf("偵測到循環模組匯入：%s（模組依賴必須為有向無環圖 DAG）", strings.Join(cycle, " -> ")),
-						"將共用型別或規則抽離到獨立的底層模組，打破循環依賴", "error",
+						fmt.Sprintf("cyclic module import detected: %s (module dependencies must form a DAG)", strings.Join(cycle, " -> ")),
+						"extract shared types or rules into a standalone lower-level module to break the cycle", "error",
 						map[string]any{"cycle": cycle},
 					))
 					cycleHit = true
@@ -471,7 +471,7 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 				continue
 			}
 
-			// 5. 查詢已解析檔案快取（避免重複讀檔，同時強制驗證 sha256 釘選）
+			// 5. Look up parsed file cache (avoid re-reading while still enforcing sha256 pinning)
 			var cached *parsedFileEntry
 			for i := range parsedCache {
 				if os.SameFile(fi, parsedCache[i].info) {
@@ -487,8 +487,8 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 					if cached.sha256 != expected {
 						appendImportDiag(makeDiag(
 							"E_IMPORT_HASH_MISMATCH", "import", imp.Span,
-							fmt.Sprintf("匯入檔案 %q 的 SHA-256 雜湊不符：預期 %s，實際 %s", imp.Path, expected, cached.sha256),
-							"更新 (sha256 \"...\") 釘選值或檢查檔案是否遭到篡改", "error",
+							fmt.Sprintf("SHA-256 hash mismatch for import file %q: expected %s, got %s", imp.Path, expected, cached.sha256),
+							"update the (sha256 \"...\") pin or check if the file was tampered with", "error",
 							map[string]any{"path": imp.Path, "expected_sha256": expected, "actual_sha256": cached.sha256},
 						))
 						continue
@@ -500,8 +500,8 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 				if readErr != nil {
 					appendImportDiag(makeDiag(
 						"E_IMPORT_NOT_FOUND", "import", imp.Span,
-						fmt.Sprintf("無法讀取匯入檔案 %q：%v", imp.Path, readErr),
-						"確認檔案讀取權限與內容完整", "error", nil,
+						fmt.Sprintf("failed to read import file %q: %v", imp.Path, readErr),
+						"check file read permissions and content integrity", "error", nil,
 					))
 					continue
 				}
@@ -512,8 +512,8 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 					if actualHex != expected {
 						appendImportDiag(makeDiag(
 							"E_IMPORT_HASH_MISMATCH", "import", imp.Span,
-							fmt.Sprintf("匯入檔案 %q 的 SHA-256 雜湊不符：預期 %s，實際 %s", imp.Path, expected, actualHex),
-							"更新 (sha256 \"...\") 釘選值或確認檔案內容完整無誤", "error",
+							fmt.Sprintf("SHA-256 hash mismatch for import file %q: expected %s, got %s", imp.Path, expected, actualHex),
+							"update the (sha256 \"...\") pin or verify file integrity", "error",
 							map[string]any{"path": imp.Path, "expected_sha256": expected, "actual_sha256": actualHex},
 						))
 						continue
@@ -547,20 +547,20 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 				cached = &parsedCache[len(parsedCache)-1]
 			}
 
-			// 6. 推入 activeStack 並對獨立深拷貝的子模組遞迴展開其私有匯入
+			// 6. Push onto activeStack and recursively expand private imports on an independent deep copy of the submodule
 			subAst := cloneProgramAst(cached.rawAst)
 			tagSubAstSourceFile(&subAst, cached.relFile)
 			activeStack = append(activeStack, activeFile{info: fi, disp: cached.relFile})
 			resolveModule(&subAst, cached.subRelDir, cached.relFile)
 			activeStack = activeStack[:len(activeStack)-1]
 
-			// 7. 若有 (as alias)，將子模組所有符號與內部參照限定在 alias.* 命名空間內（外部不洩漏子模組裸名或私有子別名）
+			// 7. If (as alias) is present, qualify all submodule symbols and internal references under alias.* (without leaking bare names or private sub-aliases)
 			if imp.Alias != "" {
 				qualifyProgramAst(&subAst, imp.Alias)
 				modAst.ImportAliases[imp.Alias] = true
 			}
 
-			// 8. 合併所有 7 類符號（跨檔案同名衝突 -> E_IMPORT_SYMBOL_CONFLICT；菱形裸匯入同一實體檔案自動去重）
+			// 8. Merge all 7 symbol kinds (cross-file conflict -> E_IMPORT_SYMBOL_CONFLICT; diamond bare imports of the same physical file deduplicate automatically)
 			seenInThisSub := map[string]bool{}
 			for _, td := range subAst.Types {
 				sameFileDup := seenInThisSub["type:"+td.Name]
@@ -613,7 +613,7 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 			}
 		}
 
-		// 9. 檢核本模組自身宣告與已匯入符號之間的跨檔衝突
+		// 9. Check cross-file conflicts between this module's own declarations and imported symbols
 		for name, sp := range localTypes {
 			mergeSymbol(typeOrigins, name, "type", localFileTag, sp, true)
 		}
@@ -657,7 +657,7 @@ func ResolveImportsWithRoot(ast *ProgramAst, baseDir, projectRoot string) []Diag
 	return diags
 }
 
-// ---------- AST 深拷貝與詞法命名空間前綴改寫（Phase C2） ----------
+// ---------- AST Deep Copy and Lexical Namespace Qualification (Phase C2) ----------
 
 func tagSubAstSourceFile(ast *ProgramAst, file string) {
 	for i := range ast.Types {
@@ -901,7 +901,7 @@ func cloneProgramAst(src ProgramAst) ProgramAst {
 	return dst
 }
 
-// qualifyProgramAst 將子模組內所有符號宣告與內部引用限定在 alias.* 命名空間內。
+// qualifyProgramAst scopes all symbol declarations and internal references inside a submodule to the alias.* namespace.
 func qualifyProgramAst(ast *ProgramAst, alias string) {
 	prefix := alias + "."
 	localTypes := make(map[string]bool, len(ast.Types))

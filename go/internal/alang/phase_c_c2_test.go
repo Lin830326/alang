@@ -11,9 +11,9 @@ import (
 )
 
 // ============================================================================
-// Phase C2 測試套件：
-//   1. 大型 vec（>32，最高 1024）Z3 Array Theory 符號證明
-//   2. 命名空間匯入 (import "..." (as alias))
+// Phase C2 test suite:
+//   1. Large vec (>32, up to 1024) Z3 Array Theory symbolic proofs
+//   2. Namespaced imports (import "..." (as alias))
 // ============================================================================
 
 func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
@@ -22,7 +22,7 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 	}
 
 	t.Run("large_vec_at_bounds_and_forall_proves_256_and_dead_require", func(t *testing.T) {
-		// 1. 256 元素 vec，forall_vec + at 邊界證明 -> --z3 --strict 全過
+		// 1. 256-element vec, forall_vec + at bounds proof -> --z3 --strict passes
 		validSpec := `(module "c2_vec_256")
 (rule large_guard
   (inputs (xs (vec (int 0 1000) 1 256)) (idx (int 0 255)))
@@ -36,13 +36,13 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 		if len(res.Proofs) != 1 || res.Proofs[0].Witness == nil {
 			t.Fatalf("expected proof witness for 256-vec rule, got: %+v", res.Proofs)
 		}
-		// 確認見證輸入在原生 VM 也能實際執行通過
+		// Confirm witness input also passes in the native VM.
 		vmRes := EvalRuleVM(res.Ast, "large_guard", res.Proofs[0].Witness)
 		if !vmRes.Ok {
 			t.Fatalf("expected Z3 witness to pass EvalRuleVM, witness=%+v vmRes=%+v", res.Proofs[0].Witness, vmRes)
 		}
 
-		// 2. forall_vec item >= 10 已蘊含 (at xs idx) >= 10，故第三條必觸發 W_DEAD_REQUIRE（證明 Z3 真有用 Array Theory 連結兩者）
+		// 2. forall_vec item >= 10 implies (at xs idx) >= 10, so the third require triggers W_DEAD_REQUIRE (proving Z3 links them via Array Theory).
 		deadSpec := `(module "c2_vec_256_dead")
 (rule large_dead
   (inputs (xs (vec (int 0 1000) 1 256)) (idx (int 0 255)))
@@ -71,7 +71,7 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 			t.Fatalf("expected 512-vec record witness to pass VM: %+v", res.Proofs)
 		}
 
-		// 高下界 (min=500..512) 複合 record vec：確保 UF 編碼在各版 Z3 (4.13/5.4) 皆無 MBQI rlimit 發散
+		// High lower-bound (min=500..512) composite record vec: ensures UF encoding avoids MBQI rlimit divergence across Z3 4.13/5.4.
 		highMinSpec := `(module "c2_vec_rec_500_512")
 (type LineItem (record (unit_price (decimal 0.00 500.00 2)) (qty (int 1 100))))
 (rule manifest_500_512
@@ -87,7 +87,7 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 			t.Fatalf("expected 500..512-vec record witness to pass VM: %+v", resHi.Proofs)
 		}
 
-		// opinion 大型 vec (128)：forall 與 exists 矛盾必報 E_RULE_CONTRADICTION
+		// Large opinion vec (128): forall vs exists contradiction must report E_RULE_CONTRADICTION.
 		opContra := `(rule op_vec_128_contra
   (inputs (ops (vec opinion 1 128)))
   (require (forall_vec o ops (>= (belief o) 600000)) "all_high")
@@ -99,7 +99,7 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 	})
 
 	t.Run("large_vec_1024_contradiction_and_oob_and_counterexample_vm_replay", func(t *testing.T) {
-		// 1. 1024 元素 vec 全稱與存在矛盾 -> 毫秒級 E_RULE_CONTRADICTION
+		// 1. 1024-element vec forall/exists contradiction -> E_RULE_CONTRADICTION in milliseconds
 		contra1024 := `(rule contra_1024
   (inputs (xs (vec (int 0 1000) 1 1024)))
   (require (forall_vec x xs (>= x 100)) "all_hi")
@@ -109,7 +109,7 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 			t.Fatalf("expected E_RULE_CONTRADICTION for 1024-vec, got: %+v", rContra.Diagnostics)
 		}
 
-		// 2. 缺 (< idx (len xs)) 的 64-vec 越界 -> Z3 抓出 E_INDEX_OUT_OF_BOUNDS
+		// 2. 64-vec missing (< idx (len xs)) guard -> Z3 catches E_INDEX_OUT_OF_BOUNDS
 		oob64 := `(rule oob_64
   (inputs (xs (vec (int 0 100) 1 64)) (idx (int 0 64)))
   (require (>= (at xs idx) 0) "nonneg"))`
@@ -118,7 +118,7 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 			t.Fatalf("expected E_INDEX_OUT_OF_BOUNDS for unguarded 64-vec at, got: %+v", rOob.Diagnostics)
 		}
 
-		// 3. min=40, max=64 的 vec 反例重建必須可在 VM 重播且真正觸發失敗
+		// 3. Reconstructed counterexample for min=40, max=64 vec must replay in VM and trigger failure.
 		cexSpec := `(rule floor_40_64
   (inputs (xs (vec (int 0 100) 40 64)))
   (require (forall_vec x xs (>= x 10)) "floor10"))`
@@ -147,7 +147,7 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 			t.Fatalf("expected E_RULE_CONTRADICTION for (= xs ys) vs (!= (at xs idx) (at ys idx)), got: %+v", rEq.Diagnostics)
 		}
 
-		// transform 輸出收窄的大型 vec 未加 forall_vec 守衛 -> 必抓 E_OUTPUT_OUT_OF_RANGE
+		// Narrowed large vec transform output without forall_vec guard -> must catch E_OUTPUT_OUT_OF_RANGE.
 		badEmitSpec := `(transform narrow_64
   (inputs (xs (vec (int 0 100) 1 64)))
   (outputs (ys (vec (int 10 90) 1 64)))
@@ -157,7 +157,7 @@ func TestPhaseC2_LargeVecArrayTheoryZ3(t *testing.T) {
 			t.Fatalf("expected E_OUTPUT_OUT_OF_RANGE for unconstrained large vec emit, got: %+v", rBadEmit.Diagnostics)
 		}
 
-		// 補齊 forall_vec 守衛 -> Z3 證明輸出大型 vec 所有元素皆在範圍內，通過 --strict
+		// With forall_vec guard -> Z3 proves all large vec output elements are in bounds and passes --strict.
 		goodEmitSpec := `(transform narrow_64_ok
   (inputs (xs (vec (int 0 100) 1 64)))
   (outputs (ys (vec (int 10 90) 1 64)))
@@ -291,7 +291,7 @@ func TestPhaseC2_NamespaceImport(t *testing.T) {
 			t.Fatalf("expected namespaced import spec to compile & verify with Z3 strict, got: %+v", res.Diagnostics)
 		}
 
-		// 1. AST VM 支援 alias.unit 與原始規則同時執行互不覆蓋
+		// 1. AST VM runs alias.unit alongside original rules without overwriting.
 		if rA := EvalRuleVM(res.Ast, "a.item_ok", map[string]any{"it": map[string]any{"price": 15.0, "qty": int64(2)}}); !rA.Ok {
 			t.Fatalf("expected a.item_ok pass: %+v", rA)
 		}
@@ -339,7 +339,7 @@ func TestPhaseC2_NamespaceImport(t *testing.T) {
 			t.Fatalf("expected ALIR VM a__item_ok pass: %+v", rAlir)
 		}
 
-		// 3. TS / Go / Rust / Python 生成無符號碰撞且可編譯執行
+		// 3. TS / Go / Rust / Python codegen has zero symbol collisions and compiles/runs cleanly.
 		if _, err := exec.LookPath("node"); err == nil {
 			tmp := t.TempDir()
 			_ = os.WriteFile(filepath.Join(tmp, "mod.ts"), []byte(EmitTypeScript(res.Ast, "main.alang")), 0o644)
@@ -375,7 +375,7 @@ func TestNS(t *testing.T) {
 			t.Fatalf("Go namespace compile/test failed: %v\n%s", err, string(out))
 		}
 
-		// Python / Rust / WASM 符號防碰撞驗證
+		// Python / Rust / WASM symbol collision checks.
 		pyCode := EmitPython(res.Ast, "main.alang")
 		for _, want := range []string{"def check_a__item_ok(", "def check_b__item_ok(", "def transform_a__calc(", "def step_checkout("} {
 			if !strings.Contains(pyCode, want) {
@@ -412,7 +412,7 @@ func TestNS(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(dir, "left.alang"), []byte(left), 0o644)
 		_ = os.WriteFile(filepath.Join(dir, "right.alang"), []byte(right), 0o644)
 
-		// 1. 雙層巢狀別名菱形匯入且各別名皆名為 base 互不衝突
+		// 1. Two-level nested aliased diamond imports where each uses alias `base` without conflict.
 		nestedMain := `(import "left.alang" (as l))
 (import "right.alang" (as r))
 (rule top_ok (inputs (lw l.Wrap) (rw r.Wrap)) (require (< (get lw v) (get rw v)) "ord"))`
@@ -421,7 +421,7 @@ func TestNS(t *testing.T) {
 			t.Fatalf("expected nested aliased diamond imports to pass, got: %+v", rNested.Diagnostics)
 		}
 
-		// 2. 子模組內部私有別名 base 不得洩漏到主檔頂層
+		// 2. Private submodule alias `base` must not leak to the root module.
 		leakSpec := `(import "left.alang" (as l))
 (rule leak (inputs (x base.BaseVal)) (require (> x 0) "ok"))`
 		rLeak := Compile(leakSpec, CompileOptions{BaseDir: dir})
@@ -429,7 +429,7 @@ func TestNS(t *testing.T) {
 			t.Fatalf("expected transitive aliased namespace 'base' not to leak into main")
 		}
 
-		// 3. 僅用 (as a) 匯入時，裸名 BaseVal 不得進入根命名空間
+		// 3. When imported only with (as a), bare BaseVal must not enter the root namespace.
 		bareSpec := `(import "base.alang" (as a))
 (rule bare (inputs (x BaseVal)) (require (> x 0) "ok"))`
 		rBare := Compile(bareSpec, CompileOptions{BaseDir: dir})
@@ -437,7 +437,7 @@ func TestNS(t *testing.T) {
 			t.Fatalf("expected E_UNKNOWN_TYPE when using bare name from aliased import, got: %+v", rBare.Diagnostics)
 		}
 
-		// 4. 存取不存在的命名空間成員 a.no_such -> E_IMPORT_SYMBOL_NOT_FOUND
+		// 4. Accessing nonexistent namespace member a.no_such -> E_IMPORT_SYMBOL_NOT_FOUND.
 		missingMember := `(import "base.alang" (as a))
 (rule bad_mem (inputs (x a.NoSuch)) (require (> x 0) "ok"))`
 		rMiss := Compile(missingMember, CompileOptions{BaseDir: dir})
@@ -445,7 +445,7 @@ func TestNS(t *testing.T) {
 			t.Fatalf("expected E_IMPORT_SYMBOL_NOT_FOUND, got: %+v", rMiss.Diagnostics)
 		}
 
-		// 5. 重複別名 -> E_IMPORT_SYMBOL_CONFLICT
+		// 5. Duplicate alias -> E_IMPORT_SYMBOL_CONFLICT.
 		dupAlias := `(import "left.alang" (as same))
 (import "right.alang" (as same))`
 		rDup := Compile(dupAlias, CompileOptions{BaseDir: dir})
@@ -453,21 +453,21 @@ func TestNS(t *testing.T) {
 			t.Fatalf("expected E_IMPORT_SYMBOL_CONFLICT for duplicate alias, got: %+v", rDup.Diagnostics)
 		}
 
-		// 6. 非法/保留字別名 -> E_BAD_IDENTIFIER
+		// 6. Invalid/reserved alias -> E_BAD_IDENTIFIER.
 		badAlias := `(import "base.alang" (as BadCap))`
 		rBadA := Compile(badAlias, CompileOptions{BaseDir: dir})
 		if rBadA.Ok || !hasDiagCode(rBadA.Diagnostics, "E_BAD_IDENTIFIER") {
 			t.Fatalf("expected E_BAD_IDENTIFIER for uppercase alias, got: %+v", rBadA.Diagnostics)
 		}
 
-		// 7. 錯雜湊釘選 + (as a) -> E_IMPORT_HASH_MISMATCH
+		// 7. Wrong hash pin + (as a) -> E_IMPORT_HASH_MISMATCH.
 		badPin := `(import "base.alang" (as a) (sha256 "` + strings.Repeat("0", 64) + `"))`
 		rBadPin := Compile(badPin, CompileOptions{BaseDir: dir})
 		if rBadPin.Ok || !hasDiagCode(rBadPin.Diagnostics, "E_IMPORT_HASH_MISMATCH") {
 			t.Fatalf("expected E_IMPORT_HASH_MISMATCH, got: %+v", rBadPin.Diagnostics)
 		}
 
-		// 8. 路徑跳脫仍嚴格阻斷
+		// 8. Path escape remains strictly blocked.
 		escSpec := `(import "../outside.alang" (as esc))`
 		rEsc := Compile(escSpec, CompileOptions{BaseDir: dir})
 		if rEsc.Ok || !hasDiagCode(rEsc.Diagnostics, "E_IMPORT_PATH_ESCAPE") {

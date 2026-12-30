@@ -1,6 +1,6 @@
 import type { Diagnostic, Span } from './types.ts';
 
-/** 建立一筆診斷。 */
+/** Create a diagnostic entry. */
 export function diag(
   code: string,
   unit: string,

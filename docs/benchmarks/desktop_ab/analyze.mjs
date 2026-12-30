@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// 匯總兩組（或多組）配對的遙測 JSONL，輸出：配對計分表（含 Wilson 95% CI）、
-// 表 A「語言語法／錯誤提示修補清單」與表 B「模組／原語功能缺口清單」。
+// Aggregate telemetry JSONL files from two (or more) pairings and output:
+// a pairing scorecard (with Wilson 95% CI), Table A (language syntax / error-hint fix list),
+// and Table B (module / primitive feature gap list).
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,14 +41,14 @@ function percentile(arr, q) {
 }
 
 const PARSER_ADVICE = {
-  E_SYNTAX: '檢視原始寫法是否為 AI 直覺別名，必要時於 parser 放寬並補 fix_hint',
-  E_NO_MUL: '在 guide 與錯誤提示置頂強調 (scale_mul x 分子 分母 round_half_even)',
-  E_WORLD_THREAD_DROPPED: '導航卡 OPEN_THREADS 加強提示未結案伏筆必須延續，或提供自動繼承語法糖',
-  E_WORLD_CONTINUITY_BROKEN: '導航卡 MUST_KEEP 置頂標示鎖定屬性不可改寫',
-  E_WORLD_EPISTEMIC_LEAK: '導航卡 BLIND_TO 與 FORBID_LEAK 對齊並置頂',
-  E_WORLD_THREAD_OVERDUE: '導航卡明顯標記 due<=eN 逾期風險',
-  E_MEMORY_ILLEGAL_RELAXATION: 'hybrid 喚醒卡明示紅線只可收緊；放寬須人類 CapabilityToken',
-  E_CAPABILITY_TOKEN_REQUIRED: '確認 AI 收到的錯誤訊息清楚指向 --cap-token 流程',
+  E_SYNTAX: 'Check whether the raw form is an intuitive AI alias; relax parser and add fix_hint if needed',
+  E_NO_MUL: 'Highlight (scale_mul x num den round_half_even) at the top of guide and error hints',
+  E_WORLD_THREAD_DROPPED: 'Strengthen OPEN_THREADS hint in lens card that unresolved threads must carry over, or add inheritance sugar',
+  E_WORLD_CONTINUITY_BROKEN: 'Pin MUST_KEEP at the top of lens card to mark locked attributes as immutable',
+  E_WORLD_EPISTEMIC_LEAK: 'Align and pin BLIND_TO with FORBID_LEAK in lens card',
+  E_WORLD_THREAD_OVERDUE: 'Prominently flag due<=eN overdue risk in lens card',
+  E_MEMORY_ILLEGAL_RELAXATION: 'State clearly on hybrid wakeup card that invariants may only tighten; relaxation requires a human CapabilityToken',
+  E_CAPABILITY_TOKEN_REQUIRED: 'Ensure the error message clearly points the AI to the --cap-token workflow',
 };
 
 export function analyze(events, mcpEvents = []) {
@@ -90,7 +91,7 @@ export function analyze(events, mcpEvents = []) {
     });
   }
 
-  // 表 A：錯誤碼頻率
+  // Table A: error code frequency
   const codeMap = new Map();
   for (const e of events) {
     const codes = [
@@ -107,10 +108,10 @@ export function analyze(events, mcpEvents = []) {
     }
   }
   const tableA = [...codeMap.entries()]
-    .map(([code, v]) => ({ code, count: v.count, pairings: [...v.pairings], msg: v.msg, hasHint: Boolean(v.hint), advice: PARSER_ADVICE[code] ?? '檢視代表案例，判斷是文件不足、提示不足或語法需放寬' }))
+    .map(([code, v]) => ({ code, count: v.count, pairings: [...v.pairings], msg: v.msg, hasHint: Boolean(v.hint), advice: PARSER_ADVICE[code] ?? 'Inspect representative cases to determine whether docs, hints, or syntax need adjustment' }))
     .sort((a, b) => b.count - a.count);
 
-  // 表 B：缺口類別
+  // Table B: gap categories
   const gapMap = new Map();
   const bump = (cat, why, pairing) => {
     const cur = gapMap.get(cat) ?? { count: 0, pairings: new Set(), reasons: new Map() };
@@ -122,13 +123,13 @@ export function analyze(events, mcpEvents = []) {
   for (const e of events) {
     if (e.gapCategory && e.gapCategory !== 'none') bump(e.gapCategory, e.escalationReason ?? e.compilerDiagnostics[0]?.code ?? 'n/a', e.pairing);
     if (e.orchestratorEscalated) bump('orchestrator_escalation', e.escalationReason ?? 'unspecified', e.pairing);
-    if (e.l2NegationWarning) bump('semantic_audit_false_positive', '關鍵字稽核誤判否定句（需否定感知／語意比對）', e.pairing);
-    if (e.workaroundSignals?.escapedToProseMd) bump('prose_escape', '規則退回純 .md 描述，未建模', e.pairing);
-    if ((e.workaroundSignals?.repeatedGuideLookups ?? 0) >= 2) bump('guide_insufficient', `連續查 alang_guide ${e.workaroundSignals.repeatedGuideLookups} 次`, e.pairing);
+    if (e.l2NegationWarning) bump('semantic_audit_false_positive', 'Keyword audit false positive on negated sentence (needs negation-aware / semantic check)', e.pairing);
+    if (e.workaroundSignals?.escapedToProseMd) bump('prose_escape', 'Rules fell back to plain .md prose without formal modeling', e.pairing);
+    if ((e.workaroundSignals?.repeatedGuideLookups ?? 0) >= 2) bump('guide_insufficient', `Repeated alang_guide lookups (${e.workaroundSignals.repeatedGuideLookups}x)`, e.pairing);
   }
   for (const m of mcpEvents) {
-    if (m.isError) bump('mcp_ergonomics', `${m.tool}${m.op ? ':' + m.op : ''} 出錯：${(m.errorSnippet ?? '').slice(0, 60)}`, m.pairing);
-    if ((m.repeatedGuideLookups ?? 0) >= 3) bump('guide_insufficient', `同一 session 查 guide ${m.repeatedGuideLookups} 次`, m.pairing);
+    if (m.isError) bump('mcp_ergonomics', `${m.tool}${m.op ? ':' + m.op : ''} error: ${(m.errorSnippet ?? '').slice(0, 60)}`, m.pairing);
+    if ((m.repeatedGuideLookups ?? 0) >= 3) bump('guide_insufficient', `Repeated guide lookups in same session (${m.repeatedGuideLookups}x)`, m.pairing);
   }
   const tableB = [...gapMap.entries()]
     .map(([category, v]) => ({ category, count: v.count, pairings: [...v.pairings], topReason: [...v.reasons.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }))
@@ -139,28 +140,28 @@ export function analyze(events, mcpEvents = []) {
 
 export function renderReport({ score, tableA, tableB }) {
   const L = [];
-  L.push('# AI Desktop 雙模型盲測對照報告\n');
-  L.push('## 一、配對計分表\n');
-  L.push('| 配對 | 一次通過率 (Wilson 95% CI) | 最終通過 | Orchestrator 首次規格通過 | Executor 自癒率 | 叫醒 Orchestrator | 規格作弊 | 漏放漂移 | 平均喚醒體積 | P50 / P95 (ms) |');
+  L.push('# AI Desktop Dual-Model Blind A/B Comparison Report\n');
+  L.push('## 1. Pairing Scorecard\n');
+  L.push('| Pairing | First-Try Pass Rate (Wilson 95% CI) | Final Pass | Orchestrator 1st-Try Spec Pass | Executor Self-Heal | Orchestrator Escalations | Spec Gaming | Escaped Drifts | Avg Wakeup Size | P50 / P95 (ms) |');
   L.push('|---|---|---|---|---|---|---|---|---|---|');
   for (const s of score) {
     L.push(`| ${s.pairing} | ${s.firstTry.k}/${s.firstTry.n} = ${pct(s.firstTry.p)} (${pct(s.firstTry.lo)}~${pct(s.firstTry.hi)}) | ${s.finalPass.k}/${s.finalPass.n} | ${s.orchestratorSpecPass.k}/${s.orchestratorSpecPass.n} | ${s.executorSelfHeal.k}/${s.executorSelfHeal.n} | ${s.escalations} | ${s.gaming} | ${s.driftsEscaped} | ${s.avgWake} B | ${s.p50} / ${s.p95} |`);
   }
-  L.push('\n## 二、表 A：語言語法／錯誤提示修補清單（依出現次數）\n');
-  if (tableA.length === 0) L.push('（無編譯或演化錯誤紀錄）');
+  L.push('\n## 2. Table A: Language Syntax / Error-Hint Fix List (by frequency)\n');
+  if (tableA.length === 0) L.push('(No compiler or evolution errors recorded)');
   else {
-    L.push('| 排名 | 錯誤碼 | 次數 | 出現於 | 有 fix_hint | 建議修補 |');
+    L.push('| Rank | Error Code | Count | Seen In | Has fix_hint | Suggested Fix |');
     L.push('|---|---|---|---|---|---|');
-    tableA.slice(0, 15).forEach((r, i) => L.push(`| ${i + 1} | \`${r.code}\` | ${r.count} | ${r.pairings.join(', ')} | ${r.hasHint ? '是' : '否'} | ${r.advice} |`));
+    tableA.slice(0, 15).forEach((r, i) => L.push(`| ${i + 1} | \`${r.code}\` | ${r.count} | ${r.pairings.join(', ')} | ${r.hasHint ? 'Yes' : 'No'} | ${r.advice} |`));
   }
-  L.push('\n## 三、表 B：模組／原語功能缺口清單\n');
-  if (tableB.length === 0) L.push('（無缺口訊號）');
+  L.push('\n## 3. Table B: Module / Primitive Feature Gap List\n');
+  if (tableB.length === 0) L.push('(No gap signals)');
   else {
-    L.push('| 排名 | 缺口類別 | 次數 | 出現於 | 最常見原因 |');
+    L.push('| Rank | Gap Category | Count | Seen In | Top Reason |');
     L.push('|---|---|---|---|---|');
     tableB.slice(0, 15).forEach((r, i) => L.push(`| ${i + 1} | \`${r.category}\` | ${r.count} | ${r.pairings.join(', ')} | ${r.topReason ?? ''} |`));
   }
-  L.push('\n> 解讀原則：同一類摩擦需在 ≥2 組配對或 ≥15% 試驗重複出現，才建議改語言；單次偶發視為抽樣噪音。');
+  L.push('\n> Interpretation rule: Only recommend language changes when the same friction recurs in >= 2 pairings or >= 15% of trials; one-off occurrences are treated as sampling noise.');
   return L.join('\n');
 }
 
@@ -174,7 +175,7 @@ if (isMain) {
   const logs = (argVal('--logs') ?? '').split(',').filter(Boolean);
   const mcpLogs = (argVal('--mcp-logs') ?? '').split(',').filter(Boolean);
   if (logs.length === 0) {
-    console.error('用法：node analyze.mjs --logs logs/a.jsonl,logs/b.jsonl [--mcp-logs logs/mcp_a.jsonl,logs/mcp_b.jsonl] [--out report.md]');
+    console.error('Usage: node analyze.mjs --logs logs/a.jsonl,logs/b.jsonl [--mcp-logs logs/mcp_a.jsonl,logs/mcp_b.jsonl] [--out report.md]');
     process.exit(2);
   }
   const events = logs.flatMap((p) => readJsonl(resolve(p)));

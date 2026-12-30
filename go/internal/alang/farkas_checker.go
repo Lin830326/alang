@@ -13,16 +13,17 @@ import (
 	"unicode/utf8"
 )
 
-// LinearConstraint 表示單一線性不等式：Σ_j a_j * x_j <= rhs（精確整數係數）。
+// LinearConstraint represents a single linear inequality: sum_j a_j * x_j <= rhs (exact integer coefficients).
 type LinearConstraint struct {
 	Label  string           `json:"label"`
 	Coeffs map[string]int64 `json:"coeffs"`
 	RHS    int64            `json:"rhs"`
 }
 
-// FarkasProof 為基於 Farkas 引理的零 Z3 信任線性 UNSAT 對偶證明：
-// 存在非負整數乘子 λ_i >= 0（不全為零）使 Σ_i λ_i * A_{i,j} = 0 且 Σ_i λ_i * b_i < 0，
-// 構成純代數矛盾 0 <= contradiction_rhs < 0 => ⊥。
+// FarkasProof is a zero-Z3-trust linear UNSAT dual proof based on Farkas' lemma:
+// there exist non-negative integer multipliers lambda_i >= 0 (not all zero) such that
+// sum_i lambda_i * A_{i,j} = 0 and sum_i lambda_i * b_i < 0,
+// yielding a pure algebraic contradiction 0 <= contradiction_rhs < 0 => false.
 type FarkasProof struct {
 	Theorem          string             `json:"theorem"`
 	Variables        []string           `json:"variables"`
@@ -41,8 +42,8 @@ const (
 	maxFarkasBitLen      = 1024
 )
 
-// VerifyFarkasProof 為極小、可審計、零 Z3 信任的純數學驗證器，
-// 僅使用 math/big.Int 的 Add/Mul/Cmp 檢查 Farkas 對偶證明的四項代數公理。
+// VerifyFarkasProof is a minimal, auditable, zero-Z3-trust mathematical verifier
+// that checks the four algebraic axioms of a Farkas dual proof using only math/big.Int Add/Mul/Cmp.
 func VerifyFarkasProof(fp FarkasProof) error {
 	if len(fp.Constraints) == 0 || len(fp.Multipliers) != len(fp.Constraints) {
 		return farkasErr("constraints/multipliers length invalid (%d vs %d)", len(fp.Constraints), len(fp.Multipliers))
@@ -162,9 +163,10 @@ func cloneLinearConstraints(src []LinearConstraint) []LinearConstraint {
 	return out
 }
 
-// ExtractFarkasProof 針對有理數域 Q 上不可滿足的線性不等式組 A*x <= b，
-// 使用精確 big.Rat Phase-I 單形法（搭配 Bland 反循環規則）求解對偶乘子 λ >= 0，
-// 再以 LCM 去分母與 GCD 約分產生最小正整數 Farkas 證明。若系統在 Q 上可滿足則回傳 (nil, false)。
+// ExtractFarkasProof solves for dual multipliers lambda >= 0 over a linear inequality system A*x <= b
+// that is unsatisfiable over Q, using an exact big.Rat Phase-I simplex method (with Bland's anti-cycling rule),
+// then clears denominators via LCM and reduces via GCD to produce a minimal positive integer Farkas proof.
+// Returns (nil, false) if the system is satisfiable over Q.
 func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*FarkasProof, bool) {
 	m := len(constraints)
 	if m == 0 {
@@ -173,7 +175,7 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 
 	cloned := cloneLinearConstraints(constraints)
 
-	// 收集所有非零係數出現過的變數並排序
+	// Collect and sort all variables appearing with non-zero coefficients
 	varSet := make(map[string]struct{})
 	for _, c := range cloned {
 		for v, a := range c.Coeffs {
@@ -189,7 +191,7 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 	sort.Strings(vars)
 	n := len(vars)
 
-	// 快速路徑：若存在零變數矛盾列（0 <= b_i < 0），直接給出單位乘子證明
+	// Fast path: if a zero-variable contradiction row exists (0 <= b_i < 0), return a unit-multiplier proof directly
 	for i, c := range cloned {
 		if len(c.Coeffs) == 0 && c.RHS < 0 {
 			mults := make([]string, m)
@@ -212,11 +214,11 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 	}
 
 	if n == 0 {
-		// 無變數且所有 RHS >= 0 => 恆可滿足
+		// No variables and all RHS >= 0 => trivially satisfiable
 		return nil, false
 	}
 
-	// 找出最小 RHS；若所有 b_i >= 0，則 x = 0 已是可行解
+	// Find minimum RHS; if all b_i >= 0, x = 0 is already feasible
 	minIdx := 0
 	for i := 1; i < m; i++ {
 		if cloned[i].RHS < cloned[minIdx].RHS {
@@ -232,12 +234,12 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 		varIdx[v] = j
 	}
 
-	// Phase-I 單形表設計：
-	// 令自由變數 x_j = u_j - v（u_j >= 0, v >= 0），引入輔助變數 t >= 0 與鬆弛變數 s_i >= 0：
+	// Phase-I simplex tableau layout:
+	// Let free variables x_j = u_j - v (u_j >= 0, v >= 0), with auxiliary t >= 0 and slack s_i >= 0:
 	//   Σ_j A_{i,j} u_j - (Σ_j A_{i,j}) v - t + s_i = b_i
-	// 目標：minimize z = t（表末列儲存 Σ_k r_k y_k - z = -z_0）。
-	// 最優解處若 t* > 0（即 T[m][rhsCol] = -t* < 0），則對偶乘子直接由鬆弛變數簡化成本讀出：
-	//   λ_i = T[m][colS(i)] >= 0，且自動滿足 λ^T A = 0 與 λ^T b = -t* < 0。
+	// Objective: minimize z = t (bottom row stores sum_k r_k y_k - z = -z_0).
+	// At optimum, if t* > 0 (i.e., T[m][rhsCol] = -t* < 0), the dual multipliers are read directly from slack reduced costs:
+	//   lambda_i = T[m][colS(i)] >= 0, automatically satisfying lambda^T A = 0 and lambda^T b = -t* < 0.
 	colV := n
 	colT := n + 1
 	colS0 := n + 2
@@ -273,7 +275,7 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 		T[i][rhsCol].SetInt64(c.RHS)
 		basis[i] = colS0 + i
 	}
-	// 目標列：1*t - z = 0
+	// Objective row: 1*t - z = 0
 	T[m][colT].SetInt64(1)
 
 	pivVal := new(big.Rat)
@@ -304,7 +306,7 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 		basis[pRow] = pCol
 	}
 
-	// 初始 Phase-I 樞紐變換：以 t 取代最負 RHS 列之鬆弛變數，一步進入合法 BFS
+	// Initial Phase-I pivot: replace the slack variable of the most negative RHS row with t to enter a valid BFS in one step
 	pivot(minIdx, colT)
 
 	const maxSimplexIter = 20000
@@ -312,7 +314,7 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 	bestRatio := new(big.Rat)
 	optimal := false
 	for iter := 0; iter < maxSimplexIter; iter++ {
-		// Bland 進基規則：取簡化成本嚴格為負的最小欄索引
+		// Bland's entering rule: pick the smallest column index with a strictly negative reduced cost
 		enterCol := -1
 		for c := 0; c < rhsCol; c++ {
 			if T[m][c].Sign() < 0 {
@@ -325,7 +327,7 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 			break
 		}
 
-		// Bland 出基規則：在正係數列中取最小比值，平手時選基變數索引最小者
+		// Bland's leaving rule: pick the minimum ratio among positive pivot rows, breaking ties by smallest basic variable index
 		leaveRow := -1
 		for i := 0; i < m; i++ {
 			if T[i][enterCol].Sign() <= 0 {
@@ -350,11 +352,11 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 	}
 
 	if !optimal || T[m][rhsCol].Sign() >= 0 {
-		// 系統在 Q 上可滿足（t* == 0）或超過迭代上限
+		// System is satisfiable over Q (t* == 0) or iteration limit exceeded
 		return nil, false
 	}
 
-	// 以所有鬆弛簡化成本分母之 LCM 清除分母，轉成精確非負整數乘子
+	// Clear denominators using the LCM of all slack reduced-cost denominators to obtain exact non-negative integer multipliers
 	lcm := big.NewInt(1)
 	g := new(big.Int)
 	q := new(big.Int)
@@ -416,7 +418,7 @@ func ExtractFarkasProof(theorem string, constraints []LinearConstraint) (*Farkas
 	return fp, true
 }
 
-// pruneZeroMultipliers 裁去乘子為 0 的無關約束，輸出精簡的最小 UNSAT 核心 Farkas 證明。
+// pruneZeroMultipliers drops irrelevant constraints with zero multiplier, producing a minimal UNSAT-core Farkas proof.
 func pruneZeroMultipliers(fp *FarkasProof) FarkasProof {
 	var activeConstraints []LinearConstraint
 	var activeMults []string
@@ -452,7 +454,7 @@ func pruneZeroMultipliers(fp *FarkasProof) FarkasProof {
 	return pruned
 }
 
-// ---------- AST 線性約束萃取器（供 ExtractUnitFarkasProofs 使用） ----------
+// ---------- AST Linear Constraint Extractor (for ExtractUnitFarkasProofs) ----------
 
 type linExpr struct {
 	coeffs map[string]*big.Int
@@ -547,7 +549,7 @@ func linScale(a linExpr, factor int64) linExpr {
 	return linExpr{coeffs: cp, offset: off}
 }
 
-// linLeConstraint 建構線性不等式 a <= b + extra（即 (a - b) <= extra）。
+// linLeConstraint constructs the linear inequality a <= b + extra (i.e., a - b <= extra).
 func linLeConstraint(a, b linExpr, extra int64, label string) (LinearConstraint, bool) {
 	diff := linSub(a, b)
 	// diff.coeffs * x + diff.offset <= extra  <=>  diff.coeffs * x <= extra - diff.offset
@@ -576,10 +578,10 @@ type linBuilder struct {
 	constraints []LinearConstraint
 	emitMap     map[string]linExpr
 	emitExprs   map[string]*Expr
-	// sharedNames 記錄和某個輸入同名的輸出；後置條件裡的這個名稱是輸出，不是輸入
+	// sharedNames tracks outputs that share a name with an input; in postconditions, that name refers to the output, not the input
 	sharedNames map[string]bool
 	auxCounter  int
-	// scaleTerms 記錄每個 scale_mul 輔助變數代表哪個計算式（變數名 → 計算式摘要）
+	// scaleTerms records the canonical expression summary for each scale_mul auxiliary variable (var name -> expr key)
 	scaleTerms map[string]string
 }
 
@@ -627,13 +629,13 @@ func (b *linBuilder) addBound(varName string, minVal, maxVal int64) {
 	}
 }
 
-// ---------- R1 結構化無碰撞變數鍵（u:<name> / o:<name> / f:<parent>.<field> / len:<base> / op:<base>.<comp> / elem:<base>.<i> / aux:<kind>:<n>） ----------
+// ---------- R1 Structured Collision-Free Variable Keys (u:<name> / o:<name> / f:<parent>.<field> / len:<base> / op:<base>.<comp> / elem:<base>.<i> / aux:<kind>:<n>) ----------
 
 func structuredUserKey(name string) string {
 	return "u:" + name
 }
 
-// structuredOutputKey 用在和輸入同名、又無法化為線性式的輸出：只知道它是另一個值。
+// structuredOutputKey is used for an output sharing an input's name when it cannot be linearized: only known as a distinct value.
 func structuredOutputKey(name string) string {
 	return "o:" + name
 }
@@ -662,7 +664,7 @@ func isStructuredAuxKey(key string) bool {
 	return strings.HasPrefix(key, "aux:")
 }
 
-// extractStructuredKeyIdentifiers 從結構化鍵還原涉及的使用者識別字（供會話語境符號核對使用）。
+// extractStructuredKeyIdentifiers recovers user identifiers from a structured key (used for session-context symbol checks).
 func extractStructuredKeyIdentifiers(key string) []string {
 	k := strings.TrimSpace(key)
 	if k == "" || isStructuredAuxKey(k) {
@@ -720,7 +722,7 @@ func (b *linBuilder) addDomain(key string, ty RType) {
 		for _, ck := range []string{bKey, dKey, uKey, aKey} {
 			b.addBound(ck, 0, OpinionScale)
 		}
-		// 主觀邏輯單純形公理：b + d + u = OpinionScale
+		// Subjective logic simplex axiom: b + d + u = OpinionScale
 		b.constraints = append(b.constraints,
 			LinearConstraint{
 				Label: fmt.Sprintf("domain %s simplex_ub", key),
@@ -748,7 +750,7 @@ func (b *linBuilder) addDomain(key string, ty RType) {
 	}
 }
 
-// linearPath 回傳 e 在約束裡的變數名稱；useEmits 代表 e 寫在後置條件裡，看得到輸出。
+// linearPath returns the constraint variable name for e; useEmits indicates e is in a postcondition where outputs are visible.
 func (b *linBuilder) linearPath(e *Expr, useEmits bool) (string, bool) {
 	if e == nil {
 		return "", false
@@ -756,7 +758,7 @@ func (b *linBuilder) linearPath(e *Expr, useEmits bool) (string, bool) {
 	if e.Kind == ExprVar {
 		if useEmits && b.sharedNames[e.Name] {
 			if p, ok := b.linearPath(b.emitExprs[e.Name], false); ok {
-				return p, true // 原樣輸出某個輸入
+				return p, true // emits an input unchanged
 			}
 			return structuredOutputKey(e.Name), true
 		}
@@ -775,7 +777,7 @@ func (b *linBuilder) linearPath(e *Expr, useEmits bool) (string, bool) {
 	return "", false
 }
 
-// addScaleMulAux 為 y = scale_mul(lx, num, denom, mode) 引入精確的線性捨入包絡約束。
+// addScaleMulAux introduces exact linear rounding-envelope constraints for y = scale_mul(lx, num, denom, mode).
 func (b *linBuilder) addScaleMulAux(lx linExpr, num, denom int64, mode, tag string) (linExpr, bool) {
 	if denom <= 0 {
 		return linExpr{}, false
@@ -811,8 +813,8 @@ func (b *linBuilder) addScaleMulAux(lx linExpr, num, denom int64, mode, tag stri
 	return ly, true
 }
 
-// scaleTermKey 回傳計算式的摘要：輸入、分子、分母與捨入方式都相同才會相同。
-// 巢狀的 scale_mul 以其計算式摘要代入，不受輔助變數編號影響。
+// scaleTermKey returns a canonical expression key: identical only when input, numerator, denominator, and rounding mode all match.
+// Nested scale_mul calls are substituted by their keys so results are independent of auxiliary variable numbering.
 func (b *linBuilder) scaleTermKey(lx linExpr, num, denom int64, mode string) string {
 	if mode != "round_ceil" && mode != "round_half_even" {
 		mode = "round_floor"
@@ -835,8 +837,8 @@ func (b *linBuilder) scaleTermKey(lx linExpr, num, denom int64, mode string) str
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// sameTermConstraints 為重複出現的同一個 scale_mul 計算式補上「兩者相等」。
-// 每次出現都有自己的輔助變數與捨入誤差範圍，少了這個條件，兩個相同的式子會被當成可能差 1。
+// sameTermConstraints adds equality constraints between repeated occurrences of the same scale_mul expression.
+// Each occurrence gets its own auxiliary variable and rounding envelope; without this, two identical expressions could differ by 1.
 func (b *linBuilder) sameTermConstraints() []LinearConstraint {
 	live := map[string]bool{}
 	for _, c := range b.constraints {
@@ -863,8 +865,8 @@ func (b *linBuilder) sameTermConstraints() []LinearConstraint {
 	return out
 }
 
-// proveUnsat 先用原本的約束求證，證不出來才加入「同一計算式相等」再試一次；
-// 因此原本就證得出來的項目產出不變，先前簽發的憑證仍然驗得過。
+// proveUnsat first tries proving with the original constraints and only adds same-term equalities on retry,
+// so previously provable items keep identical output and existing certificates remain verifiable.
 func (b *linBuilder) proveUnsat(theorem string, constraints []LinearConstraint) (*FarkasProof, bool) {
 	if fp, ok := ExtractFarkasProof(theorem, constraints); ok {
 		return fp, true
@@ -1144,7 +1146,7 @@ func (b *linBuilder) linearizeExpr(e *Expr, useEmits bool) (linExpr, bool) {
 	return linExpr{}, false
 }
 
-// impossible 證明在目前的約束下，x <= y + extra 不可能成立。
+// impossible proves that x <= y + extra cannot hold under the current constraints.
 func (b *linBuilder) impossible(x, y linExpr, extra int64) bool {
 	c, ok := linLeConstraint(x, y, extra, "negated_goal")
 	if !ok {
@@ -1154,7 +1156,7 @@ func (b *linBuilder) impossible(x, y linExpr, extra int64) bool {
 	return ok
 }
 
-// provesRange 證明 e 的值一定在 lo..hi 之間。if 的兩邊分開證明，各自加上走到那一邊的條件。
+// provesRange proves that e's value lies within lo..hi. Both branches of an if are proven separately with their branch conditions.
 func (b *linBuilder) provesRange(e *Expr, lo, hi int64, useEmits bool) bool {
 	if r, ok := valueRange(e, nil); ok && r.within(lo, hi) {
 		return true
@@ -1170,14 +1172,14 @@ func (b *linBuilder) provesRange(e *Expr, lo, hi int64, useEmits bool) bool {
 	return ok && b.impossible(v, linConst(lo), -1) && b.impossible(linConst(hi), v, -1)
 }
 
-// intRange 是一個整數值的上下限（decimal 以最小單位計）。
+// intRange is the inclusive lower and upper bound of an integer value (scaled units for decimals).
 type intRange struct{ lo, hi *big.Int }
 
 func (r intRange) within(lo, hi int64) bool {
 	return r.lo.Cmp(big.NewInt(lo)) >= 0 && r.hi.Cmp(big.NewInt(hi)) <= 0
 }
 
-// hull 回傳同時包住 r 與 q 的範圍；times 回傳兩個範圍相乘的範圍。
+// hull returns the smallest range enclosing both r and q; times returns the product range of two intervals.
 func (r intRange) hull(q intRange) intRange { return intRange{minBig(r.lo, q.lo), maxBig(r.hi, q.hi)} }
 
 func (r intRange) times(q intRange) intRange {
@@ -1185,9 +1187,9 @@ func (r intRange) times(q intRange) intRange {
 	return at(r.lo, q.lo).hull(at(r.lo, q.hi)).hull(at(r.hi, q.lo)).hull(at(r.hi, q.hi))
 }
 
-// valueRange 從輸入宣告的範圍逐層算出 e 的上下限，不看任何條件；算不出來時 ok 是 false。
-// 後置條件裡的輸出也可以用宣告的範圍：輸出超出範圍時，執行在算後置條件之前就停止。
-// let 是目前看得到的 let 名稱，算不出上下限的對應 nil；不可以改用 e.Ty，型別推導給 vec_sum 的是固定的範圍，不一定包住實際的值。
+// valueRange computes e's bounds bottom-up from declared input ranges without considering clauses; ok is false if unknown.
+// Outputs in postconditions may also use their declared ranges, because execution stops before postconditions if an output is out of range.
+// let maps currently visible let-bound names to their ranges (nil if unknown); do not fall back to e.Ty, because type inference assigns a fixed range to vec_sum that may not enclose the actual value.
 func valueRange(e *Expr, let map[string]*intRange) (r intRange, ok bool) {
 	if e == nil {
 		return r, false
@@ -1198,7 +1200,7 @@ func valueRange(e *Expr, let map[string]*intRange) (r intRange, ok bool) {
 		}
 		return intRange{big.NewInt(ty.Min), big.NewInt(ty.Max)}, true
 	}
-	// 直接從輸入讀出來的值一定符合宣告的型別
+	// Values read directly from inputs always satisfy their declared type bounds
 	fromInput := func(e *Expr) bool {
 		for e.Kind == ExprCall && (e.Op == "get" || e.Op == "at") {
 			e = e.Args[0]
@@ -1230,7 +1232,7 @@ func valueRange(e *Expr, let map[string]*intRange) (r intRange, ok bool) {
 			return typed(e.Ty)
 		}
 	case "belief", "disbelief", "uncertainty", "expected_prob", "date_diff":
-		return typed(e.Ty) // 意見與日期的值一定合法，型別推導給的就是上下限
+		return typed(e.Ty) // opinion and date values are always valid; inferred type gives exact bounds
 	case "len", "vec_sum", "vec_map_sum":
 		vec := e.Args[0]
 		if !fromInput(vec) || vec.Ty == nil || vec.Ty.Kind != TyVec || vec.Ty.Elem == nil {
@@ -1296,7 +1298,7 @@ func valueRange(e *Expr, let map[string]*intRange) (r intRange, ok bool) {
 			neg := intRange{new(big.Int).Neg(v.hi), new(big.Int).Neg(v.lo)}
 			return intRange{maxBig(new(big.Int), maxBig(v.lo, neg.lo)), maxBig(v.hi, neg.hi)}, true
 		}
-	case "scale_mul": // 捨入不會改變大小順序，所以兩端的值就是上下限
+	case "scale_mul": // rounding preserves monotonicity, so endpoint values give the bounds
 		if v, ok := valueRange(e.Args[0], let); ok && v.lo.IsInt64() && v.hi.IsInt64() {
 			x, err1 := ScaleMulBig(v.lo.Int64(), e.Args[1].Int, e.Args[2].Int, e.RoundMode)
 			y, err2 := ScaleMulBig(v.hi.Int64(), e.Args[1].Int, e.Args[2].Int, e.RoundMode)
@@ -1308,7 +1310,7 @@ func valueRange(e *Expr, let map[string]*intRange) (r intRange, ok bool) {
 	return r, false
 }
 
-// provesIndex 證明 (at vec idx) 的索引一定在向量長度之內。
+// provesIndex proves that the index in (at vec idx) is always within the vector's length.
 func (b *linBuilder) provesIndex(vec, idx *Expr, useEmits bool) bool {
 	b = b.clone()
 	i, okIdx := b.linearizeExpr(idx, useEmits)
@@ -1394,8 +1396,8 @@ func (b *linBuilder) addLinearComparison(op string, lExpr, rExpr *Expr, label st
 	return true
 }
 
-// addPremiseBool 以健全（sound）方式萃取前提條件的合取線性約束；
-// 非線性或析取子句會安全略過（只放寬前提、絕不引入虛假矛盾）。
+// addPremiseBool soundly extracts conjunctive linear constraints from a premise;
+// nonlinear or disjunctive clauses are safely skipped (only relaxes premises, never introduces spurious contradictions).
 func (b *linBuilder) addPremiseBool(e *Expr, negated bool, label string, useEmits bool) {
 	if e == nil {
 		return
@@ -1451,15 +1453,15 @@ func (b *linBuilder) addPremiseBool(e *Expr, negated bool, label string, useEmit
 	}
 }
 
-// buildNegatedGoalBranches 將 ¬goal 展開為 DNF 分支（每條分支各自為獨立的 linBuilder 副本）。
-// 為維持證明健全性，若任一析取分支無法精確表示為線性約束，回傳 (nil, false)。
+// buildNegatedGoalBranches expands !goal into DNF branches (each branch gets its own linBuilder copy).
+// To preserve soundness, returns (nil, false) if any disjunctive branch cannot be represented exactly as linear constraints.
 func buildNegatedGoalBranches(base *linBuilder, goal *Expr, label string, useEmits bool) ([]*linBuilder, bool) {
 	if goal == nil {
 		return nil, false
 	}
 	if goal.Kind == ExprBool {
 		if goal.Bool {
-			// ¬true == false (立即矛盾)
+			// !true == false (immediate contradiction)
 			nb := base.clone()
 			nb.constraints = append(nb.constraints, LinearConstraint{
 				Label:  label,
@@ -1468,7 +1470,7 @@ func buildNegatedGoalBranches(base *linBuilder, goal *Expr, label string, useEmi
 			})
 			return []*linBuilder{nb}, true
 		}
-		// ¬false == true (不加入任何矛盾約束)
+		// !false == true (adds no contradictory constraint)
 		return []*linBuilder{base.clone()}, true
 	}
 	if goal.Kind != ExprCall {
@@ -1479,7 +1481,7 @@ func buildNegatedGoalBranches(base *linBuilder, goal *Expr, label string, useEmi
 		if len(goal.Args) != 1 {
 			return nil, false
 		}
-		// ¬(not g) == g：僅支援純合取線性目標
+		// !(not g) == g: only pure conjunctive linear goals are supported
 		return buildPositiveGoalBranches(base, goal.Args[0], label, useEmits)
 	case "and":
 		// ¬(g1 ∧ g2 ∧ ...) == (¬g1) ∨ (¬g2) ∨ ...
@@ -1619,21 +1621,21 @@ func buildPositiveGoalBranches(base *linBuilder, expr *Expr, label string, useEm
 	return nil, false
 }
 
-// ExtractUnitFarkasProofs 針對指定 rule / memory / transform 單元自動萃取線性約束，
-// 並嘗試合成無需信任 Z3 的 Farkas 引理代數 UNSAT 證明：
-//   - rule_contradiction（矛盾規則／記憶不變量）
-//   - output_within_bounds:<field>（transform 輸出上下界安全）
-//   - postcondition_proven:<code>（transform ensures 後置條件）
-//   - epistemic_promotion_proven:quorum（主觀邏輯共識晉升門檻）
+// ExtractUnitFarkasProofs extracts linear constraints from a rule / memory / transform unit
+// and attempts to synthesize zero-Z3-trust Farkas lemma algebraic UNSAT proofs for:
+//   - rule_contradiction (contradictory rule / memory invariants)
+//   - output_within_bounds:<field> (transform output bound safety)
+//   - postcondition_proven:<code> (transform ensures postconditions)
+//   - epistemic_promotion_proven:quorum (subjective-logic quorum promotion gate)
 func ExtractUnitFarkasProofs(ast ProgramAst, unitName string) []FarkasProof {
 	return reproveUnit(ast, unitName).farkas
 }
 
-// unitClaims 是檢查程式不靠 Z3、自己把單元重新證明一次的結果。
+// unitClaims holds the result of re-proving a unit independently without Z3.
 type unitClaims struct {
-	farkas []FarkasProof   // 寫進憑證的證明
-	names  []string        // 單元必須成立的性質，依出現順序
-	proven map[string]bool // 同一個名稱底下的義務全部證得出來才是 true
+	farkas []FarkasProof   // proofs written into the certificate
+	names  []string        // properties the unit must satisfy, in order of appearance
+	proven map[string]bool // true only when every obligation under this name is proven
 }
 
 func (c *unitClaims) add(name string, proven bool) {
@@ -1644,15 +1646,15 @@ func (c *unitClaims) add(name string, proven bool) {
 	c.proven[name] = proven && (before || !seen)
 }
 
-// leaveToRuntime 記下留到執行期才檢查的範圍：不可以宣稱已經證明，但和 check --strict 一樣，不算缺少的義務。
+// leaveToRuntime records bounds deferred to runtime checks: cannot be claimed as proven, but (like check --strict) is not a missing obligation.
 func (c *unitClaims) leaveToRuntime(name string) { c.proven[name] = false }
 
 func (c *unitClaims) unproven() []string {
 	return slices.DeleteFunc(slices.Clone(c.names), func(name string) bool { return c.proven[name] })
 }
 
-// reproveUnit 逐一證明單元的義務。無法化為線性式的義務也要列出來，並算成沒有證明：
-// 憑證宣稱的性質只有在 proven 裡是 true 才可以相信（R8 / CRYPTO-5）。
+// reproveUnit proves each obligation of a unit. Non-linearizable obligations are still listed and marked unproven:
+// a certificate's claimed property may only be trusted when proven[name] is true (R8 / CRYPTO-5).
 func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 	claims := unitClaims{proven: map[string]bool{}}
 	var u *verifiableUnit
@@ -1715,7 +1717,7 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 		return claims
 	}
 
-	// assuming 回傳型別範圍加上前 n 條 require 的約束
+	// assuming returns type bounds plus the first n require constraints
 	assuming := func(n int) *linBuilder {
 		b := newLinBuilder()
 		for _, f := range u.inputs {
@@ -1732,7 +1734,7 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 	}
 	base := assuming(len(u.requires))
 
-	// 1. 檢查單元前置條件自身是否矛盾（rule_contradiction）
+	// 1. Check whether unit preconditions are self-contradictory (rule_contradiction)
 	if fp, ok := ExtractFarkasProof("rule_contradiction", base.constraints); ok {
 		claims.farkas = []FarkasProof{pruneZeroMultipliers(fp)}
 		claims.add("all_requires_satisfiable", false)
@@ -1744,7 +1746,7 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 		names[f.Name] = true
 	}
 
-	// 2. Transform：線性化所有 emit 綁定，證明 output_within_bounds:<field> 與 postcondition_proven:<code>
+	// 2. Transform: linearize all emit bindings and prove output_within_bounds:<field> and postcondition_proven:<code>
 	if u.kind == "transform" {
 		for _, em := range u.emits {
 			base.emitExprs[em.Field] = em.Expr
@@ -1762,7 +1764,7 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 			base.sharedNames[o.Name] = names[o.Name]
 		}
 
-		// 2a. output_within_bounds:<field>（需同時證明 emit < min 與 emit > max 皆 UNSAT）
+		// 2a. output_within_bounds:<field> (must prove both emit < min and emit > max are UNSAT)
 		for _, o := range u.outputs {
 			proven := false
 			if o.Ty.Kind == TyInt || o.Ty.Kind == TyDecimal || o.Ty.Kind == TyDate {
@@ -1771,9 +1773,9 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 					minVal, maxVal = dayMin, dayMax
 				}
 				if emitLin, ok := base.emitMap[o.Name]; ok {
-					// 下界違規：emit < minVal <=> emit - minVal <= -1
+					// Lower-bound violation: emit < minVal <=> emit - minVal <= -1
 					cLo, okLo := linLeConstraint(emitLin, linConst(minVal), -1, fmt.Sprintf("negated_goal: %s < %d", o.Name, minVal))
-					// 上界違規：emit > maxVal <=> maxVal - emit <= -1
+					// Upper-bound violation: emit > maxVal <=> maxVal - emit <= -1
 					cHi, okHi := linLeConstraint(linConst(maxVal), emitLin, -1, fmt.Sprintf("negated_goal: %s > %d", o.Name, maxVal))
 					if okLo && okHi {
 						fpLo, provenLo := base.proveUnsat("output_within_bounds:"+o.Name+":lower", append(cloneLinearConstraints(base.constraints), cLo))
@@ -1798,7 +1800,7 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 			}
 		}
 
-		// 2b. postcondition_proven:<code>（dom ∧ req ∧ ¬ensures UNSAT）
+		// 2b. postcondition_proven:<code> (dom && req && !ensures is UNSAT)
 		for _, ens := range u.ensures {
 			branches, ok := buildNegatedGoalBranches(base, ens.Expr, fmt.Sprintf(`negated_ensures "%s"`, ens.Code), true)
 			if !ok || len(branches) == 0 {
@@ -1826,7 +1828,7 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 		}
 	}
 
-	// 3. epistemic_promotion_proven:quorum（與 verified）
+	// 3. epistemic_promotion_proven:quorum (and verified)
 	seenQuorum := map[string]bool{}
 	quorumCount := 0
 	verifiedCount := 0
@@ -1841,7 +1843,7 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 				claims.add(name, false)
 				continue
 			}
-			// 避免同一 transform 中重複引用相同 promote_quorum 產生重複證明
+			// Avoid duplicate proofs when the same promote_quorum appears multiple times in one transform
 			opPath, _ := bProm.linearPath(p.OpExpr, inEnsures)
 			dedupKey := fmt.Sprintf("%s|%d|%d", opPath, p.MinBelief, p.MaxUncertainty)
 			if opPath != "" && seenQuorum[dedupKey] {
@@ -1873,7 +1875,7 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 			}
 			claims.add(name, provenB && provenU)
 		} else if p.Kind == "verified" && p.GuardExpr != nil {
-			// 條件本身就是 require 的內容時不必再證明；後置條件裡的名稱可能是輸出，不適用
+			// No need to re-prove when the condition is literally in require; names in postconditions may be outputs so skip there
 			required := !inEnsures && impliedByRequires(u.requires, p.GuardExpr)
 			branches, ok := buildNegatedGoalBranches(base, p.GuardExpr, "negated_promote_verified", inEnsures)
 			if !ok || len(branches) == 0 {
@@ -1910,13 +1912,14 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 		}
 	}
 
-	// 4. index_in_bounds 與 no_int64_overflow。at 回傳算式所在位置可以依靠的約束，以及判斷算式是否只用到輸入與輸出的函式；
-	// 量詞的迴圈變數不算在內，因為巢狀迴圈可以重複使用同一個名稱。
+	// 4. index_in_bounds and no_int64_overflow. at returns the constraints available at an expression's position
+	// and a predicate checking whether an expression only uses inputs and outputs;
+	// quantifier loop variables are excluded because nested loops may reuse the same name.
 	at := func(scope string, requireIdx int, guards []PathGuard) (*linBuilder, func(*Expr) bool) {
 		b, visible := base.clone(), maps.Clone(names)
 		switch scope {
 		case "require":
-			b = assuming(max(requireIdx, 0)) // 只能依靠排在它前面的 require
+			b = assuming(max(requireIdx, 0)) // may only rely on preceding requires
 		case "ensures":
 			for _, o := range u.outputs {
 				visible[o.Name] = true
@@ -1942,7 +1945,7 @@ func reproveUnit(ast ProgramAst, unitName string) unitClaims {
 	return claims
 }
 
-// emitRangeFields 列出輸出裡型別沒有保證範圍的欄位：checked 是 Z3 會檢查的，leftToRuntime 是 Z3 也看不懂、留到執行期才檢查的。
+// emitRangeFields lists output fields whose types do not statically guarantee bounds: checked are verified by Z3, leftToRuntime are deferred to runtime.
 func emitRangeFields(o ResolvedField, emit *Expr) (checked, leftToRuntime []string) {
 	var checks []oobCheck
 	var labels []string
@@ -1956,7 +1959,7 @@ func emitRangeFields(o ResolvedField, emit *Expr) (checked, leftToRuntime []stri
 	return checked, leftToRuntime
 }
 
-// impliedByRequires 判斷 goal 的每一個 and 項目，是否都一字不差地寫在某條 require 裡。
+// impliedByRequires reports whether every conjunct of goal appears verbatim in some require clause.
 func impliedByRequires(requires []RequireClause, goal *Expr) bool {
 	required := map[string]bool{}
 	for _, req := range requires {
@@ -2036,7 +2039,7 @@ func canonicalLinearConstraintKey(c LinearConstraint) string {
 	return sb.String()
 }
 
-// addAstUnitConstraints 僅萃取單元的正向前提約束與型別值域（R8 / CRYPTO-4：嚴禁同時加入 P 與 ¬P 造成萬能自相矛盾偽造）。
+// addAstUnitConstraints extracts only positive premise constraints and type bounds from a unit (R8 / CRYPTO-4: never add both P and !P to prevent universal contradiction forgery).
 func addAstUnitConstraints(lb *linBuilder, ast ProgramAst, unitFilter map[string]bool) {
 	for _, r := range ast.Rules {
 		if unitFilter != nil && !unitFilter[r.Name] {
@@ -2062,8 +2065,8 @@ func addAstUnitConstraints(lb *linBuilder, ast ProgramAst, unitFilter map[string
 	}
 }
 
-// GenerateFarkasRefutation 僅結合本方公開 rule/memory 約束與經驗真之對方 ResidualPacket，
-// 自動求解零 Z3 信任之 Farkas 不可行對偶反駁證明（供 `alang a2a refute` 使用，絕不納入私密規則或 known）（R8）。
+// GenerateFarkasRefutation combines only local public rule/memory constraints with a verified peer ResidualPacket
+// to synthesize a zero-Z3-trust Farkas dual infeasibility proof (used by `alang a2a refute`, never incorporating private rules or known values) (R8).
 func GenerateFarkasRefutation(specSrc, unitName string, residual ResidualPacket, baseDir string) (*FarkasProof, error) {
 	if err := VerifyResidualPacketIntegrity(residual); err != nil {
 		return nil, err
@@ -2109,8 +2112,9 @@ func GenerateFarkasRefutation(specSrc, unitName string, residual ResidualPacket,
 	return &pruned, nil
 }
 
-// ValidateFarkasConstraintsAgainstStep 驗證 Farkas 證明中的每條有效約束確實源自步驟綁定之 rule/memory、
-// 型別上下界、ResidualPacket 或已簽章 payload，防止借用真實變數名捏造假不等式或於無約束步驟提交偽造證明（V9b / R8）。
+// ValidateFarkasConstraintsAgainstStep verifies that every active constraint in a Farkas proof originates from
+// step-bound rule/memory clauses, type bounds, ResidualPacket, or signed payload, preventing forged inequalities
+// using real variable names or fake proofs on unconstrained steps (V9b / R8).
 func ValidateFarkasConstraintsAgainstStep(
 	ast ProgramAst,
 	step ProtoNode,
@@ -2119,7 +2123,7 @@ func ValidateFarkasConstraintsAgainstStep(
 	payloadInts map[string]int64,
 	fp FarkasProof,
 ) error {
-	// R8 / CRYPTO-4：嚴格拒絕未綁定任何 requires_rule/requires_memory 之協定步驟提交 Farkas 證明
+	// R8 / CRYPTO-4: strictly reject Farkas proofs submitted on protocol steps with no bound requires_rule/requires_memory
 	if hasStep && len(step.RequiresRules) == 0 {
 		return farkasErr("protocol step %q has no requires_rule or requires_memory to ground a Farkas proof", step.ID)
 	}
@@ -2158,7 +2162,7 @@ func ValidateFarkasConstraintsAgainstStep(
 		lb.addBound(structuredUserKey(k), v, v)
 		if hasStep && step.ResolvedPayload != nil && step.ResolvedPayload.Kind == TyRecord {
 			lb.addBound(structuredFieldKey(structuredUserKey("payload"), k), v, v)
-			// 同步對步驟綁定 rule/memory 之同名紀錄欄位建立已簽章 payload 綁定
+			// Also bind signed payload fields matching record fields of step-bound rules/memories
 			for _, rn := range step.RequiresRules {
 				_, resolved, found := requiredUnitInputs(ast, rn)
 				if !found {
@@ -2194,8 +2198,9 @@ func ValidateFarkasConstraintsAgainstStep(
 	return nil
 }
 
-// ValidateFarkasProofAgainstAst 驗證 ProofCertificate 內的 Farkas 證明是否確實源自指定 AST 單元的線性約束與否定目標，
-// 防止攻擊者替換成「自身數學自相矛盾但與規格無關」的玩具不等式組。
+// ValidateFarkasProofAgainstAst verifies that a Farkas proof in a ProofCertificate actually derives from
+// the specified AST unit's linear constraints and negated goal, preventing attackers from substituting
+// an unrelated self-contradictory toy inequality system.
 func ValidateFarkasProofAgainstAst(ast ProgramAst, unitName string, fp FarkasProof) error {
 	expectedProofs := ExtractUnitFarkasProofs(ast, unitName)
 	if len(expectedProofs) == 0 {

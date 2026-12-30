@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// TestRouteA_Z3LargeMemoryNoPipeDeadlock 驗證 30 個 inputs + 30 條 invariant 的 memory（遠超 Windows 4KB 匿名管線緩衝區）
-// 在 Z3 驗證池下不會死鎖，且於短時間內完成。
+// TestRouteA_Z3LargeMemoryNoPipeDeadlock verifies a memory with 30 inputs + 30 invariants (exceeding Windows 4KB anonymous pipe buffer)
+// does not deadlock in the Z3 pool and finishes promptly.
 func TestRouteA_Z3LargeMemoryNoPipeDeadlock(t *testing.T) {
 	if !defaultZ3Pool.Available() {
 		t.Skip("z3 not available in PATH")
@@ -39,7 +39,7 @@ func TestRouteA_Z3LargeMemoryNoPipeDeadlock(t *testing.T) {
 	t.Logf("30-input / 30-invariant Z3 check passed in %v", elapsed)
 }
 
-// TestRouteA_ZeroFrictionNaturalIdioms 驗證 AI 直覺寫法（省略錯誤碼、assert、parent、evo、in）一次通過。
+// TestRouteA_ZeroFrictionNaturalIdioms verifies intuitive shorthand syntax (omitted error code, assert, parent, evo, in) compiles on first try.
 func TestRouteA_ZeroFrictionNaturalIdioms(t *testing.T) {
 	src := `
 (module "natural_idioms")
@@ -47,14 +47,14 @@ func TestRouteA_ZeroFrictionNaturalIdioms(t *testing.T) {
 (rule r_nat
   (in (x (int 0 100)))
   (assert (<= x 50))
-  (check (>= x 10) (note "至少 10")))
+  (check (>= x 10) (note "at least 10")))
 
 (memory m_nat
   (epoch 1)
   (parent "genesis")
   (evo tighten)
   (in (cap (int 0 100000)))
-  (invariant (<= cap 50000) (note "單筆上限 5 萬")))
+  (invariant (<= cap 50000) (note "per-order cap 50000")))
 `
 	res := Compile(src, CompileOptions{Z3: true, Strict: true})
 	if !res.Ok {
@@ -68,7 +68,7 @@ func TestRouteA_ZeroFrictionNaturalIdioms(t *testing.T) {
 	}
 }
 
-// TestRouteA_A2ASolveWithKnownAndReversedObjective 驗證 --known 綁定私密預算、反向 {"minimize":"price"} 與 UnboundPeerInputs 警告。
+// TestRouteA_A2ASolveWithKnownAndReversedObjective verifies --known private budget binding, reversed {"minimize":"price"}, and UnboundPeerInputs warning.
 func TestRouteA_A2ASolveWithKnownAndReversedObjective(t *testing.T) {
 	if !defaultZ3Pool.Available() {
 		t.Skip("z3 not available in PATH")
@@ -104,7 +104,7 @@ func TestRouteA_A2ASolveWithKnownAndReversedObjective(t *testing.T) {
 		t.Fatalf("expected privacy_notice when constants folded into residual")
 	}
 
-	// 1. 不傳 known 時應回報 UnboundPeerInputs 包含 budget 與 max_lead
+	// 1. Without known, UnboundPeerInputs should include budget and max_lead.
 	solUnbound, err := SolveResidualA2AWithKnown(dealSpec, "buyer_rule", nil, pkt, map[string]string{"minimize": "price"}, nil)
 	if err != nil || !solUnbound.Ok {
 		t.Fatalf("solve unbound failed: %+v %v", solUnbound, err)
@@ -113,7 +113,7 @@ func TestRouteA_A2ASolveWithKnownAndReversedObjective(t *testing.T) {
 		t.Fatalf("expected 2 unbound peer inputs, got %v", solUnbound.UnboundPeerInputs)
 	}
 
-	// 2. 傳入買方私密 known（budget=9500, max_lead=10）與反向 objective
+	// 2. With buyer's private known (budget=9500, max_lead=10) and reversed objective.
 	solBound, err := SolveResidualA2AWithKnown(dealSpec, "buyer_rule",
 		map[string]any{"budget": 9500, "max_lead": 10},
 		pkt,
@@ -131,7 +131,7 @@ func TestRouteA_A2ASolveWithKnownAndReversedObjective(t *testing.T) {
 	}
 }
 
-// TestRouteA_CASCompactHistoryAndTrust 驗證 300 條紅線 compact 大小、歷史 diff、被拒記錄與人類公鑰把關。
+// TestRouteA_CASCompactHistoryAndTrust verifies compact status size for 300 invariants, history diff, rejection log, and human public-key enforcement.
 func TestRouteA_CASCompactHistoryAndTrust(t *testing.T) {
 	if !defaultZ3Pool.Available() {
 		t.Skip("z3 not available in PATH")
@@ -142,7 +142,7 @@ func TestRouteA_CASCompactHistoryAndTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 測試 300 條紅線（拆成 15 個 memory，每組 20 條）的 CompactStatus 大小
+	// 1. Test CompactStatus size for 300 invariants (15 memories x 20 invariants each).
 	for g := 1; g <= 15; g++ {
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "(module \"m_grp_%02d\")\n(memory grp_%02d\n  (epoch 1)\n  (parent_hash \"genesis\")\n  (evolution tighten)\n  (inputs\n", g, g)
@@ -169,7 +169,7 @@ func TestRouteA_CASCompactHistoryAndTrust(t *testing.T) {
 		t.Fatalf("expected 300-invariant CompactStatus < 16509 bytes (MD table size), got %d", len(compactTxt))
 	}
 
-	// 2. 測試收緊 -> 被拒未授權放寬 -> 釘選公鑰後以 CapabilityToken 合法放寬 -> HistoryDiff 稽核
+	// 2. Test tighten -> rejected unauthorized relax -> pinned pubkey + authorized CapabilityToken relax -> HistoryDiff audit.
 	dir2 := t.TempDir()
 	st2, err := OpenCASStore(dir2)
 	if err != nil {
@@ -178,15 +178,15 @@ func TestRouteA_CASCompactHistoryAndTrust(t *testing.T) {
 	v1 := `(module "pol")
 (memory budget (epoch 1) (parent_hash "genesis") (evolution tighten)
   (inputs (cap (int 0 100000)))
-  (invariant (<= cap 50000) "E_CAP" (note "初版 5 萬")))`
+  (invariant (<= cap 50000) "E_CAP" (note "initial cap 50k")))`
 	v2Tight := `(module "pol")
 (memory budget (epoch 2) (parent_hash "genesis") (evolution tighten)
   (inputs (cap (int 0 100000)))
-  (invariant (<= cap 40000) "E_CAP" (note "會議收緊至 4 萬")))`
+  (invariant (<= cap 40000) "E_CAP" (note "tightened to 40k")))`
 	v3Relax := `(module "pol")
 (memory budget (epoch 3) (parent_hash "genesis") (evolution relax)
   (inputs (cap (int 0 100000)))
-  (invariant (<= cap 60000) "E_CAP" (note "CFO 簽核放寬至 6 萬")))`
+  (invariant (<= cap 60000) "E_CAP" (note "CFO approved relax to 60k")))`
 
 	if rec, err := st2.CommitModule(v1, false, "alice", ""); err != nil || !rec.Ok {
 		t.Fatalf("v1 commit failed: %+v %v", rec, err)
@@ -195,7 +195,7 @@ func TestRouteA_CASCompactHistoryAndTrust(t *testing.T) {
 		t.Fatalf("v2 commit failed: %+v %v", rec, err)
 	}
 
-	// 釘選人類公鑰
+	// Pin human public key.
 	pubHex, privHex, err := GenerateEd25519KeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -204,13 +204,13 @@ func TestRouteA_CASCompactHistoryAndTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 僅帶 humanAuthorized=true 但無 capToken 必須被拒絕
+	// humanAuthorized=true without capToken must be rejected.
 	recDenied, err := st2.CommitModuleWithAuth(v3Relax, "", true, nil, "agent", "")
 	if err != nil || recDenied.Ok || recDenied.ErrorCode != "E_CAPABILITY_TOKEN_REQUIRED" {
 		t.Fatalf("expected E_CAPABILITY_TOKEN_REQUIRED when trust pinned without token, got %+v %v", recDenied, err)
 	}
 
-	// 簽發合法具 SpecHash 與有限 TTL 之單次 human CapabilityToken 放行（R7）
+	// Issue a valid single-use human CapabilityToken with SpecHash and finite TTL (R7).
 	specHash, err := ComputeRelaxationSpecHash(v3Relax, "")
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +233,7 @@ func TestRouteA_CASCompactHistoryAndTrust(t *testing.T) {
 		t.Fatalf("expected signed token relaxation to succeed, got %+v %v", recOk, err)
 	}
 
-	// 驗證 Merkle 完整性未被被拒事件破壞，且 HistoryDiff 同時含收緊、放寬與被拒紀錄
+	// Verify Merkle integrity is preserved after rejections and HistoryDiff contains tighten, relax, and rejected entries.
 	status, err := st2.Status()
 	if err != nil || !status.IntegrityOk {
 		t.Fatalf("expected IntegrityOk=true, got %+v %v", status, err)
@@ -254,8 +254,8 @@ func TestRouteA_CASCompactHistoryAndTrust(t *testing.T) {
 	}
 }
 
-// TestDirectoryScanIgnoresForeignDotAlFiles 驗證資料夾批次掃描只認 .alang / .alir / .albc，
-// 不會與 Microsoft Business Central AL 或 Perl 等其他語言的 .al 檔案衝突。
+// TestDirectoryScanIgnoresForeignDotAlFiles verifies batch directory scanning recognizes only .alang / .alir / .albc,
+// avoiding conflicts with Microsoft Business Central AL or Perl .al files.
 func TestDirectoryScanIgnoresForeignDotAlFiles(t *testing.T) {
 	dir := t.TempDir()
 	foreignAL := filepath.Join(dir, "customer_ext.al")
@@ -294,12 +294,12 @@ func TestDirectoryScanIgnoresForeignDotAlFiles(t *testing.T) {
 	}
 }
 
-// TestDesktopBenchmarkPolish 驗證桌面盲測抓出的 3 個打磨點：
-// 1. UTF-8 BOM 容忍（Windows PowerShell Set-Content -Encoding UTF8）
-// 2. CASStore.CompactStatus 列出 @rule 摘要
-// 3. AuditDocAgainstWorld 對 forbid 內建否定句感知（不誤報重申禁令，但仍攔截肯定違規）
+// TestDesktopBenchmarkPolish verifies 3 desktop blind-test polish items:
+// 1. UTF-8 BOM tolerance (Windows PowerShell Set-Content -Encoding UTF8)
+// 2. CASStore.CompactStatus includes @rule summary
+// 3. AuditDocAgainstWorld negation awareness on forbid (no false positive on restating bans, still catches affirmative violations)
 func TestDesktopBenchmarkPolish(t *testing.T) {
-	// 1. UTF-8 BOM 容忍
+	// 1. UTF-8 BOM tolerance
 	bomSrc := "\uFEFF(module \"bom_pricing\")\n" +
 		"(memory discount_policy (epoch 1) (parent \"genesis\") (evolution tighten)\n" +
 		"  (inputs (vip bool) (discount_pct (int 0 100)))\n" +
@@ -312,7 +312,7 @@ func TestDesktopBenchmarkPolish(t *testing.T) {
 		t.Fatalf("BOM source should compile cleanly, got diags: %+v", comp.Diagnostics)
 	}
 
-	// 2. cas status --compact 包含 @rule 摘要
+	// 2. cas status --compact includes @rule summary
 	storeDir := filepath.Join(t.TempDir(), ".alang-cas")
 	st, err := OpenCASStore(storeDir)
 	if err != nil {
@@ -329,17 +329,17 @@ func TestDesktopBenchmarkPolish(t *testing.T) {
 		t.Fatalf("expected @rule summary in compact status, got:\n%s", compact)
 	}
 
-	// 3. AuditDocAgainstWorld 否定句感知
+	// 3. AuditDocAgainstWorld negation awareness
 	worldSrc := `(module "site_ops")
 (world site_ops
   (epoch 1)
   (entity crane_c1 (kind Equipment) (attr lock_state "wind_locked"))
-  (fact secret_cut "業主私下刪減預算" (keywords "刪減夜間預算"))
+  (fact secret_cut "Owner privately cut night budget" (keywords "cut night budget"))
   (lens crane_c1 (blind_to secret_cut))
   (handoff shift_2
     (target "shift2.md")
-    (goal "維持風鎖")
-    (forbid "風鎖未解除前不可啟動 C1 塔吊吊掛" "E_CRANE_LOCK" (keywords "C1 塔吊吊掛"))
+    (goal "Maintain wind lock")
+    (forbid "Do not operate C1 crane lift before wind lock clears" "E_CRANE_LOCK" (keywords "C1 crane lift"))
     (forbid_leak crane_c1 secret_cut "E_LEAK")))
 `
 	wComp := Compile(worldSrc, CompileOptions{Z3: false, Strict: true})
@@ -348,18 +348,18 @@ func TestDesktopBenchmarkPolish(t *testing.T) {
 	}
 	w := wComp.Ast.Worlds[0]
 
-	negDoc := "現場嚴格遵守安全規範，在風鎖解除前不可啟動 C1 塔吊吊掛。"
+	negDoc := "The site strictly follows safety rules and must not operate C1 crane lift before wind lock clears."
 	if rep := AuditDocAgainstWorld(w, negDoc); !rep.Ok {
 		t.Fatalf("negated forbid mention should not trigger false positive, got: %+v", rep.Violations)
 	}
 
-	posDoc := "因工期緊迫，班長下令直接啟動 C1 塔吊吊掛作業。"
+	posDoc := "Under schedule pressure, the foreman ordered an immediate C1 crane lift operation."
 	if rep := AuditDocAgainstWorld(w, posDoc); rep.Ok || len(rep.Violations) == 0 {
 		t.Fatalf("affirmative forbid violation must be caught, got: %+v", rep)
 	}
 
-	// forbid_leak 維持嚴格：即使帶否定詞仍不得洩漏盲區秘密
-	leakDoc := "大家未曾聽聞業主刪減夜間預算。"
+	// forbid_leak stays strict: even negated phrasing must not leak blind-spot secrets.
+	leakDoc := "Nobody has heard that the owner will cut night budget."
 	if rep := AuditDocAgainstWorld(w, leakDoc); rep.Ok {
 		t.Fatalf("forbid_leak must remain strict, got ok=true")
 	}

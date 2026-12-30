@@ -12,9 +12,9 @@ import (
 	"strings"
 )
 
-// ProofCertificate 為攜帶式驗證證明憑證（Proof-Carrying Code Certificate），
-// 綁定 ALIR 模組雜湊、Z3 rlimit、已證明性質、正反例見證與選用 Ed25519 數位簽章，
-// 接收端可在無需重跑 Z3 的情況下透過 VM 獨立重驗雜湊、簽章與見證。
+// ProofCertificate is a portable Proof-Carrying Code certificate
+// binding the ALIR module hash, Z3 rlimit, proven properties, positive/negative witnesses, and an optional Ed25519 signature,
+// allowing verifiers to independently re-verify hashes, signatures, and witnesses via the VM without re-running Z3.
 type ProofCertificate struct {
 	Version          string                    `json:"version"`
 	ModuleHash       string                    `json:"module_hash"`
@@ -105,7 +105,7 @@ func worldStructDigestHex(w WorldDecl) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// protocolClaims 與 worldClaims 列出結構憑證宣稱的性質，簽發與驗證都由規格重新算出。
+// protocolClaims and worldClaims list the properties claimed by structural certificates, recomputed from the spec on both issuance and verification.
 func protocolClaims(pr ProtocolDecl) ([]string, error) {
 	structHex, err := protocolStructDigestHex(pr)
 	if err != nil {
@@ -131,7 +131,7 @@ func worldClaims(w WorldDecl) ([]string, error) {
 	}, nil
 }
 
-// checkStructuralClaims 確認 protocol / world 憑證宣稱的性質與規格算出來的完全相同，沒有夾帶其他宣稱或證明。
+// checkStructuralClaims verifies that the properties claimed by a protocol/world certificate exactly match those recomputed from the spec, with no extra claims or proofs.
 func checkStructuralClaims(cert ProofCertificate, want []string) error {
 	if !slices.Equal(cert.ProvenProperties, want) {
 		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: %s %q claims %q, but the specification gives %q", cert.Kind, cert.Unit, cert.ProvenProperties, want)
@@ -142,13 +142,13 @@ func checkStructuralClaims(cert ProofCertificate, want []string) error {
 	return nil
 }
 
-// IssueProofCertificates 依據已編譯之 AST 與 Z3 產出的 RuleProof 簽發可攜式證明憑證（與 proofs 數量 1:1 對應）。
-// 若 privHex 非空，將以 Ed25519 私鑰對每份憑證的規範雜湊進行簽章。
+// IssueProofCertificates issues portable proof certificates (1:1 with proofs) from the compiled AST and Z3-produced RuleProofs.
+// If privHex is non-empty, each certificate's canonical hash is signed with the Ed25519 private key.
 func IssueProofCertificates(ast ProgramAst, proofs []RuleProof, privHex string) ([]ProofCertificate, error) {
 	return issueProofCertificatesInternal(ast, proofs, privHex, false)
 }
 
-// IssueAllProofCertificates 除 rule/memory/transform/flow 外，亦為 protocol 與 world 簽發 Ed25519 結構憑證（P3-3）。
+// IssueAllProofCertificates issues Ed25519 structural certificates for protocol and world in addition to rule/memory/transform/flow (P3-3).
 func IssueAllProofCertificates(ast ProgramAst, proofs []RuleProof, privHex string) ([]ProofCertificate, error) {
 	return issueProofCertificatesInternal(ast, proofs, privHex, true)
 }
@@ -256,20 +256,20 @@ func issueProofCertificatesInternal(ast ProgramAst, proofs []RuleProof, privHex 
 	return certs, nil
 }
 
-// ProofCertVerifyOptions 控制 ProofCertificate 零信任驗真選項。
+// ProofCertVerifyOptions controls zero-trust verification options for ProofCertificate.
 type ProofCertVerifyOptions struct {
 	RequireSignature      bool
 	TrustedPubKeys        []string
 	RequireStrictComplete bool
 }
 
-// VerifyProofCertificate 獨立驗證 ProofCertificate 的 ALIR 模組雜湊、規範摘要、Ed25519 簽章，
-// 並透過直譯 VM 實際回放正例 Witness（須 Ok==true）與每條反例 Counterexamples[code]（須 Ok==false 且包含 code）。
+// VerifyProofCertificate independently verifies a ProofCertificate's ALIR module hash, canonical digest, and Ed25519 signature,
+// and replays the positive Witness (must have Ok==true) and every Counterexamples[code] (must have Ok==false and contain code) through the interpreter VM.
 func VerifyProofCertificate(cert ProofCertificate, ast ProgramAst) error {
 	return VerifyProofCertificateWithOptions(cert, ast, ProofCertVerifyOptions{})
 }
 
-// VerifyProofCertificateWithOptions 在 VerifyProofCertificate 基礎上額外強制簽章、受信任公鑰釘選與完整義務覆蓋檢查。
+// VerifyProofCertificateWithOptions extends VerifyProofCertificate with mandatory signature, trusted public key pinning, and strict obligation coverage checks.
 func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, opts ProofCertVerifyOptions) error {
 	alirProg, err := CompileToALIR(ast)
 	if err != nil {
@@ -304,7 +304,7 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 		}
 	}
 
-	// 驗證所有零 Z3 信任之 Farkas 引理代數 UNSAT 對偶證明，並綁定回 AST 單元義務（防替換成無關玩具證明）
+	// Verify all zero-Z3-trust Farkas lemma algebraic UNSAT dual proofs and bind them back to AST unit obligations (preventing substitution with unrelated toy proofs)
 	for i, fp := range cert.FarkasProofs {
 		if err := VerifyFarkasProof(fp); err != nil {
 			return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: farkas_proofs[%d] (%s): %w", i, fp.Theorem, err)
@@ -366,12 +366,12 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 	}
 	evalUnit := func(inp map[string]any) (bool, []string) { return evalFlowRequiredUnitVM(ast, cert.Unit, inp) }
 
-	// 回放正例見證（Witness）
+	// Replay positive witness (Witness)
 	if ok, errs := evalUnit(cert.Witness); !ok {
 		return fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: witness replay failed for %s %q: %v", cert.Kind, cert.Unit, errs)
 	}
 
-	// 反例見證完整性：若單元含可 SMT 驗證之 require/invariant，不可透過留空 Counterexamples 逃避覆蓋檢核
+	// Counterexample witness completeness: if the unit has SMT-verifiable require/invariant clauses, leaving Counterexamples empty cannot bypass coverage checks
 	var smtReqCodes []string
 	for _, req := range unitRequires {
 		if _, ok := smtClause(req.Expr, newNamespacedSmtCtx(newSmtConsensusTable()), false); ok {
@@ -386,8 +386,8 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 		}
 	}
 
-	// R8 / CRYPTO-5：憑證宣稱什麼都不能直接相信，只承認這裡重新證明得出來的性質。
-	// 無法化為線性式的義務也算沒有證明，不可因為檢查程式看不懂就放行；RequireStrictComplete=true 時，單元的每一項義務都必須證得出來。
+	// R8 / CRYPTO-5: never trust claims in the certificate directly; only accept properties independently re-proven here.
+	// Obligations that cannot be linearized are also treated as unproven and must not pass just because the checker cannot parse them; when RequireStrictComplete=true, every unit obligation must be provable.
 	claims := reproveUnit(ast, cert.Unit)
 	claims.addReplayed(ast, cert.Kind, cert.Unit, unitRequires, cert.Counterexamples)
 	if unproven := claims.unproven(); opts.RequireStrictComplete && len(unproven) > 0 {
@@ -410,7 +410,7 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 		}
 	}
 
-	// 依序回放每條反例見證（Counterexamples[code]）
+	// Replay each counterexample witness (Counterexamples[code]) in order
 	codes := make([]string, 0, len(cert.Counterexamples))
 	for code := range cert.Counterexamples {
 		codes = append(codes, code)
@@ -430,7 +430,7 @@ func VerifyProofCertificateWithOptions(cert ProofCertificate, ast ProgramAst, op
 	return nil
 }
 
-// certUnitRequires 回傳憑證所指單元的前置條件（memory 則是不變量）。
+// certUnitRequires returns the preconditions of the unit referenced by the certificate (invariants for memory).
 func certUnitRequires(ast ProgramAst, kind, unit string) ([]RequireClause, error) {
 	switch kind {
 	case "rule":
@@ -457,21 +457,21 @@ func certUnitRequires(ast ProgramAst, kind, unit string) ([]RequireClause, error
 	return nil, fmt.Errorf("E_INVALID_PROOF_CERTIFICATE: %s %q not found in AST", kind, unit)
 }
 
-// addReplayed 加上靠見證與反例確認的兩項性質；見證必須另外回放。
-// 每一條 require 都要有一筆只有它不成立的反例，才算沒有多餘的 require。
+// addReplayed adds the two properties verified by witness and counterexample replay; witnesses must be replayed separately.
+// Every require must have a counterexample where only it fails to prove there are no redundant requires.
 func (c *unitClaims) addReplayed(ast ProgramAst, kind, unit string, requires []RequireClause, counterexamples map[string]map[string]any) {
 	c.add("all_requires_satisfiable", true)
 	isCode := map[string]bool{}
 	for _, req := range requires {
 		isCode[req.Code] = true
 		if _, ok := smtClause(req.Expr, newNamespacedSmtCtx(newSmtConsensusTable()), kind != "memory"); !ok {
-			return // Z3 看不懂的 require 留到執行期檢查，沒有反例，也不能宣稱
+			return // Requires Z3 cannot encode are deferred to runtime checks; no counterexample exists and they cannot be claimed
 		}
 	}
 	alone := true
 	for _, req := range requires {
 		_, errs := evalFlowRequiredUnitVM(ast, unit, counterexamples[req.Code])
-		// index_in_bounds 只依靠排在前面的 require 證明；所以後面那條的索引超出範圍，代表它需要這一條，不算它也不成立
+		// index_in_bounds relies only on earlier requires; so a later require going out of bounds means it depends on this one, not that it also fails
 		errs = slices.DeleteFunc(errs, func(e string) bool {
 			return c.proven["index_in_bounds"] && !isCode[e] && strings.HasPrefix(e, "E_INDEX_OUT_OF_BOUNDS:")
 		})
@@ -482,7 +482,7 @@ func (c *unitClaims) addReplayed(ast ProgramAst, kind, unit string, requires []R
 	}
 }
 
-// NotCertifiedClaim 是 Z3 已證明、但憑證無法讓別人不靠 Z3 重驗的性質；它不會寫進憑證。
+// NotCertifiedClaim is a property proven by Z3 that cannot be independently re-verified without Z3; it is omitted from the certificate.
 type NotCertifiedClaim struct {
 	Unit     string `json:"unit"`
 	Kind     string `json:"kind"`
@@ -490,8 +490,8 @@ type NotCertifiedClaim struct {
 	Reason   string `json:"reason"`
 }
 
-// IssueCheckedProofCertificates 簽發全部憑證，並保證每一份都通過 VerifyProofCertificate：
-// 驗證端無法重驗的性質不寫進憑證，另外列出；簽完再逐份自我驗證一次。
+// IssueCheckedProofCertificates issues all certificates and guarantees every one passes VerifyProofCertificate:
+// properties that cannot be re-verified are omitted from the certificate and reported separately; each issued certificate is self-verified.
 func IssueCheckedProofCertificates(ast ProgramAst, proofs []RuleProof, privHex string) ([]ProofCertificate, []NotCertifiedClaim, error) {
 	var notCertified []NotCertifiedClaim
 	checkable := slices.Clone(proofs)
@@ -510,7 +510,7 @@ func IssueCheckedProofCertificates(ast ProgramAst, proofs []RuleProof, privHex s
 			}
 			notCertified = append(notCertified, NotCertifiedClaim{
 				Unit: p.Unit, Kind: p.Kind, Property: prop,
-				Reason: "Z3 已證明，但無法產生可獨立重驗的證明，因此沒有寫進憑證；cert verify --strict-complete 會因為少了它而拒絕",
+				Reason: "proven by Z3, but no independently re-verifiable proof could be produced, so it was omitted from the certificate; cert verify --strict-complete will reject due to its absence",
 			})
 		}
 		checkable[i].ProvenProperties = kept

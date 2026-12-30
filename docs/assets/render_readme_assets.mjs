@@ -1,7 +1,7 @@
 /**
- * A-Lang Ω GitHub README 編輯風視覺資產產生器（零外部依賴）
- * 風格原則：暖紙面 #FAF8F4、單一重點色 #0B7285、透明自適應字標、扁平低飽和徽章，
- * 徹底移除深色漸層卡片、發光光暈、背景網格與多色巢狀方框。
+ * A-Lang Omega GitHub README editorial visual asset generator (zero external dependencies).
+ * Style principles: warm paper #FAF8F4, single accent #0B7285, transparent adaptive wordmark,
+ * flat low-saturation badges, with no dark gradient cards, glow halos, background grids, or nested colored boxes.
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -24,7 +24,7 @@ function esc(s) {
     .replaceAll('"', '&quot;');
 }
 
-/** 估算 11px 徽章文字寬度（區分全形 CJK 與半形字元），確保文字置中且不溢出。 */
+/** Estimate 11px badge text width (distinguishing full-width CJK and half-width chars) to keep text centered without overflow. */
 function estimateBadgeTextWidth(text) {
   let w = 0;
   for (const ch of text) {
@@ -44,7 +44,7 @@ function estimateBadgeTextWidth(text) {
   return Math.ceil(w);
 }
 
-/** 1. 透明背景、嵌入官方負空間 Ω 結晶 Logo 且支援 GitHub 淺色／深色模式自適應的字標。 */
+/** 1. Transparent wordmark embedding the official negative-space Omega crystal logo with GitHub light/dark mode adaptation. */
 function renderWordmark() {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 268 56" width="268" height="56" role="img" aria-labelledby="title">
@@ -55,7 +55,7 @@ function renderWordmark() {
       :root { --ink: #f2f4f7; --mark: #2dd4bf; }
     }
   </style>
-  <!-- 官方 A-Lang Ω 負空間結晶切面標誌（取自 docs/assets/alang-logo.svg） -->
+  <!-- Official A-Lang Omega negative-space faceted crystal mark (from docs/assets/alang-logo.svg) -->
   <g transform="translate(2, 3) scale(0.31)">
     <polygon points="98,14 26,64 46,138 72,138 72,158 22,158 14,138 14,60 98,4" fill="#0B7285"/>
     <polygon points="98,14 170,64 150,138 124,138 124,158 174,158 182,138 182,60 98,4" fill="#14B8A6"/>
@@ -66,13 +66,13 @@ function renderWordmark() {
     <polygon points="22,158 78,158 78,134 58,134 46,138" fill="#0B7285"/>
     <polygon points="174,158 118,158 118,134 138,134 150,138" fill="#14B8A6"/>
   </g>
-  <!-- 乾淨字標 -->
+  <!-- Clean wordmark -->
   <text x="72" y="39" font-family="${SANS_EN}" font-size="31" font-weight="700" letter-spacing="-0.6" fill="var(--ink)">A-Lang <tspan fill="var(--mark)" font-weight="600">Ω</tspan></text>
 </svg>
 `;
 }
 
-/** 2. 靜謐雙色扁平徽章（參考 openmotion/docs/readme/badges/*.svg）。 */
+/** 2. Muted two-tone flat badge (inspired by openmotion/docs/readme/badges/*.svg). */
 function renderBadge(label, value, valueBg = '#1f4e5f', lang = 'en') {
   const padX = 9;
   const lw = estimateBadgeTextWidth(label) + padX * 2;
@@ -95,7 +95,7 @@ function renderBadge(label, value, valueBg = '#1f4e5f', lang = 'en') {
 `;
 }
 
-/** 3. 暖紙面極簡運作管線圖（零內框、純排版＋細線箭頭，參考 openmotion diagrams）。 */
+/** 3. Warm-paper minimalist workflow pipeline diagram (no inner boxes, pure typography + hairline arrows, inspired by openmotion diagrams). */
 function renderWorkflow(cfg) {
   const font = cfg.lang === 'zh-TW' ? SANS_ZH : SANS_EN;
   const inXs = [200, 540, 880];
@@ -145,15 +145,15 @@ function renderWorkflow(cfg) {
 
 ${inputsMarkup}
 
-    <!-- 收斂導線 -->
+    <!-- Converging connectors -->
     <path d="M 200 172 H 880" fill="none" stroke="#3D4F56" stroke-width="1.5"/>
     <path d="M 540 172 V 206" fill="none" stroke="#3D4F56" stroke-width="1.5" marker-end="url(#chev)"/>
 
-    <!-- 四階段主流程 -->
+    <!-- Four-stage main pipeline -->
 ${stagesMarkup}
 ${arrowsMarkup}
 
-    <!-- 底部細隔線與一句註解 -->
+    <!-- Bottom hairline divider and footnote -->
     <line x1="48" y1="302" x2="1032" y2="302" stroke="#E4DFD5" stroke-width="1"/>
     <text x="540" y="330" font-size="13.5" font-weight="400" fill="#5B696E">${esc(cfg.footnote)}</text>
   </g>
@@ -161,12 +161,12 @@ ${arrowsMarkup}
 `;
 }
 
-/** 輔助：將數字四捨五入至小數第 2 位並移除尾端多餘 0，讓 SVG 座標乾淨俐落。 */
+/** Helper: round a number to 2 decimal places and strip trailing zeros for clean SVG coordinates. */
 function fmt(n) {
   return Number(n.toFixed(2));
 }
 
-/** 輔助：以 alang-logo.svg 同源 6 色幾何切面繪製水平多面體結晶柱狀條（無光暈、無陰影）。 */
+/** Helper: draw a horizontal faceted crystal prism bar using the 6-color palette from alang-logo.svg (no glow, no shadow). */
 function renderCrystalBar(x, y, w, h = 20) {
   const y0 = y;
   const y1 = y + h;
@@ -210,16 +210,16 @@ function renderCrystalBar(x, y, w, h = 20) {
 
   const facets = [];
 
-  // 1. 左端斜切面
+  // 1. Left chamfered facets
   facets.push(poly(pts([x0, ym], [xL, y0], [r[0], yu]), '#5EEAD4'));
   facets.push(poly(pts([x0, ym], [r[0], yu], [r[0], yl]), '#2DD4BF'));
   facets.push(poly(pts([x0, ym], [r[0], yl], [xL, y1]), '#0F766E'));
 
-  // 2. 中段多面體結晶稜柱
+  // 2. Middle polyhedral crystal prism
   for (let k = 0; k < N; k++) {
-    // 頂部受光冠面
+    // Top lit crown facet
     facets.push(poly(pts([t[k], y0], [t[k + 1], y0], [r[k + 1], yu], [r[k], yu]), k % 2 === 0 ? '#5EEAD4' : '#2DD4BF'));
-    // 中央折射三角切面
+    // Center refracted triangular facets
     if (k % 2 === 0) {
       facets.push(poly(pts([r[k], yu], [r[k + 1], yu], [r[k + 1], yl]), '#14B8A6'));
       facets.push(poly(pts([r[k], yu], [r[k + 1], yl], [r[k], yl]), '#0D9488'));
@@ -227,22 +227,22 @@ function renderCrystalBar(x, y, w, h = 20) {
       facets.push(poly(pts([r[k], yu], [r[k + 1], yu], [r[k], yl]), '#14B8A6'));
       facets.push(poly(pts([r[k + 1], yu], [r[k + 1], yl], [r[k], yl]), '#0B7285'));
     }
-    // 底部深青陰影面
+    // Bottom deep-teal shadow facet
     facets.push(poly(pts([r[k], yl], [r[k + 1], yl], [b[k + 1], y1], [b[k], y1]), k % 2 === 0 ? '#0B7285' : '#0F766E'));
   }
 
-  // 3. 右端結晶尖端切面
+  // 3. Right pointed crystal tip facets
   facets.push(poly(pts([t[N], y0], [xTip, ym], [r[N], yu]), '#2DD4BF'));
   facets.push(poly(pts([r[N], yu], [xTip, ym], [r[N], yl]), '#14B8A6'));
   facets.push(poly(pts([r[N], yl], [xTip, ym], [b[N], y1]), '#0B7285'));
 
-  // 4. 外輪廓銳利邊線
+  // 4. Crisp outer contour line
   const outline = `      <polygon points="${pts([xL, y0], [xR, y0], [xTip, ym], [xR, y1], [xL, y1], [x0, ym])}" fill="none" stroke="#0B7285" stroke-width="0.7" stroke-linejoin="miter"/>`;
 
   return `    <g>\n${facets.join('\n')}\n${outline}\n    </g>`;
 }
 
-/** 4. 暖紙面編輯風實測數據圖（霧灰平實對照組 vs 幾何切面結晶柱狀條，4 組核心對比 + 3 條底註事實）。 */
+/** 4. Warm-paper editorial benchmark chart (matte gray baseline vs. faceted crystal bars, 4 core comparisons + 3 footnote facts). */
 function renderBenchmark(cfg) {
   const font = cfg.lang === 'zh-TW' ? SANS_ZH : SANS_EN;
   const barX = 316;
@@ -289,7 +289,7 @@ ${renderCrystalBar(barX, topY + 23, alangW, 20)}
 
   <rect x="0.5" y="0.5" width="1079" height="471" rx="6" fill="#FAF8F4" stroke="#E4DFD5" stroke-width="1"/>
 
-  <!-- 標頭與圖例（平實石塊 vs 切面結晶） -->
+  <!-- Header and legend (matte bar vs. faceted crystal) -->
   <text x="44" y="46" font-family="${font}" font-size="20" font-weight="700" fill="#16181D">${esc(cfg.title)}</text>
   <text x="44" y="70" font-family="${font}" font-size="13" font-weight="400" fill="#5B696E">${esc(cfg.subtitle)}</text>
 
@@ -312,7 +312,7 @@ ${footMarkup}
 `;
 }
 
-// ---------- 產出所有資產 ----------
+// ---------- Generate all assets ----------
 
 writeFileSync(join(assetsDir, 'alang-wordmark.svg'), renderWordmark(), 'utf8');
 

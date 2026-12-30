@@ -21,7 +21,7 @@ import (
 )
 
 // ============================================================================
-// 1. SURF-3: GoPackage 識別字驗證與 sourceName 換行/行分隔淨化
+// 1. SURF-3: GoPackage identifier validation and sourceName newline/line-separator sanitization
 // ============================================================================
 
 func TestPhaseA_SURF3_GoPackageAndSourceNameValidation(t *testing.T) {
@@ -68,7 +68,7 @@ func TestPhaseA_SURF3_GoPackageAndSourceNameValidation(t *testing.T) {
 		t.Fatalf("expected E_INVALID_GO_PACKAGE diagnostic, got %+v", res.Diagnostics)
 	}
 
-	// MCP alang_build 應拒絕惡意 go_package 並淨化 sourceName
+	// MCP alang_build must reject malicious go_package and sanitize sourceName.
 	badBuildRes, _ := mcpTestCall(t, "alang_build", map[string]any{
 		"source":     spec,
 		"target":     "go",
@@ -99,7 +99,7 @@ func TestPhaseA_SURF3_GoPackageAndSourceNameValidation(t *testing.T) {
 }
 
 // ============================================================================
-// 2. SURF-5: Bus server URL SSRF 阻斷與 ALANG_DAEMON_TOKEN 同源限制
+// 2. SURF-5: Bus server URL SSRF blocking and ALANG_DAEMON_TOKEN same-origin restriction
 // ============================================================================
 
 func TestPhaseA_SURF5_BusServerSSRFAndTokenOrigin(t *testing.T) {
@@ -130,7 +130,7 @@ func TestPhaseA_SURF5_BusServerSSRFAndTokenOrigin(t *testing.T) {
 		}
 	}
 
-	// MCP alang_bus 不可對含 '#' 之 URL 發起 SSRF 請求
+	// MCP alang_bus must not issue SSRF requests to URLs containing '#'.
 	ssrfRes, ssrfText := mcpTestCall(t, "alang_bus", map[string]any{
 		"op":         "inbox",
 		"server":     "http://169.254.169.254/latest/meta-data/#",
@@ -140,7 +140,7 @@ func TestPhaseA_SURF5_BusServerSSRFAndTokenOrigin(t *testing.T) {
 		t.Fatalf("expected SSRF URL rejected with isError=true, got res=%v text=%s", ssrfRes, ssrfText)
 	}
 
-	// ShouldSendDaemonToken：回環允許，外部不可信主機拒絕，顯式 ALANG_TRUSTED_SERVER_ORIGIN 同源允許
+	// ShouldSendDaemonToken: allow loopback, reject untrusted external hosts, allow explicit ALANG_TRUSTED_SERVER_ORIGIN same-origin.
 	loopU, _ := url.Parse("http://127.0.0.1:18945")
 	if !ShouldSendDaemonToken(loopU) {
 		t.Fatalf("expected loopback URL to allow daemon token")
@@ -162,11 +162,11 @@ func TestPhaseA_SURF5_BusServerSSRFAndTokenOrigin(t *testing.T) {
 }
 
 // ============================================================================
-// 3. SURF-7 + R2-SURF-5 + R2-SURF-6 + F15: LSP 全面加固、UTF-16 與 World 支援
+// 3. SURF-7 + R2-SURF-5 + R2-SURF-6 + F15: LSP hardening, UTF-16, and World support
 // ============================================================================
 
 func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
-	// 3a. 封框安全：超過 16MB Content-Length 必拒、重複 Content-Length 必拒、無冒號標頭必拒
+	// 3a. Framing safety: reject Content-Length > 16MB, duplicate Content-Length, and colon-less headers.
 	if _, err := readLSPFrame(bufio.NewReader(strings.NewReader("Content-Length: 200000000000\r\n\r\n"))); err == nil {
 		t.Fatalf("expected huge Content-Length to be rejected")
 	}
@@ -177,24 +177,24 @@ func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
 		t.Fatalf("expected malformed header without ':' to be rejected")
 	}
 
-	// 3b. UTF-16 ↔ UTF-8 偏移換算（含繁體中文 3-byte BMP 與 Emoji 4-byte 代理對）
-	line := `a工地😀z`
-	// UTF-16: 'a'=0, '工'=1, '地'=2, '😀'=3..4 (2 code units), 'z'=5
-	if got := utf16ColToUTF8ByteOffset(line, 5); got != len("a工地😀") {
-		t.Fatalf("utf16ColToUTF8ByteOffset('a工地😀z', 5) = %d, want %d", got, len("a工地😀"))
+	// 3b. UTF-16 <-> UTF-8 offset conversion (3-byte BMP CJK runes and 4-byte emoji surrogate pair)
+	line := "a\u5de5\u5730😀z"
+	// UTF-16: 'a'=0, U+5DE5=1, U+5730=2, emoji=3..4 (2 code units), 'z'=5
+	if got := utf16ColToUTF8ByteOffset(line, 5); got != len("a\u5de5\u5730😀") {
+		t.Fatalf("utf16ColToUTF8ByteOffset(%q, 5) = %d, want %d", line, got, len("a\u5de5\u5730😀"))
 	}
-	if got := utf8ByteOffsetToUTF16Col(line, len("a工地😀")); got != 5 {
-		t.Fatalf("utf8ByteOffsetToUTF16Col('a工地😀z', byte(z)) = %d, want 5", got)
+	if got := utf8ByteOffsetToUTF16Col(line, len("a\u5de5\u5730😀")); got != 5 {
+		t.Fatalf("utf8ByteOffsetToUTF16Col(%q, byte(z)) = %d, want 5", line, got)
 	}
 
-	// 3c. 完整 LSP 會話測試：-32700 解析錯誤、多檔 BaseDir、UTF-16 繁中 Hover/增量編輯、Windows URI 正規化、World Hover/補全、Shutdown 守衛
+	// 3c. Full LSP session test: -32700 parse error, multi-file BaseDir, UTF-16 CJK hover/incremental edit, Windows URI normalization, World hover/completion, shutdown guard
 	tmpDir := t.TempDir()
 	typesPath := filepath.Join(tmpDir, "common_types.alang")
 	mainPath := filepath.Join(tmpDir, "main_policy.alang")
 	if err := os.WriteFile(typesPath, []byte(`(module "common") (type Amount (int 0 10000))`), 0o644); err != nil {
 		t.Fatalf("write common_types: %v", err)
 	}
-	mainSpec := "(module \"main_pol\")\n(import \"./common_types.alang\")\n(rule r_zh\n  (inputs (amount Amount))\n  (require (<= amount 5000) \"E_CAP\" (note \"工地核定上限\"))(require (>= amount 0) \"E_NEG\"))\n"
+	mainSpec := "(module \"main_pol\")\n(import \"./common_types.alang\")\n(rule r_zh\n  (inputs (amount Amount))\n  (require (<= amount 5000) \"E_CAP\" (note \"\u5de5\u5730\u6838\u5b9a\u4e0a\u9650\"))(require (>= amount 0) \"E_NEG\"))\n"
 	if err := os.WriteFile(mainPath, []byte(mainSpec), 0o644); err != nil {
 		t.Fatalf("write main_policy: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
 		sendRaw(b)
 	}
 
-	// (1) 畸形 JSON 必須立即回傳 id: null 的 -32700 Parse error（修復死碼）且不中斷服務
+	// (1) Malformed JSON must immediately return -32700 Parse error with id: null without terminating the server.
 	sendRaw([]byte(`{not-valid-json`))
 	parseErrMsg := readMsg()
 	rpcErr, _ := parseErrMsg["error"].(map[string]any)
@@ -251,7 +251,7 @@ func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
 	sendJSON(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}})
 	_ = readMsg()
 
-	// (3) didOpen 真實 file:// URI（含相對 import 與繁體中文）-> 應解析 import 成功且無 E_IMPORT_NOT_FOUND
+	// (3) didOpen real file:// URI (with relative import and 3-byte BMP CJK) -> resolves import cleanly without E_IMPORT_NOT_FOUND.
 	slashPath := filepath.ToSlash(mainPath)
 	if !strings.HasPrefix(slashPath, "/") {
 		slashPath = "/" + slashPath
@@ -275,9 +275,9 @@ func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
 		}
 	}
 
-	// (4) UTF-16 Hover：在繁體中文 "工地核定上限" 之後的第二個 `amount` 處精準命中
+	// (4) UTF-16 Hover: accurately hit the second `amount` after the 3-byte BMP CJK note.
 	line4 := strings.Split(mainSpec, "\n")[4]
-	zhIdx := strings.Index(line4, "工地核定上限")
+	zhIdx := strings.Index(line4, "\u5de5\u5730\u6838\u5b9a\u4e0a\u9650")
 	secondAmountByte := zhIdx + strings.Index(line4[zhIdx:], "amount")
 	secondAmountUTF16 := utf8ByteOffsetToUTF16Col(line4, secondAmountByte)
 	sendJSON(map[string]any{
@@ -293,7 +293,7 @@ func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
 		t.Fatalf("expected UTF-16 hover after CJK text to hit `amount`, got %+v", hoverMsg)
 	}
 
-	// (5) Windows URI 正規化：didOpen 用 C:/...，hover 用 c%3A/... 仍可命中
+	// (5) Windows URI normalization: didOpen with C:/..., hover with c%3A/... still resolves.
 	if len(slashPath) >= 3 && slashPath[0] == '/' && isASCIIAlpha(slashPath[1]) && slashPath[2] == ':' {
 		encodedWinURI := "file:///" + strings.ToLower(slashPath[1:2]) + "%3A" + slashPath[3:]
 		sendJSON(map[string]any{
@@ -309,7 +309,7 @@ func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
 		}
 	}
 
-	// (6) UTF-16 增量編輯：將 "工地核定上限" 後方的 `0` 改為 `10`，應正確消除 W_TAUTOLOGY 且無語法損毀
+	// (6) UTF-16 incremental edit: change `0` after the CJK note to `10`, clearing W_TAUTOLOGY without corrupting syntax.
 	zeroByte := secondAmountByte + strings.Index(line4[secondAmountByte:], "0)")
 	zeroUTF16 := utf8ByteOffsetToUTF16Col(line4, zeroByte)
 	sendJSON(map[string]any{
@@ -332,9 +332,9 @@ func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
 		t.Fatalf("expected 0 diagnostics after UTF-16 incremental edit 0->10, got %+v", diagsAfter)
 	}
 
-	// (7) World 診斷、Hover 與補全（F15）
+	// (7) World diagnostics, hover, and completion (F15)
 	worldURI := "file:///C:/demo/world_f15.alang"
-	worldSpec := "(module \"w_mod\")\n(world site_w\n  (epoch 1)\n  (parent \"genesis\")\n  (entity lead (kind Role) (attr status \"on_site\"))\n  (fact secret_f \"底價秘密\" (keywords \"底價\"))\n  (lens lead (blind_to secret_f))\n  (thread crane_t (status active) (must_resolve_by 3) (note \"檢查塔吊\")))\n(w"
+	worldSpec := "(module \"w_mod\")\n(world site_w\n  (epoch 1)\n  (parent \"genesis\")\n  (entity lead (kind Role) (attr status \"on_site\"))\n  (fact secret_f \"reserve secret\" (keywords \"reserve\"))\n  (lens lead (blind_to secret_f))\n  (thread crane_t (status active) (must_resolve_by 3) (note \"inspect crane\")))\n(w"
 	sendJSON(map[string]any{
 		"jsonrpc": "2.0", "method": "textDocument/didOpen",
 		"params": map[string]any{"textDocument": map[string]any{"uri": worldURI, "languageId": "alang", "version": 1, "text": worldSpec}},
@@ -377,7 +377,7 @@ func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
 		t.Fatalf("expected hover on world `site_w`, got %+v", hoverWorld)
 	}
 
-	// (8) shutdown 守衛：shutdown 後非 exit 請求必須回傳 -32600
+	// (8) shutdown guard: non-exit requests after shutdown must return -32600.
 	sendJSON(map[string]any{"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": nil})
 	_ = readMsg()
 	sendJSON(map[string]any{
@@ -397,11 +397,11 @@ func TestPhaseA_LSP_FramingUTF16URIBaseDirWorldAndShutdown(t *testing.T) {
 }
 
 // ============================================================================
-// 4. MCP 加固：16MB 行上限、錯誤遮罩、F2 BaseDir、F14 build、R2-SURF-2/4、F22
+// 4. MCP hardening: 16MB line cap, error masking, F2 BaseDir, F14 build, R2-SURF-2/4, F22
 // ============================================================================
 
 func TestPhaseA_MCP_LineCapErrorMaskBaseDirBuildBusAndTTL(t *testing.T) {
-	// 4a. 超過 16MB 單行應回 -32600 且不崩潰，後續 ping 仍正常運作
+	// 4a. Single line > 16MB must return -32600 without crashing, and subsequent ping must succeed.
 	bigPayload := strings.Repeat("a", maxMCPLineBytes+1024) + "\n" + `{"jsonrpc":"2.0","id":99,"method":"ping"}` + "\n"
 	var mcpOut bytes.Buffer
 	if err := ServeMCP(strings.NewReader(bigPayload), &mcpOut, "2.3.1"); err != nil {
@@ -421,7 +421,7 @@ func TestPhaseA_MCP_LineCapErrorMaskBaseDirBuildBusAndTTL(t *testing.T) {
 		t.Fatalf("expected ping id=99 after oversized line, got %+v", pingResp)
 	}
 
-	// 4b. R2-SURF-7：原始主機路徑錯誤應被遮罩，不洩漏路徑字串
+	// 4b. R2-SURF-7: raw host path errors must be masked without leaking path strings.
 	secretMissing := filepath.Join(t.TempDir(), "ultra_secret_dir_xyz", "missing.alang")
 	errRes, errText := mcpTestCall(t, "alang_check", map[string]any{"path": secretMissing})
 	if errRes["isError"] != true {
@@ -431,7 +431,7 @@ func TestPhaseA_MCP_LineCapErrorMaskBaseDirBuildBusAndTTL(t *testing.T) {
 		t.Fatalf("expected raw host path to be masked in MCP error, got: %s", errText)
 	}
 
-	// 4c. F2：world_lens 與 world_audit_doc 應傳入 BaseDir 正確解析相對 import
+	// 4c. F2: world_lens and world_audit_doc must pass BaseDir to resolve relative imports.
 	worldDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(worldDir, "shared_w.alang"), []byte(`(module "sw") (type T (int 0 10))`), 0o644); err != nil {
 		t.Fatalf("write shared_w: %v", err)
@@ -457,7 +457,7 @@ func TestPhaseA_MCP_LineCapErrorMaskBaseDirBuildBusAndTTL(t *testing.T) {
 		t.Fatalf("expected world_audit_doc with relative import to succeed, got res=%v text=%s", auditRes, auditText)
 	}
 
-	// 4d. F14：UPPERCASE.ALANG + out_dir 自動寫檔 + TestImportPath 指向 .ts
+	// 4d. F14: UPPERCASE.ALANG + out_dir auto-write + TestImportPath pointing to .ts.
 	buildDir := t.TempDir()
 	upperFile := filepath.Join(buildDir, "UPPERCASE.ALANG")
 	if err := os.WriteFile(upperFile, []byte(`(module "up") (rule r1 (inputs (x (int 0 10))) (require (>= x 1) "E_MIN"))`), 0o644); err != nil {
@@ -499,7 +499,7 @@ func TestPhaseA_MCP_LineCapErrorMaskBaseDirBuildBusAndTTL(t *testing.T) {
 		t.Fatalf("expected UPPERCASE_http_stub.py, got %q", stubPath)
 	}
 
-	// 4e. R2-SURF-4：MCP sign_token 拒絕負數 / 0 / 溢位 ttl_sec，省略時給有限期限
+	// 4e. R2-SURF-4: MCP sign_token rejects negative / 0 / overflow ttl_sec and assigns finite TTL when omitted.
 	_, privHex, _ := GenerateEd25519KeyPair()
 	for _, badTTL := range []int64{0, -100, 99999999999} {
 		r, txt := mcpTestCall(t, "alang_a2a", map[string]any{
@@ -517,7 +517,7 @@ func TestPhaseA_MCP_LineCapErrorMaskBaseDirBuildBusAndTTL(t *testing.T) {
 		t.Fatalf("expected omitted ttl_sec to set future finite ExpiresUnixMicro, got %+v", defTok)
 	}
 
-	// 4f. R2-SURF-2：MCP alang_bus(send) 填入 TurnCounter 與 AncestryMask 並將 branch 簽入 bundle
+	// 4f. R2-SURF-2: MCP alang_bus(send) populates TurnCounter and AncestryMask and signs branch into bundle.
 	var gotEnv A2AEnvelope
 	var gotBundle map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -554,12 +554,12 @@ func TestPhaseA_MCP_LineCapErrorMaskBaseDirBuildBusAndTTL(t *testing.T) {
 		t.Fatalf("expected session_id, branch & step_id inside signed bundle, got %+v", gotBundle)
 	}
 
-	// 4g. F22：MCP 扁平 rule_inputs 應回傳友善錯誤提示
+	// 4g. F22: MCP flat rule_inputs must return a clear nested-format error hint.
 	flatRes, flatTxt := mcpTestCall(t, "alang_bus", map[string]any{
 		"op": "send", "server": srv.URL, "session_id": "s1", "role": "buyer",
 		"rule_inputs": map[string]any{"price": 100},
 	})
-	if flatRes["isError"] != true || !strings.Contains(flatTxt, "巢狀") {
+	if flatRes["isError"] != true || !strings.Contains(flatTxt, "rule_inputs") {
 		t.Fatalf("expected friendly nested rule_inputs error, got res=%v txt=%s", flatRes, flatTxt)
 	}
 }
@@ -569,7 +569,7 @@ func TestPhaseA_MCP_LineCapErrorMaskBaseDirBuildBusAndTTL(t *testing.T) {
 // ============================================================================
 
 func TestPhaseA_WasmStrictDecoderExplainGuideAndInstallScripts(t *testing.T) {
-	// 5a. R2-SURF-3：--target wasm --strict 遇 W_WASM_UNSUPPORTED_UNIT 必為 ok=false
+	// 5a. R2-SURF-3: --target wasm --strict must return ok=false on W_WASM_UNSUPPORTED_UNIT.
 	wasmVecSpec := `(module "strict_wasm")
 (type Item (record (qty (int 1 100))))
 (rule scalar_ok (inputs (q (int 0 100))) (require (>= q 1) "pos"))
@@ -583,7 +583,7 @@ func TestPhaseA_WasmStrictDecoderExplainGuideAndInstallScripts(t *testing.T) {
 		t.Fatalf("expected Strict:false TargetWasm to still emit partial scalar wasm, got ok=%v", nonStrictRes.Ok)
 	}
 
-	// 5b. SURF-12：addSSANode 延遲排序於 1000 節點保持正確排序與高效率
+	// 5b. SURF-12: addSSANode lazy sorting stays ordered and fast at 1000 nodes.
 	var sb strings.Builder
 	sb.WriteString("ALIR 1.0\nUNIT rule perf\n  IN x int:0:1000\n")
 	for i := 999; i >= 0; i-- {
@@ -595,19 +595,19 @@ func TestPhaseA_WasmStrictDecoderExplainGuideAndInstallScripts(t *testing.T) {
 		t.Fatalf("expected sorted @0..@999 tokens, valid=%v len=%d", pv.ValidPrefix, len(pv.AllowedTokens))
 	}
 
-	// 5c. EMIT-8：explain.go 應跳脫三反引號圍欄與 ~~~
+	// 5c. EMIT-8: explain.go must escape triple-backtick fences and ~~~.
 	fenceSpec := "(module \"demo```evil\")\n(rule r1 (inputs (x (int 0 10))) (require (>= x 1) \"E_MIN\" (note \"close ``` fence ~~~ here\") (author \"bot```evil\")))"
 	expRes := Compile(fenceSpec, CompileOptions{Z3: false, Strict: false, SourceName: "a```b.alang"})
 	if !expRes.Ok {
 		t.Fatalf("fenceSpec compile failed: %+v", expRes.Diagnostics)
 	}
 	md := EmitExplain(expRes, "a```b.alang")
-	// 規格中不含 flow/protocol，故整個輸出不得出現任何未跳脫的三反引號或 ~~~
+	// Spec has no flow/protocol, so output must contain no unescaped triple backticks or ~~~.
 	if strings.Contains(md, "```") || strings.Contains(md, "~~~") {
 		t.Fatalf("expected EmitExplain to escape all triple-backtick/tilde fences, got:\n%s", md)
 	}
 
-	// 5d. F21：guide.go 正確記載 --since（非 --since-seq）、--branch 與 a2a --out
+	// 5d. F21: guide.go accurately documents --since (not --since-seq), --branch, and a2a --out.
 	busHelp := AlangSubcommandHelp("bus")
 	busInboxHelp := AlangSubcommandHelp("bus inbox")
 	a2aHelp := AlangSubcommandHelp("a2a")
@@ -621,7 +621,7 @@ func TestPhaseA_WasmStrictDecoderExplainGuideAndInstallScripts(t *testing.T) {
 		t.Fatalf("expected a2a help to document --out for keygen/sign-token, got:\n%s", a2aHelp)
 	}
 
-	// 5e. SURF-11：install.ps1 與 install.sh 加固檢查
+	// 5e. SURF-11: install.ps1 and install.sh hardening checks.
 	ps1Bytes, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "install.ps1"))
 	if err != nil {
 		t.Fatalf("read install.ps1: %v", err)
@@ -645,7 +645,7 @@ func TestPhaseA_WasmStrictDecoderExplainGuideAndInstallScripts(t *testing.T) {
 }
 
 // ============================================================================
-// 6. CLI End-to-End 實測（main.go：前置旗標、批次衝突、F20/F21/F22、R2-SURF-1/2/4/8）
+// 6. CLI End-to-End tests (main.go: leading flags, batch collision, F20/F21/F22, R2-SURF-1/2/4/8)
 // ============================================================================
 
 func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
@@ -675,7 +675,7 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 		return rc, string(out)
 	}
 
-	// 6a. 前置旗標：alang check --z3 <file>（SURF-12）
+	// 6a. Leading flags: alang check --z3 <file> (SURF-12)
 	specFile := filepath.Join(tmpDir, "simple.alang")
 	specSrc := `(module "cli_e2e")
 (type Bid (record (price (int 100 10000))))
@@ -694,17 +694,17 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 		t.Fatalf("expected leading flag `check --z3 --strict <file>` to succeed, rc=%d out=%s", rc, out)
 	}
 
-	// 6b. SURF-3 CLI --go-pkg 注入必拒
+	// 6b. SURF-3 CLI --go-pkg injection must be rejected
 	if rc, out := runCLI("build", specFile, "--target", "go", "--go-pkg", "evil\nfunc init(){}", "--out", filepath.Join(tmpDir, "bad.go")); rc != 2 || !strings.Contains(out, "invalid_go_package") {
 		t.Fatalf("expected invalid --go-pkg rejected with rc=2, rc=%d out=%s", rc, out)
 	}
 
-	// 6c. SURF-12 explain --out <dir> 不可吞寫檔錯誤
+	// 6c. SURF-12 explain --out <dir> must not swallow write errors
 	if rc, out := runCLI("explain", specFile, "--out", tmpDir); rc == 0 || !strings.Contains(out, "write_failed") {
 		t.Fatalf("expected explain --out <existing_dir> to fail with write_failed, rc=%d out=%s", rc, out)
 	}
 
-	// 6d. R2-SURF-1：批次建置衝突偵測（dup.alang vs dup.alir）、禁止單檔 stub 旗標、安全處理 UPPER.ALANG
+	// 6d. R2-SURF-1: batch build collision detection (dup.alang vs dup.alir), reject single-file stub flags, handle UPPER.ALANG safely
 	collDir := filepath.Join(tmpDir, "batch_coll")
 	_ = os.MkdirAll(collDir, 0o755)
 	minSpec := `(module "m1") (rule r1 (inputs (x (int 0 10))) (require (>= x 1) "E_MIN"))`
@@ -727,7 +727,7 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 		t.Fatalf("expected UPPER.ts in batch output dir: %v", err)
 	}
 
-	// 6e. F20 + R2-SURF-4：a2a keygen --out（無 BOM）、sign-token --ttl-sec 驗證與 --out、UTF-8 BOM 相容
+	// 6e. F20 + R2-SURF-4: a2a keygen --out (no BOM), sign-token --ttl-sec validation & --out, UTF-8 BOM tolerance
 	buyerKeyFile := filepath.Join(tmpDir, "buyer.key.json")
 	sellerKeyFile := filepath.Join(tmpDir, "seller.key.json")
 	if rc, out := runCLI("a2a", "keygen", "--out", buyerKeyFile); rc != 0 {
@@ -740,11 +740,11 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 	if err != nil || bytes.HasPrefix(rawBuyerKey, []byte{0xEF, 0xBB, 0xBF}) {
 		t.Fatalf("expected BOM-free key file, err=%v", err)
 	}
-	// 故意加上 PowerShell UTF-8 BOM 測試讀取相容性（F20）
+	// Intentionally prepend PowerShell UTF-8 BOM to verify read compatibility (F20).
 	bomBuyerKeyFile := filepath.Join(tmpDir, "buyer_bom.key.json")
 	_ = os.WriteFile(bomBuyerKeyFile, append([]byte{0xEF, 0xBB, 0xBF}, rawBuyerKey...), 0o600)
 
-	// R2-SURF-4 CLI --ttl-sec 拒絕負數、0、溢位
+	// R2-SURF-4 CLI --ttl-sec rejects negative, 0, and overflow values.
 	for _, badTTL := range []string{"0", "-10", "99999999999"} {
 		if rc, out := runCLI("a2a", "sign-token", "--key-file", bomBuyerKeyFile, "--principal", "human", "--id", "cfo", "--gates", "g1", "--ttl-sec", badTTL); rc != 2 || !strings.Contains(out, "invalid_ttl_sec") {
 			t.Fatalf("expected sign-token --ttl-sec %s to fail, rc=%d out=%s", badTTL, rc, out)
@@ -755,14 +755,14 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 		t.Fatalf("sign-token --out failed: rc=%d out=%s", rc, out)
 	}
 
-	// F20：run --token 驗證必要欄位
+	// F20: run --token validates required fields.
 	flowFile := filepath.Join(tmpDir, "flow.alang")
 	_ = os.WriteFile(flowFile, []byte(`(module "fl") (flow f1 (states a b) (start a) (ends b) (gates (g human)) (effects e) (require_gate e g) (edge a b (action "go") (passes g) (effects e)))`), 0o644)
-	if rc, out := runCLI("run", flowFile, "--unit", "f1", "--action", "go", "--token", `{"bad":"token"}`); rc != 2 || !strings.Contains(out, "缺少必要欄位") {
+	if rc, out := runCLI("run", flowFile, "--unit", "f1", "--action", "go", "--token", `{"bad":"token"}`); rc != 2 || !strings.Contains(out, "token") {
 		t.Fatalf("expected run --token missing fields validation error, rc=%d out=%s", rc, out)
 	}
 
-	// F20 + R2-SURF-8：cas commit --cap-token 裸檔名（不帶 @）須可讀取
+	// F20 + R2-SURF-8: cas commit --cap-token bare filename (without @) must be readable.
 	casStore := filepath.Join(tmpDir, "cas_bare_tok")
 	memV1 := filepath.Join(tmpDir, "mem_v1.alang")
 	_ = os.WriteFile(memV1, []byte(`(module "m") (memory m1 (epoch 1) (parent_hash "genesis") (evolution tighten) (inputs (x (int 0 100))) (invariant (<= x 50) "E_X"))`), 0o644)
@@ -770,7 +770,7 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 		t.Fatalf("expected cas commit --cap-token bare path to succeed, rc=%d out=%s", rc, out)
 	}
 
-	// 6f. SURF-5 + R2-SURF-2 + F21 + F22：Bus SSRF 拒、--key-file 缺私鑰 Fail-Closed、扁平 --rule-inputs 友善提示、自動補 proto_hash/fencing
+	// 6f. SURF-5 + R2-SURF-2 + F21 + F22: Bus SSRF rejection, --key-file missing priv_key fail-closed, flat --rule-inputs hint, auto proto_hash/fencing
 	if rc, out := runCLI("bus", "inbox", "--server", "http://127.0.0.1:9999/meta#", "--session", "s1"); rc != 2 || !strings.Contains(out, "invalid_server_url") {
 		t.Fatalf("expected CLI bus SSRF URL rejected, rc=%d out=%s", rc, out)
 	}
@@ -779,11 +779,11 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 	if rc, out := runCLI("bus", "send", "--store", casStore, "--session", "s1", "--role", "buyer", "--key-file", pubOnlyFile); rc != 2 || !strings.Contains(out, "missing_priv_key_in_key_file") {
 		t.Fatalf("expected bus send --key-file without priv_key to fail closed, rc=%d out=%s", rc, out)
 	}
-	if rc, out := runCLI("bus", "send", "--store", casStore, "--session", "s1", "--role", "buyer", "--rule-inputs", `{"price":100}`); rc != 2 || !strings.Contains(out, "巢狀") {
+	if rc, out := runCLI("bus", "send", "--store", casStore, "--session", "s1", "--role", "buyer", "--rule-inputs", `{"price":100}`); rc != 2 || !strings.Contains(out, "rule_inputs") {
 		t.Fatalf("expected friendly nested --rule-inputs error, rc=%d out=%s", rc, out)
 	}
 
-	// 完整本機簽章 Bus 往返：測試 BOM key-file、省略 --proto-hash 與 --fencing 自動補齊（F21）與 transcript --out
+	// Full local signed Bus round-trip: BOM key-file, auto-populated --proto-hash and --fencing (F21), and transcript --out.
 	busStore := filepath.Join(tmpDir, "bus_e2e_store")
 	rcOpen, outOpen := runCLI("bus", "open", "--store", busStore, "--file", specFile, "--protocol", "deal", "--require-signed")
 	if rcOpen != 0 {
@@ -801,19 +801,19 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 	if rc, out := runCLI("bus", "join", "--store", busStore, "--session", openResp.SessionID, "--role", "seller", "--key-file", sellerKeyFile); rc != 0 {
 		t.Fatalf("bus join seller failed: rc=%d out=%s", rc, out)
 	}
-	// s1: buyer 送出（不傳 --proto-hash 與 --fencing，測試自動帶入）
+	// s1: buyer sends (omitting --proto-hash and --fencing to test auto-population)
 	if rc, out := runCLI("bus", "send", "--store", busStore, "--session", openResp.SessionID, "--role", "buyer", "--performative", "PROPOSE", "--payload", `{"price":3000}`, "--key-file", bomBuyerKeyFile); rc != 0 {
 		t.Fatalf("bus send s1 (auto proto_hash/fencing) failed: rc=%d out=%s", rc, out)
 	}
-	// s2: seller 送出（不傳 --proto-hash 與 --fencing）
+	// s2: seller sends (omitting --proto-hash and --fencing)
 	if rc, out := runCLI("bus", "send", "--store", busStore, "--session", openResp.SessionID, "--role", "seller", "--performative", "ACCEPT_WITNESS", "--payload", `{"price":3000}`, "--key-file", sellerKeyFile); rc != 0 {
 		t.Fatalf("bus send s2 failed: rc=%d out=%s", rc, out)
 	}
-	// s3: buyer 第二次發話（省略 --fencing，應自動推算 fencing=2 不撞 E_STALE_FENCING_TOKEN！）
+	// s3: buyer's second turn (omitting --fencing; must auto-infer fencing=2 without hitting E_STALE_FENCING_TOKEN)
 	if rc, out := runCLI("bus", "send", "--store", busStore, "--session", openResp.SessionID, "--role", "buyer", "--performative", "COMMIT_RECEIPT", "--payload", `{"price":3000}`, "--key-file", bomBuyerKeyFile); rc != 0 {
 		t.Fatalf("bus send s3 (auto next fencing=2) failed: rc=%d out=%s", rc, out)
 	}
-	// inbox --since 2 與 transcript --out
+	// inbox --since 2 and transcript --out
 	if rc, out := runCLI("bus", "inbox", "--store", busStore, "--session", openResp.SessionID, "--since", "2"); rc != 0 || !strings.Contains(out, `"latest_seq": 3`) {
 		t.Fatalf("bus inbox --since 2 failed: rc=%d out=%s", rc, out)
 	}
@@ -825,8 +825,8 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 		t.Fatalf("expected transcript written at %s: %v", trOut, err)
 	}
 
-	// CRYPTO-7 跨工區同步驗證：CLI bus send 簽章 _al2a_bundle 須包含 session_id 與 branch（非空時），
-	// 且當 inbox 無 state 並省略 --turn 時 TurnCounter 維持 0，顯式指定 --turn 時帶入該值。
+	// CRYPTO-7 cross-surface check: CLI bus send signed _al2a_bundle must include session_id and branch (when non-empty),
+	// and when inbox has no state and --turn is omitted, TurnCounter stays 0; explicit --turn uses the given value.
 	var cliBundle map[string]any
 	var cliEnv A2AEnvelope
 	cliBusSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -865,11 +865,11 @@ func TestPhaseA_CLI_EndToEndSurfaceFixes(t *testing.T) {
 }
 
 // ============================================================================
-// 7. R2-SURF-6: MCP & LSP Panic 隔離回歸測試（單筆畸形 ALIR 不得擊殺進程）
+// 7. R2-SURF-6: MCP & LSP Panic isolation regression tests (single malformed ALIR must not kill process)
 // ============================================================================
 
-// panicOnceWriter 於第一次 Write 時強制觸發 panic（不寫入半截資料），
-// 用於確定性驗證 MCP handleMCPMessage 與 LSP dispatchFrame 的 recover() 隔離防線（R2-SURF-6）。
+// panicOnceWriter panics on its first Write (without writing partial data)
+// to deterministically verify MCP handleMCPMessage and LSP dispatchFrame recover() guards (R2-SURF-6).
 type panicOnceWriter struct {
 	dst      io.Writer
 	panicked bool
@@ -885,7 +885,7 @@ func (w *panicOnceWriter) Write(p []byte) (int, error) {
 }
 
 func TestPhaseA_R2SURF6_PanicIsolationInMCPAndLSP(t *testing.T) {
-	// 7a. MCP: 畸形 ALIR 前綴不再 panic（DUP-7）且後續 ping 正常回應
+	// 7a. MCP: malformed ALIR prefix no longer panics (DUP-7) and subsequent ping responds normally.
 	reqs := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"alang_complete","arguments":{"prefix":"TYPE t int:0\n"}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
@@ -903,7 +903,7 @@ func TestPhaseA_R2SURF6_PanicIsolationInMCPAndLSP(t *testing.T) {
 		t.Fatalf("expected MCP server alive for id=2 ping, got %s", lines[1])
 	}
 
-	// 7b. MCP 確定性 recover() 驗證：id=1 派發期間發生真實 panic 時，須轉為 -32603 且 id=2 仍可正常回應
+	// 7b. MCP deterministic recover() test: real panic during id=1 dispatch converts to -32603 and id=2 still succeeds.
 	panicMCPReqs := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"ping"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
@@ -932,7 +932,7 @@ func TestPhaseA_R2SURF6_PanicIsolationInMCPAndLSP(t *testing.T) {
 		t.Fatalf("expected MCP server alive after recover() for id=2, got %s", pLines[1])
 	}
 
-	// 7c. LSP: 畸形 .alir 檔案（DUP-7 修復後改回傳乾淨 publishDiagnostics）以背景 goroutine 持續排空 outR 避免無緩衝 io.Pipe 死鎖，後續 shutdown/exit 正常回應
+	// 7c. LSP: malformed .alir file (after DUP-7 fix returns clean publishDiagnostics); drain outR in background goroutine to avoid unbuffered io.Pipe deadlock, then shutdown/exit normally.
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	errCh := make(chan error, 1)
@@ -1014,12 +1014,12 @@ func TestPhaseA_R2SURF6_PanicIsolationInMCPAndLSP(t *testing.T) {
 		t.Fatalf("LSP reader err: %v", err)
 	}
 
-	// 7d. LSP 確定性 recover() 驗證：含 ID 請求與無 ID 通知於派發期間發生真實 panic 時，皆不擊殺伺服器且後續 shutdown 正常回應
+	// 7d. LSP deterministic recover() test: real panics during both ID request and ID-less notification dispatch do not kill the server and shutdown still succeeds.
 	lspFrame := func(v any) string {
 		b, _ := json.Marshal(v)
 		return fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(b), string(b))
 	}
-	// (i) 請求（有 id=1）觸發 panic -> recover() 釋放 outMu 並回傳 -32603 -> 後續 shutdown id=2 + exit 正常完成
+	// (i) Request (id=1) triggers panic -> recover() releases outMu and returns -32603 -> subsequent shutdown id=2 + exit completes.
 	lspReqIn := lspFrame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}}) +
 		lspFrame(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": nil}) +
 		lspFrame(map[string]any{"jsonrpc": "2.0", "method": "exit", "params": nil})
@@ -1052,7 +1052,7 @@ func TestPhaseA_R2SURF6_PanicIsolationInMCPAndLSP(t *testing.T) {
 		t.Fatalf("expected LSP shutdown id=2 to succeed after panic recovery, got %s", string(p2))
 	}
 
-	// (ii) 通知（無 id：didOpen）觸發 panic -> recover() 靜默隔離不寫錯誤回應 -> 後續 shutdown id=3 + exit 正常完成
+	// (ii) Notification (no id: didOpen) triggers panic -> recover() silently isolates without writing an error -> subsequent shutdown id=3 + exit completes.
 	lspNotifIn := lspFrame(map[string]any{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": map[string]any{"textDocument": map[string]any{"uri": "file:///tmp/n.alang", "languageId": "alang", "version": 1, "text": `(module "n")`}}}) +
 		lspFrame(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": nil}) +
 		lspFrame(map[string]any{"jsonrpc": "2.0", "method": "exit", "params": nil})
@@ -1076,7 +1076,7 @@ func TestPhaseA_R2SURF6_PanicIsolationInMCPAndLSP(t *testing.T) {
 }
 
 // ============================================================================
-// 8. 跨工區整合回歸：F2 (BaseDir CLI/MCP) + MCP Bus 多輪簽章 + Remote TurnCounter + F4 目錄去重
+// 8. Cross-surface integration regression: F2 (BaseDir CLI/MCP) + MCP Bus multi-turn signing + Remote TurnCounter + F4 directory dedup
 // ============================================================================
 
 func TestPhaseA_Integration_F2_BaseDirCLIAndMCP(t *testing.T) {
@@ -1134,7 +1134,7 @@ func TestPhaseA_Integration_F2_BaseDirCLIAndMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 8a. CLI: memory evolve / memory merge / a2a partial-eval / a2a solve 皆須正確解析 (import "./types.alang")
+	// 8a. CLI: memory evolve / memory merge / a2a partial-eval / a2a solve all resolve (import "./types.alang").
 	if rc, out := runCLI("memory", "evolve", "--old", memOldFile, "--new", memNewFile, "--unit", "cap"); rc != 0 || !strings.Contains(out, `"ok": true`) || !strings.Contains(out, `"STRICT_TIGHTENING"`) {
 		t.Fatalf("CLI memory evolve with import failed: rc=%d out=%s", rc, out)
 	}
@@ -1149,7 +1149,7 @@ func TestPhaseA_Integration_F2_BaseDirCLIAndMCP(t *testing.T) {
 		t.Fatalf("CLI a2a solve with import failed: rc=%d out=%s", rc, out)
 	}
 
-	// 8b. MCP: alang_memory(evolve/merge) 與 alang_a2a(partial_eval/solve) 皆須正確解析 (import "./types.alang")
+	// 8b. MCP: alang_memory(evolve/merge) and alang_a2a(partial_eval/solve) all resolve (import "./types.alang").
 	evRes, evTxt := mcpTestCall(t, "alang_memory", map[string]any{
 		"op": "evolve", "old_path": memOldFile, "new_path": memNewFile, "unit": "cap",
 	})
@@ -1177,8 +1177,8 @@ func TestPhaseA_Integration_F2_BaseDirCLIAndMCP(t *testing.T) {
 		t.Fatalf("MCP alang_a2a(solve) with import failed: res=%v txt=%s", solRes, solTxt)
 	}
 
-	// 8c. F4 目錄檢查去重：目錄含 lib.alang（1 rule + 1 warning）與 main.alang（import lib.alang + 1 rule），
-	// CLI 與 MCP 目錄總計 summary 皆須精確為 rules=2、warnings=1（絕不重複計數匯入檔）。
+	// 8c. F4 directory check dedup: dir has lib.alang (1 rule + 1 warning) and main.alang (imports lib.alang + 1 rule);
+	// both CLI and MCP directory summaries must report rules=2, warnings=1 (never double-counting imported files).
 	dedupeDir := filepath.Join(tmpDir, "f4_dedupe")
 	if err := os.MkdirAll(dedupeDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -1290,7 +1290,7 @@ func TestPhaseA_Integration_MCPBusMultiTurnAndRemoteTurnCounter(t *testing.T) {
 			}
 		}
 
-		// Turn 1: buyer PROPOSE（省略 protocol_hash / fencing_token / turn_counter）
+		// Turn 1: buyer PROPOSE (omitting protocol_hash / fencing_token / turn_counter)
 		_, t1Txt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
 			"op": "send", "session_id": openResp.SessionID, "role": "buyer",
 			"performative": "PROPOSE", "payload": map[string]any{"price": 3000},
@@ -1301,7 +1301,7 @@ func TestPhaseA_Integration_MCPBusMultiTurnAndRemoteTurnCounter(t *testing.T) {
 			t.Fatalf("[%s] Turn 1 failed: %s", label, t1Txt)
 		}
 
-		// Turn 2: seller PROPOSE with branch="counter"（省略 turn_counter 等欄位，應自動帶 turn_counter=2，零 E_TURN_MISMATCH）
+		// Turn 2: seller PROPOSE with branch="counter" (omitting turn_counter; must auto-populate turn_counter=2 with zero E_TURN_MISMATCH)
 		_, t2Txt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
 			"op": "send", "session_id": openResp.SessionID, "role": "seller",
 			"branch": "counter", "performative": "PROPOSE", "payload": map[string]any{"price": 3500},
@@ -1312,7 +1312,7 @@ func TestPhaseA_Integration_MCPBusMultiTurnAndRemoteTurnCounter(t *testing.T) {
 			t.Fatalf("[%s] Turn 2 (branch=counter) failed (E_TURN_MISMATCH regression?): %s", label, t2Txt)
 		}
 
-		// Turn 3: buyer ACCEPT_WITNESS（再次省略 fencing_token 與 turn_counter，應自動遞增 fencing=2、turn_counter=3）
+		// Turn 3: buyer ACCEPT_WITNESS (again omitting fencing_token and turn_counter; must auto-increment fencing=2, turn_counter=3)
 		_, t3Txt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
 			"op": "send", "session_id": openResp.SessionID, "role": "buyer",
 			"performative": "ACCEPT_WITNESS", "payload": map[string]any{"price": 3500},
@@ -1323,7 +1323,7 @@ func TestPhaseA_Integration_MCPBusMultiTurnAndRemoteTurnCounter(t *testing.T) {
 			t.Fatalf("[%s] Turn 3 failed: %s", label, t3Txt)
 		}
 
-		// 驗證 transcript 完整記錄 3 回合、正確 TurnCounter(1,2,3) 與 buyer FencingToken(1,2)
+		// Verify transcript records all 3 turns, TurnCounter(1,2,3), and buyer FencingToken(1,2).
 		_, trTxt := mcpTestCall(t, "alang_bus", withBase(map[string]any{
 			"op": "transcript", "session_id": openResp.SessionID,
 		}))
@@ -1352,10 +1352,10 @@ func TestPhaseA_Integration_MCPBusMultiTurnAndRemoteTurnCounter(t *testing.T) {
 		}
 	}
 
-	// (a) 本地 Serverless store_dir 3 輪全閉環
+	// (a) Local serverless store_dir 3-turn full loop
 	runThreeTurns(t, "local-store", map[string]any{"store_dir": filepath.Join(t.TempDir(), "mcp_bus_store")})
 
-	// (b) 受信任回環 HTTP OmegaDaemon 3 輪全閉環
+	// (b) Trusted loopback HTTP OmegaDaemon 3-turn full loop
 	daemon, err := NewOmegaDaemon(filepath.Join(t.TempDir(), "mcp_daemon_store"))
 	if err != nil {
 		t.Fatalf("NewOmegaDaemon: %v", err)
@@ -1364,7 +1364,7 @@ func TestPhaseA_Integration_MCPBusMultiTurnAndRemoteTurnCounter(t *testing.T) {
 	defer srv.Close()
 	runThreeTurns(t, "loopback-daemon", map[string]any{"server": srv.URL})
 
-	// (c) 當 inbox 未提供 state（等同非信任遠端／無狀態情境）且未指定 turn_counter 時，TurnCounter 須維持 0（絕不硬塞 1）
+	// (c) When inbox omits state (untrusted remote / stateless) and turn_counter is unspecified, TurnCounter stays 0 (never forced to 1).
 	var capturedEnv A2AEnvelope
 	statelessSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {

@@ -17,7 +17,7 @@ func compileForCert(t *testing.T, src, baseDir string, z3 bool) CompileResult {
 	return res
 }
 
-// 倉庫內每一份能編譯的規格，簽發後都必須驗得過。
+// Every compilable spec in the repository must verify after certificate issuance.
 func TestIssuedCertificatesVerifyForShippedSpecs(t *testing.T) {
 	if !defaultZ3Pool.Available() {
 		t.Skip("z3 not available")
@@ -31,7 +31,7 @@ func TestIssuedCertificatesVerifyForShippedSpecs(t *testing.T) {
 		}
 		files = append(files, m...)
 	}
-	// Z3 證得出來、但憑證證不了的性質（輸出用 if 分段計算）
+	// Properties provable by Z3 but not by certificates (outputs computed piecewise with if).
 	wantNotCertified := map[string][]string{
 		"a2a_live_arena.alang": {"postcondition_proven:net_total_positive", "postcondition_proven:net_total_within_cap"},
 	}
@@ -99,14 +99,14 @@ func TestSameScaleMulExpressionIsOneValue(t *testing.T) {
 			t.Fatalf("%s: %v", fp.Theorem, err)
 		}
 		usesSameTerm := slices.ContainsFunc(fp.Constraints, func(c LinearConstraint) bool { return strings.HasPrefix(c.Label, "same_term:") })
-		// 原本就證得出來的項目不可改變，否則先前簽發的憑證會驗不過
+		// Already-provable items must not change, otherwise previously issued certificates would fail verification.
 		if want := fp.Theorem == "postcondition_proven:E_TOTAL"; usesSameTerm != want {
 			t.Errorf("%s: uses same_term = %v, want %v", fp.Theorem, usesSameTerm, want)
 		}
 	}
 }
 
-// 看起來相近、其實不同的計算式不可當成同一個值：以下後置條件都是錯的，必須證不出來。
+// Similar-looking but distinct expressions must not be treated as the same value: all postconditions below are false and must remain unproven.
 func TestDifferentScaleMulExpressionsStayDifferent(t *testing.T) {
 	const unit = `(module "m")
 (transform f
@@ -118,12 +118,12 @@ func TestDifferentScaleMulExpressionsStayDifferent(t *testing.T) {
   (ensures (>= b a) "E_FALSE"))`
 	const first = "(scale_mul x 5000 10000 round_floor)"
 	cases := map[string][3]string{
-		"分子不同":   {first, "(scale_mul x 4999 10000 round_floor)", "0"},
-		"分母不同":   {first, "(scale_mul x 5000 10001 round_floor)", "0"},
-		"輸入不同":   {first, "(scale_mul y 5000 10000 round_floor)", "0"},
-		"常數不同":   {"(scale_mul (+ x 1) 5000 10000 round_floor)", first, "0"},
-		"捨入方式不同": {"(scale_mul x 5000 10000 round_ceil)", first, "0"},
-		"內層不同": {
+		"different_numerator":   {first, "(scale_mul x 4999 10000 round_floor)", "0"},
+		"different_denominator": {first, "(scale_mul x 5000 10001 round_floor)", "0"},
+		"different_input":       {first, "(scale_mul y 5000 10000 round_floor)", "0"},
+		"different_constant":    {"(scale_mul (+ x 1) 5000 10000 round_floor)", first, "0"},
+		"different_rounding":    {"(scale_mul x 5000 10000 round_ceil)", first, "0"},
+		"different_inner": {
 			"(scale_mul (scale_mul x 9000 10000 round_floor) 5000 10000 round_floor)",
 			"(scale_mul (scale_mul y 9000 10000 round_floor) 5000 10000 round_floor)", "0"},
 	}
@@ -148,8 +148,8 @@ func TestDifferentScaleMulExpressionsStayDifferent(t *testing.T) {
 	for name, c := range cases {
 		run(name, strings.NewReplacer(" A)", " "+c[0]+")", " B)", " "+c[1]+")", " C)", " "+c[2]+")").Replace(unit))
 	}
-	// 第一個輸出算到一半放棄後，輔助變數編號會重用；重用的編號不可沿用舊的計算式
-	run("編號重用", strings.NewReplacer(
+	// When the first output bails out midway, aux variable IDs are reused and must not inherit the old expression.
+	run("reused_aux_id", strings.NewReplacer(
 		" A)", " (+ "+first+" (if flag 1 0)))",
 		" B)", " (scale_mul y 5000 10000 round_floor))",
 		" C)", " "+first+")",

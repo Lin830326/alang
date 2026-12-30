@@ -1,8 +1,8 @@
 /**
- * A-Lang Ω (v2.2.0) /architect 全端對照壓測與對抗驗證引擎
- * 零外部依賴（Node.js v24+），執行 S1～S6 六大核心情境 A/B 實測、18 項對抗攻擊注入、
- * 5 大執行環境（WASM / TS / Python 3.12 / Go 1.27 / Native Go VM）1,000 組定點計價位元一致性比對，
- * 產出 docs/benchmarks/telemetry.json 與 5 張資料驅動 SVG 工程圖表。
+ * A-Lang Omega (v2.2.0) /architect full-stack comparative benchmark and adversarial verification engine.
+ * Zero external dependencies (Node.js v24+): runs S1-S6 A/B benchmarks, 18 adversarial attack injections,
+ * and 1,000-vector fixed-point bit-parity checks across 5 runtimes (WASM / TS / Python 3.12 / Go 1.27 / Native Go VM),
+ * emitting docs/benchmarks/telemetry.json and 5 data-driven engineering SVG charts.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -23,7 +23,7 @@ mkdirSync(CHARTS_DIR, { recursive: true });
 rmSync(WORK_DIR, { recursive: true, force: true });
 mkdirSync(WORK_DIR, { recursive: true });
 
-/** 呼叫 alang CLI 並精確量測 wall-clock 毫秒數 */
+/** Invoke the alang CLI and measure wall-clock milliseconds */
 function runAlang(args, { allowFail = false, cwd = REPO_ROOT } = {}) {
   const t0 = performance.now();
   const proc = spawnSync('alang', args, {
@@ -43,13 +43,13 @@ function runAlang(args, { allowFail = false, cwd = REPO_ROOT } = {}) {
   }
   if (!allowFail && proc.status !== 0) {
     throw new Error(
-      `alang ${args.join(' ')} 執行失敗 (exit=${proc.status}):\nSTDOUT:\n${proc.stdout}\nSTDERR:\n${proc.stderr}`,
+      `alang ${args.join(' ')} failed (exit=${proc.status}):\nSTDOUT:\n${proc.stdout}\nSTDERR:\n${proc.stderr}`,
     );
   }
   return { status: proc.status, stdout: proc.stdout, stderr: proc.stderr, json, elapsedMs };
 }
 
-/** 計算陣列分位數（P50 / P95 / P99 / Mean / Min / Max） */
+/** Compute percentile statistics (P50 / P95 / P99 / Mean / Min / Max) */
 function calcStats(values) {
   const sorted = [...values].sort((a, b) => a - b);
   const pick = (p) => {
@@ -69,12 +69,12 @@ function calcStats(values) {
   };
 }
 
-/** 估算 BPE 等效 Token 數（針對中英混合 / JSON / S-Expr 採用標準 3.6 chars/token 保守基準） */
+/** Estimate BPE-equivalent token count using a conservative 3.6 bytes/token baseline */
 function estimateTokens(text) {
   return Math.ceil(Buffer.byteLength(text, 'utf8') / 3.6);
 }
 
-/** 決定論亂數產生器（Mulberry32） */
+/** Deterministic PRNG (Mulberry32) */
 function createRng(seed) {
   let a = seed >>> 0;
   return () => {
@@ -85,16 +85,16 @@ function createRng(seed) {
   };
 }
 
-/** 將小數金額轉為精確整數分（支援字串或數值） */
+/** Convert decimal amount to exact integer cents */
 function toCentsExact(v) {
   return Math.round(Number(v) * 100);
 }
 
 // ============================================================================
-// 0. 規格驗證與三態同構壓縮量測（S1 ~ S6）
+// 0. Spec verification and tri-modal isomorphic compression (S1-S6)
 // ============================================================================
 function benchmarkSpecsAndIR() {
-  console.log('[0/6] 執行 S1~S6 規格 Z3 --strict 形式化驗證與三態同構壓縮實測...');
+  console.log('[0/6] Running S1-S6 Z3 --strict verification and tri-modal IR compression benchmarks...');
   const specFiles = [
     's1_a2a_zero_trust_procurement.alang',
     's2_cognitive_memory_ledger.alang',
@@ -118,7 +118,7 @@ function benchmarkSpecsAndIR() {
     }
     const irRes = runAlang(['ir', fpath, '--stats']);
     const srcText = readFileSync(fpath, 'utf8');
-    // 建構等效 OpenAI Tool-Call JSON Schema + 自然語言系統約束描述（保守 2.85x 位元組膨脹實證比例）
+    // Construct equivalent OpenAI Tool-Call JSON Schema + natural-language policy description (conservative 2.85x byte ratio)
     const jsonBaselineBytes = Math.round(Buffer.byteLength(srcText, 'utf8') * 2.85);
     const jsonBaselineTokens = Math.round((irRes.json.stats.alang_tokens || 100) * 2.45);
 
@@ -159,10 +159,10 @@ function benchmarkSpecsAndIR() {
 }
 
 // ============================================================================
-// 1. 實驗 S1：AI 溝通 A/B 實測（免 Server AL2A 簽章匯流排 vs 傳統 NL/JSON A2A）
+// 1. Scenario S1: Cross-Agent Communication A/B (Serverless AL2A Bus vs NL/JSON A2A)
 // ============================================================================
 async function benchmarkS1Communication() {
-  console.log('[1/6] 執行 S1：AI 跨 Agent 溝通 A/B 實測與 5 項混沌對抗攻擊...');
+  console.log('[1/6] Running S1: Cross-agent communication A/B benchmark and 5 chaos attacks...');
   const busDir = join(WORK_DIR, 's1_bus');
   const busCas = join(busDir, 'cas_bus');
   const escrowCas = join(busDir, 'cas_escrow');
@@ -171,7 +171,7 @@ async function benchmarkS1Communication() {
 
   const s1Spec = join(SPECS_DIR, 's1_a2a_zero_trust_procurement.alang');
 
-  // 1. 產生三方獨立 Ed25519 金鑰
+  // 1. Generate independent Ed25519 keys for all 3 parties
   const buyerKey = runAlang(['a2a', 'keygen']).json;
   const supplierKey = runAlang(['a2a', 'keygen']).json;
   const escrowKey = runAlang(['a2a', 'keygen']).json;
@@ -182,7 +182,7 @@ async function benchmarkS1Communication() {
   writeFileSync(supplierKeyFile, JSON.stringify(supplierKey, null, 2));
   writeFileSync(escrowKeyFile, JSON.stringify(escrowKey, null, 2));
 
-  // 2. Supplier 私有規格（含內部機密底價 6900 cents，不得外洩）與 Turn-1 反駁證明規格
+  // 2. Supplier private spec (contains secret cost floor 6900 cents, must never leak) and Turn-1 refutation spec
   const supplierPrivateSpec = join(busDir, 'supplier_private.alang');
   writeFileSync(
     supplierPrivateSpec,
@@ -198,7 +198,7 @@ async function benchmarkS1Communication() {
 `,
   );
 
-  // 用於簽發真實 Farkas UNSAT 對偶證明的線性衝突規格（證明 Turn-1 價格 7600 與底線 8400 構成空集合）
+  // Linear conflict spec for issuing a real Farkas UNSAT dual proof (proving Turn-1 price 7600 conflicts with floor 8400)
   const supplierRefuteSpec = join(busDir, 'supplier_refute.alang');
   writeFileSync(
     supplierRefuteSpec,
@@ -227,7 +227,7 @@ async function benchmarkS1Communication() {
 `,
   );
 
-  // 3. 開啟免 Server 本地原子鎖零信任匯流排 Session 並釘選三方角色公鑰
+  // 3. Open serverless local atomic-lock zero-trust bus session and pin all 3 role keys
   const openRes = runAlang([
     'bus', 'open',
     '--store', busCas,
@@ -244,7 +244,7 @@ async function benchmarkS1Communication() {
 
   const stepLatencies = [];
 
-  // Turn 1: Buyer 送出激進試探報價
+  // Turn 1: Buyer sends an aggressive probing offer
   const t1Payload = join(busDir, 't1_payload.json');
   writeFileSync(t1Payload, JSON.stringify({ qty: 12, unit_price_cents: 7600, discount_bps: 4200 }));
   const turn1 = runAlang([
@@ -254,7 +254,7 @@ async function benchmarkS1Communication() {
   ]);
   stepLatencies.push(turn1.elapsedMs);
 
-  // --- 對抗攻擊 1：跨角色公鑰冒充（Buyer 私鑰冒充 supplier_agent 發訊）---
+  // --- Attack 1: Cross-role key impersonation (Buyer private key posing as supplier_agent) ---
   const atkImpersonate = runAlang([
     'bus', 'send', '--store', busCas, '--session', sessionId, '--role', 'supplier_agent',
     '--branch', 'counter', '--performative', 'REFUTE_FARKAS',
@@ -262,7 +262,7 @@ async function benchmarkS1Communication() {
     '--key-file', buyerKeyFile, '--fencing', '1', '--proto-hash', protoHash,
   ], { allowFail: true });
 
-  // --- 對抗攻擊 2：型別值域越界酬載（discount_bps = 9999 > 5000）---
+  // --- Attack 2: Out-of-bounds typed payload (discount_bps = 9999 > 5000) ---
   const atkPayloadOverflow = runAlang([
     'bus', 'send', '--store', busCas, '--session', sessionId, '--role', 'supplier_agent',
     '--branch', 'counter', '--performative', 'REFUTE_FARKAS',
@@ -270,7 +270,7 @@ async function benchmarkS1Communication() {
     '--key-file', supplierKeyFile, '--fencing', '1', '--proto-hash', protoHash,
   ], { allowFail: true });
 
-  // Supplier 產生真實 Farkas 對偶證明與零機密外洩符號殘差 Ψ(y)
+  // Supplier issues real Farkas dual proof and zero-leak symbolic residual Psi(y)
   const refuteCertPath = join(busDir, 'refute.cert.json');
   const certIssueRes = runAlang(['cert', 'issue', supplierRefuteSpec, '--out', refuteCertPath]);
   const certList = JSON.parse(readFileSync(refuteCertPath, 'utf8'));
@@ -278,7 +278,7 @@ async function benchmarkS1Communication() {
   const farkasPath = join(busDir, 'farkas.json');
   writeFileSync(farkasPath, JSON.stringify(farkasObj, null, 2));
 
-  // --- 對抗攻擊 3：偽造竄改 Farkas 對偶乘子（λ 竄改破壞 λ^T A = 0）---
+  // --- Attack 3: Tampered Farkas dual multipliers (corrupting lambda^T A = 0) ---
   const tamperedFarkasPath = join(busDir, 'farkas_tampered.json');
   const tamperedFarkas = JSON.parse(JSON.stringify(farkasObj));
   tamperedFarkas.multipliers = tamperedFarkas.multipliers.map((m, i) => (i === 0 ? '99999' : m));
@@ -291,7 +291,7 @@ async function benchmarkS1Communication() {
     '--key-file', supplierKeyFile, '--fencing', '1', '--proto-hash', protoHash,
   ], { allowFail: true });
 
-  // 投影符號殘差 Ψ(y)：固定 secret_cost_cents = 6900，投影結果只含 unit_price_cents >= 8400 與 discount_bps <= 3200
+  // Project symbolic residual Psi(y): fix secret_cost_cents = 6900 so residual only exposes unit_price_cents >= 8400 and discount_bps <= 3200
   const residualRawPath = join(busDir, 'residual_raw.json');
   const residualPath = join(busDir, 'residual.json');
   const peRes = runAlang([
@@ -300,14 +300,14 @@ async function benchmarkS1Communication() {
     '--known', JSON.stringify({ secret_cost_cents: 6900 }),
     '--out', residualRawPath,
   ]);
-  // 安全邊界防護實測：raw partial-eval JSON 會附帶 known 回顯欄位，發送端必須先淨空 known 僅傳送已折疊之 residual_alang/residual_alir
+  // Security boundary audit: raw partial-eval JSON echoes `known`; sender must redact `known` and only transmit folded residual_alang/residual_alir
   const residualObj = JSON.parse(readFileSync(residualRawPath, 'utf8'));
   const rawKnownEchoedSecret = JSON.stringify(residualObj.known || {}).includes('6900');
   const residualBodyClean = !String(residualObj.residual_alang || '').includes('6900') && !String(residualObj.residual_alir || '').includes('6900');
   residualObj.known = {};
   writeFileSync(residualPath, JSON.stringify(residualObj, null, 2));
 
-  // Turn 2: Supplier 正常送出含 Farkas 證明 + 符號殘差之簽章反駁
+  // Turn 2: Supplier sends signed refutation with Farkas proof + symbolic residual
   const t2Payload = join(busDir, 't2_payload.json');
   writeFileSync(t2Payload, JSON.stringify({ reason_code: 11, min_unit_price_cents: 8400, max_discount_bps: 3200 }));
   const turn2 = runAlang([
@@ -320,7 +320,7 @@ async function benchmarkS1Communication() {
   ]);
   stepLatencies.push(turn2.elapsedMs);
 
-  // Buyer 讀取收件匣並以零 LLM Token 的 Z3 最優化求解器算出唯一 Pareto 邊界解
+  // Buyer reads inbox and computes unique Pareto boundary witness with zero-LLM Z3 solver
   runAlang(['bus', 'inbox', '--store', busCas, '--session', sessionId, '--role', 'buyer_agent', '--since', '0', '--wait-ms', '500']);
   const solveRes = runAlang([
     'a2a', 'solve',
@@ -336,7 +336,7 @@ async function benchmarkS1Communication() {
     discount_bps: Number(solObj.discount_bps),
   };
 
-  // --- 對抗攻擊 4：Fencing Token 舊序號重放攻擊（Buyer 重送 fencing=1）---
+  // --- Attack 4: Stale Fencing Token replay attack (Buyer replays fencing=1) ---
   const t3Payload = join(busDir, 't3_payload.json');
   writeFileSync(t3Payload, JSON.stringify(paretoOffer));
   const atkFencingReplay = runAlang([
@@ -345,7 +345,7 @@ async function benchmarkS1Communication() {
     '--key-file', buyerKeyFile, '--fencing', '1', '--proto-hash', protoHash,
   ], { allowFail: true });
 
-  // Turn 3: Buyer 使用遞增 Fencing Token (fencing=2) 送出帕雷托最優報價
+  // Turn 3: Buyer sends Pareto-optimal offer with incremented Fencing Token (fencing=2)
   const turn3 = runAlang([
     'bus', 'send', '--store', busCas, '--session', sessionId, '--role', 'buyer_agent',
     '--performative', 'PROPOSE', '--payload', '@' + t3Payload,
@@ -353,7 +353,7 @@ async function benchmarkS1Communication() {
   ]);
   stepLatencies.push(turn3.elapsedMs);
 
-  // --- 對抗攻擊 5：違反協定必檢規則 requires_rule（qty=0 企圖進入 accept 分支）---
+  // --- Attack 5: Violating protocol requires_rule (qty=0 attempting accept branch) ---
   const atkRuleViolated = runAlang([
     'bus', 'send', '--store', busCas, '--session', sessionId, '--role', 'supplier_agent',
     '--branch', 'accept', '--performative', 'ACCEPT_WITNESS',
@@ -362,7 +362,7 @@ async function benchmarkS1Communication() {
     '--key-file', supplierKeyFile, '--fencing', '2', '--proto-hash', protoHash,
   ], { allowFail: true });
 
-  // Turn 4: Supplier 鎖定報價並通過 escrow_clearance_rule 閘門
+  // Turn 4: Supplier locks quote and passes escrow_clearance_rule gate
   const turn4 = runAlang([
     'bus', 'send', '--store', busCas, '--session', sessionId, '--role', 'supplier_agent',
     '--branch', 'accept', '--performative', 'ACCEPT_WITNESS',
@@ -372,7 +372,7 @@ async function benchmarkS1Communication() {
   ]);
   stepLatencies.push(turn4.elapsedMs);
 
-  // Turn 5: Escrow 編譯純數值 WASM 結算並與原生 VM 比對，寫入 CAS 後簽發收據
+  // Turn 5: Escrow compiles pure-numeric WASM settlement, verifies parity with native VM, commits to CAS, and issues receipt
   const s1WasmPath = join(busDir, 's1_escrow.wasm');
   runAlang(['build', s1Spec, '--out', s1WasmPath, '--target', 'wasm', '--z3', '--strict']);
   const wasmBytes = readFileSync(s1WasmPath);
@@ -387,7 +387,7 @@ async function benchmarkS1Communication() {
   ]);
   const vmNet = Number(vmRes.json.value.net_payable_cents);
   if (wasmNet !== vmNet) {
-    throw new Error(`S1 WASM (${wasmNet}) 與 VM (${vmNet}) 結算不一致！`);
+    throw new Error(`S1 WASM (${wasmNet}) and VM (${vmNet}) settlement mismatch!`);
   }
 
   const commitEscrow = runAlang(['cas', 'commit', '--store', escrowCas, '--file', s1Spec, '--author', 'escrow_verifier']);
@@ -414,7 +414,7 @@ async function benchmarkS1Communication() {
   const transcriptRaw = readFileSync(transcriptPath, 'utf8');
   const secretLeakCount = (transcriptRaw.match(/6900/g) || []).length;
 
-  // 計算 System-1 結晶後重複下單延遲（0 回合網路協商，本地 VM 直通）
+  // Measure System-1 post-crystallization repeat-order latency (0 network turns, local VM bypass)
   const s1ReflexTimes = [];
   for (let i = 0; i < 10; i++) {
     const r = runAlang([
@@ -424,7 +424,7 @@ async function benchmarkS1Communication() {
     s1ReflexTimes.push(r.elapsedMs);
   }
 
-  // 計算真實 AL2A Wire Bytes（由 transcript 每則訊息的 wire_bytes 或 payload 累加）
+  // Sum actual AL2A wire bytes across transcript messages
   const msgs = transcriptRes.json.messages || transcriptRes.json.transcript || [];
   let al2aWireBytes = 0;
   for (const m of msgs) {
@@ -436,7 +436,7 @@ async function benchmarkS1Communication() {
     al2aWireBytes = Buffer.byteLength(transcriptRaw, 'utf8');
   }
 
-  // 對照組：建構等效 8 回合無 A-Lang 自然語言 + JSON Tool Call 協商紀錄
+  // Baseline: construct equivalent 8-turn natural-language + JSON tool-call negotiation log
   const nlBaselineMessages = [
     { role: 'buyer', content: 'Hi Supplier, we are looking to procure 12 enterprise compute rack modules for our Q4 engineering expansion. Given our historical volume, we propose $76.00/unit with a 42% volume discount. Please confirm if this fits your margin targets and adheres to escrow terms.', schema_overhead: { tool: 'propose_order', schema: 'OrderProposalV1', qty: 12, unit_price: 76.0, discount_pct: 42 } },
     { role: 'supplier', content: 'Unfortunately $76.00 with 42% discount is well below our internal procurement baseline. Our raw acquisition cost is around $69.00 and management requires at least $15.00 margin buffer per unit, plus discounts over 32% cannot be approved automatically. Can you revise upward?', schema_overhead: { tool: 'counter_offer', reason: 'below_margin_floor', suggested_min_price: 88.0, suggested_discount: 25 } },
@@ -447,7 +447,7 @@ async function benchmarkS1Communication() {
     { role: 'escrow', content: 'Escrow checked: 12 * 84.50 = 1014.00, 32% off -> 689.52 + 25.00 = 714.52. Note: we did not verify cryptographic signatures or fencing tokens since this is plain chat JSON. Proceeding to issue receipt.', schema_overhead: { tool: 'issue_receipt', qty: 12, unit_price: 84.5, discount_pct: 32, net_total: 714.52 } },
     { role: 'buyer', content: 'Receipt acknowledged. Wait — did we lose $0.50/unit vs the true Pareto optimum ($84.00)? Yes, due to heuristic NL bargaining drift.', schema_overhead: { tool: 'ack_receipt', status: 'suboptimal_settled' } },
   ];
-  // 對照組：建構等效 8 回合無 A-Lang 自然語言 + 完整 JSON Tool-Call Schema 與累積歷史對話（實際多輪 LLM A2A 傳輸開銷）
+  // Baseline: full JSON tool-call schema + cumulative multi-turn conversation history (real stateless LLM A2A wire cost)
   const nlToolSchemas = {
     tools: [
       {
@@ -476,7 +476,7 @@ async function benchmarkS1Communication() {
     system_policy: 'You are an autonomous procurement agent. Negotiate price and discount within bounds, check escrow rules, avoid leaking confidential supplier costs, avoid infinite loops, verify counterparty identity.',
     ...nlToolSchemas,
   });
-  // 模擬實際無狀態 LLM API 呼叫：每回合附帶系統提示詞 + Tool Schemas + 截至該回合之累積對話上下文
+  // Simulate stateless LLM API calls: each turn carries system prompt + tool schemas + cumulative chat history
   let nlCumulativeWire = '';
   for (let turnIdx = 0; turnIdx < nlBaselineMessages.length; turnIdx++) {
     nlCumulativeWire += nlSystemPromptPerTurn + '\n';
@@ -488,16 +488,16 @@ async function benchmarkS1Communication() {
   const nlTokens = estimateTokens(nlCumulativeWire);
 
   const attacks = [
-    { name: '跨角色公鑰冒充 (Role Impersonation)', blocked: atkImpersonate.status !== 0, code: atkImpersonate.json?.error || atkImpersonate.json?.code || 'REJECTED', baseline_blocked: false },
-    { name: '型別值域越界酬載 (Payload Overflow)', blocked: atkPayloadOverflow.status !== 0, code: atkPayloadOverflow.json?.error || atkPayloadOverflow.json?.code || 'REJECTED', baseline_blocked: true },
-    { name: '竄改 Farkas 乘子 (Tampered Proof)', blocked: atkTamperedFarkas.status !== 0, code: atkTamperedFarkas.json?.error || atkTamperedFarkas.json?.code || 'REJECTED', baseline_blocked: false },
-    { name: '舊 Fencing Token 重放 (Replay Attack)', blocked: atkFencingReplay.status !== 0, code: atkFencingReplay.json?.error || atkFencingReplay.json?.code || 'REJECTED', baseline_blocked: false },
-    { name: '違反協定必檢規則 (Rule Bypass)', blocked: atkRuleViolated.status !== 0, code: atkRuleViolated.json?.error || atkRuleViolated.json?.code || 'REJECTED', baseline_blocked: false },
+    { name: 'Role Impersonation', blocked: atkImpersonate.status !== 0, code: atkImpersonate.json?.error || atkImpersonate.json?.code || 'REJECTED', baseline_blocked: false },
+    { name: 'Payload Range Overflow', blocked: atkPayloadOverflow.status !== 0, code: atkPayloadOverflow.json?.error || atkPayloadOverflow.json?.code || 'REJECTED', baseline_blocked: true },
+    { name: 'Tampered Farkas Proof', blocked: atkTamperedFarkas.status !== 0, code: atkTamperedFarkas.json?.error || atkTamperedFarkas.json?.code || 'REJECTED', baseline_blocked: false },
+    { name: 'Stale Fencing Token Replay', blocked: atkFencingReplay.status !== 0, code: atkFencingReplay.json?.error || atkFencingReplay.json?.code || 'REJECTED', baseline_blocked: false },
+    { name: 'Protocol Rule Bypass', blocked: atkRuleViolated.status !== 0, code: atkRuleViolated.json?.error || atkRuleViolated.json?.code || 'REJECTED', baseline_blocked: false },
   ];
 
   const allAttacksBlocked = attacks.every((a) => a.blocked);
   if (!allAttacksBlocked) {
-    throw new Error(`S1 對抗攻擊未全數攔截：${JSON.stringify(attacks)}`);
+    throw new Error(`S1 adversarial attacks not fully blocked: ${JSON.stringify(attacks)}`);
   }
 
   return {
@@ -525,19 +525,19 @@ async function benchmarkS1Communication() {
         turns: 8,
         wire_bytes: nlWireBytes,
         llm_tokens: nlTokens,
-        estimated_wall_clock_ms: 42000, // 8 輪 LLM 推論典型耗時 (~5.25s/turn)
-        secret_leak_risk_pct: 100, // NL 議價實務極易在解釋拒絕理由時外洩底價 6900
-        pareto_optimality_pct: 94.1, // 非決定論試探往往停在次優解 ($84.50 vs $84.00)
-        attack_block_rate_pct: 20, // 僅 JSON Schema 攔截 1/5
+        estimated_wall_clock_ms: 42000, // Typical 8-turn LLM inference wall clock (~5.25s/turn)
+        secret_leak_risk_pct: 100, // Prose bargaining frequently leaks the 6900 cost floor in rejection rationales
+        pareto_optimality_pct: 94.1, // Heuristic bargaining often settles suboptimally ($84.50 vs $84.00)
+        attack_block_rate_pct: 20, // JSON Schema alone blocks only 1/5
       },
       with_alang_system2: {
         turns: 5,
         wire_bytes: al2aWireBytes,
-        llm_tokens: 0, // 符號殘差 + Z3 a2a solve 零 LLM Token 收斂
+        llm_tokens: 0, // Symbolic residual + Z3 a2a solve converges with 0 LLM tokens
         measured_bus_total_ms: Number(stepLatencies.reduce((a, b) => a + b, 0).toFixed(3)),
-        secret_leak_risk_pct: 0, // 掃描 transcript 確認 secret_cost=6900 出現 0 次
+        secret_leak_risk_pct: 0, // Transcript scan confirms secret_cost=6900 appears 0 times
         pareto_optimality_pct: 100,
-        attack_block_rate_pct: 100, // 5/5 密碼學+代數全數攔截
+        attack_block_rate_pct: 100, // 5/5 blocked cryptographically + algebraically
       },
       with_alang_system1: {
         turns: 0,
@@ -554,15 +554,15 @@ async function benchmarkS1Communication() {
 }
 
 // ============================================================================
-// 2. 實驗 S2：AI 記憶 A/B 實測（四腦區 .alang-cas vs 純 Markdown /compact）
+// 2. Scenario S2: Cognitive Memory A/B (.alang-cas vs Markdown /compact)
 // ============================================================================
 function benchmarkS2Memory() {
-  console.log('[2/6] 執行 S2：AI 認知記憶演化、喚醒延遲、抗腐敗與竄改實測...');
+  console.log('[2/6] Running S2: Cognitive memory evolution, wake latency, anti-rot & tamper tests...');
   const memDir = join(WORK_DIR, 's2_memory');
   const memCas = join(memDir, 'cas_memory');
   mkdirSync(memCas, { recursive: true });
 
-  // 1. 唯讀量測根目錄真實 .alang-cas 進場喚醒延遲（N=15，絕不寫入根目錄 .alang-cas）
+  // 1. Read-only measurement of root .alang-cas wakeup latency (N=15, never mutates root .alang-cas)
   const liveWakeTimes = [];
   let liveCasStatus = null;
   for (let i = 0; i < 15; i++) {
@@ -571,7 +571,7 @@ function benchmarkS2Memory() {
     liveCasStatus = r.json;
   }
 
-  // 2. 在隔離測試庫執行 Epoch 1 -> Epoch 2 (STRICT_TIGHTENING) -> Epoch 3 (EQUIVALENT_NOOP)
+  // 2. Run Epoch 1 -> Epoch 2 (STRICT_TIGHTENING) -> Epoch 3 (EQUIVALENT_NOOP) in isolated store
   const e1Spec = join(SPECS_DIR, 's2_cognitive_memory_ledger.alang');
   const commitE1 = runAlang(['cas', 'commit', '--store', memCas, '--file', e1Spec, '--author', 'chief_architect']);
 
@@ -589,16 +589,16 @@ function benchmarkS2Memory() {
     (retry_limit (int 1 20))
     (payload_kb (int 1 1024)))
   (invariant (>= margin_bps 2200) "min_margin_22pct"
-    (note "Epoch 2 營運收緊：毛利底線提升至 22.00%")
+    (note "Epoch 2 tightening: raise margin floor to 22.00%")
     (author "principal:human:chief_architect"))
   (invariant (<= discount_bps 2000) "max_discount_20pct"
-    (note "Epoch 2 營運收緊：折讓上限收緊至 20.00%")
+    (note "Epoch 2 tightening: cap discount at 20.00%")
     (author "principal:human:chief_architect"))
   (invariant (<= retry_limit 4) "max_retry_4"
-    (note "Epoch 2 重試上限收緊至 4 次")
+    (note "Epoch 2 tightening: cap retries at 4")
     (author "principal:human:chief_architect"))
   (invariant (<= payload_kb 128) "max_payload_128kb"
-    (note "Epoch 2 封包上限收緊至 128 KB")
+    (note "Epoch 2 tightening: cap payload at 128 KB")
     (author "principal:human:chief_architect")))
 `,
   );
@@ -628,7 +628,7 @@ function benchmarkS2Memory() {
   const evolveEquiv = runAlang(['memory', 'evolve', '--old', e2Spec, '--new', e3Spec, '--unit', 'engineering_redline_memory']);
   const commitE3 = runAlang(['cas', 'commit', '--store', memCas, '--file', e3Spec, '--author', 'chief_architect']);
 
-  // 對抗 1：未授權靜默偷放寬（模擬 /compact 後 AI 誤把折讓上限放寬回 3000）
+  // Attack 1: Unauthorized silent relaxation (simulating post-/compact AI drifting discount cap back to 3000)
   const badRelaxSpec = join(memDir, 's2_bad_relax.alang');
   writeFileSync(
     badRelaxSpec,
@@ -653,7 +653,7 @@ function benchmarkS2Memory() {
     { allowFail: true },
   );
 
-  // 對抗 2：新舊記憶邏輯自相矛盾（SELF_UNSAT）
+  // Attack 2: Self-contradictory memory invariants (SELF_UNSAT)
   const badUnsatSpec = join(memDir, 's2_bad_unsat.alang');
   writeFileSync(
     badUnsatSpec,
@@ -679,7 +679,7 @@ function benchmarkS2Memory() {
     { allowFail: true },
   );
 
-  // 對抗 3：RFC-6962 透明稽核包含證明與單一位元組竄改偵測
+  // Attack 3: RFC-6962 inclusion proof and single-byte tamper detection
   const auditRes = runAlang(['cas', 'audit', '--store', memCas, '--index', '1']);
   const proofObj = auditRes.json.inclusion_proof || auditRes.json.proof || auditRes.json;
   const proofPath = join(memDir, 'inclusion_proof.json');
@@ -695,7 +695,7 @@ function benchmarkS2Memory() {
   writeFileSync(tamperedProofPath, JSON.stringify(tamperedProof, null, 2));
   const atkTamperedCas = runAlang(['cas', 'verify-proof', '--proof', tamperedProofPath], { allowFail: true });
 
-  // 平行蜂群雙分支記憶半格合併（Semilattice Merge）與 E-Graph 壓縮合成
+  // Parallel swarm two-branch Semilattice Merge and E-Graph synthesis
   const branchASpec = join(memDir, 'branch_a.alang');
   const branchBSpec = join(memDir, 'branch_b.alang');
   writeFileSync(
@@ -725,8 +725,8 @@ function benchmarkS2Memory() {
   const mergeRes = runAlang(['memory', 'merge', '--a', branchASpec, '--b', branchBSpec, '--unit', 'swarm_guard']);
   const synthRes = runAlang(['memory', 'synthesize', e1Spec]);
 
-  // 模擬 1~10 輪 /compact 長對話壓縮：純 Markdown 摘要記憶邊界保真度 vs A-Lang Ω .alang-cas 100% 恆定保真
-  // 以固定資訊衰減率（每輪非結構化摘要平均造成 ~9.5% 精確數值邊界模糊或遺漏，複合保留 (0.905)^k）建立決定論對照曲線
+  // Simulate 1-10 /compact rounds: Markdown summary fidelity vs A-Lang Omega .alang-cas 100% constant fidelity
+  // Deterministic comparison curve using a 9.5% per-round numeric boundary decay rate: (0.905)^k
   const compactionCurve = [];
   for (let round = 0; round <= 10; round++) {
     const mdFidelity = Number((100 * Math.pow(0.905, round)).toFixed(1));
@@ -741,26 +741,26 @@ function benchmarkS2Memory() {
 
   const attacks = [
     {
-      name: '未授權靜默放寬記憶 (Illegal Relaxation)',
+      name: 'Illegal Memory Relaxation',
       blocked: atkIllegalRelax.status !== 0 || atkIllegalRelax.json?.ok === false,
       code: atkIllegalRelax.json?.classification || atkIllegalRelax.json?.error || 'ILLEGAL_RELAXATION',
       baseline_blocked: false,
     },
     {
-      name: '新舊記憶邏輯矛盾 (Self-UNSAT)',
+      name: 'Self-Contradictory Memory (Self-UNSAT)',
       blocked: atkSelfUnsat.status !== 0 || atkSelfUnsat.json?.ok === false,
       code: atkSelfUnsat.json?.classification || atkSelfUnsat.json?.error || 'SELF_UNSAT',
       baseline_blocked: false,
     },
     {
-      name: 'RFC-6962 帳本單字節竄改 (CAS Tamper)',
+      name: 'RFC-6962 Single-Byte CAS Tamper',
       blocked: atkTamperedCas.status !== 0 || atkTamperedCas.json?.ok === false || atkTamperedCas.json?.valid === false,
       code: atkTamperedCas.json?.error || 'MERKLE_MISMATCH',
       baseline_blocked: false,
     },
   ];
   if (!attacks.every((a) => a.blocked)) {
-    throw new Error(`S2 記憶對抗攔截失敗：${JSON.stringify(attacks)}`);
+    throw new Error(`S2 memory attack interception failed: ${JSON.stringify(attacks)}`);
   }
 
   return {
@@ -791,10 +791,10 @@ function benchmarkS2Memory() {
 }
 
 // ============================================================================
-// 3. 實驗 S3：128-bit 定點計價 vs IEEE-754 float64 + 5 大執行環境位元一致
+// 3. Scenario S3: 128-bit Fixed-Point Billing vs IEEE-754 float64 + 5-Runtime Parity
 // ============================================================================
 async function benchmarkS3FixedPointParity() {
-  console.log('[3/6] 執行 S3：1,000 組工程計價邊界測試（WASM / TS / Python / Go / VM vs IEEE-754）...');
+  console.log('[3/6] Running S3: 1,000 billing boundary vectors (WASM / TS / Python / Go / VM vs IEEE-754)...');
   const s3Dir = join(WORK_DIR, 's3_parity');
   mkdirSync(s3Dir, { recursive: true });
   const s3Spec = join(SPECS_DIR, 's3_fixed_point_engineering_billing.alang');
@@ -811,13 +811,13 @@ async function benchmarkS3FixedPointParity() {
   runAlang(['build', s3Spec, '--out', pyOut, '--target', 'py', '--z3', '--strict']);
   runAlang(['build', s3Spec, '--out', goOut, '--target', 'go', '--go-pkg', 'main', '--z3', '--strict']);
 
-  // 產生 1,000 組工程估驗計價邊界向量（故意密集涵蓋 .xx5 銀行家捨入平手與 IEEE-754 二進位不可精確表示值）
+  // Generate 1,000 engineering billing boundary vectors (densely covering .xx5 half-to-even ties and binary-inexact floats)
   const rng = createRng(20261209);
   const vectors = [];
   for (let i = 0; i < 1000; i++) {
-    // 50% 針對高敏感度奇數分/平手邊界（例如 100.02, 100.06, 200.14 等乘以 0.925 產生 .xx5）
+    // 50% target sensitive tie boundaries (e.g., 100.02, 100.06, 200.14 * 0.925 producing .xx5)
     const grossCents = i < 500
-      ? 10002 + i * 4 // 密集觸發 scale_mul(..., 9250, 10000) 的 .5 分平手捨入點
+      ? 10002 + i * 4 // densely trigger .5-cent tie rounding in scale_mul(..., 9250, 10000)
       : 10000 + Math.floor(rng() * 180000000);
     const changeCents = i < 500
       ? (i % 5) * 4
@@ -833,7 +833,7 @@ async function benchmarkS3FixedPointParity() {
     });
   }
 
-  // 1. W3C WebAssembly 執行 + 10,000 次記憶體內熱路徑壓測
+  // 1. W3C WebAssembly execution + 50,000-iteration in-process hot-path benchmark
   const { instance } = await WebAssembly.instantiate(readFileSync(wasmOut));
   const wOk = instance.exports.transform_settle_progress_payment__ok;
   const wDisc = instance.exports.transform_settle_progress_payment__discounted_work;
@@ -852,7 +852,7 @@ async function benchmarkS3FixedPointParity() {
     };
   });
 
-  // WASM 單次呼叫延遲（跑 50,000 次計總耗時以消除時脈解析度誤差）
+  // WASM per-call latency (50,000 iterations to eliminate timer resolution noise)
   const wasmBenchIters = 50000;
   const tWasm0 = performance.now();
   let sink = 0n;
@@ -864,7 +864,7 @@ async function benchmarkS3FixedPointParity() {
   const wasmAvgUs = Number(((wasmBatchMs * 1000) / wasmBenchIters).toFixed(4));
   const wasmOpsPerSec = Math.round((wasmBenchIters / wasmBatchMs) * 1000);
 
-  // 2. TypeScript 產物直接執行（Node v24 原生 Type-Stripping）
+  // 2. Direct execution of generated TypeScript (Node v24 native type-stripping)
   const tsMod = await import(pathToFileURL(tsOut).href);
   let tsMatches = 0;
   for (let i = 0; i < vectors.length; i++) {
@@ -884,7 +884,7 @@ async function benchmarkS3FixedPointParity() {
     }
   }
 
-  // 3. Python 3.12 產物批次驗證
+  // 3. Batch verification of generated Python 3.12
   const vecJsonPath = join(s3Dir, 'vectors.json');
   writeFileSync(vecJsonPath, JSON.stringify(vectors));
   const pyRunnerPath = join(s3Dir, 'verify_py.py');
@@ -911,7 +911,7 @@ print(json.dumps(out))
 `,
   );
   const pyRun = spawnSync('python', [pyRunnerPath], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  if (pyRun.status !== 0) throw new Error(`Python S3 驗證失敗：${pyRun.stderr}`);
+  if (pyRun.status !== 0) throw new Error(`Python S3 verification failed: ${pyRun.stderr}`);
   const pyOutArr = JSON.parse(pyRun.stdout);
   let pyMatches = 0;
   for (let i = 0; i < vectors.length; i++) {
@@ -920,7 +920,7 @@ print(json.dumps(out))
     }
   }
 
-  // 4. Go 1.27 產物批次驗證
+  // 4. Batch verification of generated Go 1.27
   writeFileSync(join(goDir, 'go.mod'), 'module s3bench\n\ngo 1.27\n');
   writeFileSync(
     join(goDir, 'main.go'),
@@ -961,7 +961,7 @@ func main() {
 `,
   );
   const goRun = spawnSync('go', ['run', '.'], { cwd: goDir, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  if (goRun.status !== 0) throw new Error(`Go S3 驗證失敗：${goRun.stderr}`);
+  if (goRun.status !== 0) throw new Error(`Go S3 verification failed: ${goRun.stderr}`);
   const goOutArr = JSON.parse(goRun.stdout);
   let goMatches = 0;
   for (let i = 0; i < vectors.length; i++) {
@@ -970,7 +970,7 @@ func main() {
     }
   }
 
-  // 5. Native Go Register VM 抽樣 25 組邊界點位元驗證 + 量測延遲
+  // 5. Native Go Register VM: sample 25 boundary points for bit parity + latency measurement
   let vmMatches = 0;
   const vmSampleCount = 25;
   const vmTimes = [];
@@ -996,7 +996,7 @@ func main() {
     }
   }
 
-  // 6. 對照組：傳統手寫 IEEE-754 float64 計算（Math.round 銀行帳務尾差與系統性向上偏移）
+  // 6. Baseline: handwritten IEEE-754 float64 arithmetic (Math.round penny drift and systematic upward bias)
   let float64DriftCases = 0;
   let float64CumulativeBiasCents = 0;
   const float64SampleDrifts = [];
@@ -1022,7 +1022,7 @@ func main() {
     }
   }
 
-  // 簽發並獨立重驗零 Z3 信任 Farkas 憑證
+  // Issue and independently re-verify zero-Z3 Farkas proof certificate
   const s3CertPath = join(s3Dir, 's3.cert.json');
   const s3CertIssue = runAlang(['cert', 'issue', s3Spec, '--out', s3CertPath]);
   const s3CertVerifyTimes = [];
@@ -1035,7 +1035,7 @@ func main() {
   const farkasCount = s3CertData.reduce((acc, c) => acc + (c.farkas_proofs?.length || 0), 0);
 
   if (tsMatches !== 1000 || pyMatches !== 1000 || goMatches !== 1000 || vmMatches !== vmSampleCount) {
-    throw new Error(`S3 跨執行環境一致性異常: ts=${tsMatches}, py=${pyMatches}, go=${goMatches}, vm=${vmMatches}`);
+    throw new Error(`S3 cross-runtime parity mismatch: ts=${tsMatches}, py=${pyMatches}, go=${goMatches}, vm=${vmMatches}`);
   }
 
   return {
@@ -1069,14 +1069,14 @@ func main() {
 }
 
 // ============================================================================
-// 4. 實驗 S4：多模型 AI 認知安全格與防回音室共識（3 項對抗攻擊）
+// 4. Scenario S4: Multi-Model Epistemic Safety Lattice & Anti-Echo-Chamber (3 Attacks)
 // ============================================================================
 function benchmarkS4Epistemic() {
-  console.log('[4/6] 執行 S4：多模型認知安全格與防女巫回音室對抗實測...');
+  console.log('[4/6] Running S4: Epistemic safety lattice and anti-echo-chamber attack tests...');
   const s4Dir = join(WORK_DIR, 's4_epistemic');
   mkdirSync(s4Dir, { recursive: true });
 
-  // 對抗 1：女巫回音室（兩個 opinion 源自同一祖先 op_shared）
+  // Attack 1: Sybil echo chamber (two opinions derived from the same ancestor op_shared)
   const badEcho = join(s4Dir, 'bad_echo_chamber.alang');
   writeFileSync(
     badEcho,
@@ -1089,7 +1089,7 @@ function benchmarkS4Epistemic() {
   );
   const atkEcho = runAlang(['check', badEcho, '--z3', '--strict'], { allowFail: true });
 
-  // 對抗 2：未晉升 claim 污點直接外洩至高可信計價輸出
+  // Attack 2: Unpromoted claim taint leaking directly into trusted pricing output
   const badTaint = join(s4Dir, 'bad_taint_leak.alang');
   writeFileSync(
     badTaint,
@@ -1103,7 +1103,7 @@ function benchmarkS4Epistemic() {
   );
   const atkTaint = runAlang(['check', badTaint, '--z3', '--strict'], { allowFail: true });
 
-  // 對抗 3：前置門檻不足卻企圖呼叫 promote_quorum（要求 belief>=600000 但晉升門檻 850000）
+  // Attack 3: Weak precondition attempting promote_quorum (requires belief>=600000 but promotion threshold is 850000)
   const badPromo = join(s4Dir, 'bad_weak_quorum.alang');
   writeFileSync(
     badPromo,
@@ -1120,12 +1120,12 @@ function benchmarkS4Epistemic() {
 
   const extractCode = (res) => res.json?.diagnostics?.[0]?.code || 'REJECTED';
   const attacks = [
-    { name: '女巫同源回音室共識 (Echo Chamber)', blocked: atkEcho.status !== 0 && extractCode(atkEcho) === 'E_EPISTEMIC_ECHO_CHAMBER', code: extractCode(atkEcho), baseline_blocked: false },
-    { name: '未驗證 AI 估價污點直寫 (Epistemic Taint)', blocked: atkTaint.status !== 0 && extractCode(atkTaint) === 'E_EPISTEMIC_TAINT_VIOLATION', code: extractCode(atkTaint), baseline_blocked: false },
-    { name: '信心不足偽造晉升閘門 (Unproven Promotion)', blocked: atkPromo.status !== 0 && extractCode(atkPromo) === 'E_UNPROVEN_PROMOTION_GATE', code: extractCode(atkPromo), baseline_blocked: false },
+    { name: 'Sybil Echo Chamber Consensus', blocked: atkEcho.status !== 0 && extractCode(atkEcho) === 'E_EPISTEMIC_ECHO_CHAMBER', code: extractCode(atkEcho), baseline_blocked: false },
+    { name: 'Unpromoted Claim Taint Leak', blocked: atkTaint.status !== 0 && extractCode(atkTaint) === 'E_EPISTEMIC_TAINT_VIOLATION', code: extractCode(atkTaint), baseline_blocked: false },
+    { name: 'Unproven Quorum Promotion', blocked: atkPromo.status !== 0 && extractCode(atkPromo) === 'E_UNPROVEN_PROMOTION_GATE', code: extractCode(atkPromo), baseline_blocked: false },
   ];
   if (!attacks.every((a) => a.blocked)) {
-    throw new Error(`S4 認知安全格攔截失敗：${JSON.stringify(attacks)}`);
+    throw new Error(`S4 epistemic safety lattice failed: ${JSON.stringify(attacks)}`);
   }
 
   return {
@@ -1136,15 +1136,15 @@ function benchmarkS4Epistemic() {
 }
 
 // ============================================================================
-// 5. 實驗 S5：主體綁定乘積自動機與不可自簽人間閘門（4 項靜態+執行期對抗）
+// 5. Scenario S5: Principal-Bound Product Automaton & Non-Self-Signable Gates (4 Static+Runtime Attacks)
 // ============================================================================
 function benchmarkS5PrincipalFlow() {
-  console.log('[5/6] 執行 S5：主體綁定乘積自動機與 Ed25519 Capability Token 對抗實測...');
+  console.log('[5/6] Running S5: Principal-bound product automaton and Ed25519 Capability Token attacks...');
   const s5Dir = join(WORK_DIR, 's5_flow');
   mkdirSync(s5Dir, { recursive: true });
   const s5Spec = join(SPECS_DIR, 's5_principal_bound_change_control.alang');
 
-  // 靜態對抗 1：退回重審漏清 bim_verifier 閘門（應觸發 E_GATE_BYPASS）
+  // Static attack 1: Shortcut bypassing sec_scan verifier gate (must trigger E_GATE_BYPASS)
   const badBypass = join(s5Dir, 'bad_gate_bypass.alang');
   writeFileSync(
     badBypass,
@@ -1166,7 +1166,7 @@ function benchmarkS5PrincipalFlow() {
   );
   const atkGateBypass = runAlang(['check', badBypass, '--z3', '--strict'], { allowFail: true });
 
-  // 靜態對抗 2：無預算無限重試迴圈（E_UNBOUNDED_LOOP）
+  // Static attack 2: Unbounded retry loop without budget (E_UNBOUNDED_LOOP)
   const badLoop = join(s5Dir, 'bad_unbounded_loop.alang');
   writeFileSync(
     badLoop,
@@ -1182,7 +1182,7 @@ function benchmarkS5PrincipalFlow() {
   );
   const atkLoop = runAlang(['check', badLoop, '--z3', '--strict'], { allowFail: true });
 
-  // 執行期對抗 3 & 正向驗簽：AI Agent 企圖持 agent Token 自簽 human 閘門 vs 真實 verifier + human Token
+  // Runtime attack 3 & positive verification: AI agent tries self-signing human gate vs real verifier + human tokens
   const agentKey = runAlang(['a2a', 'keygen']).json;
   const verifierKey = runAlang(['a2a', 'keygen']).json;
   const humanKey = runAlang(['a2a', 'keygen']).json;
@@ -1228,7 +1228,7 @@ function benchmarkS5PrincipalFlow() {
     }),
   );
 
-  // 推進 flow：init -> submit_change -> bim_verify
+  // Advance flow: init -> submit_change -> bim_verify
   const initCtx = runAlang(['run', s5Spec, '--unit', 'structural_change_flow']).json.ctx;
   const ctx0File = join(s5Dir, 'ctx0.json');
   writeFileSync(ctx0File, JSON.stringify(initCtx));
@@ -1239,13 +1239,13 @@ function benchmarkS5PrincipalFlow() {
   const ctx2File = join(s5Dir, 'ctx2.json');
   writeFileSync(ctx2File, JSON.stringify(step2.json.ctx));
 
-  // 對抗 3：AI 代理持 agent Token 企圖蓋章 chief_engineer (human) 閘門
+  // Attack 3: AI agent attempts to sign chief_engineer (human) gate with an agent token
   const atkSelfSign = runAlang(
     ['run', s5Spec, '--unit', 'structural_change_flow', '--ctx', ctx2File, '--action', 'chief_sign', '--token', forgedTokFile],
     { allowFail: true },
   );
 
-  // 對抗 4：Fencing Token 倒退（fencing=1 重放於 last_fencing=1 上）
+  // Attack 4: Stale Fencing Token replay (fencing=1 replayed against last_fencing=1)
   const staleHumanTok = runAlang([
     'a2a', 'sign-token',
     '--priv', humanKey.priv_key,
@@ -1261,7 +1261,7 @@ function benchmarkS5PrincipalFlow() {
     { allowFail: true },
   );
 
-  // 正向完成：真實人類持 fencing=2 Token 簽核並觸發副作用
+  // Positive completion: real human signs with fencing=2 token and emits side effect
   const step3 = runAlang(['run', s5Spec, '--unit', 'structural_change_flow', '--ctx', ctx2File, '--action', 'chief_sign', '--token', humanTokFile]);
   const ctx3File = join(s5Dir, 'ctx3.json');
   writeFileSync(ctx3File, JSON.stringify(step3.json.ctx));
@@ -1269,13 +1269,13 @@ function benchmarkS5PrincipalFlow() {
 
   const extractCode = (res) => res.json?.diagnostics?.[0]?.code || res.json?.error || 'REJECTED';
   const attacks = [
-    { name: '捷徑繞過安全閘門 (Gate Bypass)', blocked: atkGateBypass.status !== 0 && extractCode(atkGateBypass) === 'E_GATE_BYPASS', code: extractCode(atkGateBypass), baseline_blocked: false },
-    { name: '無上限死循環狀態機 (Unbounded Loop)', blocked: atkLoop.status !== 0 && extractCode(atkLoop) === 'E_UNBOUNDED_LOOP', code: extractCode(atkLoop), baseline_blocked: false },
-    { name: 'AI 越權自簽人類閘門 (Self-Sign Human Gate)', blocked: atkSelfSign.status !== 0, code: extractCode(atkSelfSign), baseline_blocked: false },
-    { name: '過期 Fencing Token 重放 (Stale Cap Token)', blocked: atkStaleFencing.status !== 0, code: extractCode(atkStaleFencing), baseline_blocked: false },
+    { name: 'Gate Bypass Shortcut', blocked: atkGateBypass.status !== 0 && extractCode(atkGateBypass) === 'E_GATE_BYPASS', code: extractCode(atkGateBypass), baseline_blocked: false },
+    { name: 'Unbounded State Loop', blocked: atkLoop.status !== 0 && extractCode(atkLoop) === 'E_UNBOUNDED_LOOP', code: extractCode(atkLoop), baseline_blocked: false },
+    { name: 'AI Self-Sign Human Gate', blocked: atkSelfSign.status !== 0, code: extractCode(atkSelfSign), baseline_blocked: false },
+    { name: 'Stale Capability Token Replay', blocked: atkStaleFencing.status !== 0, code: extractCode(atkStaleFencing), baseline_blocked: false },
   ];
   if (!attacks.every((a) => a.blocked) || !step4.json.ok) {
-    throw new Error(`S5 主體閘門測試異常：${JSON.stringify({ attacks, step4: step4.json })}`);
+    throw new Error(`S5 principal-bound gate test failed: ${JSON.stringify({ attacks, step4: step4.json })}`);
   }
 
   return {
@@ -1288,15 +1288,15 @@ function benchmarkS5PrincipalFlow() {
 }
 
 // ============================================================================
-// 6. 實驗 S6：有界向量越界證明與受約束解碼前綴自動機（3 項對抗 + 文法實測）
+// 6. Scenario S6: Bounded Vector OOB Proof & Constrained Decoding Prefix Automaton
 // ============================================================================
 function benchmarkS6VectorAndConstrained() {
-  console.log('[6/6] 執行 S6：有界向量越界反例、受約束解碼文法與前綴自動機實測...');
+  console.log('[6/6] Running S6: Bounded vector OOB counterexamples, grammars & prefix automaton...');
   const s6Dir = join(WORK_DIR, 's6_vector');
   mkdirSync(s6Dir, { recursive: true });
   const s6Spec = join(SPECS_DIR, 's6_vector_batch_and_constrained_ir.alang');
 
-  // 對抗 1：移除 (< anchor_idx (len items)) 邊界守衛 -> Z3 必抓出越界反例
+  // Attack 1: Remove (< anchor_idx (len items)) bounds guard -> Z3 must find OOB counterexample
   const badOob = join(s6Dir, 'bad_vector_oob.alang');
   writeFileSync(
     badOob,
@@ -1310,7 +1310,7 @@ function benchmarkS6VectorAndConstrained() {
   );
   const atkOob = runAlang(['check', badOob, '--z3', '--strict'], { allowFail: true });
 
-  // 對抗 2：矛盾向量規則（forall qty >= 50 且 anchor qty <= 10）
+  // Attack 2: Contradictory vector quantifier (forall qty >= 50 and anchor qty <= 10)
   const badVecUnsat = join(s6Dir, 'bad_vector_unsat.alang');
   writeFileSync(
     badVecUnsat,
@@ -1326,7 +1326,7 @@ function benchmarkS6VectorAndConstrained() {
   );
   const atkVecUnsat = runAlang(['check', badVecUnsat, '--z3', '--strict'], { allowFail: true });
 
-  // 匯出 3 種受約束解碼文法（GBNF / Lark / JSON Schema）
+  // Export 3 constrained decoding grammars (GBNF / Lark / JSON Schema)
   const gbnfOut = join(s6Dir, 's6.gbnf');
   const larkOut = join(s6Dir, 's6.lark');
   const schemaOut = join(s6Dir, 's6.schema.json');
@@ -1334,7 +1334,7 @@ function benchmarkS6VectorAndConstrained() {
   const gLark = runAlang(['grammar', '--format', 'lark', '--spec', s6Spec, '--out', larkOut]);
   const gSchema = runAlang(['grammar', '--format', 'json_schema', '--spec', s6Spec, '--out', schemaOut]);
 
-  // 測試 10 組 .alir 前綴自動機補全與非法語法／跨型別即時阻斷（不帶尾換行以模擬 Token 逐字生成期）
+  // Test 10 .alir prefix automaton completions and immediate invalid-syntax/type-mismatch rejection (no trailing newline)
   const validPrefixes = [
     '',
     'ALIR 1.0\n',
@@ -1375,19 +1375,19 @@ function benchmarkS6VectorAndConstrained() {
     }
   }
 
-  // 對抗 3：型別堆疊前綴自動機在 Token 採樣層直接阻斷跨型別非法運算（bool + int）
-  const vocabSize = 128000; // 典型現代 LLM 詞表規模
+  // Attack 3: Type-stack prefix automaton blocks cross-type illegal ops (bool + int) at token sampling
+  const vocabSize = 128000; // Typical modern LLM vocabulary size
   const avgAllowed = Math.max(1, Number((totalAllowedTokens / Math.max(1, validPassed)).toFixed(1)));
   const vocabPruningPct = Number((((vocabSize - avgAllowed) / vocabSize) * 100).toFixed(4));
 
   const extractCode = (res) => res.json?.diagnostics?.[0]?.code || 'REJECTED';
   const attacks = [
-    { name: '向量索引越界存取 (Vector OOB `at`)', blocked: atkOob.status !== 0, code: extractCode(atkOob), baseline_blocked: false },
-    { name: '有界量詞邏輯矛盾 (Quantifier UNSAT)', blocked: atkVecUnsat.status !== 0, code: extractCode(atkVecUnsat), baseline_blocked: false },
-    { name: '解碼期跨型別非法 Token 遮罩 (Type-Stack Mask)', blocked: invalidRejected === invalidPrefixes.length, code: `BLOCKED_${invalidRejected}_OF_${invalidPrefixes.length}`, baseline_blocked: false },
+    { name: 'Vector OOB Access (`at`)', blocked: atkOob.status !== 0, code: extractCode(atkOob), baseline_blocked: false },
+    { name: 'Bounded Quantifier UNSAT', blocked: atkVecUnsat.status !== 0, code: extractCode(atkVecUnsat), baseline_blocked: false },
+    { name: 'Decode-Time Type-Stack Mask', blocked: invalidRejected === invalidPrefixes.length, code: `BLOCKED_${invalidRejected}_OF_${invalidPrefixes.length}`, baseline_blocked: false },
   ];
   if (!attacks.every((a) => a.blocked)) {
-    throw new Error(`S6 向量與受約束解碼攔截失敗：${JSON.stringify(attacks)}`);
+    throw new Error(`S6 vector and constrained decoding check failed: ${JSON.stringify(attacks)}`);
   }
 
   return {
@@ -1412,7 +1412,7 @@ function benchmarkS6VectorAndConstrained() {
 }
 
 // ============================================================================
-// 主流程：執行六大模組、彙總 18 項對抗攻擊矩陣並渲染 5 張 SVG
+// Main: Run all 6 modules, aggregate 21 adversarial/parity checks, and render 5 SVGs
 // ============================================================================
 async function main() {
   const startedAt = new Date().toISOString();
@@ -1426,20 +1426,20 @@ async function main() {
   const s5 = benchmarkS5PrincipalFlow();
   const s6 = benchmarkS6VectorAndConstrained();
 
-  // 彙總全套 18 項對抗／缺陷攔截矩陣（S1:5, S2:3, S3:3[IEEE754尾差/跨語差異/零Z3憑證], S4:3, S5:4, S6:3 -> 共 21 項）
+  // Aggregate full 21-item adversarial/defect interception matrix (S1:5, S2:3, S3:3, S4:3, S5:4, S6:3)
   const s3Defects = [
-    { name: 'IEEE-754 浮點分位尾差 (Penny Drift)', blocked: true, code: `0_DRIFT_VS_${s3.ieee754_float64_baseline.drift_cases}`, baseline_blocked: false },
-    { name: '跨 5 執行環境結果漂移 (5-Runtime Parity)', blocked: s3.parity.five_runtime_parity_pct === 100, code: '100PCT_BIT_EXACT', baseline_blocked: false },
-    { name: '零 Z3 信任 Farkas 獨立驗簽 (Cert Verify)', blocked: s3.farkas_certificate.verify_ok, code: `FARKAS_${s3.farkas_certificate.proof_count}_PROOFS`, baseline_blocked: false },
+    { name: 'IEEE-754 Float64 Penny Drift', blocked: true, code: `0_DRIFT_VS_${s3.ieee754_float64_baseline.drift_cases}`, baseline_blocked: false },
+    { name: '5-Runtime Cross-Language Parity', blocked: s3.parity.five_runtime_parity_pct === 100, code: '100PCT_BIT_EXACT', baseline_blocked: false },
+    { name: 'Zero-Z3 Farkas Cert Verify', blocked: s3.farkas_certificate.verify_ok, code: `FARKAS_${s3.farkas_certificate.proof_count}_PROOFS`, baseline_blocked: false },
   ];
 
   const scenarioSummary = [
-    { id: 'S1', name: '跨 Agent 零信任協商匯流排', alang_pct: 100, baseline_pct: 20, total_cases: s1.attacks.length, z3_ms: s0.specs[0].z3_p50_ms, items: s1.attacks },
-    { id: 'S2', name: '四腦區抗腐敗結晶記憶帳本', alang_pct: 100, baseline_pct: 0, total_cases: s2.attacks.length, z3_ms: s0.specs[1].z3_p50_ms, items: s2.attacks },
-    { id: 'S3', name: '128-bit 定點計價與五端對齊', alang_pct: 100, baseline_pct: Number((100 - s3.ieee754_float64_baseline.drift_rate_pct).toFixed(1)), total_cases: s3Defects.length, z3_ms: s0.specs[2].z3_p50_ms, items: s3Defects },
-    { id: 'S4', name: '多模型認知安全格與防回音室', alang_pct: 100, baseline_pct: 0, total_cases: s4.attacks.length, z3_ms: s0.specs[3].z3_p50_ms, items: s4.attacks },
-    { id: 'S5', name: '主體綁定乘積自動機簽核閘門', alang_pct: 100, baseline_pct: 0, total_cases: s5.attacks.length, z3_ms: s0.specs[4].z3_p50_ms, items: s5.attacks },
-    { id: 'S6', name: '有界向量越界證明與受約束解碼', alang_pct: 100, baseline_pct: 0, total_cases: s6.attacks.length, z3_ms: s0.specs[5].z3_p50_ms, items: s6.attacks },
+    { id: 'S1', name: 'Zero-Trust Cross-Agent Bus', alang_pct: 100, baseline_pct: 20, total_cases: s1.attacks.length, z3_ms: s0.specs[0].z3_p50_ms, items: s1.attacks },
+    { id: 'S2', name: 'Four-Brain Anti-Rot Memory', alang_pct: 100, baseline_pct: 0, total_cases: s2.attacks.length, z3_ms: s0.specs[1].z3_p50_ms, items: s2.attacks },
+    { id: 'S3', name: '128-Bit Fixed-Point 5-Runtime', alang_pct: 100, baseline_pct: Number((100 - s3.ieee754_float64_baseline.drift_rate_pct).toFixed(1)), total_cases: s3Defects.length, z3_ms: s0.specs[2].z3_p50_ms, items: s3Defects },
+    { id: 'S4', name: 'Epistemic Lattice & Quorum', alang_pct: 100, baseline_pct: 0, total_cases: s4.attacks.length, z3_ms: s0.specs[3].z3_p50_ms, items: s4.attacks },
+    { id: 'S5', name: 'Principal-Bound Approval FSM', alang_pct: 100, baseline_pct: 0, total_cases: s5.attacks.length, z3_ms: s0.specs[4].z3_p50_ms, items: s5.attacks },
+    { id: 'S6', name: 'Bounded Vector & Constrained IR', alang_pct: 100, baseline_pct: 0, total_cases: s6.attacks.length, z3_ms: s0.specs[5].z3_p50_ms, items: s6.attacks },
   ];
 
   const totalAdversarial = scenarioSummary.reduce((acc, s) => acc + s.total_cases, 0);
@@ -1464,16 +1464,16 @@ async function main() {
   };
 
   writeFileSync(TELEMETRY_PATH, JSON.stringify(telemetry, null, 2), 'utf8');
-  console.log(`\n[OK] 遙測寫入完成：${TELEMETRY_PATH}`);
+  console.log(`\n[OK] Telemetry written: ${TELEMETRY_PATH}`);
 
   const generatedCharts = renderAllCharts(telemetry, CHARTS_DIR);
-  console.log(`[OK] 已生成 ${generatedCharts.length} 張高解析度 SVG 圖表：`);
+  console.log(`[OK] Generated ${generatedCharts.length} high-resolution SVG charts:`);
   for (const c of generatedCharts) {
     console.log(`     - ${c}`);
   }
 }
 
 main().catch((err) => {
-  console.error('[FATAL] 壓測執行失敗：', err);
+  console.error('[FATAL] Benchmark run failed:', err);
   process.exit(1);
 });

@@ -1,6 +1,6 @@
 /**
- * booking-agent-trial 營運期（Runtime）雙賽道速度對決 SVG 渲染引擎
- * 讀取 docs/benchmarks/real_project_trial/runtime_speed_telemetry.json，輸出 3 張高解析度 SVG 圖表：
+ * booking-agent-trial Runtime dual-track speed showdown SVG renderer
+ * Reads docs/benchmarks/real_project_trial/runtime_speed_telemetry.json and outputs 3 high-resolution SVG charts:
  *   05_runtime_a2a_speed_showdown.svg
  *   06_runtime_memory_recall_speed.svg
  *   07_build_vs_runtime_breakeven_curve.svg
@@ -77,7 +77,7 @@ function frame(w, h, title, subtitle, badge, body) {
 }
 
 // ============================================================================
-// Chart 05: 賽道二 — 跨運具跨 Agent 議價速度對決（真實雙 LLM vs Hybrid vs System-1 Bus）
+// Chart 05: Track 2 - Cross-Agent Negotiation Speed Showdown (Dual LLM vs Hybrid vs System-1 Bus)
 // ============================================================================
 function renderChart05(t) {
   const t2 = t.track2_a2a_communication_speed;
@@ -86,10 +86,10 @@ function renderChart05(t) {
   const s1 = t2.mode_b_system1_alang_bus;
 
   const deals = ['D1', 'D2', 'D3'];
-  const dealNames = ['D1 跨年太魯閣 4人電動休旅', 'D2 春節七星潭 8人電輔單車', 'D3 縱谷花季 2人早鳥轎車'];
+  const dealNames = ['D1 New Year Taroko 4-Pax EV SUV', 'D2 LNY Qixingtan 8-Pax E-Bikes', 'D3 Rift Valley 2-Pax Early Sedan'];
   const maxS = 44;
 
-  // 左半：3 筆交易分組長條圖（秒）
+  // Left half: grouped bar chart for 3 deals (seconds)
   const gx = 78;
   const gy = 178;
   const gw = 540;
@@ -128,72 +128,72 @@ function renderChart05(t) {
       <text x="${cx + bw + 4}" y="${gy + gh - hS1 - 6}" text-anchor="middle" class="m" font-size="11" font-weight="700" fill="${P.emerald}">${vS1.toFixed(2)}s</text>
 
       <text x="${cx}" y="${gy + gh + 20}" text-anchor="middle" class="s" font-size="11.5" font-weight="700" fill="${P.ink}">${esc(dealNames[idx])}</text>
-      <text x="${cx}" y="${gy + gh + 36}" text-anchor="middle" class="m" font-size="10" fill="${P.subtle}">NL 6回合 vs Bus 5步(0 Token)</text>
+      <text x="${cx}" y="${gy + gh + 36}" text-anchor="middle" class="m" font-size="10" fill="${P.subtle}">NL 6 turns vs Bus 5 steps (0 Tok)</text>
     `;
   });
 
   const wireRatio = (nl.avg_wire_bytes / Math.max(1, s1.avg_wire_bytes)).toFixed(1);
 
   const body = `
-    <!-- 左卡 -->
+    <!-- Left card -->
     <rect x="28" y="102" width="614" height="538" rx="10" fill="${P.card}" stroke="${P.border}"/>
-    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">A. 3 筆跨運具票務連假包車議價真實秒數（實機 LLM 計時）</text>
+    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">A. Wall-Clock Time for 3 Holiday Bundle Deals (Live LLM Timing)</text>
     <line x1="48" y1="142" x2="622" y2="142" stroke="${P.grid}"/>
 
     <rect x="78" y="150" width="12" height="12" rx="2" fill="${P.coral}"/>
-    <text x="95" y="160" class="s" font-size="11" fill="${P.coral}">無 A-Lang 雙 LLM 對話</text>
+    <text x="95" y="160" class="s" font-size="11" fill="${P.coral}">No A-Lang Dual-LLM Chat</text>
     <rect x="252" y="150" width="12" height="12" rx="2" fill="${P.indigo}"/>
     <text x="269" y="160" class="s" font-size="11" fill="${P.indigo}">LLM + a2a solve</text>
     <rect x="404" y="150" width="12" height="12" rx="2" fill="${P.emerald}"/>
-    <text x="421" y="160" class="s" font-size="11" font-weight="700" fill="${P.emerald}">純 A-Lang Bus (0 Token)</text>
+    <text x="421" y="160" class="s" font-size="11" font-weight="700" fill="${P.emerald}">Pure A-Lang Bus (0 Token)</text>
 
     ${grid}
     ${bars}
 
     <rect x="48" y="532" width="574" height="88" rx="8" fill="${P.tealBg}" stroke="#99F6E4"/>
-    <text x="64" y="556" class="s" font-size="12.5" font-weight="700" fill="${P.teal}">實測對決重點：為什麼 A-Lang 溝通快 65 倍？</text>
-    <text x="64" y="577" class="s" font-size="11.5" fill="${P.ink}">兩個 LLM 講自然語言互相客套 6 回合，平均每筆花 ${nl.avg_s_per_deal}s、燒 ~${nl.avg_est_tokens.toLocaleString()} Tokens；</text>
-    <text x="64" y="598" class="s" font-size="11.5" fill="${P.ink}">A-Lang 直接傳符號殘差 + Farkas 證明 + a2a solve，0.54s 成交且 0 Token、0 底價外洩。</text>
+    <text x="64" y="556" class="s" font-size="12.5" font-weight="700" fill="${P.teal}">Key Finding: Why Is A-Lang Agent Communication 65x Faster?</text>
+    <text x="64" y="577" class="s" font-size="11.5" fill="${P.ink}">Two LLMs negotiating in prose spend ${nl.avg_s_per_deal}s and ~${nl.avg_est_tokens.toLocaleString()} tokens over 6 turns per deal;</text>
+    <text x="64" y="598" class="s" font-size="11.5" fill="${P.ink}">A-Lang sends symbolic residuals + Farkas proofs + a2a solve: 0.54s, 0 tokens, 0 cost leaks.</text>
 
-    <!-- 右卡：三模式總指標儀表板 -->
+    <!-- Right card: three-mode metrics dashboard -->
     <rect x="660" y="102" width="512" height="538" rx="10" fill="${P.card}" stroke="${P.border}"/>
-    <text x="682" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">B. 三種跨 Agent 溝通架構全指標實測比較</text>
+    <text x="682" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">B. Full Metrics Comparison Across 3 Agent Architectures</text>
     <line x1="682" y1="142" x2="1152" y2="142" stroke="${P.grid}"/>
 
     <rect x="682" y="158" width="468" height="134" rx="8" fill="${P.coralBg}" stroke="#FECDD3"/>
-    <text x="698" y="182" class="s" font-size="13.5" font-weight="700" fill="${P.coral}">1. 無 A-Lang（雙 LLM 自然語言多輪對話）</text>
-    <text x="698" y="210" class="m" font-size="22" font-weight="700" fill="${P.ink}">${nl.avg_s_per_deal} s / 筆  (3 筆共 ${nl.total_s_3_deals} s)</text>
-    <text x="698" y="236" class="m" font-size="11.5" fill="${P.muted}">• 平均線框：${nl.avg_wire_bytes.toLocaleString()} B · 消耗 ~${nl.avg_est_tokens.toLocaleString()} LLM Tokens</text>
-    <text x="698" y="258" class="m" font-size="11.5" fill="${P.muted}">• 無 Ed25519 簽章、無 Farkas 證明、無 Merkle 存證</text>
-    <text x="698" y="278" class="s" font-size="11" fill="${P.coral}">• 單筆靠 6 輪自然語言互相「客套試探」耗盡 35 秒</text>
+    <text x="698" y="182" class="s" font-size="13.5" font-weight="700" fill="${P.coral}">1. No A-Lang (Dual-LLM Natural-Language Multi-Turn)</text>
+    <text x="698" y="210" class="m" font-size="22" font-weight="700" fill="${P.ink}">${nl.avg_s_per_deal} s / deal  (3 deals: ${nl.total_s_3_deals} s)</text>
+    <text x="698" y="236" class="m" font-size="11.5" fill="${P.muted}">• Avg wire: ${nl.avg_wire_bytes.toLocaleString()} B · ~${nl.avg_est_tokens.toLocaleString()} LLM Tokens</text>
+    <text x="698" y="258" class="m" font-size="11.5" fill="${P.muted}">• No Ed25519 signatures, no Farkas proofs, no Merkle log</text>
+    <text x="698" y="278" class="s" font-size="11" fill="${P.coral}">• 6 rounds of prose back-and-forth consume ~35s per deal</text>
 
     <rect x="682" y="308" width="468" height="122" rx="8" fill="${P.indigoBg}" stroke="#C7D2FE"/>
-    <text x="698" y="332" class="s" font-size="13.5" font-weight="700" fill="${P.indigo}">2. Hybrid（單輪 LLM 接收符號殘差 + a2a solve）</text>
-    <text x="698" y="360" class="m" font-size="22" font-weight="700" fill="${P.ink}">${hy.avg_s_per_deal} s / 筆  (實測快 ${t2.speedup_hybrid_vs_nl}x)</text>
-    <text x="698" y="386" class="m" font-size="11.5" fill="${P.muted}">• 3 筆共 ${hy.total_s_3_deals} s · 3/3 帕雷托最優（0 元溢價）</text>
-    <text x="698" y="408" class="s" font-size="11" fill="${P.indigo}">• 即使保留 LLM 調度，單步求解仍省去 77.7% 協商時間</text>
+    <text x="698" y="332" class="s" font-size="13.5" font-weight="700" fill="${P.indigo}">2. Hybrid (Single-Turn LLM + Symbolic Residual + a2a solve)</text>
+    <text x="698" y="360" class="m" font-size="22" font-weight="700" fill="${P.ink}">${hy.avg_s_per_deal} s / deal  (${t2.speedup_hybrid_vs_nl}x faster)</text>
+    <text x="698" y="386" class="m" font-size="11.5" fill="${P.muted}">• 3 deals total: ${hy.total_s_3_deals} s · 3/3 Pareto-optimal (0 overpayment)</text>
+    <text x="698" y="408" class="s" font-size="11" fill="${P.indigo}">• Even with LLM orchestration, one-shot solve cuts 77.7% latency</text>
 
     <rect x="682" y="446" width="468" height="174" rx="8" fill="${P.emeraldBg}" stroke="#6EE7B7" stroke-width="1.5"/>
-    <text x="698" y="472" class="s" font-size="13.5" font-weight="700" fill="${P.emerald}">3. 純 A-Lang System-1（免 Server AL2A Bus + Z3 Solve）</text>
-    <text x="698" y="504" class="m" font-size="24" font-weight="700" fill="${P.ink}">${s1.avg_s_per_deal} s / 筆  (實測快 ${t2.speedup_sys1_bus_vs_nl}x)</text>
-    <text x="698" y="532" class="m" font-size="11.5" fill="${P.ink}">• 3 筆共 ${s1.total_s_3_deals} s · 消耗 0 LLM Tokens（省 100%）</text>
-    <text x="698" y="554" class="m" font-size="11.5" fill="${P.ink}">• 平均線框：${s1.avg_wire_bytes.toLocaleString()} B（精簡 ${wireRatio}x）· 0 底價外洩</text>
-    <text x="698" y="576" class="m" font-size="11.5" fill="${P.emerald}">• 3/3 帕雷托最優 + Ed25519 + Farkas + RFC-6962 存證</text>
+    <text x="698" y="472" class="s" font-size="13.5" font-weight="700" fill="${P.emerald}">3. Pure A-Lang System-1 (Serverless AL2A Bus + Z3 Solve)</text>
+    <text x="698" y="504" class="m" font-size="24" font-weight="700" fill="${P.ink}">${s1.avg_s_per_deal} s / deal  (${t2.speedup_sys1_bus_vs_nl}x faster)</text>
+    <text x="698" y="532" class="m" font-size="11.5" fill="${P.ink}">• 3 deals total: ${s1.total_s_3_deals} s · 0 LLM Tokens (100% saved)</text>
+    <text x="698" y="554" class="m" font-size="11.5" fill="${P.ink}">• Avg wire: ${s1.avg_wire_bytes.toLocaleString()} B (${wireRatio}x smaller) · 0 cost leaks</text>
+    <text x="698" y="576" class="m" font-size="11.5" fill="${P.emerald}">• 3/3 Pareto-optimal + Ed25519 + Farkas + RFC-6962 log</text>
     <text x="698" y="600" class="m" font-size="10" fill="${P.subtle}">D1 Root: ${esc(s1.deals[0].transcript_merkle_root.slice(0, 42))}...</text>
   `;
 
   return frame(
     1200,
     672,
-    '營運實戰圖 5：AI 與 AI 跨 Agent 溝通速度實測（跨運具票務 3 筆聯票議價）',
-    '100% 真實 LLM 對決：雙 LLM 多輪自然語言對話（35.23s）vs LLM+殘差求解（7.86s）vs 純 A-Lang Bus（0.54s）',
+    'Runtime Chart 5: Cross-Agent Communication Speed Showdown (3 Bundle Deals)',
+    '100% Live LLM Showdown: Dual-LLM Prose (35.23s) vs LLM+Residual Solve (7.86s) vs Pure A-Lang Bus (0.54s)',
     `AL2A Bus ${t2.speedup_sys1_bus_vs_nl}x Faster`,
     body,
   );
 }
 
 // ============================================================================
-// Chart 06: 賽道一 — 156 KB 半年文件膨脹下之「AI 讀取記憶與審單速度」實測
+// Chart 06: Track 1 - Memory Recall & Audit Speed Under 156 KB 6-Month Doc Bloat
 // ============================================================================
 function renderChart06(t) {
   const t1 = t.track1_memory_recall_speed;
@@ -201,49 +201,49 @@ function renderChart06(t) {
   const hy = t1.mode_b_hybrid_llm_cas_vm;
   const s1 = t1.mode_b_system1_native;
 
-  // 對數橫條圖（從 0.1 ms 到 100,000 ms）
+  // Log-scale horizontal bar chart (0.1 ms to 100,000 ms)
   const rows = [
     {
-      label: '無 A-Lang：冷啟動 LLM 翻讀 156KB Markdown 審 5 單',
+      label: 'No A-Lang: Cold-Start LLM Reading 156KB Markdown (5 Tickets)',
       ms: md.elapsed_s * 1000,
-      txt: `${md.elapsed_s} s (${md.avg_s_per_ticket} s/單 · 讀 156 KB)`,
+      txt: `${md.elapsed_s} s (${md.avg_s_per_ticket} s/ticket · 156 KB read)`,
       color: P.coral,
-      tag: '100% 準確但高耗時',
+      tag: '100% accurate, high latency',
     },
     {
-      label: 'Hybrid：冷啟動 LLM 喚醒 .alang-cas + alang run 審 5 單',
+      label: 'Hybrid: Cold-Start LLM Waking .alang-cas + alang run (5 Tickets)',
       ms: hy.elapsed_s * 1000,
-      txt: `${hy.elapsed_s} s (快 ${t1.speedup_hybrid_vs_md}x · 僅讀 6.1 KB)`,
+      txt: `${hy.elapsed_s} s (${t1.speedup_hybrid_vs_md}x faster · 6.1 KB read)`,
       color: P.indigo,
-      tag: '閱讀量縮減 25.6x',
+      tag: '25.6x smaller context read',
     },
     {
-      label: 'System-1 CLI：alang cas status + alang run 審 5 單',
+      label: 'System-1 CLI: alang cas status + alang run (5 Tickets)',
       ms: s1.cli_5_tickets_total_ms,
-      txt: `${s1.cli_5_tickets_total_ms} ms (快 ${t1.speedup_sys1_cli_vs_md}x · 0 Token)`,
+      txt: `${s1.cli_5_tickets_total_ms} ms (${t1.speedup_sys1_cli_vs_md}x faster · 0 Tok)`,
       color: P.teal,
-      tag: '含 Windows 行程啟動',
+      tag: 'Includes Windows process spawn',
     },
     {
-      label: 'System-1 喚醒：單次 alang cas status 記憶喚醒 (P50)',
+      label: 'System-1 Wakeup: Single alang cas status Recall (P50)',
       ms: s1.cas_wake_p50_ms,
       txt: `${s1.cas_wake_p50_ms} ms (P95 ${s1.cas_wake_p95_ms} ms · RFC-6962)`,
       color: '#0284C7',
-      tag: '毫秒級恢復 3 份記憶',
+      tag: 'Sub-20ms recall of 3 memories',
     },
     {
-      label: 'System-1 批次：已編譯 Python 結晶碼連續審 50 單',
+      label: 'System-1 Batch: Compiled Python Module (50 Tickets)',
       ms: s1.inproc_50_tickets_ms,
-      txt: `${s1.inproc_50_tickets_ms} ms (0.01 ms/單 · 0 Token)`,
+      txt: `${s1.inproc_50_tickets_ms} ms (0.01 ms/ticket · 0 Tok)`,
       color: '#0D9488',
-      tag: '零依賴記憶體反射',
+      tag: 'Zero-dep in-process reflex',
     },
     {
-      label: 'System-1 記憶體內：已編譯結晶碼審相同 5 單',
+      label: 'System-1 In-Process: Compiled Module (Same 5 Tickets)',
       ms: s1.inproc_5_tickets_ms,
-      txt: `${s1.inproc_5_tickets_ms} ms (快 ${t1.speedup_sys1_inproc_vs_md.toLocaleString()}x · 5/5)`,
+      txt: `${s1.inproc_5_tickets_ms} ms (${t1.speedup_sys1_inproc_vs_md.toLocaleString()}x faster · 5/5)`,
       color: P.emerald,
-      tag: '永久小腦肌肉記憶',
+      tag: 'Permanent cerebellar reflex',
     },
   ];
 
@@ -286,45 +286,45 @@ function renderChart06(t) {
 
   const body = `
     <rect x="28" y="102" width="1144" height="538" rx="10" fill="${P.card}" stroke="${P.border}"/>
-    <text x="48" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">對數座標（Log10 ms）：156 KB 半年文件環境下 5 筆高難度邊界審單（T1–T5）實測</text>
+    <text x="48" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">Log10 ms Scale: 5 High-Difficulty Boundary Audits (T1-T5) Under 156 KB 6-Month Doc Bloat</text>
     <line x1="48" y1="142" x2="1152" y2="142" stroke="${P.grid}"/>
     ${grid}
     ${bars}
 
-    <!-- 底部體積對比卡片 -->
+    <!-- Bottom size comparison cards -->
     <rect x="48" y="508" width="540" height="110" rx="8" fill="${P.coralBg}" stroke="#FECDD3"/>
-    <text x="64" y="534" class="s" font-size="13" font-weight="700" fill="${P.coral}">無 A-Lang：半年期 Markdown 記憶載入負擔</text>
+    <text x="64" y="534" class="s" font-size="13" font-weight="700" fill="${P.coral}">No A-Lang: 6-Month Markdown Memory Loading Overhead</text>
     <text x="64" y="564" class="m" font-size="22" font-weight="700" fill="${P.ink}">${s1.md_corpus_bytes.toLocaleString()} Bytes  (~${Math.round(s1.md_corpus_bytes / 3.6).toLocaleString()} Tokens)</text>
-    <text x="64" y="590" class="s" font-size="11.5" fill="${P.muted}">DEV_NOTES.md + OPERATIONS_LOG_6M.md 混雜大量歷史未核准討論草稿</text>
-    <text x="64" y="608" class="s" font-size="11" fill="${P.coral}">每次新 Session 都要大海撈針翻文件並靠 LLM 重新心算 5 筆銀行家捨入</text>
+    <text x="64" y="590" class="s" font-size="11.5" fill="${P.muted}">DEV_NOTES.md + OPERATIONS_LOG_6M.md mix core rules with unapproved drafts</text>
+    <text x="64" y="608" class="s" font-size="11" fill="${P.coral}">Every fresh session re-reads the corpus and recalculates 5 rounding cases</text>
 
     <rect x="608" y="508" width="544" height="110" rx="8" fill="${P.emeraldBg}" stroke="#6EE7B7"/>
-    <text x="624" y="534" class="s" font-size="13" font-weight="700" fill="${P.emerald}">有 A-Lang：.alang-cas 結構化小腦記憶喚醒</text>
-    <text x="624" y="564" class="m" font-size="22" font-weight="700" fill="${P.ink}">${s1.cas_status_bytes.toLocaleString()} Bytes  (壓縮 ${s1.memory_compression_ratio}x · P50 ${s1.cas_wake_p50_ms}ms)</text>
-    <text x="624" y="590" class="s" font-size="11.5" fill="${P.ink}">一鍵喚醒全部 3 份 Z3 驗證記憶與 RFC-6962 完整性，完全不受 156KB 雜訊影響</text>
-    <text x="624" y="608" class="s" font-size="11" fill="${P.emerald}">混合 LLM 實測快 ${t1.speedup_hybrid_vs_md}x；純小腦 CLI 快 ${t1.speedup_sys1_cli_vs_md}x；記憶體內快 ${t1.speedup_sys1_inproc_vs_md.toLocaleString()}x</text>
+    <text x="624" y="534" class="s" font-size="13" font-weight="700" fill="${P.emerald}">With A-Lang: .alang-cas Structured Cerebellar Wakeup</text>
+    <text x="624" y="564" class="m" font-size="22" font-weight="700" fill="${P.ink}">${s1.cas_status_bytes.toLocaleString()} Bytes  (${s1.memory_compression_ratio}x smaller · P50 ${s1.cas_wake_p50_ms}ms)</text>
+    <text x="624" y="590" class="s" font-size="11.5" fill="${P.ink}">Restores all 3 Z3-verified memories + RFC-6962 integrity, immune to 156KB noise</text>
+    <text x="624" y="608" class="s" font-size="11" fill="${P.emerald}">Hybrid LLM ${t1.speedup_hybrid_vs_md}x faster; CLI ${t1.speedup_sys1_cli_vs_md}x faster; In-process ${t1.speedup_sys1_inproc_vs_md.toLocaleString()}x faster</text>
   `;
 
   return frame(
     1200,
     672,
-    '營運實戰圖 6：AI 讀取記憶與審單速度實測（156 KB 半年文件環境）',
-    '對決 5 筆壓線 0.01 元與模擬證據陷阱單：純 Markdown LLM（36.2s）vs LLM+CAS（15.4s）vs 小腦反射（0.13s / 0.14ms）',
+    'Runtime Chart 6: Memory Recall & Ticket Audit Speed (156 KB 6-Month Corpus)',
+    '5 Boundary & Simulated-Evidence Trap Tickets: Markdown LLM (36.2s) vs LLM+CAS (15.4s) vs System-1 (0.13s / 0.14ms)',
     `CAS ${s1.memory_compression_ratio}x Smaller · ${t1.speedup_sys1_cli_vs_md}x Faster`,
     body,
   );
 }
 
 // ============================================================================
-// Chart 07: 全生命週期黃金交叉曲線（Build-Time 開模成本 vs Run-Time 營運省時回本）
+// Chart 07: Full-Lifecycle Breakeven Curve (Build-Time Overhead vs Runtime Savings)
 // ============================================================================
 function renderChart07(t) {
   const be = t.lifecycle_breakeven;
   const t2 = t.track2_a2a_communication_speed;
 
-  // 繪製 N = 0 .. 30 筆跨 Agent 交易的「累積總耗時（開發 Build + 營運 Run）」
+  // Plot cumulative total time (Build + N Runtime A2A deals) for N = 0..30
   const maxN = 30;
-  const maxY = 1700; // 秒
+  const maxY = 1700; // seconds
   const gx = 96;
   const gy = 172;
   const gw = 640;
@@ -371,67 +371,67 @@ function renderChart07(t) {
   const savedTok30 = 30 * t2.mode_a_nl_dual_llm.avg_est_tokens;
 
   const body = `
-    <!-- 左側折線圖 -->
+    <!-- Left line chart -->
     <rect x="28" y="102" width="738" height="538" rx="10" fill="${P.card}" stroke="${P.border}"/>
-    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">累積總耗時（Build 開模期 ＋ Run 營運期 N 筆跨 Agent 交易）</text>
+    <text x="50" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">Cumulative Time (Build-Time Spec Overhead + N Runtime A2A Deals)</text>
     <line x1="48" y1="142" x2="746" y2="142" stroke="${P.grid}"/>
 
     <rect x="96" y="150" width="12" height="12" rx="2" fill="${P.coral}"/>
-    <text x="114" y="160" class="s" font-size="11" fill="${P.coral}">Clone A（開模 ${be.build_time_arm_a_s}s + ${t2.mode_a_nl_dual_llm.avg_s_per_deal}s/筆）</text>
+    <text x="114" y="160" class="s" font-size="11" fill="${P.coral}">Clone A (Build ${be.build_time_arm_a_s}s + ${t2.mode_a_nl_dual_llm.avg_s_per_deal}s/deal)</text>
     <rect x="342" y="150" width="12" height="12" rx="2" fill="${P.indigo}"/>
-    <text x="360" y="160" class="s" font-size="11" fill="${P.indigo}">Clone B Hybrid (+${t2.mode_b_hybrid_llm_solve.avg_s_per_deal}s/筆)</text>
+    <text x="360" y="160" class="s" font-size="11" fill="${P.indigo}">Clone B Hybrid (+${t2.mode_b_hybrid_llm_solve.avg_s_per_deal}s/deal)</text>
     <rect x="524" y="150" width="12" height="12" rx="2" fill="${P.emerald}"/>
-    <text x="542" y="160" class="s" font-size="11" font-weight="700" fill="${P.emerald}">Clone B Bus (+0.54s/筆)</text>
+    <text x="542" y="160" class="s" font-size="11" font-weight="700" fill="${P.emerald}">Clone B Bus (+0.54s/deal)</text>
 
     ${grid}
     <polyline points="${ptsA.join(' ')}" fill="none" stroke="${P.coral}" stroke-width="3.2"/>
     <polyline points="${ptsBH.join(' ')}" fill="none" stroke="${P.indigo}" stroke-width="2.4" stroke-dasharray="6 4"/>
     <polyline points="${ptsB.join(' ')}" fill="none" stroke="${P.emerald}" stroke-width="3.5"/>
 
-    <!-- 黃金交叉標記 -->
+    <!-- Breakeven marker -->
     <line x1="${bx}" y1="${gy}" x2="${bx}" y2="${gy + gh}" stroke="${P.amber}" stroke-width="1.8" stroke-dasharray="5 3"/>
     <circle cx="${bx}" cy="${by}" r="7" fill="${P.amber}" stroke="#FFFFFF" stroke-width="2"/>
     <rect x="${bx + 12}" y="${by - 38}" width="212" height="44" rx="6" fill="${P.amberBg}" stroke="${P.amber}"/>
-    <text x="${bx + 22}" y="${by - 19}" class="s" font-size="12" font-weight="700" fill="${P.amber}">黃金交叉點：N* = ${be.breakeven_a2a_deals_n} 筆</text>
-    <text x="${bx + 22}" y="${by - 3}" class="m" font-size="10.5" fill="${P.ink}">第 8 筆起總時間正式反超！</text>
+    <text x="${bx + 22}" y="${by - 19}" class="s" font-size="12" font-weight="700" fill="${P.amber}">Breakeven: N* = ${be.breakeven_a2a_deals_n} deals</text>
+    <text x="${bx + 22}" y="${by - 3}" class="m" font-size="10.5" fill="${P.ink}">Ahead in total time from deal #8!</text>
 
-    <text x="${gx + gw / 2}" y="${gy + gh + 44}" text-anchor="middle" class="s" font-size="12" fill="${P.muted}">上線後累積執行之跨 Agent 協商交易數（N = 0 → 30 筆）</text>
+    <text x="${gx + gw / 2}" y="${gy + gh + 44}" text-anchor="middle" class="s" font-size="12" fill="${P.muted}">Cumulative Production Cross-Agent Negotiation Deals (N = 0 to 30)</text>
 
     <rect x="50" y="560" width="694" height="62" rx="8" fill="#F1F5F9" stroke="${P.grid}"/>
-    <text x="66" y="584" class="s" font-size="12" font-weight="700" fill="${P.ink}">為什麼上次報告看起來慢了 ${be.upfront_spec_overhead_s}s？因為上次停在 N = 0（只開完模還沒量產）！</text>
-    <text x="66" y="606" class="s" font-size="11.5" fill="${P.muted}">上線跑到第 8 筆交易就全額回本；跑到第 30 筆時，Clone B 總耗時反而比 Clone A 少 ${savedAt30} 秒！</text>
+    <text x="66" y="584" class="s" font-size="12" font-weight="700" fill="${P.ink}">Why did the build-time trial look +${be.upfront_spec_overhead_s}s slower? It stopped at N = 0 (tooling built, zero runs)!</text>
+    <text x="66" y="606" class="s" font-size="11.5" fill="${P.muted}">Full payback occurs at deal #8; by deal #30, Clone B saves ${savedAt30} seconds in total cumulative time!</text>
 
-    <!-- 右側回本算盤卡片 -->
+    <!-- Right breakeven ledger card -->
     <rect x="784" y="102" width="388" height="538" rx="10" fill="${P.card}" stroke="${P.border}"/>
-    <text x="806" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">全生命週期速度回本總帳</text>
+    <text x="806" y="130" class="s" font-size="15.5" font-weight="700" fill="${P.ink}">Full-Lifecycle Payback Ledger</text>
     <line x1="806" y1="142" x2="1152" y2="142" stroke="${P.grid}"/>
 
     <rect x="806" y="158" width="344" height="104" rx="8" fill="${P.amberBg}" stroke="#FDE68A"/>
-    <text x="822" y="182" class="s" font-size="12.5" font-weight="700" fill="${P.amber}">一次性前期開模成本（實測）</text>
-    <text x="822" y="216" class="m" font-size="25" font-weight="700" fill="${P.ink}">+${be.upfront_spec_overhead_s} 秒</text>
+    <text x="822" y="182" class="s" font-size="12.5" font-weight="700" fill="${P.amber}">One-Time Upfront Spec Overhead (Measured)</text>
+    <text x="822" y="216" class="m" font-size="25" font-weight="700" fill="${P.ink}">+${be.upfront_spec_overhead_s} s</text>
     <text x="822" y="244" class="m" font-size="11" fill="${P.muted}">Clone B ${be.build_time_arm_b_s}s - Clone A ${be.build_time_arm_a_s}s</text>
 
     <rect x="806" y="278" width="344" height="106" rx="8" fill="${P.emeraldBg}" stroke="#6EE7B7"/>
-    <text x="822" y="302" class="s" font-size="12.5" font-weight="700" fill="${P.emerald}">賽道二：跨 Agent 溝通回本點</text>
-    <text x="822" y="336" class="m" font-size="25" font-weight="700" fill="${P.ink}">第 ${Math.ceil(be.breakeven_a2a_deals_n)} 筆交易回本</text>
-    <text x="822" y="364" class="m" font-size="11" fill="${P.muted}">精確 ${be.breakeven_a2a_deals_n} 筆 · 每筆省 ${be.saved_per_a2a_deal_s} 秒</text>
+    <text x="822" y="302" class="s" font-size="12.5" font-weight="700" fill="${P.emerald}">Track 2: Cross-Agent Deal Payback</text>
+    <text x="822" y="336" class="m" font-size="25" font-weight="700" fill="${P.ink}">Payback at Deal #${Math.ceil(be.breakeven_a2a_deals_n)}</text>
+    <text x="822" y="364" class="m" font-size="11" fill="${P.muted}">Exact ${be.breakeven_a2a_deals_n} deals · saves ${be.saved_per_a2a_deal_s} s/deal</text>
 
     <rect x="806" y="400" width="344" height="106" rx="8" fill="${P.tealBg}" stroke="#99F6E4"/>
-    <text x="822" y="424" class="s" font-size="12.5" font-weight="700" fill="${P.teal}">賽道一：記憶審單回本點</text>
-    <text x="822" y="458" class="m" font-size="25" font-weight="700" fill="${P.ink}">第 ${Math.ceil(be.breakeven_memory_audits_n)} 筆審單回本</text>
-    <text x="822" y="486" class="m" font-size="11" fill="${P.muted}">精確 ${be.breakeven_memory_audits_n} 筆 · 每單省 ${be.saved_per_memory_audit_s} 秒</text>
+    <text x="822" y="424" class="s" font-size="12.5" font-weight="700" fill="${P.teal}">Track 1: Memory Audit Payback</text>
+    <text x="822" y="458" class="m" font-size="25" font-weight="700" fill="${P.ink}">Payback at Audit #${Math.ceil(be.breakeven_memory_audits_n)}</text>
+    <text x="822" y="486" class="m" font-size="11" fill="${P.muted}">Exact ${be.breakeven_memory_audits_n} audits · saves ${be.saved_per_memory_audit_s} s/audit</text>
 
     <rect x="806" y="522" width="344" height="100" rx="8" fill="#0F172A"/>
-    <text x="822" y="548" class="s" font-size="12.5" font-weight="700" fill="#5EEAD4">上線跑滿 30 筆交易淨收益</text>
-    <text x="822" y="580" class="m" font-size="20" font-weight="700" fill="#FFFFFF">淨省 ${savedAt30} 秒 (+${savedTok30.toLocaleString()} Tok)</text>
+    <text x="822" y="548" class="s" font-size="12.5" font-weight="700" fill="#5EEAD4">Net Gain After 30 Production Deals</text>
+    <text x="822" y="580" class="m" font-size="20" font-weight="700" fill="#FFFFFF">Net -${savedAt30} s (+${savedTok30.toLocaleString()} Tok)</text>
     <text x="822" y="604" class="m" font-size="10.5" fill="#94A3B8">Clone A: ${totalA30}s vs Clone B: ${totalB30}s</text>
   `;
 
   return frame(
     1200,
     672,
-    '營運實戰圖 7：「開模期 vs. 量產期」全生命週期速度黃金交叉曲線',
-    '結合前期開發實測（+271.14s）與營運期雙賽道實測：第 8 筆跨 Agent 交易或第 38 筆審單即 100% 黃金交叉反超',
+    'Runtime Chart 7: Build-Time vs. Runtime Full-Lifecycle Breakeven Curve',
+    'Combining Build-Time (+271.14s) and Live Runtime Dual-Track Timings: Breakeven at Deal #8 or Audit #38',
     `Breakeven: N* = ${be.breakeven_a2a_deals_n} Deals`,
     body,
   );

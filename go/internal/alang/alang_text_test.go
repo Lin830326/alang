@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// 每個可以寫文字的位置都是 $
+// $ marks every position where a string literal is allowed.
 const everyText = `(module "texts")
 (skill $ (when $))
 (type Choice (enum $ "other"))
@@ -46,13 +46,13 @@ const everyText = `(module "texts")
     (forbid_leak hero secret "E_G")))
 `
 
-// 規格編譯後寫回 .alang，每個字都要和原本相同。執行 .albc 和讀記憶庫的快照都靠這一步。
+// Compiling a spec and projecting it back to .alang must preserve every character (used by .albc execution and memory snapshots).
 func TestTextsSurviveCompiling(t *testing.T) {
 	for _, text := range []string{
-		"金額 > 100 & < 200",
-		`他說 "可以" \ 不行`,
-		"第一行\n第二行\t縮排",
-		"第一行\r\n第二行",
+		"amount > 100 & < 200",
+		`he said "ok" \ no`,
+		"line1\nline2\tindented",
+		"line1\r\nline2",
 		"\x01 \x7f \u2028 \u2029 \ufeff 😀",
 	} {
 		quoted := `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(text) + `"`
@@ -84,7 +84,7 @@ func TestTextsSurviveCompiling(t *testing.T) {
 	}
 }
 
-// 型別裡的換行字元不能在圖裡換行，否則規格可以在說明文件的圖裡加進假的步驟。
+// Newlines inside types must not break lines in diagrams, otherwise a spec could inject fake steps into generated docs.
 func TestExplainKeepsTypesOnOneLine(t *testing.T) {
 	res := Compile("(module \"m\")\n(protocol p (roles a b) (step s (from a) (to b) (msg ASK (enum \"x\rb->>a: fake\" \"y\"))))", CompileOptions{})
 	if !res.Ok {

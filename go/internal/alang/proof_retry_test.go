@@ -21,7 +21,7 @@ func readHardProof(t *testing.T, name string) string {
 	return strings.ReplaceAll(string(b), "\r\n", "\n")
 }
 
-// 正確但整批證不動的計算，單獨再問後要能通過。
+// Valid computations that fail in a batched query should pass when queried individually.
 func TestHardArithmeticIsProvenOneQuestionAtATime(t *testing.T) {
 	requireZ3ForTest(t)
 	for _, name := range []string{"order_quote", "payslip_v2"} {
@@ -30,7 +30,7 @@ func TestHardArithmeticIsProvenOneQuestionAtATime(t *testing.T) {
 			if !res.Ok || res.Summary.Z3 != "ok" || len(res.Proofs) != 1 {
 				t.Fatalf("want a full proof, got z3=%s diags=%+v", res.Summary.Z3, res.Diagnostics)
 			}
-			// 證明附的例子要真的能跑過
+			// The witness attached to the proof must actually pass evaluation.
 			if got := EvalTransformVM(res.Ast, res.Proofs[0].Unit, res.Proofs[0].Witness); !got.Ok {
 				t.Fatalf("witness %v does not pass: %+v", res.Proofs[0].Witness, got)
 			}
@@ -43,7 +43,7 @@ func TestHardArithmeticIsProvenOneQuestionAtATime(t *testing.T) {
 	}
 }
 
-// 錯的計算不能因為單獨再問而放行。
+// Invalid computations must not be accepted just because they are retried individually.
 func TestHardArithmeticStillRejectsWrongPrograms(t *testing.T) {
 	requireZ3ForTest(t)
 	replace := func(src, from, to string) string {
@@ -82,7 +82,7 @@ func TestHardArithmeticStillRejectsWrongPrograms(t *testing.T) {
 
 var reAnyAnswer = regexp.MustCompile(`(?m)^(sat|unsat)\r?$`)
 
-// 整批問與單獨問必須得到同樣的結論：讓整批一律答不出來（或逾時），再比對所有規格的結果。
+// Batched and individual queries must reach the same verdict: force batched queries to return unknown/timeout and compare results across all specs.
 func TestAskingAloneAgreesWithAskingTogether(t *testing.T) {
 	requireZ3ForTest(t)
 	orig := ruleZ3Query
@@ -148,7 +148,7 @@ func TestAskingAloneAgreesWithAskingTogether(t *testing.T) {
 	}
 }
 
-// 單獨問也沒有答案時，照舊拒絕，而且不會每題都等到逾時。
+// When individual retry also yields no answer, stay rejected without waiting for every query to time out.
 func TestNoAnswerStaysRejected(t *testing.T) {
 	origAvail, origQuery := ruleZ3Available, ruleZ3Query
 	t.Cleanup(func() { ruleZ3Available, ruleZ3Query = origAvail, origQuery })

@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	// MaxFlowProductStates 為乘積自動機可達狀態數上限，防止惡意耦合多閘門狀態空間爆炸（CORE-5）。
+	// MaxFlowProductStates caps reachable states in the product automaton to prevent state-space explosion from maliciously coupled gates (CORE-5).
 	MaxFlowProductStates = 250_000
 )
 
-// flowBitset 為動態長度位元集合（[]uint64），支援 > 64 個閘門與規則而絕不靜默丟棄高位元。
+// flowBitset is a dynamically sized bitset ([]uint64) supporting > 64 gates and rules without silently dropping high bits.
 type flowBitset []uint64
 
 func newFlowBitset(nBits int) flowBitset {
@@ -108,11 +108,11 @@ func encodeFlowProdKey(stateIdx int, gBits, rBits flowBitset, gWords, rWords int
 	return string(buf)
 }
 
-// VerifyFlows 執行狀態機形式化圖論與動態位元乘積自動機（Product Automaton）驗證：
-// 1. 可達性（E_UNREACHABLE_STATE）
-// 2. 無死胡同（E_DEAD_END_STATE）
-// 3. 無無界循環（E_UNBOUNDED_LOOP）
-// 4. 獨立單調閘門／規則之 O(|S|+|E|) 快速精確繞過證明 + 動態位元集（[]uint64，支援 >64 閘門）耦合乘積自動機（上限 250,000 狀態 -> E_FLOW_STATE_LIMIT）
+// VerifyFlows performs formal graph and dynamic-bitset product automaton verification for state machines:
+// 1. Reachability (E_UNREACHABLE_STATE)
+// 2. No dead ends (E_DEAD_END_STATE)
+// 3. No unbounded loops (E_UNBOUNDED_LOOP)
+// 4. O(|S|+|E|) fast exact bypass proof for independent monotonic gates/rules + dynamic bitset ([]uint64, >64 gates) coupled product automaton (cap 250,000 states -> E_FLOW_STATE_LIMIT)
 func VerifyFlows(ast ProgramAst) []Diagnostic {
 	var diags []Diagnostic
 	for _, flow := range ast.Flows {
@@ -135,7 +135,7 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 		out[e.From] = append(out[e.From], e)
 	}
 
-	// 1. 可達性
+	// 1. Reachability
 	reach := map[string]bool{flow.Start: true}
 	queue := []string{flow.Start}
 	for len(queue) > 0 {
@@ -155,11 +155,11 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 				sp = flow.Span
 			}
 			*diags = append(*diags, makeDiag("E_UNREACHABLE_STATE", unit, sp,
-				"狀態 "+s+" 從 start ("+flow.Start+") 永遠走不到", "補上通往它的 edge，或刪除這個孤兒狀態", "error", map[string]any{"state": s}))
+				"state "+s+" is unreachable from start ("+flow.Start+")", "add an edge leading to it, or remove this orphan state", "error", map[string]any{"state": s}))
 		}
 	}
 
-	// 2. 無死胡同
+	// 2. No dead ends
 	canEnd := map[string]bool{}
 	for _, s := range flow.Ends {
 		canEnd[s] = true
@@ -181,11 +181,11 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 				sp = flow.Span
 			}
 			*diags = append(*diags, makeDiag("E_DEAD_END_STATE", unit, sp,
-				"狀態 "+s+" 可以走到，但之後永遠無法抵達任何 ends 狀態", "補上通往 ends 的 edge，或把它加進 (ends ...)", "error", map[string]any{"state": s}))
+				"state "+s+" is reachable but can never reach any end state", "add an edge leading to an end state, or add it to (ends ...)", "error", map[string]any{"state": s}))
 		}
 	}
 
-	// 3. 無窮迴圈（DFS 三色檢驗未受 max_loops / uses_budget 約束之循環）
+	// 3. Unbounded loops (three-color DFS checking cycles not bounded by max_loops / uses_budget)
 	color := make(map[string]int, len(flow.States))
 	var stack []string
 	seenCycles := map[string]bool{}
@@ -207,7 +207,7 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 				if !seenCycles[key] {
 					seenCycles[key] = true
 					*diags = append(*diags, makeDiag("E_UNBOUNDED_LOOP", unit, e.Span,
-						"存在沒有上限的循環："+strings.Join(cyc, " -> "), "在循環中至少一條邊加上 (max_loops N) 或 (uses_budget 名稱)", "error", map[string]any{"cycle": cyc}))
+						"unbounded cycle detected: "+strings.Join(cyc, " -> "), "add (max_loops N) or (uses_budget name) to at least one edge in the cycle", "error", map[string]any{"cycle": cyc}))
 				}
 			} else if c == 0 {
 				dfs(e.To)
@@ -222,13 +222,13 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 		}
 	}
 
-	// 4. 閘門與規則／記憶不可繞過驗證
+	// 4. Gate and rule/memory non-bypassability verification
 	startIdx, okStart := stateIdx[flow.Start]
 	if !okStart || (len(flow.RequireGates) == 0 && len(flow.RequireRules) == 0) {
 		return
 	}
 
-	// 預編譯有向圖邊（供快速路徑與乘積自動機共用）
+	// Precompile directed graph edges (shared by fast path and product automaton)
 	type baseEdge struct {
 		decl  EdgeDecl
 		toIdx int
@@ -251,7 +251,7 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 		baseAdj[fi] = append(baseAdj[fi], baseEdge{decl: e, toIdx: ti})
 	}
 
-	// 區分「獨立單調閘門／規則（從未被 clears）」與「受清除耦合閘門／規則」
+	// Separate independent monotonic gates/rules (never cleared) from clear-coupled gates/rules
 	var indepGates []string
 	indepGateReqEffs := map[string]map[string]bool{}
 	coupledGateIdx := map[string]int{}
@@ -301,7 +301,7 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 	reportedGate := map[string]bool{}
 	reportedRule := map[string]bool{}
 
-	// 4A. O(|S| + |E|) 快速精確路徑：對所有獨立（不被清除）閘門與規則逐一驗證，支援任意數量（如 70+ 閘門）且無指數狀態爆炸
+	// 4A. O(|S| + |E|) fast exact path: verify all independent (never cleared) gates and rules individually, supporting arbitrary counts (e.g. 70+ gates) without exponential blowup
 	checkIndependentItem := func(name string, isGate bool, reqEffs map[string]bool) {
 		visited := make([]bool, len(flow.States))
 		parent := make([]int, len(flow.States))
@@ -331,7 +331,7 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 					satisfied = slices.Contains(be.decl.RequiresRules, name)
 				}
 				if satisfied {
-					// 通過此邊後該獨立單調憑證永久成立，不會再產生繞過
+					// After passing this edge, the independent monotonic credential holds permanently and cannot be bypassed again
 					continue
 				}
 				for _, eff := range be.decl.Effects {
@@ -344,8 +344,8 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 							reportedGate[rk] = true
 							path := reconstructSimplePath(u, be.decl.To)
 							*diags = append(*diags, makeDiag("E_GATE_BYPASS", unit, be.decl.Span,
-								"副作用 "+eff+" 可以不經過（或清除後未重過）閘門 "+name+" 就被觸發："+strings.Join(path, " -> "),
-								"讓通往這個副作用的所有可達乘積路徑都經過帶有 (passes "+name+") 的 edge", "error",
+								"effect "+eff+" can be triggered without passing (or re-passing after clear) gate "+name+": "+strings.Join(path, " -> "),
+								"ensure all reachable product paths to this effect pass an edge with (passes "+name+")", "error",
 								map[string]any{"effect": eff, "missing_gate": name, "bypass_path": path, "via_action": be.decl.Action}))
 						}
 					} else {
@@ -353,8 +353,8 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 							reportedRule[rk] = true
 							path := reconstructSimplePath(u, be.decl.To)
 							*diags = append(*diags, makeDiag("E_RULE_BYPASS", unit, be.decl.Span,
-								"副作用 "+eff+" 可以不經過（或清除後未重過）規則／記憶 "+name+" 檢核就被觸發："+strings.Join(path, " -> "),
-								"讓通往這個副作用的所有可達乘積路徑都經過帶有 (requires_rule "+name+") 或 (requires_memory "+name+") 的 edge", "error",
+								"effect "+eff+" can be triggered without passing (or re-passing after clear) rule/memory "+name+": "+strings.Join(path, " -> "),
+								"ensure all reachable product paths to this effect pass an edge with (requires_rule "+name+") or (requires_memory "+name+")", "error",
 								map[string]any{"effect": eff, "missing_rule": name, "bypass_path": path, "via_action": be.decl.Action}))
 						}
 					}
@@ -375,7 +375,7 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 		checkIndependentItem(rName, false, indepRuleReqEffs[rName])
 	}
 
-	// 4B. 動態位元集乘積自動機（[]uint64，無 64 閘門上限）：驗證所有含 clears_gates / clears_rules 的耦合閘門與規則
+	// 4B. Dynamic bitset product automaton ([]uint64, no 64-gate limit): verify all coupled gates and rules with clears_gates / clears_rules
 	if len(coupledGates) == 0 && len(coupledRules) == 0 {
 		return
 	}
@@ -476,7 +476,7 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 	for head := 0; head < len(nodes); head++ {
 		cur := nodes[head]
 		for _, ce := range adj[cur.s] {
-			// 嚴格轉移語意：先清除舊憑證 -> 再記錄本邊新通過憑證 -> 最後檢核副作用
+			// Strict transition semantics: clear old credentials first -> record newly passed credentials on this edge -> check effects last
 			nextG := cur.g.applyTransition(ce.clearG, ce.passG, gWords)
 			nextR := cur.r.applyTransition(ce.clearR, ce.passR, rWords)
 
@@ -489,8 +489,8 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 							reportedGate[rk] = true
 							path := reconstructPath(head, ce.decl.To)
 							*diags = append(*diags, makeDiag("E_GATE_BYPASS", unit, ce.decl.Span,
-								"副作用 "+eff+" 可以不經過（或清除後未重過）閘門 "+gName+" 就被觸發："+strings.Join(path, " -> "),
-								"讓通往這個副作用的所有可達乘積路徑都經過帶有 (passes "+gName+") 的 edge", "error",
+								"effect "+eff+" can be triggered without passing (or re-passing after clear) gate "+gName+": "+strings.Join(path, " -> "),
+								"ensure all reachable product paths to this effect pass an edge with (passes "+gName+")", "error",
 								map[string]any{"effect": eff, "missing_gate": gName, "bypass_path": path, "via_action": ce.decl.Action}))
 						}
 					}
@@ -503,8 +503,8 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 							reportedRule[rk] = true
 							path := reconstructPath(head, ce.decl.To)
 							*diags = append(*diags, makeDiag("E_RULE_BYPASS", unit, ce.decl.Span,
-								"副作用 "+eff+" 可以不經過（或清除後未重過）規則／記憶 "+rName+" 檢核就被觸發："+strings.Join(path, " -> "),
-								"讓通往這個副作用的所有可達乘積路徑都經過帶有 (requires_rule "+rName+") 或 (requires_memory "+rName+") 的 edge", "error",
+								"effect "+eff+" can be triggered without passing (or re-passing after clear) rule/memory "+rName+": "+strings.Join(path, " -> "),
+								"ensure all reachable product paths to this effect pass an edge with (requires_rule "+rName+") or (requires_memory "+rName+")", "error",
 								map[string]any{"effect": eff, "missing_rule": rName, "bypass_path": path, "via_action": ce.decl.Action}))
 						}
 					}
@@ -515,9 +515,9 @@ func verifyOneFlow(flow FlowDecl, diags *[]Diagnostic) {
 			if !visited[nk] {
 				if len(nodes) >= MaxFlowProductStates {
 					*diags = append(*diags, makeDiag("E_FLOW_STATE_LIMIT", unit, flow.Span,
-						fmt.Sprintf("flow %s 乘積自動機可達狀態數超過安全上限 %d（耦合閘門 %d、耦合規則 %d）",
+						fmt.Sprintf("flow %s product automaton reachable states exceeded safety limit %d (coupled gates: %d, coupled rules: %d)",
 							unit, MaxFlowProductStates, len(coupledGates), len(coupledRules)),
-						"減少同時可獨立切換並互相清除的耦合閘門數量，或將流程拆分為階段化子狀態", "error",
+						"reduce the number of independently togglable, mutually clearing coupled gates, or split the flow into staged substates", "error",
 						map[string]any{
 							"max_states":    MaxFlowProductStates,
 							"states":        len(flow.States),

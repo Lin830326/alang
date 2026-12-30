@@ -77,7 +77,7 @@ const phaseC3WasmSpec = `
 `
 
 func TestPhaseC3_RustSerdeAndIntoResult(t *testing.T) {
-	// 1. 預設無 --rust-serde：不得出現 serde::Serialize，但必須內建 .into_result()
+	// 1. Default without --rust-serde: must not emit serde::Serialize, but must include .into_result().
 	resPlain := Compile(phaseC3SampleSpec, CompileOptions{
 		Z3: true, Strict: true, Emit: true, Target: TargetRust, SourceName: "c3.alang",
 	})
@@ -97,7 +97,7 @@ func TestPhaseC3_RustSerdeAndIntoResult(t *testing.T) {
 		}
 	}
 
-	// 2. 啟用 --rust-serde：所有公開 struct/enum 皆含 serde derive，保留字欄位 r#type 附帶 #[serde(rename = "type")]，AlangOpinion.ancestry 附帶 #[serde(default)]
+	// 2. With --rust-serde: all public structs/enums derive serde, reserved r#type has #[serde(rename = "type")], and AlangOpinion.ancestry has #[serde(default)].
 	resSerde := Compile(phaseC3SampleSpec, CompileOptions{
 		Z3: true, Strict: true, Emit: true, Target: TargetRust, RustSerde: true, SourceName: "c3.alang",
 	})
@@ -141,7 +141,7 @@ func TestPhaseC3_GoStronglyTypedFlowRuleInput(t *testing.T) {
 		t.Fatalf("go generated tests should exercise StepQuoteApprovalTyped, got:\n%s", res.TestsCode)
 	}
 
-	// 實跑生成的 .go + _test.go！
+	// Execute generated .go + _test.go!
 	tmp := t.TempDir()
 	if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module c3gotest\n\ngo 1.22\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -188,7 +188,7 @@ func TestPhaseC3_WasmCompanionsAbiDtsMjsAndNodeRuntime(t *testing.T) {
 		}
 	}
 
-	// 若環境有 node，真實載入 .wasm + .wasm.mjs 驗證高階 record / decimal / date / opinion 編解碼執行！
+	// If node is available, load .wasm + .wasm.mjs and verify record / decimal / date / opinion marshaling.
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not available; skipping live WASM .wasm.mjs execution")
@@ -231,7 +231,7 @@ console.log('WASM_MJS_OK');
 }
 
 func TestPhaseC3_EmitTestsPythonAndRustEndToEnd(t *testing.T) {
-	// 1. Python --emit-tests：實跑 python3 -m unittest
+	// 1. Python --emit-tests: run python3 -m unittest.
 	resPy := Compile(phaseC3SampleSpec, CompileOptions{
 		Z3: true, Strict: true, Emit: true, Target: TargetPy, EmitTests: true, TestImportPath: "./c3.py", SourceName: "c3.alang",
 	})
@@ -253,7 +253,7 @@ func TestPhaseC3_EmitTestsPythonAndRustEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 2. Rust --emit-tests：確認產生測試碼含 .into_result()，若有 rustc 則實跑 rustc --test！
+	// 2. Rust --emit-tests: verify generated test code uses .into_result(), and run rustc --test if rustc is available.
 	resRs := Compile(phaseC3SampleSpec, CompileOptions{
 		Z3: true, Strict: true, Emit: true, Target: TargetRust, EmitTests: true, TestImportPath: "./c3.rs", SourceName: "c3.alang",
 	})
@@ -317,7 +317,7 @@ func TestPhaseC3_MCPBuildSupportsAllC3Features(t *testing.T) {
 		t.Fatalf("mcp rust out_tests not written: %v", err)
 	}
 
-	// 2. MCP target=wasm 寫入 .wasm + .abi.json + .d.ts + .wasm.mjs
+	// 2. MCP target=wasm writes .wasm + .abi.json + .d.ts + .wasm.mjs.
 	wasmOut := filepath.Join(tmp, "box.wasm")
 	argsWasm, _ := json.Marshal(map[string]any{
 		"source":   phaseC3WasmSpec,
@@ -371,7 +371,7 @@ func TestPhaseC3_CLIBuildEndToEnd(t *testing.T) {
 		t.Fatalf("cli rust test file missing: %v", err)
 	}
 
-	// 2. CLI --target wasm 自動寫入 .abi.json / .d.ts / .wasm.mjs
+	// 2. CLI --target wasm automatically writes .abi.json / .d.ts / .wasm.mjs.
 	wasmOut := filepath.Join(tmp, "wasm", "box.wasm")
 	cmdWasm := exec.Command(bin, "build", wasmSpecPath, "--z3", "--strict", "--target", "wasm", "--out", wasmOut)
 	outWasm, err := cmdWasm.CombinedOutput()
@@ -394,7 +394,7 @@ func TestPhaseC3_CLIBuildEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 3. CLI --target py 與 --target go 搭配 --emit-tests-dir
+	// 3. CLI --target py and --target go with --emit-tests-dir.
 	pyDir := filepath.Join(tmp, "pyout")
 	cmdPy := exec.Command(bin, "build", specPath, "--z3", "--strict", "--target", "py", "--out-dir", pyDir, "--emit-tests-dir", pyDir)
 	if out, err := cmdPy.CombinedOutput(); err != nil {

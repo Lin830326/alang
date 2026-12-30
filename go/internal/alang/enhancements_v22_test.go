@@ -10,7 +10,7 @@ import (
 )
 
 // ============================================================================
-// Enhancement #1：PartialEvalResidual 預設淨空私密 known + Bus 縱深防禦測試
+// Enhancement #1: PartialEvalResidual redacts private known by default + Bus defense-in-depth tests
 // ============================================================================
 
 func TestPartialEvalDefaultKnownRedactionAndBusDefense(t *testing.T) {
@@ -46,7 +46,7 @@ func TestPartialEvalDefaultKnownRedactionAndBusDefense(t *testing.T) {
 			t.Fatalf("expected folded constant 8400 in ResidualAlang, got: %s", pktRedacted.ResidualAlang)
 		}
 
-		// KeepKnown=true 應顯式保留 known，且 WorldHash 應與淨空版本不同（防止雜湊字典攻擊）
+		// KeepKnown=true explicitly retains known, and WorldHash differs from the redacted version (prevents hash dictionary attacks)
 		pktKept, err := PartialEvalResidualWithOptions(sellerSrc, "seller_floor", map[string]any{
 			"secret_cost_cents": int64(6900),
 		}, PartialEvalOptions{KeepKnown: true})
@@ -60,7 +60,7 @@ func TestPartialEvalDefaultKnownRedactionAndBusDefense(t *testing.T) {
 			t.Fatalf("expected redacted WorldHash to differ from unredacted WorldHash to avoid hash preimage guessing")
 		}
 
-		// SanitizeResidualKnownAny 應將未淨空 map 清空 known 並同步重算 world_hash
+		// SanitizeResidualKnownAny clears known on an unredacted map and recomputes world_hash
 		var keptMap map[string]any
 		keptBytes, _ := json.Marshal(pktKept)
 		_ = json.Unmarshal(keptBytes, &keptMap)
@@ -72,7 +72,7 @@ func TestPartialEvalDefaultKnownRedactionAndBusDefense(t *testing.T) {
 			t.Fatalf("expected sanitized world_hash=%s to match redacted world_hash=%s", sanitized["world_hash"], pktRedacted.WorldHash)
 		}
 
-		// 淨空後的 ResidualPacket 仍可零 Token 精準求解交集最優解
+		// Redacted ResidualPacket still solves the optimal intersection with zero tokens
 		sol, err := SolveResidualA2A(buyerSrc, "buyer_cap", pktRedacted, map[string]string{"offer_price_cents": "minimize"})
 		if err != nil {
 			t.Fatalf("SolveResidualA2A: %v", err)
@@ -83,7 +83,7 @@ func TestPartialEvalDefaultKnownRedactionAndBusDefense(t *testing.T) {
 	})
 
 	t.Run("mcp_a2a_partial_eval_and_bus_send_defense_in_depth", func(t *testing.T) {
-		// 1) MCP alang_a2a partial_eval 預設淨空
+		// 1) MCP alang_a2a partial_eval redacts known by default
 		_, peDefaultText := mcpTestCall(t, "alang_a2a", map[string]any{
 			"op":     "partial_eval",
 			"source": sellerSrc,
@@ -94,7 +94,7 @@ func TestPartialEvalDefaultKnownRedactionAndBusDefense(t *testing.T) {
 			t.Fatalf("MCP alang_a2a partial_eval leaked secret by default: %s", peDefaultText)
 		}
 
-		// 2) MCP alang_a2a partial_eval keep_known=true 保留
+		// 2) MCP alang_a2a partial_eval keep_known=true retains known
 		_, peKeptText := mcpTestCall(t, "alang_a2a", map[string]any{
 			"op":         "partial_eval",
 			"source":     sellerSrc,
@@ -106,7 +106,7 @@ func TestPartialEvalDefaultKnownRedactionAndBusDefense(t *testing.T) {
 			t.Fatalf("expected keep_known=true to preserve secret_cost_cents: %s", peKeptText)
 		}
 
-		// 3) redact_known=true 優先於 keep_known=true（fail-closed）
+		// 3) redact_known=true takes precedence over keep_known=true (fail-closed)
 		_, peOverrideText := mcpTestCall(t, "alang_a2a", map[string]any{
 			"op":           "partial_eval",
 			"source":       sellerSrc,
@@ -119,7 +119,7 @@ func TestPartialEvalDefaultKnownRedactionAndBusDefense(t *testing.T) {
 			t.Fatalf("expected redact_known=true to override keep_known=true: %s", peOverrideText)
 		}
 
-		// 4) MCP alang_bus send 縱深防禦：即使傳入未淨空的 residual JSON，外送進收件匣與簽章封包仍會自動清空 known
+		// 4) MCP alang_bus send defense-in-depth: even if given unredacted residual JSON, outbound inbox and signed envelope strip known
 		protoSrc := `(module "bus_redact_proto")
 (rule buyer_cap
   (inputs (offer_price_cents (int 1000 80000)))
@@ -181,7 +181,7 @@ func TestPartialEvalDefaultKnownRedactionAndBusDefense(t *testing.T) {
 }
 
 // ============================================================================
-// Enhancement #2：HTTP 與 MCP Stub 端對端真實執行測試（Python / TypeScript / Go）
+// Enhancement #2: End-to-end live execution tests for HTTP and MCP stubs (Python / TypeScript / Go)
 // ============================================================================
 
 func TestEmitHTTPAndMCPStubsEndToEnd_Py_TS_Go(t *testing.T) {
@@ -224,7 +224,7 @@ func TestEmitHTTPAndMCPStubsEndToEnd_Py_TS_Go(t *testing.T) {
   (edge verified issued (action "issue") (effects issue_voucher))
   (edge submitted draft (action "revise") (uses_budget revisions) (clears_gates supervisor_ok) (clears_memories discount_policy)))`
 
-	// 1) Python 3.12 真實執行測試（HTTP Dispatcher + 主體防偽 + MCP JSON-RPC Stdio）
+	// 1) Python 3.12 live execution test (HTTP dispatcher + principal anti-spoofing + MCP JSON-RPC stdio)
 	t.Run("python_http_and_mcp_stubs_live", func(t *testing.T) {
 		pyCmd := "python"
 		if _, err := exec.LookPath(pyCmd); err != nil {
@@ -287,7 +287,7 @@ assert st == 200 and body["ctx"]["state"] == "submitted", (st, body)
 st, body = hs.dispatch_alang_http("POST", "/api/flow/booking_flow", {"session_id": sid, "action": "approve", "principal_kind": "agent"}, prefix="/api")
 assert st == 403 and body["error"] == "principal_forbidden:supervisor_ok:requires_human", (st, body)
 
-# R14: 未設定 principal_verifier 時，即使自稱 X-Alang-Principal-Kind: human 也必須 fail-closed
+# R14: Without principal_verifier configured, even a claimed X-Alang-Principal-Kind: human must fail-closed
 st, body = hs.dispatch_alang_http("POST", "/api/flow/booking_flow", {"session_id": sid, "action": "approve"}, headers={"X-Alang-Principal-Kind": "human"}, prefix="/api")
 assert st == 403 and body["error"] == "principal_forbidden:supervisor_ok:requires_human", (st, body)
 
@@ -344,7 +344,7 @@ print("PYTHON_STUBS_OK")
 		}
 	})
 
-	// 2) TypeScript 真實執行測試（Node 原生跑 .ts：Fetch Handler + MCP JSON-RPC）
+	// 2) TypeScript live execution test (Node native .ts: Fetch handler + MCP JSON-RPC)
 	t.Run("typescript_http_and_mcp_stubs_live", func(t *testing.T) {
 		nodeCmd := "node"
 		if _, err := exec.LookPath(nodeCmd); err != nil {
@@ -415,7 +415,7 @@ const rForge = await fetchHandler(new Request('http://local/api/flow/booking_flo
 assert.equal(rForge.status, 403);
 assert.equal((await rForge.json()).error, 'principal_forbidden:supervisor_ok:requires_human');
 
-// R14: 未設定 principalVerifier 時，自稱 header 必須 fail-closed (403)
+// R14: Without principalVerifier configured, self-asserted headers must fail-closed (403)
 const rDefaultDeny = await fetchHandlerDefault(new Request('http://local/api/flow/booking_flow', {
   method: 'POST',
   headers: { 'x-alang-principal-kind': 'human' },
@@ -468,14 +468,14 @@ console.log('TS_STUBS_OK');
 		}
 	})
 
-	// 3) Go 真實執行測試 + 多檔同 Package 零衝突、零未使用 Import 驗證
+	// 3) Go live execution test + multi-file same-package zero-collision and zero-unused-import verification
 	t.Run("go_http_and_mcp_stubs_live_and_multi_file_same_package", func(t *testing.T) {
 		tmp := t.TempDir()
 		if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module stubverify\n\ngo 1.27\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
-		// 規格 1：完整 richSpec（含 rule / memory / transform / flow）
+		// Spec 1: full richSpec (rule / memory / transform / flow)
 		res1 := Compile(richSpec, CompileOptions{
 			Z3: true, Strict: true, Emit: true, Target: TargetGo,
 			EmitHTTPStub: true, EmitMCPStub: true,
@@ -485,7 +485,7 @@ console.log('TS_STUBS_OK');
 			t.Fatalf("go compile richSpec failed: %+v", res1.Diagnostics)
 		}
 
-		// 規格 2：僅含單一 transform（測試無 flow 時無未使用 import 且與規格 1 同 package 零符號衝突）
+		// Spec 2: single transform only (verifies no unused imports and zero symbol collisions with Spec 1 in same package)
 		secondSpec := `(module "extra_fee")
 (transform add_surcharge
   (inputs (base (int 0 10000)))
@@ -500,7 +500,7 @@ console.log('TS_STUBS_OK');
 			t.Fatalf("go compile secondSpec failed: %+v", res2.Diagnostics)
 		}
 
-		// 規格 3：僅含無 requires_rules 的 flow（測試空 ruleInputs 解碼分支無 unused variable）
+		// Spec 3: flow without requires_rules (verifies empty ruleInputs decode branch has no unused variables)
 		thirdSpec := `(module "simple_gate")
 (flow simple_flow
   (states init done)
@@ -632,7 +632,7 @@ func TestGeneratedGoHTTPAndMCPStubs(t *testing.T) {
 		t.Fatalf("expected 403 principal_forbidden, got %d %+v", st, out)
 	}
 
-	// R14: 未設定 verifier 時（/api-default），自稱 X-Alang-Principal-Kind: human 也必須 fail-closed (403)
+	// R14: Without verifier configured (/api-default), self-asserted X-Alang-Principal-Kind: human must fail-closed (403)
 	stDefC, outDefC := post("/api-default/flow/booking_flow", map[string]any{}, nil)
 	if stDefC != 200 {
 		t.Fatalf("default flow create failed: %d %+v", stDefC, outDefC)

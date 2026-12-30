@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// AuditLeaf 表示寫入 RFC-6962 透明稽核日誌（audit/log.jsonl）的單筆不可竄改事件葉節點。
+// AuditLeaf represents a single tamper-evident event leaf written to the RFC-6962 transparent audit log (audit/log.jsonl).
 type AuditLeaf struct {
 	Index              int    `json:"index"`
 	TimestampUnixMicro int64  `json:"timestamp_unix_micro"`
@@ -30,7 +30,7 @@ type AuditLeaf struct {
 	Detail             string `json:"detail,omitempty"`
 }
 
-// MerkleInclusionProof 為 RFC-6962 葉節點包含證明（Audit Path），可供獨立驗證器在無需下載完整日誌下重算根雜湊。
+// MerkleInclusionProof is an RFC-6962 leaf inclusion proof (Audit Path) allowing independent verifiers to recompute the root hash without downloading the full log.
 type MerkleInclusionProof struct {
 	LeafIndex int      `json:"leaf_index"`
 	TreeSize  int      `json:"tree_size"`
@@ -39,7 +39,7 @@ type MerkleInclusionProof struct {
 	RootHash  string   `json:"root_hash"`
 }
 
-// MerkleConsistencyProof 為 RFC-6962 只增不改一致性證明（Consistency Proof），證明新樹嚴格為舊樹的 Append-Only 擴展。
+// MerkleConsistencyProof is an RFC-6962 append-only consistency proof demonstrating that the new tree strictly extends the old tree.
 type MerkleConsistencyProof struct {
 	OldSize     int      `json:"old_size"`
 	NewSize     int      `json:"new_size"`
@@ -48,7 +48,7 @@ type MerkleConsistencyProof struct {
 	ProofHashes []string `json:"proof_hashes"`
 }
 
-// CASCommitReceipt 為 CASStore.CommitModule 的結構化提交回執。
+// CASCommitReceipt is the structured commit receipt returned by CASStore.CommitModule.
 type CASCommitReceipt struct {
 	Ok               bool                    `json:"ok"`
 	ObjectHash       string                  `json:"object_hash"`
@@ -60,7 +60,7 @@ type CASCommitReceipt struct {
 	Message          string                  `json:"message,omitempty"`
 }
 
-// MemoryRef 記錄持久化於 refs/memories/<unit>.json 的結晶記憶帳本指標。
+// MemoryRef records the crystallized memory ledger pointer persisted in refs/memories/<unit>.json.
 type MemoryRef struct {
 	Unit       string `json:"unit"`
 	Module     string `json:"module,omitempty"`
@@ -70,7 +70,7 @@ type MemoryRef struct {
 	UpdatedAt  int64  `json:"updated_at_unix_micro"`
 }
 
-// CASStore 為執行緒安全、持久化內容定址 Merkle-DAG 儲存庫與 RFC-6962 透明稽核日誌。
+// CASStore is a thread-safe, persistent content-addressed Merkle-DAG store with an RFC-6962 transparent audit log.
 type CASStore struct {
 	mu         sync.RWMutex
 	dir        string
@@ -79,7 +79,7 @@ type CASStore struct {
 	leafHashes [][32]byte
 }
 
-// OpenCASStore 開啟或初始化指定目錄的持久化 CASStore，並載入既有透明稽核日誌。
+// OpenCASStore opens or initializes a persistent CASStore at the given directory and loads the existing transparent audit log.
 func OpenCASStore(dir string) (*CASStore, error) {
 	cleanDir := filepath.Clean(strings.TrimSpace(dir))
 	if cleanDir == "" || cleanDir == "." && strings.TrimSpace(dir) == "" {
@@ -109,8 +109,8 @@ func OpenCASStore(dir string) (*CASStore, error) {
 	return s, nil
 }
 
-// OpenCASStoreReadOnly 以純唯讀模式開啟指定目錄的 CASStore（R12 / F18）：
-// 檢視 status / history / audit 時絕不在磁碟建立任何 .alang-cas/ 目錄或檔案；若嘗試寫入將回傳 E_CAS_READ_ONLY。
+// OpenCASStoreReadOnly opens a CASStore at the given directory in strictly read-only mode (R12 / F18):
+// inspecting status/history/audit never creates any .alang-cas/ directories or files on disk; write attempts return E_CAS_READ_ONLY.
 func OpenCASStoreReadOnly(storeDir string) (*CASStore, error) {
 	cleanDir := filepath.Clean(strings.TrimSpace(storeDir))
 	if cleanDir == "" || (cleanDir == "." && strings.TrimSpace(storeDir) == "") {
@@ -231,10 +231,10 @@ func (s *CASStore) loadAuditLogLocked() error {
 	return nil
 }
 
-// withAtomicDirLock 以跨進程原子目錄建立＋唯一擁有者權杖檔（owner-<token>）實作防誤刪互斥鎖（R2-CRYPTO-1 / R2-CRYPTO-2）：
-// 1. 取得鎖後立即建立 owner-<token> 與 owner.json；
-// 2. 釋放鎖時先核對自己仍為 owner-<token>，再刪除自身標記並執行非遞迴 os.Remove(lockDir)——即使舊鎖已逾時被他者接管，也絕不會刪除活鎖；
-// 3. 逾時接管時以原子 os.Rename 將過期鎖移至專屬回收目錄再清理，避免多等待者互刪新鎖。
+// withAtomicDirLock implements a cross-process mutex using atomic directory creation plus a unique owner token file (owner-<token>) to prevent accidental deletion (R2-CRYPTO-1 / R2-CRYPTO-2):
+// 1. Immediately create owner-<token> and owner.json upon acquiring the lock;
+// 2. On release, verify we still own owner-<token>, remove our marker, and call non-recursive os.Remove(lockDir) - even if a stale lock was taken over, a live lock is never deleted;
+// 3. On stale takeover, atomically os.Rename the expired lock into a dedicated reclaim directory before cleanup to prevent waiters from deleting each other's new locks.
 func withAtomicDirLock(lockDir string, timeout time.Duration, staleAge time.Duration, fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(lockDir), 0o755); err != nil {
 		return fmt.Errorf("create lock parent dir: %w", err)
@@ -266,7 +266,7 @@ func withAtomicDirLock(lockDir string, timeout time.Duration, staleAge time.Dura
 			_ = os.WriteFile(ownerPath, metaBytes, 0o600)
 
 			defer func() {
-				// 僅當自身專屬標記仍存在且 owner.json 屬於自己時才釋放，且採非遞迴 os.Remove 杜絕誤刪他者活鎖
+				// Only release if our unique marker still exists and owner.json belongs to us, using non-recursive os.Remove to never delete another holder's live lock
 				if _, mErr := os.Stat(markerPath); mErr != nil {
 					return
 				}
@@ -289,7 +289,7 @@ func withAtomicDirLock(lockDir string, timeout time.Duration, staleAge time.Dura
 		ownerPath := filepath.Join(lockDir, "owner.json")
 		statInfo, statErr := os.Stat(ownerPath)
 		if statErr != nil {
-			// 若剛建立尚未寫完 owner.json，避免過早判定過期；僅在 lockDir 自身亦超過 staleAge 時才回收
+			// Avoid declaring a freshly created lock stale before owner.json is written; reclaim only if lockDir itself is older than staleAge
 			statInfo, statErr = os.Stat(lockDir)
 		}
 		if statErr == nil && staleAge > 0 && time.Since(statInfo.ModTime()) > staleAge {
@@ -315,9 +315,9 @@ func isPureSyntaxErrorCode(code string) bool {
 	}
 }
 
-// readVerifiedSourceLocked 讀取 sources/<hash>.alang 並強制校驗完整性（R2-CRYPTO-4）：
-// 1) 若存在 sources/<hash>.sha256，先比對原始位元組 SHA-256（偵測任何位元竄改）；
-// 2) 同步將原始碼重新編譯為 ALIR/ALBC 並核對內容定址雜湊 == hashHex（防刪除 .sha256 或舊儲存庫竄改）。
+// readVerifiedSourceLocked reads sources/<hash>.alang and enforces integrity verification (R2-CRYPTO-4):
+// 1) If sources/<hash>.sha256 exists, verify raw byte SHA-256 first (detecting any bit tampering);
+// 2) Also recompile the source to ALIR/ALBC and verify content-addressed hash == hashHex (preventing .sha256 deletion or legacy store tampering).
 func (s *CASStore) readVerifiedSourceLocked(hashHex string) (string, error) {
 	norm := strings.ToLower(strings.TrimSpace(hashHex))
 	if !isValidSHA256Hex(norm) {
@@ -353,7 +353,7 @@ func (s *CASStore) readVerifiedSourceLocked(hashHex string) (string, error) {
 	return string(raw), nil
 }
 
-// writeFileAtomic 先寫入同目錄暫存檔並 fsync，再原子替換目標路徑，確保崩潰不產生半寫入檔案。
+// writeFileAtomic writes to a temp file in the same directory, fsyncs, and atomically replaces the target path to prevent partial writes on crash.
 func writeFileAtomic(dst string, data []byte) error {
 	dir := filepath.Dir(dst)
 	tmp, err := os.CreateTemp(dir, ".cas-tmp-*")
@@ -386,21 +386,21 @@ func writeFileAtomic(dst string, data []byte) error {
 	return nil
 }
 
-// CommitModule 以嚴格 Z3 編譯、結晶記憶演化驗證、ALBC 編碼與 ProofCertificate 簽發，
-// 原子化將模組提交至內容定址儲存庫並附加至 RFC-6962 透明稽核日誌。
+// CommitModule compiles with strict Z3, verifies crystallized memory evolution, encodes ALBC, issues ProofCertificates,
+// and atomically commits the module to the content-addressed store while appending to the RFC-6962 transparent audit log.
 func (s *CASStore) CommitModule(src string, humanAuthorized bool, author string, privHex string) (CASCommitReceipt, error) {
 	return s.CommitModuleWithBaseDir(src, "", humanAuthorized, author, privHex)
 }
 
-// CommitModuleWithBaseDir 與 CommitModule 相同，但支援指定 baseDir 以解析相對路徑的 (import ...) 模組；
-// 當模組包含 import 時，會先將展開後的自包含 AST 投影回無 import 相依之 .alang 原始碼再用於記憶演化驗證與儲存，
-// 確保 CAS 快照與後續跨代 EvolveMemory 檢核完全自包含、無外部檔案路徑依賴。
+// CommitModuleWithBaseDir is like CommitModule but accepts baseDir for resolving relative (import ...) modules;
+// when imports are present, it projects the expanded self-contained AST back to import-free .alang source for memory evolution and storage,
+// ensuring CAS snapshots and future cross-epoch EvolveMemory checks are completely self-contained with no external file dependencies.
 func (s *CASStore) CommitModuleWithBaseDir(src, baseDir string, humanAuthorized bool, author string, privHex string) (CASCommitReceipt, error) {
 	return s.CommitModuleWithAuth(src, baseDir, humanAuthorized, nil, author, privHex)
 }
 
-// CommitModuleWithAuth 在 CommitModuleWithBaseDir 基礎上支援 Ed25519 Capability Token 驗證，
-// 當 .alang-cas/trust/human.pub 已釘選時，記憶放寬必須提供有效的人類簽章憑證，且所有被擋下的嘗試會記入 audit/rejected.jsonl。
+// CommitModuleWithAuth extends CommitModuleWithBaseDir with Ed25519 Capability Token verification:
+// when .alang-cas/trust/human.pub is pinned, memory relaxations require a valid human-signed token, and all rejected attempts are logged to audit/rejected.jsonl.
 func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized bool, capToken *CapabilityToken, author string, privHex string) (CASCommitReceipt, error) {
 	if s.readOnly {
 		return CASCommitReceipt{
@@ -417,8 +417,8 @@ func (s *CASStore) CommitModuleWithAuth(src, baseDir string, humanAuthorized boo
 		}, nil
 	}
 
-	// 1. 以 Z3 + Strict 編譯驗證（為避免同進程與跨進程併發提交導致記憶演化與稽核索引競態，
-	// 同時持有進程內寫鎖與跨進程檔案鎖，並在鎖內重載 audit/log.jsonl。）
+	// 1. Compile and verify with Z3 + Strict (hold both the in-process write lock and cross-process file lock to prevent
+	// concurrent commit races on memory evolution and audit indices, reloading audit/log.jsonl under the lock.)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -466,7 +466,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 			msg = res.Diagnostics[0].Message
 			unit = res.Diagnostics[0].Unit
 		}
-		// F23：純語法／詞法編輯筆誤不寫入 audit/rejected.jsonl，避免稀釋真正安全與反放寬攔截告警
+		// F23: do not record pure syntax/lexer typos in audit/rejected.jsonl to avoid diluting genuine security and anti-relaxation alerts
 		if !isPureSyntaxErrorCode(errCode) {
 			s.appendRejectedEventLocked(CASRejectedEvent{
 				Module:         res.Ast.Module,
@@ -485,8 +485,8 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		}, nil
 	}
 
-	// 1b. 若模組含有 import，將已解析完成的 AST（去除 Imports 宣告）投影為自包含 .alang 原始碼，
-	// 讓 EvolveMemory 與 sources/<hash>.alang 快照皆不依賴外部檔案系統路徑。
+	// 1b. If the module has imports, project the resolved AST (without Imports) to self-contained .alang source
+	// so EvolveMemory and sources/<hash>.alang snapshots have no external filesystem path dependencies.
 	effectiveSrc := src
 	if len(res.Ast.Imports) > 0 {
 		flatAst := res.Ast
@@ -503,7 +503,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		effectiveSrc = ProjectToAlang(flatAlir)
 	}
 
-	// 1c. 預先計算目標模組與單元之規範 ALIR/ALBC 雜湊，供 R7 CapabilityToken SpecHash 精準核對
+	// 1c. Precompute canonical ALIR/ALBC hashes of the target module and units for exact R7 CapabilityToken SpecHash matching
 	alirAst := res.Ast
 	alirAst.Imports = nil
 	alirProg, err := CompileToALIR(alirAst)
@@ -566,7 +566,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 	}
 	capTokenAuthorized := false
 
-	// 2. 針對所有 MemoryDecl 檢查是否已有先前版本，並以 Z3 驗證邏輯演化規則
+	// 2. For every MemoryDecl, check for a previous version and verify logical evolution rules with Z3
 	type pendingRefUpdate struct {
 		unit       string
 		module     string
@@ -588,7 +588,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 					Message:   fmt.Sprintf("read memory ref %s: %v", mem.Name, err),
 				}, err
 			}
-			// 首次提交該結晶記憶
+			// Initial commit of this crystallized memory
 			parentHash := mem.ParentHash
 			if parentHash == "" {
 				parentHash = "genesis"
@@ -626,8 +626,8 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 			}, err
 		}
 
-		// 若已釘選 .alang-cas/trust/human.pub，放寬演化絕不可僅憑 --human-authorized 旗標通過，
-		// 必須通過 Ed25519 Capability Token 驗簽、目標 SpecHash 綁定、有限有效期與一次性防重放檢查才允許 humanAuthorized=true（R7）。
+		// When .alang-cas/trust/human.pub is pinned, relaxation evolution must never pass on --human-authorized alone;
+		// humanAuthorized=true requires passing Ed25519 Capability Token signature, SpecHash binding, finite TTL, and one-time replay checks (R7).
 		effectiveHumanAuth := humanAuthorized
 		hasTrust := s.hasHumanTrustLocked()
 		if hasTrust {
@@ -656,7 +656,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 			}
 		}
 
-		// CRYPTO-2：禁止透過省略 (module "...") 將已歸屬具名模組的記憶改寫為空模組名以進行兩步洗白刪除
+		// CRYPTO-2: forbid stripping (module "...") to rewrite a named module's memory to an empty module name for two-step laundering/deletion
 		trimmedMod := strings.TrimSpace(res.Ast.Module)
 		if prevRef.Module != "" && trimmedMod == "" && !effectiveHumanAuth {
 			errCode := "E_MEMORY_ILLEGAL_DELETION"
@@ -706,7 +706,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 				Classification: string(rep.Status),
 				Message:        msg,
 			})
-			// 演化驗證失敗（例如 E_MEMORY_ILLEGAL_RELAXATION 或 SELF_UNSAT）：立即中止且不更動磁碟
+			// Evolution verification failed (e.g. E_MEMORY_ILLEGAL_RELAXATION or SELF_UNSAT): abort immediately without touching disk
 			return CASCommitReceipt{
 				Ok:               false,
 				Module:           res.Ast.Module,
@@ -732,7 +732,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		})
 	}
 
-	// 2a-bis. 保護已登記的結晶記憶不可在同模組、同 world 或銜接相同 parent_hash 時透過改名／省略來靜默放寬或漂白
+	// 2a-bis. Protect registered memories from silent relaxation or laundering via renaming/omission within the same module, world, or parent_hash chain
 	presentMemNames := make(map[string]bool, len(res.Ast.Memories))
 	presentParentHashes := make(map[string]bool, len(res.Ast.Memories))
 	for _, mem := range res.Ast.Memories {
@@ -829,7 +829,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		}
 	}
 
-	// 2b. 針對所有 WorldDecl 檢查跨代語意連續性（防伏筆遺忘、屬性吃書與視角穿幫）
+	// 2b. Verify cross-epoch semantic continuity for all WorldDecls (preventing dropped threads, attribute retcons, and perspective leaks)
 	pendingWorldRefs := make([]pendingRefUpdate, 0, len(res.Ast.Worlds))
 	var worldDetailParts []string
 	worldEvolved := false
@@ -935,7 +935,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		pendingWorldRefs = append(pendingWorldRefs, pendingRefUpdate{unit: w.Name, module: wMod, epoch: nextEpoch, parentHash: prevWRef.HeadHash})
 	}
 
-	// 3. 簽發 ProofCertificate（ALIR 與 ALBC 已於步驟 1c 編譯完成）
+	// 3. Issue ProofCertificates (ALIR and ALBC were already compiled in step 1c)
 	certs, err := IssueProofCertificates(res.Ast, res.Proofs, privHex)
 	if err != nil {
 		return CASCommitReceipt{
@@ -955,7 +955,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		}, err
 	}
 
-	// 4. 寫入不可變內容定址物件（objects / sources / sources.sha256 / certs）
+	// 4. Write immutable content-addressed objects (objects / sources / sources.sha256 / certs)
 	if err := writeFileAtomic(s.objectPath(objectHash), albcBytes); err != nil {
 		return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: err.Error()}, err
 	}
@@ -972,7 +972,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 
 	nowMicro := time.Now().UnixMicro()
 
-	// 5. 原子更新所有結晶記憶 ref 指標
+	// 5. Atomically update all crystallized memory ref pointers
 	for _, upd := range pendingRefs {
 		ref := MemoryRef{
 			Unit:       upd.unit,
@@ -1007,7 +1007,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 		}
 	}
 
-	// 6. 附加不可竄改 AuditLeaf 至 audit/log.jsonl 並更新記憶體 Merkle 葉雜湊
+	// 6. Append tamper-evident AuditLeaf to audit/log.jsonl and update in-memory Merkle leaf hashes
 	authorName := strings.TrimSpace(author)
 	if authorName == "" {
 		authorName = "anonymous"
@@ -1081,7 +1081,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 	s.leaves = append(s.leaves, leaf)
 	s.leafHashes = append(s.leafHashes, leafHash)
 
-	// 7. 若本提交動用了人類放寬 CapabilityToken，立即持久化寫入已消費防重放帳本（R7）
+	// 7. If a human relaxation CapabilityToken was used in this commit, persist it to the consumed replay ledger immediately (R7)
 	if capTokenAuthorized && capToken != nil {
 		if spErr := s.recordSpentCapTokenLocked(*capToken, objectHash, authorName); spErr != nil {
 			return CASCommitReceipt{Ok: false, Module: res.Ast.Module, ErrorCode: "E_CAS_IO", Message: spErr.Error()}, spErr
@@ -1101,7 +1101,7 @@ func (s *CASStore) commitModuleWithAuthLocked(src, baseDir string, humanAuthoriz
 	}, nil
 }
 
-// GetObjectALBC 依內容雜湊讀取並校驗 .albc 二進位物件。
+// GetObjectALBC reads and verifies a binary .albc object by content hash.
 func (s *CASStore) GetObjectALBC(hashHex string) ([]byte, error) {
 	norm := strings.ToLower(strings.TrimSpace(hashHex))
 	if !isValidSHA256Hex(norm) {
@@ -1125,14 +1125,14 @@ func (s *CASStore) GetObjectALBC(hashHex string) ([]byte, error) {
 	return data, nil
 }
 
-// GetSource 依內容雜湊讀取並校驗對應的原始 .alang 原始碼（R2-CRYPTO-4）。
+// GetSource reads and verifies the original .alang source code by content hash (R2-CRYPTO-4).
 func (s *CASStore) GetSource(hashHex string) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.readVerifiedSourceLocked(hashHex)
 }
 
-// ListAuditLeaves 回傳目前透明稽核日誌所有葉節點的不可變副本。
+// ListAuditLeaves returns an immutable copy of all leaves in the transparent audit log.
 func (s *CASStore) ListAuditLeaves() []AuditLeaf {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1141,7 +1141,7 @@ func (s *CASStore) ListAuditLeaves() []AuditLeaf {
 	return out
 }
 
-// SnapshotAudit 在單一鎖區間內原子取得一致的稽核葉節點副本與對應 RFC-6962 Merkle Root（R2-CRYPTO-4），避免併發讀取撕裂。
+// SnapshotAudit atomically retrieves a consistent copy of the audit leaves and matching RFC-6962 Merkle Root under one lock (R2-CRYPTO-4), preventing torn reads.
 func (s *CASStore) SnapshotAudit() ([]AuditLeaf, string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1184,7 +1184,7 @@ func largestPowerOf2LessThan(n int) int {
 	return 1 << (bits.Len(uint(n-1)) - 1)
 }
 
-// merkleTreeHash 實作 RFC-6962 Section 2.1 的 MTH(D[0:n])。
+// merkleTreeHash implements RFC-6962 Section 2.1 MTH(D[0:n]).
 func merkleTreeHash(leaves [][32]byte) [32]byte {
 	n := len(leaves)
 	if n == 0 {
@@ -1199,7 +1199,7 @@ func merkleTreeHash(leaves [][32]byte) [32]byte {
 	return merkleHashInterior(left, right)
 }
 
-// ComputeMerkleRoot 計算目前透明稽核日誌的 RFC-6962 Merkle Tree Root（十六進位編碼）。
+// ComputeMerkleRoot computes the hex-encoded RFC-6962 Merkle Tree Root of the current transparent audit log.
 func (s *CASStore) ComputeMerkleRoot() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1221,7 +1221,7 @@ func merkleAuditPath(m int, leaves [][32]byte) [][32]byte {
 	return append(sub, merkleTreeHash(leaves[:k]))
 }
 
-// GenerateInclusionProof 產生指定 leafIndex 於當前稽核樹中的 RFC-6962 包含證明。
+// GenerateInclusionProof generates an RFC-6962 inclusion proof for leafIndex in the current audit tree.
 func (s *CASStore) GenerateInclusionProof(leafIndex int) (MerkleInclusionProof, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1256,8 +1256,8 @@ func decodeHash32(h string) ([32]byte, bool) {
 	return out, true
 }
 
-// VerifyMerkleInclusion 獨立驗證 RFC-6962 包含證明：僅憑 LeafHash、LeafIndex、TreeSize 與 AuditPath，
-// 使用 0x01 內部節點前綴重算根雜湊並比對 RootHash。
+// VerifyMerkleInclusion independently verifies an RFC-6962 inclusion proof: using only LeafHash, LeafIndex, TreeSize, and AuditPath,
+// it recomputes the root hash with 0x01 internal node prefixes and compares against RootHash.
 func VerifyMerkleInclusion(proof MerkleInclusionProof) bool {
 	if proof.TreeSize <= 0 || proof.LeafIndex < 0 || proof.LeafIndex >= proof.TreeSize {
 		return false
@@ -1301,7 +1301,7 @@ func VerifyMerkleInclusion(proof MerkleInclusionProof) bool {
 	return sn == 0 && bytes.Equal(r[:], rootHash[:])
 }
 
-// merkleSubproof 實作 RFC-6962 Section 2.1.2 的 SUBPROOF(m, D[n], b)。
+// merkleSubproof implements RFC-6962 Section 2.1.2 SUBPROOF(m, D[n], b).
 func merkleSubproof(m int, leaves [][32]byte, complete bool) [][32]byte {
 	n := len(leaves)
 	if m == n {
@@ -1319,7 +1319,7 @@ func merkleSubproof(m int, leaves [][32]byte, complete bool) [][32]byte {
 	return append(sub, merkleTreeHash(leaves[:k]))
 }
 
-// GenerateConsistencyProof 產生從 oldSize 成長至 newSize 的 RFC-6962 只增不改一致性證明。
+// GenerateConsistencyProof generates an RFC-6962 append-only consistency proof from oldSize to newSize.
 func (s *CASStore) GenerateConsistencyProof(oldSize, newSize int) (MerkleConsistencyProof, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1350,7 +1350,7 @@ func (s *CASStore) GenerateConsistencyProof(oldSize, newSize int) (MerkleConsist
 	}, nil
 }
 
-// CASMemoryDigest 為左腦結晶記憶帳本的精簡喚醒摘要，供 AI 單次呼叫快速恢復所有記憶不變量與來源註記。
+// CASMemoryDigest is a compact wakeup summary of the left-brain crystallized memory ledger for fast single-call AI restoration of invariants and notes.
 type CASMemoryDigest struct {
 	Unit               string   `json:"unit"`
 	Module             string   `json:"module,omitempty"`
@@ -1362,7 +1362,7 @@ type CASMemoryDigest struct {
 	Invariants         []string `json:"invariants,omitempty"`
 }
 
-// CASModuleDigest 記錄 CAS 儲存庫中各模組最新提交的單元索引與溯源資訊。
+// CASModuleDigest records the latest committed unit index and provenance info for each module in the CAS store.
 type CASModuleDigest struct {
 	Module             string   `json:"module"`
 	ObjectHash         string   `json:"object_hash"`
@@ -1376,7 +1376,7 @@ type CASModuleDigest struct {
 	Worlds             []string `json:"worlds,omitempty"`
 }
 
-// CASStoreStatus 為 `alang cas status` 與 MCP `alang_cas{op:"status"}` 回傳的左腦記憶總覽。
+// CASStoreStatus is the left-brain memory overview returned by `alang cas status` and MCP `alang_cas{op:"status"}`.
 type CASStoreStatus struct {
 	Ok             bool              `json:"ok"`
 	StoreDir       string            `json:"store_dir"`
@@ -1387,7 +1387,7 @@ type CASStoreStatus struct {
 	LatestModules  []CASModuleDigest `json:"latest_modules"`
 }
 
-// Status 驗證透明稽核日誌完整性並輸出所有作用中結晶記憶（memory）與最新模組摘要，供 AI 毫秒級喚醒左腦記憶。
+// Status verifies transparent audit log integrity and outputs all active crystallized memories and latest module summaries for fast AI wakeup.
 func (s *CASStore) Status() (CASStoreStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1415,7 +1415,7 @@ func (s *CASStore) Status() (CASStoreStatus, error) {
 	root := merkleTreeHash(s.leafHashes)
 	rootHex := hex.EncodeToString(root[:])
 
-	// 1. 讀取所有 refs/memories/*.json 並驗證與解析對應記憶不變量
+	// 1. Read all refs/memories/*.json and verify/parse their memory invariants
 	refsDir := filepath.Join(s.dir, "refs", "memories")
 	entries, err := os.ReadDir(refsDir)
 	if err != nil && !os.IsNotExist(err) {
@@ -1486,7 +1486,7 @@ func (s *CASStore) Status() (CASStoreStatus, error) {
 		return strings.Compare(a.Unit, b.Unit)
 	})
 
-	// 2. 由新到舊掃描稽核日誌，彙整每個模組最新提交與單元清單
+	// 2. Scan the audit log from newest to oldest to aggregate each module's latest commit and unit list
 	seenModules := make(map[string]bool)
 	latestModules := make([]CASModuleDigest, 0)
 	for i := len(s.leaves) - 1; i >= 0; i-- {
@@ -1545,7 +1545,7 @@ func (s *CASStore) Status() (CASStoreStatus, error) {
 	}, nil
 }
 
-// VerifyMerkleConsistency 獨立驗證 RFC-6962 一致性證明，確保新版本稽核樹為舊版本的合法 Append-Only 擴展。
+// VerifyMerkleConsistency independently verifies an RFC-6962 consistency proof, ensuring the new audit tree is a valid append-only extension of the old one.
 func VerifyMerkleConsistency(proof MerkleConsistencyProof) bool {
 	first := proof.OldSize
 	second := proof.NewSize
@@ -1584,7 +1584,7 @@ func VerifyMerkleConsistency(proof MerkleConsistencyProof) bool {
 		rawPath[i] = h
 	}
 
-	// RFC-9162 Section 2.1.4.2：若 first 為 2 的精確冪次，將 firstHash 置於證明路徑前端。
+	// RFC-9162 Section 2.1.4.2: if first is an exact power of 2, prepend firstHash to the proof path.
 	p := rawPath
 	if (first & (first - 1)) == 0 {
 		p = make([][32]byte, 0, len(rawPath)+1)
@@ -1622,7 +1622,7 @@ func VerifyMerkleConsistency(proof MerkleConsistencyProof) bool {
 	return sn == 0 && bytes.Equal(fr[:], firstHash[:]) && bytes.Equal(sr[:], secondHash[:])
 }
 
-// BoundCASMemoryRef 描述與 A2A MPST 協商會話綁定之具名 CAS 結晶記憶中繼資訊（Phase C4）。
+// BoundCASMemoryRef describes metadata for a named CAS crystallized memory bound to an A2A MPST negotiation session (Phase C4).
 type BoundCASMemoryRef struct {
 	Unit       string `json:"unit"`
 	Module     string `json:"module,omitempty"`
@@ -1631,15 +1631,15 @@ type BoundCASMemoryRef struct {
 	ParentHash string `json:"parent_hash,omitempty"`
 }
 
-// BoundCASMemory 包含經 SHA-256 / ALBC 內容定址完整驗真之 CAS 記憶參考與已解析 AST。
+// BoundCASMemory holds a SHA-256/ALBC content-addressed verified CAS memory reference and its parsed AST.
 type BoundCASMemory struct {
 	Ref BoundCASMemoryRef
 	Ast ProgramAst
 }
 
-// LoadCommittedMemories 從 CAS 儲存庫（refs/memories/*.json）讀取並以內容定址雜湊驗真已提交之結晶記憶。
-// 若 units 為空則載入全部已提交記憶（若儲存庫尚無任何已提交記憶則 fail-closed 回報 E_CAS_MEMORY_NOT_FOUND）；
-// 若 units 非空則嚴格確認每一個指定名稱皆存在，並僅載入該子集。
+// LoadCommittedMemories loads and content-address verifies committed crystallized memories from the CAS store (refs/memories/*.json).
+// If units is empty, loads all committed memories (failing closed with E_CAS_MEMORY_NOT_FOUND if none exist);
+// if units is non-empty, strictly requires every named unit to exist and loads only that subset.
 func (s *CASStore) LoadCommittedMemories(units []string) ([]BoundCASMemory, error) {
 	if s == nil {
 		return nil, errors.New("E_CAS_STORE_UNAVAILABLE: CAS store is nil")
@@ -1729,7 +1729,7 @@ func (s *CASStore) LoadCommittedMemories(units []string) ([]BoundCASMemory, erro
 	return out, nil
 }
 
-// LoadPinnedMemories 依既有會話已釘選之 HeadHash 清單重新讀取並驗證 CAS 記憶（防工作區重新啟動後遭置換或篡改）。
+// LoadPinnedMemories reloads and verifies CAS memories by the HeadHash list pinned to an existing session (preventing substitution or tampering after restart).
 func (s *CASStore) LoadPinnedMemories(refs []BoundCASMemoryRef) ([]BoundCASMemory, error) {
 	if s == nil {
 		return nil, errors.New("E_CAS_STORE_UNAVAILABLE: CAS store is nil")
@@ -1783,8 +1783,8 @@ func canonicalTypeDeclSignature(t TypeDecl) string {
 	return string(b)
 }
 
-// MergeBoundCASMemoriesIntoAst 將 CAS 驗真之結晶記憶及其依賴型別／輔助規則安全併入協商協定 AST：
-// 若協定內原存在同名 (memory ...)，一律以具權威性之 CAS 提交版本覆寫；型別衝突則回報 E_CAS_MEMORY_CONFLICT。
+// MergeBoundCASMemoriesIntoAst safely merges CAS-verified memories and their dependent types/helper rules into a negotiation protocol AST:
+// any same-named (memory ...) in the protocol is overwritten by the authoritative CAS version; type conflicts return E_CAS_MEMORY_CONFLICT.
 func MergeBoundCASMemoriesIntoAst(dst *ProgramAst, bound []BoundCASMemory) error {
 	if dst == nil || len(bound) == 0 {
 		return nil

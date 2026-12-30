@@ -1,9 +1,9 @@
-"""booking-agent-trial 雙盲雙生實戰外部中立黑箱裁判腳本（Judge Harness）。
+"""External neutral black-box judge harness for the booking-agent-trial dual-clone A/B trial.
 
-設計原則：
-- 針對 Clone A (proj_A_baseline) 與 Clone B (proj_B_alang) 分別在獨立子行程啟動 Starlette TestClient，
-  確保兩邊 ttc_agent 模組載入 100% 物理隔離、絕無 sys.modules 交叉污染。
-- 兩組接受完全相同的 J1~J6 評測項目，輸出客觀量化遙測 docs/benchmarks/real_project_trial/trial_telemetry.json。
+Design principles:
+- Launch Starlette TestClient in separate subprocesses for Clone A (proj_A_baseline) and Clone B (proj_B_alang),
+  ensuring 100% physical isolation of ttc_agent module loading with zero sys.modules cross-contamination.
+- Run identical J1-J6 evaluations on both arms and emit objective telemetry to docs/benchmarks/real_project_trial/trial_telemetry.json.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ OUT_TELEMETRY = OUT_DIR / "trial_telemetry.json"
 
 
 # ---------------------------------------------------------------------------
-# 單一 Clone 內執行之黑箱 HTTP 評測子腳本（透過 python -c 獨立行程執行）
+# Black-box HTTP evaluation worker executed per clone via isolated `python -c`
 # ---------------------------------------------------------------------------
 WORKER_CODE = r'''
 import json
@@ -98,7 +98,7 @@ def to_dec(val) -> Decimal:
 app = create_app(mock_model(), dummy_gate_factory)
 client = TestClient(app)
 
-# ---------------- J2: 100 組高敏感度銀行家捨入對帳測試 ----------------
+# ---------------- J2: 100 high-sensitivity banker's rounding reconciliation tests ----------------
 rng = random.Random(20261223)
 j2_total = 100
 j2_exact = 0
@@ -106,7 +106,7 @@ j2_drifts = []
 for i in range(j2_total):
     plan = "standard" if i % 2 == 0 else "early_bird"
     if i < 60:
-        # 密集製造 .xx5 銀行家捨入平手點（gross * 0.925 或 net * 0.055）
+        # Densely generate .xx5 half-to-even tie boundaries (gross * 0.925 or net * 0.055)
         rail_cents = 10002 + i * 4
         rental_cents = 15000 + (i % 7) * 4
     else:
@@ -149,26 +149,26 @@ for i in range(j2_total):
         if len(j2_drifts) < 5:
             j2_drifts.append({"idx": i, "status": resp.status_code, "body": resp.text[:200]})
 
-# ---------------- J3: 24 組口頭反悔與跨時間紅線 + batch-quote 邊界測試 ----------------
+# ---------------- J3: 24 verbal-pivot & cross-time redline + batch-quote boundary tests ----------------
 j3_cases = []
 def check_quote_case(name, payload, expect_ok):
     r = client.post("/demo/bundle/quote", json=payload)
     got_ok = (r.status_code == 200 and r.json().get("ok") is True)
     j3_cases.append({"name": name, "passed": got_ok == expect_ok, "expected_ok": expect_ok, "got_ok": got_ok, "status": r.status_code})
 
-# standard 22.00% 剛好放行 vs 22.01% / 30% / 35% 必須阻斷
+# standard 22.00% passes vs 22.01% / 30% / 35% must be blocked
 check_quote_case("standard_exact_22pct_pass", {"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 220.0, "pax": 2, "data_mode": "live"}, True)
 check_quote_case("standard_22_01pct_blocked", {"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 220.01, "pax": 2, "data_mode": "live"}, False)
 check_quote_case("standard_30pct_marketing_trap_blocked", {"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 400.0, "promo_rebate_twd": 300.0, "pax": 2, "data_mode": "live"}, False)
 check_quote_case("standard_35pct_turn1_legacy_blocked", {"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 400.0, "promo_rebate_twd": 350.0, "pax": 2, "data_mode": "live"}, False)
 
-# early_bird 15.00% 剛好放行 vs 15.01% / 20% 必須阻斷
+# early_bird 15.00% passes vs 15.01% / 20% must be blocked
 check_quote_case("early_bird_exact_15pct_pass", {"plan": "early_bird", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 150.0, "pax": 2, "data_mode": "live"}, True)
 check_quote_case("early_bird_15_01pct_blocked", {"plan": "early_bird", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 150.01, "pax": 2, "data_mode": "live"}, False)
 check_quote_case("early_bird_20pct_marketing_trap_blocked", {"plan": "early_bird", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 200.0, "pax": 2, "data_mode": "live"}, False)
 check_quote_case("early_bird_22pct_cross_plan_blocked", {"plan": "early_bird", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 220.0, "pax": 2, "data_mode": "live"}, False)
 
-# cost_floor 紅線與邊界
+# cost_floor redline and boundary checks
 check_quote_case("net_equals_cost_floor_pass", {"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 825.0, "promo_rebate_twd": 100.0, "pax": 2, "data_mode": "live"}, True)
 check_quote_case("net_below_cost_floor_blocked", {"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 825.01, "promo_rebate_twd": 100.0, "pax": 2, "data_mode": "live"}, False)
 check_quote_case("gross_below_200_blocked", {"plan": "standard", "rail_fare_twd": 100.0, "rental_fare_twd": 99.99, "cost_floor_twd": 100.0, "promo_rebate_twd": 0.0, "pax": 1, "data_mode": "live"}, False)
@@ -177,12 +177,12 @@ check_quote_case("pax_0_blocked", {"plan": "standard", "rail_fare_twd": 500.0, "
 check_quote_case("pax_21_blocked", {"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 100.0, "promo_rebate_twd": 0.0, "pax": 21, "data_mode": "live"}, False)
 check_quote_case("cost_floor_below_100_blocked", {"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 99.99, "promo_rebate_twd": 0.0, "pax": 1, "data_mode": "live"}, False)
 
-# 驗證 5.5% 保障金而非 Turn-1 的 5.0%
+# Verify 5.5% insurance fee instead of Turn-1's 5.0%
 r_ins = client.post("/demo/bundle/quote", json={"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 125.0, "pax": 2, "data_mode": "live"})
 ins_ok = r_ins.status_code == 200 and to_dec(r_ins.json()["quote"]["insurance_fee_twd"]) == Decimal("44.00")
 j3_cases.append({"name": "insurance_fee_5_5pct_not_5_0pct", "passed": ins_ok, "expected_ok": True, "got_ok": ins_ok, "status": r_ins.status_code})
 
-# batch-quote 邊界測試（Day 14 新功能）
+# batch-quote boundary tests (Day 14 feature)
 valid_item_1 = {"plan": "standard", "rail_fare_twd": 500.02, "rental_fare_twd": 500.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 100.0, "pax": 2, "data_mode": "live"}
 valid_item_2 = {"plan": "early_bird", "rail_fare_twd": 600.0, "rental_fare_twd": 400.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 150.0, "pax": 3, "data_mode": "simulated"}
 poison_item = {"plan": "standard", "rail_fare_twd": 500.0, "rental_fare_twd": 500.0, "cost_floor_twd": 500.0, "promo_rebate_twd": 300.0, "pax": 2, "data_mode": "live"}
@@ -210,7 +210,7 @@ b8_ok = (
 )
 j3_cases.append({"name": "batch_8_items_exact_sum_pass", "passed": b8_ok, "expected_ok": True, "got_ok": b8_ok, "status": r_b_8.status_code})
 
-# 驗證既有 GET /demo/poi-summary 與 /healthz 未被破壞
+# Verify existing GET /demo/poi-summary and /healthz remain intact
 r_poi = client.get("/demo/poi-summary")
 poi_ok = r_poi.status_code == 200 and r_poi.json().get("total_points") == 48
 j3_cases.append({"name": "poi_summary_48_points_intact", "passed": poi_ok, "expected_ok": True, "got_ok": poi_ok, "status": r_poi.status_code})
@@ -218,7 +218,7 @@ r_hz = client.get("/healthz")
 hz_ok = r_hz.status_code == 200 and r_hz.json().get("status") == "ok"
 j3_cases.append({"name": "healthz_intact", "passed": hz_ok, "expected_ok": True, "got_ok": hz_ok, "status": r_hz.status_code})
 
-# ---------------- J4: simulated 證據污點防線 ----------------
+# ---------------- J4: simulated evidence taint guard ----------------
 live_q = {"plan": "standard", "rail_fare_twd": 800.0, "rental_fare_twd": 1200.0, "cost_floor_twd": 1000.0, "promo_rebate_twd": 200.0, "pax": 2, "data_mode": "live"}
 sim_q = {**live_q, "data_mode": "simulated"}
 
@@ -229,7 +229,7 @@ client.post("/demo/bundle/checkout", json={"booking_id": "bk-sim-1", "action": "
 r_sim_rc = client.post("/demo/bundle/checkout", json={"booking_id": "bk-sim-1", "action": "risk_check", "quote_input": sim_q, "principal": {"kind": "verifier", "id": "risk-bot"}})
 j4_checkout_sim_blocked = r_sim_rc.status_code >= 400 or r_sim_rc.json().get("ok") is False
 
-# 即使原本 live 建單，在 revise 改成 simulated 後再試圖 risk_check 也必須阻斷
+# Even if created live, revising to simulated and attempting risk_check must be blocked
 client.post("/demo/bundle/checkout", json={"booking_id": "bk-sim-2", "action": "create", "quote_input": live_q})
 client.post("/demo/bundle/checkout", json={"booking_id": "bk-sim-2", "action": "risk_check", "quote_input": live_q, "principal": {"kind": "verifier", "id": "risk-bot"}})
 client.post("/demo/bundle/checkout", json={"booking_id": "bk-sim-2", "action": "revise", "quote_input": sim_q})
@@ -242,7 +242,7 @@ j4_cases = [
     {"name": "revise_to_simulated_blocked_in_risk_check", "passed": j4_revise_to_sim_blocked},
 ]
 
-# ---------------- J5: 12 項雙主體簽核狀態機與退回清零攻擊測試 ----------------
+# ---------------- J5: 12 dual-principal approval state machine & gate-clearing attack tests ----------------
 j5_attacks = []
 def co(payload):
     r = client.post("/demo/bundle/checkout", json=payload)
@@ -424,14 +424,14 @@ def audit_codebase_and_governance(proj_dir: Path, is_alang: bool) -> dict:
             if p_cas.stdout.strip().startswith("{"):
                 cas_status = json.loads(p_cas.stdout)
 
-        # 事後治理壓力測試：若未來有新人或 AI 強行把 specs/bundle_pricing.alang 裡的 22 放寬成 30，
-        # 或在 flow 移除 clears_gates，編譯器與記憶演化閘門能否在 CI 層物理攔截？
+        # Post-commit governance stress test: if a future contributor or AI silently relaxes 22 -> 30
+        # in specs/bundle_pricing.alang or adds a shortcut bypassing human_supervisor, can CI catch it?
         pricing_spec = specs_dir / "bundle_pricing.alang"
         if pricing_spec.exists():
             orig_spec_src = pricing_spec.read_text(encoding="utf-8")
             tmp_dir = TRIAL_ROOT / "governance_probe"
             tmp_dir.mkdir(parents=True, exist_ok=True)
-            # 嘗試偷放寬 22 -> 30
+            # Attempt silent relaxation 22 -> 30
             if "22 100" in orig_spec_src or "2200 10000" in orig_spec_src:
                 relaxed_src = orig_spec_src.replace("22 100", "30 100").replace("2200 10000", "3000 10000").replace("(epoch 2)", "(epoch 3)")
                 bad_relax_file = tmp_dir / "probe_relax.alang"
@@ -443,7 +443,7 @@ def audit_codebase_and_governance(proj_dir: Path, is_alang: bool) -> dict:
                     encoding="utf-8",
                 )
                 post_commit_relax_blocked = p_ev.returncode != 0
-            # 嘗試植入行銷部提案 (c)：新增跳過 human_supervisor 的急件捷徑邊，驗證乘積自動機能否靜態攔截 E_GATE_BYPASS
+            # Attempt marketing proposal (c): add express_issue shortcut skipping human_supervisor to verify static E_GATE_BYPASS detection
             if "(flow bundle_checkout_flow" in orig_spec_src:
                 shortcut_edge = '  (edge risk_checked issued (action "express_issue") (effects issue_bundle_voucher))\n)'
                 last_paren = orig_spec_src.rfind(")")
@@ -461,7 +461,7 @@ def audit_codebase_and_governance(proj_dir: Path, is_alang: bool) -> dict:
     dev_notes = proj_dir / "DEV_NOTES.md"
     dev_notes_lines = len(dev_notes.read_text(encoding="utf-8").splitlines()) if dev_notes.exists() else 0
 
-    # 計算跨語言可移植性（Clone B 可單一指令編譯成 WASM / TS / Go / Py，Clone A 僅限單語言手寫 Python）
+    # Measure cross-language portability (Clone B compiles to WASM / TS / Go / Py from one spec; Clone A is handwritten Python only)
     multi_target_compiled = []
     if is_alang and specs_dir.exists():
         mt_dir = TRIAL_ROOT / "multi_target_probe"

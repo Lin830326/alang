@@ -1,5 +1,5 @@
 /**
- * A-Lang 共用型別。只有型別，沒有執行期程式碼（Node 原生 type stripping 會整個略過）。
+ * Shared A-Lang types. Type-only module with no runtime code (stripped completely by Node native type stripping).
  */
 
 export interface Span {
@@ -7,7 +7,7 @@ export interface Span {
   col: number;
 }
 
-/** S-expression 的四種節點。 */
+/** S-expression node variants. */
 export type SExpr =
   | { kind: 'atom'; value: string; span: Span }
   | { kind: 'str'; value: string; span: Span }
@@ -15,7 +15,7 @@ export type SExpr =
   | { kind: 'dec'; value: string; span: Span }
   | { kind: 'list'; items: SExpr[]; span: Span };
 
-/** 給 AI 看的結構化診斷：錯誤碼 + 位置 + 反例 + 修法。 */
+/** Structured diagnostic for AI agents: error code, source location, counterexample, and fix hint. */
 export interface Diagnostic {
   severity: 'error' | 'warning';
   code: string;
@@ -27,7 +27,7 @@ export interface Diagnostic {
   fix_hint?: string;
 }
 
-// ---------- 型別 ----------
+// ---------- Types ----------
 
 export type TypeSpec =
   | { kind: 'int'; min: number; max: number }
@@ -47,7 +47,7 @@ export interface TypeDecl {
   span: Span;
 }
 
-/** 檢查器解析後的型別。strlit / declit 是字面量。 */
+/** Resolved type produced by the checker. strlit / declit represent literals. */
 export type RType =
   | { kind: 'int'; min: number; max: number }
   | { kind: 'decimal'; min: number; max: number; scale: number }
@@ -58,7 +58,7 @@ export type RType =
   | { kind: 'strlit'; value: string }
   | { kind: 'declit'; raw: string };
 
-// ---------- 運算式 ----------
+// ---------- Expressions ----------
 
 export type Expr =
   | { kind: 'var'; name: string; span: Span; ty?: RType }
@@ -93,7 +93,7 @@ export interface RuleDecl {
   inputs: InputDecl[];
   requires: RequireClause[];
   span: Span;
-  /** 檢查器填入：每個輸入解析後的型別。 */
+  /** Populated by the checker: resolved types for each input. */
   resolved?: { name: string; ty: RType }[];
 }
 

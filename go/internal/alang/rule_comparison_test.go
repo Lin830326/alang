@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// 比對新舊規則與產生證明時，交給 Z3 的條件必須和直譯器的結果一致。
-// 放寬一定要認得出來；寫不出完全相同的條件時要報錯，不可以說成沒有差別或已經證明。
+// When comparing rule versions and generating proofs, conditions sent to Z3 must match interpreter semantics.
+// Relaxations must always be detected; unmodelable conditions must report an error rather than claiming equivalence or proof.
 
 func comparisonMemory(inputs, invariant string) string {
 	return `(module "cmp")
@@ -37,7 +37,7 @@ func comparisonAccepts(t *testing.T, src string, input map[string]any) bool {
 	return EvalMemoryVM(ast, "cap", input).Ok
 }
 
-// expectEachDirection 把上限 5 改成 3、5、7，結果必須是收緊、沒變、放寬。
+// expectEachDirection changes cap 5 to 3, 5, 7 and expects tighten, same, and relax respectively.
 func expectEachDirection(t *testing.T, spec func(limit string) string) {
 	t.Helper()
 	for limit, want := range map[string]MemoryEvolutionStatus{"3": MemEvoTighten, "5": MemEvoNoop, "7": MemEvoRelax} {
@@ -47,7 +47,7 @@ func expectEachDirection(t *testing.T, spec func(limit string) string) {
 	}
 }
 
-// nestedPlus 把整數運算式包成 levels 層，值不變。
+// nestedPlus wraps an integer expression in `levels` layers without changing its value.
 func nestedPlus(expr string, levels int) string {
 	return strings.Repeat("(+ 0 ", levels) + expr + strings.Repeat(")", levels)
 }
@@ -74,9 +74,9 @@ func TestRuleComparisonSeesEveryLoosening(t *testing.T) {
 	cases := []struct {
 		name         string
 		inputs       string
-		newInputs    string // 空白表示和 inputs 相同
+		newInputs    string // empty means same as inputs
 		tight, loose string
-		probe        map[string]any // tight 不收、loose 會收的輸入
+		probe        map[string]any // input rejected by tight and accepted by loose
 	}{
 		{"control_date_after_2000", dates, "", `(<= due (date "2010-01-01"))`, `(<= due (date "2020-01-01"))`, map[string]any{"due": "2015-06-01"}},
 		{"date_before_2000", dates, "", `(>= due (date "1990-01-01"))`, `(>= due (date "1950-01-01"))`, map[string]any{"due": "1970-01-01"}},
@@ -85,8 +85,8 @@ func TestRuleComparisonSeesEveryLoosening(t *testing.T) {
 		{"date_span", "(from date) (due date)", "", `(<= (date_diff due from) 36524)`, `(<= (date_diff due from) 40000)`, map[string]any{"from": "2000-01-01", "due": "2100-01-01"}},
 
 		{"control_ascii_text", payee, "", `(!= payee "BADGUY")`, `(>= (len payee) 1)`, map[string]any{"payee": "BADGUY"}},
-		{"chinese_text", payee, "", `(!= payee "黑名單客戶甲")`, `(>= (len payee) 1)`, map[string]any{"payee": "黑名單客戶甲"}},
-		{"chinese_text_length", payee, "", `(!= (len payee) (len "核准"))`, `(>= (len payee) 1)`, map[string]any{"payee": "ab"}},
+		{"non_ascii_text", payee, "", `(!= payee "★☆♠♣♥♦")`, `(>= (len payee) 1)`, map[string]any{"payee": "★☆♠♣♥♦"}},
+		{"non_ascii_text_length", payee, "", `(!= (len payee) (len "★☆"))`, `(>= (len payee) 1)`, map[string]any{"payee": "ab"}},
 		{"emoji_text", payee, "", `(!= payee "ok😀")`, `(>= (len payee) 1)`, map[string]any{"payee": "ok😀"}},
 		{"text_that_looks_like_an_escape", payee, "", `(!= payee "a")`, `(!= payee "\\u{61}")`, map[string]any{"payee": "a"}},
 
@@ -109,7 +109,7 @@ func TestRuleComparisonSeesEveryLoosening(t *testing.T) {
 
 		{"sum_of_a_list_in_the_rule", "(a Price)", "", `(<= (vec_map_sum (vec_lit Price a) p) 5.00)`, `(<= (vec_map_sum (vec_lit Price a) p) 7.00)`, map[string]any{"a": map[string]any{"p": 6.0}}},
 
-		// 直譯器算到一半出錯就不收，拿掉會出錯的那一段也是放寬
+		// Removing a clause that fails mid-evaluation in the interpreter is also a relaxation.
 		{"index_out_of_range", "(n (int 0 9)) (xs (vec (int 0 9) 0 4))", "", `(and (<= n 8) (>= (at xs n) 0))`, `(<= n 8)`, map[string]any{"n": int64(3), "xs": ints(1)}},
 		{"sum_outside_int64", "(a (int 0 9000000000000000000)) (b (int 0 9))", "", `(let twice (+ a a) (<= b 5))`, `(<= b 5)`, map[string]any{"a": int64(9000000000000000000), "b": int64(1)}},
 		{"vec_sum_outside_int64", "(xs (vec (int 0 9000000000000000000) 0 3))", "", `(>= (vec_sum xs) 0)`, `(<= (len xs) 3)`, map[string]any{"xs": ints(9000000000000000000, 9000000000000000000)}},
@@ -135,7 +135,7 @@ func TestRuleComparisonSeesEveryLoosening(t *testing.T) {
 			if rep.Status != MemEvoRelax || rep.Ok || rep.ErrorCode != "E_MEMORY_ILLEGAL_RELAXATION" {
 				t.Fatalf("loosening not reported: %+v", rep)
 			}
-			if !strings.Contains(tc.inputs, " 0 40)") { // 很長的清單，回報的例子只有長度，沒有內容
+			if !strings.Contains(tc.inputs, " 0 40)") { // Long lists report length only, not elements.
 				if !comparisonAccepts(t, loose, rep.RelaxationWitness) {
 					t.Fatalf("the new rule refuses the reported witness %v", rep.RelaxationWitness)
 				}
@@ -144,7 +144,7 @@ func TestRuleComparisonSeesEveryLoosening(t *testing.T) {
 				}
 			}
 
-			// 對照：沒有改就是沒有改，不可以因為修正而亂擋
+			// Control: unchanged rules must stay unchanged and not be spuriously blocked.
 			for _, src := range []string{tight, loose} {
 				same, err := EvolveMemory(src, src, "cap", false)
 				if err != nil || same.Status != MemEvoNoop || !same.Ok {
@@ -159,7 +159,7 @@ func TestRuleComparisonAllowsTightening(t *testing.T) {
 	requireZ3ForTest(t)
 	cases := []struct{ name, inputs, loose, tight string }{
 		{"date_before_2000", "(due date)", `(>= due (date "1950-01-01"))`, `(>= due (date "1990-01-01"))`},
-		{"chinese_text", "(payee (str 1 6))", `(>= (len payee) 1)`, `(!= payee "黑名單客戶甲")`},
+		{"non_ascii_text", "(payee (str 1 6))", `(>= (len payee) 1)`, `(!= payee "★☆♠♣♥♦")`},
 		{"let_reuses_an_input_name", "(a Line) (b Line)", `(let a b (<= (len (get a items)) 3))`, `(let a b (<= (len (get a items)) 2))`},
 		{"rounding", "(price (decimal 0.00 100.00 2))", `(> (scale_mul price 1 3 round_floor) 0.32)`, `(> (scale_mul price 1 3 round_floor) 0.33)`},
 		{"quantifier_reuses_a_name", "(long (vec (int 0 9) 0 40)) (short (vec (int 0 9) 0 3))", `(forall_vec x long (forall_vec y short (< x 5)))`, `(forall_vec x long (forall_vec y short (and (< x 5) (< y 5))))`},
@@ -176,8 +176,8 @@ func TestRuleComparisonAllowsTightening(t *testing.T) {
 	}
 }
 
-// 清單裡還有清單時，索引是寫死的或執行時才知道、清單長或短，都要逐個元素比對。
-const twoRowLengths = "(a (vec (vec (int 0 9) 0 3) 1 3)) (b (vec (vec (int 0 9) 0 7) 1 3)) (urgent bool)" // 兩份清單的內層長度上限不同
+// Nested lists must be compared element-by-element regardless of static vs dynamic indices or list lengths.
+const twoRowLengths = "(a (vec (vec (int 0 9) 0 3) 1 3)) (b (vec (vec (int 0 9) 0 7) 1 3)) (urgent bool)" // Different inner max lengths
 
 func TestRuleComparisonReadsListsInsideLists(t *testing.T) {
 	requireZ3ForTest(t)
@@ -189,7 +189,7 @@ func TestRuleComparisonReadsListsInsideLists(t *testing.T) {
 		orders = "(o (vec Line 1 3)) (a Line) (b Line) (urgent bool)"
 		more   = "(o (vec Line 1 40)) (i (int 0 39)) (a Line) (n (int 0 9))"
 	)
-	for _, tc := range []struct{ name, inputs, rule string }{ // K 是上限
+	for _, tc := range []struct{ name, inputs, rule string }{ // K is the cap
 		{"constant_index", grid, "(<= (at (at m 1) 2) K)"},
 		{"index_from_the_input", grid, "(<= (at (at m i) j) K)"},
 		{"sum_of_a_row", grid, "(<= (vec_sum (at m i)) K)"},
@@ -212,7 +212,7 @@ func TestRuleComparisonReadsListsInsideLists(t *testing.T) {
 				return comparisonMemory(tc.inputs, strings.ReplaceAll(tc.rule, "K", limit))
 			}
 			expectEachDirection(t, spec)
-			// check 收下的條件，之後要能改版
+			// Conditions accepted by check must remain evolvable later.
 			if res := Compile(spec("5"), CompileOptions{Z3: true, Strict: true}); !res.Ok {
 				t.Errorf("check refuses a rule that can be compared: %+v", res.Diagnostics)
 			}
@@ -220,7 +220,7 @@ func TestRuleComparisonReadsListsInsideLists(t *testing.T) {
 	}
 }
 
-// 小數位數變多時，不論數字從哪裡讀出來，都要換成同樣的位數再比。
+// When decimal scale increases, values from all sources must be aligned to the same scale before comparison.
 func TestRuleComparisonWithMoreDecimalsEverywhere(t *testing.T) {
 	requireZ3ForTest(t)
 	inputs := func(price string) string {
@@ -257,7 +257,7 @@ func TestRuleComparisonOfRowsWithDifferentLengths(t *testing.T) {
 	}
 }
 
-// 長清單的元素裡還有長清單時，只看第一個元素的型別；它的小數位數變少，也要換成同樣的位數再比。
+// For nested long lists, only the first element's type is inspected; if its decimal scale shrinks, align scales before comparison.
 func TestRuleComparisonWithLongListsInsideLongLists(t *testing.T) {
 	requireZ3ForTest(t)
 	memory := func(price string, most int, rule string) string {
@@ -284,7 +284,7 @@ func TestRuleComparisonWithLongListsInsideLongLists(t *testing.T) {
 	}
 }
 
-// 新版的小數位數比較多時，舊版讀不懂的輸入照同一段文字用新的位數計算：只加位數不算有改，連上限一起提高就是放寬。
+// When new spec has higher decimal scale, old-unparseable inputs evaluate at new scale: adding precision alone is unchanged, raising the cap is relaxation.
 func TestRuleComparisonOfAmountsTheOldVersionCannotRead(t *testing.T) {
 	requireZ3ForTest(t)
 	for _, tc := range []struct {
@@ -320,7 +320,7 @@ func TestRuleComparisonOfAmountsTheOldVersionCannotRead(t *testing.T) {
 	}
 }
 
-// 捨入後直接比大小會改寫成沒有除法的式子；加 0 的那一邊不會改寫，兩邊在每個輸入都要相同。
+// Direct comparison after rounding rewrites away division; adding 0 skips the rewrite, and both must agree on every input.
 func TestRoundedComparisonEqualsRoundingFirst(t *testing.T) {
 	requireZ3ForTest(t)
 	var same []string
@@ -341,7 +341,7 @@ func TestRoundedComparisonEqualsRoundingFirst(t *testing.T) {
 	}
 }
 
-// 式子很大或小數位數差很多時也要比得出結果，不可以用完 Z3 的步數。
+// Large expressions or wide decimal scale gaps must still complete without exhausting Z3 steps.
 func TestRuleComparisonFinishesForLargeTables(t *testing.T) {
 	requireZ3ForTest(t)
 	const (
@@ -375,7 +375,7 @@ func TestRuleComparisonFinishesForLargeTables(t *testing.T) {
 	}
 }
 
-// 前面的條件擋掉會出錯的輸入時，後面那一段算不出來也沒有影響，不可以因此說成放寬或收緊。
+// When an earlier require already rejects erroring inputs, an uncomputable later clause has no effect and must not register as relaxation or tightening.
 func TestRuleComparisonFollowsShortCircuits(t *testing.T) {
 	requireZ3ForTest(t)
 	const inputs = "(n (int 0 9)) (xs (vec (int 0 9) 0 4)) (long (vec (int 0 9) 0 40)) (a (int 0 9000000000000000000))"
@@ -430,7 +430,7 @@ func TestRuleComparisonStopsWhenNestedTooDeep(t *testing.T) {
 		t.Fatalf("merge must stop as well, got %+v, %v", rep, err)
 	}
 
-	// 對照：巢狀沒有超過上限時照常比對
+	// Control: nesting within the limit compares normally.
 	rep, err := EvolveMemory(limit(200, "10"), limit(200, "50"), "cap", false)
 	if err != nil || rep.Status != MemEvoRelax {
 		t.Fatalf("200 levels must still be compared: %+v, %v", rep, err)
@@ -464,7 +464,7 @@ func TestProofDoesNotClaimWhatIsNestedTooDeep(t *testing.T) {
 		t.Fatal("strict mode must refuse an obligation that Z3 did not check")
 	}
 
-	// 對照：沒有超過上限時，成立的會證明，不成立的會報錯
+	// Control: within the limit, valid specs prove and invalid specs fail.
 	if res, p := proof(spec(3, "100")); !res.Ok || !slices.Contains(p.ProvenProperties, "postcondition_proven:E_LIMIT") {
 		t.Fatalf("a shallow postcondition must be proven: %+v %+v", res.Diagnostics, p)
 	}
@@ -473,7 +473,7 @@ func TestProofDoesNotClaimWhatIsNestedTooDeep(t *testing.T) {
 	}
 }
 
-// 量詞的迴圈變數可以和外層或輸入同名；證明時不可以拿外層的值來用。
+// Quantifier loop variables may shadow outer or input names; proofs must not read outer values.
 func TestProofKeepsReusedNamesApart(t *testing.T) {
 	requireZ3ForTest(t)
 	const inputs = "(n (int 0 9)) (k (int 0 9)) (o bool) (long (vec (int 0 9) 1 40)) (short (vec (int 0 9) 1 3)) (xs (vec (int 0 9) 2 4))"
@@ -483,7 +483,7 @@ func TestProofKeepsReusedNamesApart(t *testing.T) {
 	cases := []struct {
 		name, code  string
 		wrong, okay string
-		input       map[string]any // wrong 在執行時會失敗的輸入
+		input       map[string]any // input on which wrong fails at runtime
 	}{
 		{
 			name:  "outer_element",
@@ -551,7 +551,7 @@ func TestProofKeepsReusedNamesApart(t *testing.T) {
 	}
 }
 
-// consensus 的結果在 Z3 裡是一個未知數，同一組內容共用一個；let 或迴圈裡的內容不同就不可以共用。
+// consensus is an uninterpreted function in Z3 sharing one symbol for identical arguments; distinct let/loop contents must not share it.
 func TestProofKeepsConsensusResultsApart(t *testing.T) {
 	requireZ3ForTest(t)
 	compile := func(body string) CompileResult {
@@ -576,7 +576,7 @@ func TestProofKeepsConsensusResultsApart(t *testing.T) {
 		t.Fatalf("two different results must not be proven equal: %+v", res.Diagnostics)
 	}
 
-	// 對照：內容相同就是同一個結果，不管有沒有寫在 let 裡
+	// Control: identical arguments map to the same result whether or not inside let.
 	plain := "(belief (consensus w v))"
 	for _, body := range []string{
 		both(fused("a", "500000"), fused("a", "500000")),
@@ -598,7 +598,7 @@ func TestProofKeepsConsensusResultsApart(t *testing.T) {
 	}
 }
 
-// 有條件或分支留給執行期檢查時，不可以把沒檢查過的部分列成已經證明。
+// When a condition or branch is deferred to runtime, unchecked parts must not be listed as proven.
 func TestProofDoesNotClaimWhatItSkipped(t *testing.T) {
 	requireZ3ForTest(t)
 	const claims = "all_requires_satisfiable no_dead_requires output_within_bounds:w[0] output_within_bounds:o.a"
@@ -649,7 +649,7 @@ func TestProofDoesNotGuessABaseRate(t *testing.T) {
 			t.Fatalf("%s: the output range must be left to the runtime check: %+v", rate, res.Proofs)
 		}
 	}
-	// 對照：常數的基準率可以證明
+	// Control: constant base rate can be proven.
 	if res := Compile(spec("(opinion 0 0 1000000 9)"), CompileOptions{Z3: true}); !res.Ok || !slices.Contains(res.Proofs[0].ProvenProperties, "output_within_bounds:o") {
 		t.Fatalf("a constant base rate must be proven: %+v", res.Diagnostics)
 	}
@@ -660,7 +660,7 @@ func TestDatesAreCheckedOverTheWholeCalendar(t *testing.T) {
 	rule := func(cond string) CompileResult {
 		return Compile(`(module "d") (rule r (inputs (d date)) (require `+cond+` "E_D"))`, CompileOptions{Z3: true, Strict: true})
 	}
-	// 只看 2000 到 2099 年的話，第一條會被說成恆真、第二條會被說成互相矛盾
+	// Looking only at 2000..2099 would falsely mark the first as tautology and the second as contradictory.
 	for _, cond := range []string{
 		`(>= d (date "1950-01-01"))`,
 		`(< d (date "2000-01-01"))`,
@@ -671,7 +671,7 @@ func TestDatesAreCheckedOverTheWholeCalendar(t *testing.T) {
 			t.Fatalf("%s: %+v", cond, res.Diagnostics)
 		}
 	}
-	// 對照：真的恆真或矛盾的條件仍然要擋
+	// Control: genuinely tautological or contradictory conditions must still be rejected.
 	for _, cond := range []string{
 		`(>= d (date "0001-01-01"))`,
 		`(and (< d (date "2010-01-01")) (> d (date "2020-01-01")))`,
@@ -709,7 +709,7 @@ func TestDateLimitDoesNotLookLikeACollapse(t *testing.T) {
 		t.Fatalf("40 of 50 years are left, got ratio %v", rep.DomainSurvivalRatio)
 	}
 
-	// 期限在 2000 年以前或 2099 年以後，只收緊一天
+	// Deadline before 2000 or after 2099, tightened by only one day.
 	for _, days := range [][2]string{
 		{`(<= due (date "1999-12-31"))`, `(<= due (date "1999-12-30"))`},
 		{`(>= due (date "2100-01-01"))`, `(>= due (date "2100-01-02"))`},
@@ -720,7 +720,7 @@ func TestDateLimitDoesNotLookLikeACollapse(t *testing.T) {
 		}
 	}
 
-	// 對照：只剩曆法的最後一天就是收緊過度，不可以當成沒有限制
+	// Control: leaving only the final calendar day is over-tightening, not unconstrained.
 	rep, err = EvolveMemory(
 		comparisonMemory("(due date)", `(>= due (date "2100-01-01"))`),
 		comparisonMemory("(due date)", `(>= due (date "9999-12-31"))`), "cap", false)
@@ -729,7 +729,7 @@ func TestDateLimitDoesNotLookLikeACollapse(t *testing.T) {
 	}
 }
 
-// Z3 答不出來不等於不能填。x 大於 50 時要解 a² = 61b² + 1，最小的解有十位數，在步數上限內找不到。
+// Z3 unknown does not imply unsatisfiable. For x > 50 solving a^2 = 61b^2 + 1 has a 10-digit minimal solution beyond the step limit.
 func TestNoAnswerDoesNotLookLikeALimit(t *testing.T) {
 	requireZ3ForTest(t)
 	lines := []string{
@@ -750,7 +750,7 @@ func TestNoAnswerDoesNotLookLikeALimit(t *testing.T) {
 	}
 }
 
-// 估算存活率時，表格的每一格都要問 Z3。大表格不可以逐格問到完，答案也不可以因此變錯。
+// Estimating survival rate queries Z3 per cell; large tables must not query every cell exhaustively or produce wrong answers.
 func TestSurvivalRatioOfLargeTables(t *testing.T) {
 	requireZ3ForTest(t)
 	unit := func(rows, columns int, column string, rules ...string) meUnitSpec {
@@ -769,7 +769,7 @@ func TestSurvivalRatioOfLargeTables(t *testing.T) {
 		u, _ := meFindUnit(ast, "cap")
 		return u
 	}
-	// 每一欄打折後不能超過下一欄，最後一欄接回第一欄；整張表格在步數上限內算不出來
+	// Each discounted column cannot exceed the next, wrapping back to the first; full table exceeds step limit.
 	chain := func(lastPercent int, more ...string) meUnitSpec {
 		rules := more
 		for i := range 8 {
@@ -807,7 +807,7 @@ func TestSurvivalRatioOfLargeTables(t *testing.T) {
 	}
 }
 
-// 每一格都答不出來時，問幾格就要停。
+// Stop after a bounded number of queries when every cell returns unknown.
 func TestSurvivalRatioStopsWithoutAnswers(t *testing.T) {
 	requireZ3ForTest(t)
 	inputs := "(a (int 2 3000000000)) (b (int 2 300000000))"
@@ -850,7 +850,7 @@ func TestSmtStringHoldsTheSameText(t *testing.T) {
 		"":                 `""`,
 		"BADGUY ~":         `"BADGUY ~"`,
 		`say "hi"`:         `"say ""hi"""`,
-		"核准":               `"\u{6838}\u{51c6}"`,
+		"\u6838\u51c6":     `"\u{6838}\u{51c6}"`,
 		"é😀":               `"\u{e9}\u{1f600}"`,
 		`\u{61}`:           `"\u{5c}u{61}"`,
 		"a\tb\n\x00":       `"a\u{9}b\u{a}\u{0}"`,
@@ -860,7 +860,7 @@ func TestSmtStringHoldsTheSameText(t *testing.T) {
 			t.Errorf("smtStr(%q) = %s, want %s", text, got, want)
 		}
 	}
-	// Z3 沒有這些字元，不可以換成別的字
+	// Z3 lacks these characters; must not substitute them with other characters.
 	for _, text := range []string{"\U00030000", "\U0010ffff", "bad\xff"} {
 		if got, err := tryEncodeSmt(func() string { return smtStr(text) }); err == nil {
 			t.Errorf("smtStr(%q) must stop, got %s", text, got)
@@ -886,7 +886,7 @@ func TestA2ASolveKeepsReusedNamesApart(t *testing.T) {
 		}
 		return res
 	}
-	// a 是 b 的別名：b 的第一個數不可能同時 <= 2 又 >= 7
+	// a aliases b: b's first element cannot simultaneously be <= 2 and >= 7.
 	if res := solve("(let a b (<= (at (get a xs) 0) 2))"); res.Ok || res.Status != "unsat" {
 		t.Fatalf("no deal can satisfy both sides: %+v", res)
 	}
