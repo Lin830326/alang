@@ -23,24 +23,24 @@
     <text x="880" y="138" font-size="13.5" font-weight="400" fill="#4E5D63">Human-only gates · deadlock-free MPST</text>
     <path d="M 880 150 V 172" fill="none" stroke="#3D4F56" stroke-width="1.5"/>
 
-    <!-- 收斂導線 -->
+    <!-- Convergence connector -->
     <path d="M 200 172 H 880" fill="none" stroke="#3D4F56" stroke-width="1.5"/>
     <path d="M 540 172 V 206" fill="none" stroke="#3D4F56" stroke-width="1.5" marker-end="url(#chev)"/>
 
-    <!-- 四階段主流程 -->
+    <!-- Four-stage main pipeline -->
     <text x="142" y="244" font-size="18.5" font-weight="700" fill="#16181D">Write spec</text>
     <text x="142" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">Single .alang file</text>
     <text x="404" y="244" font-size="18.5" font-weight="700" fill="#0B7285">Prove in Z3</text>
-    <text x="404" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">Catch conflicts &amp; bypasses</text>
+    <text x="404" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">Catch conflicts, loosening &amp; bypasses</text>
     <text x="672" y="244" font-size="18.5" font-weight="700" fill="#16181D">Commit ledger</text>
     <text x="672" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">Merkle-verified · 13 ms recall</text>
     <text x="938" y="244" font-size="18.5" font-weight="700" fill="#16181D">Emit &amp; run</text>
-    <text x="938" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">WASM · TS · Py · Go · VM</text>
+    <text x="938" y="270" font-size="13.5" font-weight="400" fill="#4E5D63">WASM · TS · Py · Go · Rust</text>
     <path d="M 226 238 H 304" fill="none" stroke="#3D4F56" stroke-width="1.5" marker-end="url(#chev)"/>
     <path d="M 496 238 H 574" fill="none" stroke="#3D4F56" stroke-width="1.5" marker-end="url(#chev)"/>
     <path d="M 764 238 H 842" fill="none" stroke="#3D4F56" stroke-width="1.5" marker-end="url(#chev)"/>
 
-    <!-- 底部細隔線與一句註解 -->
+    <!-- Footer divider and summary -->
     <line x1="48" y1="302" x2="1032" y2="302" stroke="#E4DFD5" stroke-width="1"/>
     <text x="540" y="330" font-size="13.5" font-weight="400" fill="#5B696E">Boundaries are proved mathematically before code runs; crystallized rules execute with zero LLM tokens.</text>
   </g>

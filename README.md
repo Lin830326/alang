@@ -192,10 +192,23 @@ Prefer a guided walkthrough? Open the interactive **[10-minute A-Lang Quickstart
 
 ### 1. Install (`macOS` / `Linux` / `Windows`)
 
-**Option A — Prebuilt static binary (fastest, no Go required):**
-Download `alang` for macOS (`arm64` / `amd64`), Linux (`amd64`), or Windows (`amd64`) from [GitHub Releases](https://github.com/Lin830326/alang/releases/latest) (verified via `SHA256SUMS.txt`).
+**Option A — One-line prebuilt binary install (fastest, SHA-256 verified, no Go required):**
 
-**Option B — One-command install from source (CLI + Dual Skills + Global 13-Tool MCP):**
+```sh
+# macOS (arm64 / amd64) & Linux (amd64)
+curl -fsSL https://raw.githubusercontent.com/Lin830326/alang/main/install.sh | sh
+```
+
+```powershell
+# Windows (x64 PowerShell)
+irm https://raw.githubusercontent.com/Lin830326/alang/main/install.ps1 | iex
+```
+
+**Connect MCP in one click (13 built-in tools):**
+- [Install in Cursor](https://cursor.com/en/install-mcp?name=alang&config=eyJjb21tYW5kIjoiYWxhbmciLCJhcmdzIjpbIm1jcCJdfQ%3D%3D) · [Install in VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=alang&config=%7B%22command%22%3A%22alang%22%2C%22args%22%3A%5B%22mcp%22%5D%7D)
+- **Claude Code:** `claude mcp add alang -- alang mcp`
+
+**Option B — Build from source (CLI + Dual Skills + Global 13-Tool MCP):**
 
 ```powershell
 # Windows (PowerShell 5.1+)
