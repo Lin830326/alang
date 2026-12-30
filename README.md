@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/alang-wordmark.svg" width="268" alt="A-Lang Ω"></p>
 
-<p align="center"><strong>Verified policy language, crystallized memory, and zero-trust contracts for AI agents.</strong></p>
+<p align="center"><strong>Unit tests can't stop AI agents from silently loosening your rules.<br>A-Lang proves policies &amp; approval flows with Z3 and compiles to zero-dep WASM, TS, Python, Go &amp; Rust.</strong></p>
 
 <p align="center">
   <a href="https://github.com/Lin830326/alang/actions/workflows/ci.yml"><img src="https://github.com/Lin830326/alang/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -41,9 +41,11 @@
 
 > Clone `https://github.com/Lin830326/alang`, run `go test ./...` in `go/` (pure Go 1.27, zero runtime deps), then run `alang check examples/omega_v2_fleet.alang --z3 --strict` or mount `alang mcp` as a stdio MCP server.
 
-**Stop AI agents from drifting after `/compact`, rounding money wrong, or quietly skipping approval gates.**
+**Stop AI agents from quietly loosening limits, rounding money wrong, or bypassing human approval gates.**
 
-**A-Lang Ω (`alang`)** is a formal specification language (`.alang`) built for AI agents and production guardrails. Write business rules, 128-bit fixed-point pricing, memory invariants, state machines, and multi-agent contracts once — **Z3 proves every invariant in milliseconds before code runs**, crystallizes proven bounds into a Merkle ledger (`.alang-cas`), and compiles to zero-dependency **WebAssembly, TypeScript, Python 3.12, Go, Rust**, plus HTTP/MCP stubs.
+**A-Lang Ω (`alang`)** is a formal policy and state-machine language (`.alang`) built for AI-assisted codebases. Write your critical business rules, 128-bit fixed-point pricing, and human-approval flows once — **Microsoft Z3 mathematically proves every invariant in milliseconds before code runs**, then `alang` compiles them into zero-dependency **WebAssembly, TypeScript, Python 3.12, Go, or Rust** (no Z3 needed at runtime).
+
+*Real-world proof:* **[State-Loop](https://github.com/Lin830326/state-loop)** (our single-binary Rust AI agent engine) compiles its core access and lifecycle gates (`gates.rs` & `gates.mjs`) directly from Z3-proven `.alang` specs. *(Advanced modules—crystallized Merkle memory `.alang-cas`, non-numeric semantic worlds, and zero-trust A2A negotiation—are documented below.)*
 
 ### Why developers clone it — caught in milliseconds before code runs
 
@@ -361,7 +363,7 @@ alang/
 
 | Project | Role |
 | --- | --- |
-| **[State-Loop](https://github.com/Lin830326/state-loop)** | **Flagship AI execution & governance kernel** — zero-dep Node.js >= 24 `State over Action` + `Dual-Loop` runtime (`0.0% ASR`, `0-token` crystallization, `1s` rollback) with optional A-Lang Ω Z3 policy gates. |
+| **[State-Loop](https://github.com/Lin830326/state-loop)** | **Flagship AI execution & governance engine** — single-binary Rust engine + Python/Node/.NET SDKs, MCP, HTTP entry, and Approval Web UI whose core security gates (`gates.rs` & `gates.mjs`) are proven by Z3 and compiled from A-Lang specs. |
 | **A-Lang Ω** *(this repo)* | Formal specification language (`.alang`), Z3 verification engine, crystallized Merkle memory (`.alang-cas`), and multi-target compiler (`WASM` / `TS` / `Py` / `Go` / `Rust`). |
 | **[Phycord](https://github.com/Lin830326/phycord)** | Turnkey single-binary Go guardrail & 15-tool MCP server built on A-Lang Ω — adds stage-sliced memory, Ed25519 human approval gates, and biomimetic spatial navigation for multi-window ops workflows. |
 | **[A2A Verifiable Contract](https://github.com/Lin830326/a2a-alang-contract)** | Official `a2aproject/a2a-go/v2` Extension (`v1`) — binds A-Lang Ω `partial-eval` secret-redacted negotiation and pure-Go `math/big.Rat` Farkas proof certificates onto A2A JSON-RPC agent handoffs. |
@@ -382,6 +384,6 @@ alang/
 
 ## License
 
-Dual-licensed under your choice of [MIT License](LICENSE-MIT) or [Apache License, Version 2.0](LICENSE-APACHE). See [NOTICE](NOTICE) for the Compiler Output Exception (generated code, `.wasm`, `.albc`, and stubs are not derivative works).
+Dual-licensed under your choice of [MIT License](LICENSE) ([`LICENSE-MIT`](LICENSE-MIT)) or [Apache License, Version 2.0](LICENSE-APACHE). See [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION) (and [`NOTICE`](NOTICE)) for the Compiler Output Exception — generated code, `.wasm`, `.albc`, and stubs are not derivative works and require no attribution.
 
-For vulnerability disclosures and contribution guidelines, see [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+For vulnerability disclosures, conduct, and contribution guidelines, see [SECURITY.md](SECURITY.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
