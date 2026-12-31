@@ -35,6 +35,8 @@
 
 ---
 
+https://github.com/user-attachments/assets/88c50e99-89dc-4ffe-b84c-877e339bcc4d
+
 > **100% local · Zero telemetry · Zero external runtime dependencies.** Pure Go single binary (+ Node >= 24 mirror) with 13 built-in stdio MCP tools, native LSP, and Compiler Output Exception (emitted code/WASM is yours with zero copyleft).
 
 **Give this to your coding agent** (Claude Code, Cursor, Codex, Antigravity, Gemini CLI):
