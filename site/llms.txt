@@ -26,7 +26,7 @@
 Note: When invoking `alang_cas` or `alang_bus` through a globally registered MCP server, pass the absolute workspace path as `store_dir` (e.g. `/path/to/repo/.alang-cas`).
 
 ## Companion Open-Source Ecosystem
-- [State-Loop](https://github.com/Lin830326/state-loop): Flagship zero-dep Node.js >= 24 `State over Action` + `Dual-Loop` execution & governance kernel (`npx state-loop`, `v0.10.2` on npm, `0.0% ASR`, `0-token` crystallization, `1s` SQLite undo) with optional A-Lang Ω Z3 policy gates.
+- [State-Loop](https://github.com/Lin830326/state-loop): Flagship single-binary Rust + SQLite WAL AI execution & governance engine (`engine-v0.1.0`, Python/Node/.NET SDKs via `state-loop-client@0.1.0`, MCP, HTTP entry, Approval Web UI) whose core security gates (`gates.rs` & `gates.mjs`) are proven by Z3 and compiled from A-Lang Ω specs.
 - [A2A Verifiable Contract](https://github.com/Lin830326/a2a-alang-contract): Community A2A v1.0 extension reference implementation on `a2aproject/a2a-go/v2` with zero-Z3-trust Farkas verification.
 - [Phycord](https://github.com/Lin830326/phycord): Single-binary Go guardrail & 15-tool MCP server with stage-sliced memory and Ed25519 approval gates.
 - [AGY Doctor](https://github.com/Lin830326/agy-doctor): Single-binary Go diagnostic toolkit & embedded SEP-1865 MCP App governed by Z3 `doctor_gate`.

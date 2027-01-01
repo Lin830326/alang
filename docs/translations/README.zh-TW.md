@@ -43,7 +43,9 @@
 
 **別再讓 AI 在 `/compact` 後忘記紅線、算錯金額尾差，或偷偷繞過人工簽核。**
 
-**A-Lang Ω（`alang`）** 是專為 AI Agent 與高可靠軟體設計的形式化規格語言（`.alang`）。把業務規則、128-bit 定點計價、長期記憶不變量、狀態機與跨 Agent 契約寫進同一份規格——**Z3 在程式碼執行前毫秒內完成數學證明**，下沉結晶至 Merkle 帳本（`.alang-cas`），並直出零外部依賴的 **WebAssembly、TypeScript、Python 3.12、Go、Rust** 與 HTTP／MCP 膠水層。
+**A-Lang Ω（`alang`）** 是專為 AI Agent 與高可靠軟體設計的形式化策略與狀態機語言（`.alang`）。把業務規則、128-bit 定點計價、長期記憶不變量與人工簽核流程寫進同一份規格——**Z3 在程式碼執行前毫秒內完成數學證明**，下沉結晶至 Merkle 帳本（`.alang-cas`），並直出零外部依賴的 **WebAssembly、TypeScript、Python 3.12、Go、Rust** 與 HTTP／MCP 膠水層（執行期不需依賴 Z3）。
+
+*真實案例實證：* **[State-Loop](https://github.com/Lin830326/state-loop)**（我們單一執行檔 Rust AI Agent 治理引擎）核心的存取控制與生命週期閘門（`gates.rs` 與 `gates.mjs`），正是直接從 Z3 證明通過的 `.alang` 規格編譯生成。*（結晶 Merkle 記憶 `.alang-cas`、非數值語意世界與零信任 A2A 協商等進階模組詳見下文。）*
 
 ### 為什麼工程師會 Clone 它——在程式碼執行前毫秒內攔截違規
 
@@ -357,7 +359,7 @@ alang/
 
 | 專案 | 定位 |
 | --- | --- |
-| **[State-Loop](https://github.com/Lin830326/state-loop)** | **旗艦級 AI 執行與治理內核**——零依賴 Node.js >= 24 的 `State over Action` ＋ `Dual-Loop` 執行引擎（`0.0% ASR`、`0-Token` 結晶、`1 秒`回滾），可選配 A-Lang Ω Z3 規則閘門。 |
+| **[State-Loop](https://github.com/Lin830326/state-loop)** | **旗艦級 AI 執行與治理引擎**——單一執行檔 Rust + SQLite WAL 引擎，搭配 Python／Node／.NET SDK、MCP、HTTP 入口與 Approval Web UI（`state-loop-client@0.1.0`），其核心安全閘門（`gates.rs` 與 `gates.mjs`）皆由 Z3 證明並直接從 A-Lang 規格編譯生成。 |
 | **A-Lang Ω** *（本專案）* | 形式化規格語言（`.alang`）、Z3 驗證引擎、結晶 Merkle 記憶（`.alang-cas`）與多目標編譯器（`WASM` / `TS` / `Py` / `Go` / `Rust`）。 |
 | **[Phycord](https://github.com/Lin830326/phycord)** | 建構於 A-Lang Ω 之上的開箱即用 Go 護欄與 15 支 MCP 工具——補齊階段切片記憶、Ed25519 人類簽核硬閘門與仿生空間導航。 |
 | **[A2A Verifiable Contract](https://github.com/Lin830326/a2a-alang-contract)** | 官方 `a2aproject/a2a-go/v2` 擴充（`v1`）——將 A-Lang Ω `partial-eval` 淨空私密底價求解與純 Go `math/big.Rat` Farkas 證明憑證接上 A2A JSON-RPC 協商。 |
